@@ -1,5 +1,5 @@
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
-import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { lazyActionSpecArray, type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import {
   HomeAccountDeleteResultV1Schema,
   HomeAccountDetailV1Schema,
@@ -383,6 +383,11 @@ function createHomeGovernanceActionSpecs() {
     cliPath: ['home', 'plans', 'editor', 'apply'], path: '/v1/home/plans/editor/apply',
     inputSchema: HomePlansEditorApplyInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
   }),
+]) satisfies readonly PreNormalizedActionSpec[];
+}
+
+function createHomeComputeActionSpecs() {
+  return Object.freeze([
   homeDomainActionRow({
     id: 'home.compute.get', approval: { result: 'required' },
     title: 'Get compute providers', description: 'Read the providers this Home makes computers with, their use this month and who may use them. Keys report presence only.',
@@ -473,6 +478,11 @@ function createHomeGovernanceActionSpecs() {
     cliPath: ['home', 'compute', 'machines', 'stop'], path: '/v1/home/compute/machines/stop',
     inputSchema: HomeComputeMachineStopInputV1Schema, outputSchema: HomeComputeMachineStopResultV1Schema,
   }),
+]) satisfies readonly PreNormalizedActionSpec[];
+}
+
+function createHomeOperationsActionSpecs() {
+  return Object.freeze([
   homeDomainActionRow({
     id: HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, approval: {result: 'required'},
     title: 'List Billing Queue', description: 'Review billing issues and provider recovery for Home Accounts.',
@@ -865,4 +875,13 @@ function createHomeGovernanceActionSpecs() {
 ]) satisfies readonly PreNormalizedActionSpec[];
 }
 
-export const HOME_GOVERNANCE_ACTION_SPECS: ReturnType<typeof createHomeGovernanceActionSpecs> = lazyActionSpecArray(createHomeGovernanceActionSpecs);
+// Separate lists keep each one within the compiler's serialization limit (TS7056).
+export const HOME_GOVERNANCE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
+  ReturnType<typeof createHomeGovernanceActionSpecs>,
+  ReturnType<typeof createHomeComputeActionSpecs>,
+  ReturnType<typeof createHomeOperationsActionSpecs>,
+]> = lazyActionSpecArray(() => Object.freeze([
+  ...createHomeGovernanceActionSpecs(),
+  ...createHomeComputeActionSpecs(),
+  ...createHomeOperationsActionSpecs(),
+] as const));
