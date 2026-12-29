@@ -1419,6 +1419,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             discardedMessages={targetPending.discarded}
             pendingRecipient={executionRunRecipient}
             pendingRunTurnInFlight={targetRunTurnInFlight}
+            activity="run"
             messageWrapperTestIdPrefix="session-run-details-transcript-message"
         />
     ) : null;

@@ -57,6 +57,34 @@ describe('hidden transcript Session activity', () => {
         }
     });
 
+    it('shows the active parent Session in a tool chain while a Run transcript owns its own activity', async () => {
+        const { ChainTranscriptList } = await import('./ChainTranscriptList');
+        const account = await restoreServerAccountForTest({ serverUrl: 'https://chain-activity.test', accountId: 'account-a' });
+        const previousSettings = storage.getState().settings;
+        const now = Date.now();
+        const shell = createSessionFixture({ id: 'chain-parent', serverId: account.home.id, active: true,
+            activeAt: now, thinking: true, thinkingAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now });
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            storage.setState({ settings: { ...previousSettings, transcriptToolCalls: 'hidden' } });
+            storage.getState().applySessions([shell]);
+            const chain = (activity: 'session' | 'run') =>
+                <AppSessionTranscriptSourceProvider sessionId={shell.id} serverId={account.home.id}>
+                    <ChainTranscriptList sessionId={shell.id} serverId={account.home.id} datasetKey="chain-answer"
+                        messages={[]} metadata={null} interaction={{ canSendMessages: true, canApprovePermissions: true }}
+                        isInitialLoadInFlight={false} activity={activity} />
+                </AppSessionTranscriptSourceProvider>;
+            screen = await renderScreen(chain('session'));
+            expect(screen.findByTestId('transcript-session-activity-status')).not.toBeNull();
+            await screen.update(chain('run'));
+            expect(screen.findByTestId('transcript-session-activity-status')).toBeNull();
+        } finally {
+            await screen?.unmount();
+            storage.setState({ settings: previousSettings });
+            await account.dispose();
+        }
+    });
+
     it('shows the live line only while the turn runs: settled and disconnected states leave it to the group and the composer status', async () => {
         const account = await restoreServerAccountForTest({ serverUrl: 'https://transcript-activity.test', accountId: 'account-a' });
         vi.useFakeTimers();

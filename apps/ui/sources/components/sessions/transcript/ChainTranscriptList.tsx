@@ -111,6 +111,8 @@ type ChainTranscriptListProps = Readonly<{
     jumpToMessageId?: string | null;
     header?: React.ReactNode;
     footer?: React.ReactNode;
+    /** Runs present their activity at their own surface. */
+    activity?: 'session' | 'run';
     messageWrapperTestIdPrefix?: string;
     // When the list is empty, the footer shows an initial-load spinner. Callers that know whether an
     // initial/older load is genuinely in flight (e.g. sidechain hydration) should pass `false` once
@@ -795,7 +797,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         ),
         visualBottomNode: (
             <>
-                {!toolVisibility.showToolCalls && source.kind === 'app' && source.serverId ? (
+                {props.activity !== 'run' && !toolVisibility.showToolCalls && source.kind === 'app' && source.serverId ? (
                     <TranscriptSessionActivityLine sessionId={source.sessionId} serverId={source.serverId} />
                 ) : null}
                 {items.length === 0 && props.isInitialLoadInFlight !== false ? (

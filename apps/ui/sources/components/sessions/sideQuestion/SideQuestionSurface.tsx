@@ -500,6 +500,7 @@ function SideQuestionBody(
             interaction={interaction}
             isInitialLoadInFlight={hydrating}
             loadOlder={source.history.loadOlder ?? undefined}
+            activity="run"
             messageWrapperTestIdPrefix="session-side-question-message"
           />
         </View>
