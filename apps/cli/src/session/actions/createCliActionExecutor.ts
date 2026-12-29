@@ -59,6 +59,7 @@ import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSetti
 import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1, measureActionStartPhaseV1, openPersonSessionStartV1, prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { copyAdmittedStart, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readPressedWorkflowMaterial, retainPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { isManagedControllerCodecRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isSameRetainedVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -814,6 +815,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
         authorization = retainVerifiedExternalActionRequester({ ...retainedRequester, authorization: projected });
       }
       copyAdmittedStart(originalAuthorization, authorization);
+      const pressedWorkflowMaterial = readPressedWorkflowMaterial(originalAuthorization);
+      if (pressedWorkflowMaterial) retainPressedWorkflowMaterial(authorization, pressedWorkflowMaterial);
       const workspaceSyncRows = readRequesterWorkspaceSyncRows(originalAuthorization);
       if (workspaceSyncRows) retainRequesterWorkspaceSyncRows(authorization, workspaceSyncRows);
       if (ordinaryAccountHostBinding || managedControllerUiBinding) authority = 'present_user';
