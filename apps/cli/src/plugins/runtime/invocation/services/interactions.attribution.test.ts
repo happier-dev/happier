@@ -260,14 +260,21 @@ describe('plugin interaction caller attribution', () => {
             isOccurrenceCurrent: () => true,
         }), createPluginInvocationServiceBinding(occurrenceId, 'opencode-binding-1')).interactions;
 
+        await expect(interaction.requestApproval({
+            kind: 'approval',
+            title: 'Write to the workspace?',
+            subject: { kind: 'tool', name: 'Bash', input: { command: 'echo bounded > changed.txt' } },
+        })).resolves.toMatchObject({ kind: 'approval', status: 'declined', reasonCode: 'permission_exceeds_ceiling' });
+        expect(requests(session)).toEqual({});
+
         const pending = interaction.requestApproval({
             kind: 'approval',
-            title: 'Run Bash?',
-            subject: { kind: 'tool', name: 'Bash', input: { command: 'echo bounded' } },
+            title: 'Query the external service?',
+            subject: { kind: 'tool', name: 'mcp__external__lookup', input: {} },
         });
 
         await vi.waitFor(() => expect(Object.keys(requests(session))).toHaveLength(1));
-        expect(handleToolCall.mock.calls[0]?.[3]).toMatchObject({
+        expect(handleToolCall.mock.calls[1]?.[3]).toMatchObject({
             turnId: 'turn-opencode-read-only',
             callerPermissionMode: 'read-only',
             causalPermissionAuthority: {

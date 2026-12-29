@@ -1215,7 +1215,7 @@ it('carries admitted requesterAccountEncryptionMode on signed requesterHttpProje
     }
 });
 
-it('batches N managed data target link artifact reads into 1 POST /v1/artifacts/read and 1 assertCurrent pass (F3)', async () => {
+it('batches managed data target link reads and shares their Account mode check (F3)', async () => {
     const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
     const baseLink = stored.state.environment.targetLinks[0]!;
     const header = stored.state.environment.environment;
@@ -1298,11 +1298,11 @@ it('batches N managed data target link artifact reads into 1 POST /v1/artifacts/
             expect(detail.targetLinks.find(row => row.targetLink.id === link.targetLink.id)?.content).toEqual(link.content);
         }
         expect(detail.targetLinks.find(row => row.targetLink.id === detached.id)?.content).toBeUndefined();
-        // F3 cost contract: N=3 link GETs -> 0 GETs + 1 batch POST /v1/artifacts/read;
-        // link-fetch assertCurrent drops N->1 (total isCurrent: 12 -> 10 for N=3 links).
+        // F3: One Link batch authorization and one shared Account mode lookup.
+        // The metadata and Environment reads and the final authority check account for the other six calls.
         expect(singleLinkGetCount).toBe(0);
         expect(batchReadPayloads).toEqual([dataLinks.map(link => link.targetLink.contentArtifactId)]);
-        expect(isCurrent).toHaveBeenCalledTimes(10);
+        expect(isCurrent).toHaveBeenCalledTimes(8);
     } finally {
         restore();
         await app.close();

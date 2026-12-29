@@ -1863,14 +1863,18 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const sessionId = 'cvoiceretrydir111200000001';
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const accountId = '92fe29be-575b-4551-8e90-edaacc3ec7a4';
+    const disabledAccountId = '93fe29be-575b-4551-8e90-edaacc3ec7a4';
     const now = Date.now();
     const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'codex-pool' },
       incarnation: 'voice-retry-pool', displayName: 'Codex pool', policy: { autoSwitch: true, strategy: 'priority' },
       activeConnectedAccountId: accountId, generation: 1, runtimeStateRevision: 0, state: {}, createdAt: now, updatedAt: now,
-      members: [{ v: 1, connectedAccountId: accountId, priority: 0, enabled: true, state: {}, createdAt: now, updatedAt: now }] });
-    const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{ ref: { service, accountId },
+      members: [
+        { v: 1, connectedAccountId: accountId, priority: 0, enabled: true, state: {}, createdAt: now, updatedAt: now },
+        { v: 1, connectedAccountId: disabledAccountId, priority: 1, enabled: false, state: {}, createdAt: now, updatedAt: now },
+      ] });
+    const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [accountId, disabledAccountId].map(memberId => ({ ref: { service, accountId: memberId },
       status: 'connected', authenticationModeId: 'oauth', configurationReady: false, configurationRevision: null,
-      revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv', scopes: [], providerIdentity: { accountId: 'voice-work' } }] });
+      revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv', scopes: [], providerIdentity: { accountId: memberId === accountId ? 'voice-work' : 'disabled-work' } })) });
     const usage = createProviderAccountUsageStore();
     const recordKey = { providerId: 'openai-codex', accountSubjectId: 'voice-work', subjectKind: 'account', quotaScope: 'account' } as const;
     usage.recordSnapshot(ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordKey,
@@ -1955,7 +1959,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
         createConnectedServiceLaunchAuthGroupCoordinator: createCoordinator };
       const quotaRefusal = { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'no_eligible_member',
         errorDetail: { kind: 'launch_error', code: 'usage_limit', connectedAccountPool: {
-          excluded: [expect.objectContaining({ profileId: accountId, reason: 'quota_exhausted' })],
+          excluded: expect.arrayContaining([
+            expect.objectContaining({ profileId: accountId, reason: 'quota_exhausted' }),
+            expect.objectContaining({ profileId: disabledAccountId, reason: 'disabled' }),
+          ]),
         } } };
       const result = await executeSpawnSessionRequest({ ...launch, options: { ...input.options, agentTarget,
         directory: allocation.directory, directoryKind: 'managed', sessionCreationTag, sessionCreationCorrespondence: correspondence,
