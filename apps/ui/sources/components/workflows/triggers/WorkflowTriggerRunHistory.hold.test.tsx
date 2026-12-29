@@ -252,6 +252,17 @@ it('keeps in the History when Restricted access stopped the schedule', async () 
     expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.accessRestricted')));
 });
 
+it('explains a recorded watcher failure after the source has recovered', async () => {
+  answerDispositions([{ v: 1, id: 'watcher-failed', automationId: 'hourly', triggerId, disposition: 'source_unavailable',
+    reasonCode: 'watcher_error', observedAt: Date.now() - 60_000, contentLocked: false }]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const row = 'session-work-trigger-history:hourly-disposition:watcher-failed';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-toggle`)).not.toBeNull());
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.watcherError'));
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.watcherErrorReason'));
+});
+
 it('says that no computer was set when the event arrived, at the step where it stopped', async () => {
   answerDispositions([{ v: 1, id: 'no-computer', automationId: 'hourly', triggerId, disposition: 'source_unavailable',
     reasonCode: 'noEnabledAssignment', observedAt: Date.now() - 60_000, contentLocked: false }]);

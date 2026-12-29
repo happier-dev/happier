@@ -123,7 +123,7 @@ import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protoco
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
-import { WorkflowCopySourceOffline } from './WorkflowCopySourceOffline';
+import { WorkflowStartComputerOffline } from './WorkflowStartComputerOffline';
 import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
 import type { WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
@@ -456,6 +456,9 @@ export function WorkflowRunComposer(
     placement: copyPlacement.kind === 'pool' ? { ...copyPlacement, kind: 'managed' } : copyPlacement,
     projectFiles: startPlace.preset?.projectFiles })?.input : undefined;
   const startRefusal = props.startRefusal;
+  // A saved cloud computer or a Pool gets its computer at the start; only a computer already chosen can be offline.
+  const runsOnMachineId = retained === null && !canChooseOwnMachine && copyPlacement?.kind !== 'preset' && copyPlacement?.kind !== 'pool'
+    ? copyTarget?.machineId ?? reviewedMachineId : null;
   const placeMachineLabel = startPlace.machineName;
   const placeFolderLabel = startPlace.code?.label ?? null;
   const startPlacementChips = React.useMemo(() => {
@@ -1379,7 +1382,10 @@ export function WorkflowRunComposer(
               <WorkflowRefusalMachineLink link={props.startProblem.machineLink} onLeave={props.onCancel}
                 testID={`${prefix}-start-problem-machine`} />
             ) : null}
-            {copySource ? <WorkflowCopySourceOffline testID={`${prefix}-copy-source-offline`}
+            {/* A host's own composer already says it for its draft; after a refused press the refusal says it. */}
+            {runsOnMachineId && !composerHosted && !props.pending && !props.startProblem ? <WorkflowStartComputerOffline use="run" testID={`${prefix}-computer-offline`}
+              serverId={startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? ''} machineId={runsOnMachineId} /> : null}
+            {copySource ? <WorkflowStartComputerOffline use="copy" testID={`${prefix}-copy-source-offline`}
               serverId={copySource.serverId} machineId={copySource.machineId} /> : null}
             {notice ? (
               <Text style={styles.secondary}>{notice}</Text>

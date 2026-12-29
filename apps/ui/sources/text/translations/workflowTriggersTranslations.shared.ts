@@ -105,6 +105,8 @@ export const en = {
             accessRestricted: "Your access to the computer became Restricted, so this stopped starting there",
             noComputer: "No computer set",
             noComputerReason: "No computer was set for this Workflow when the event arrived",
+            watcherError: "Folder not watched",
+            watcherErrorReason: "Happier couldn’t watch this folder. Check that it’s still on that computer and that Happier may read it.",
             sourceUnavailable: "Source unavailable",
             openSourceMachine: "Open observing Machine",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} is offline. It isn't watching for new events.`,

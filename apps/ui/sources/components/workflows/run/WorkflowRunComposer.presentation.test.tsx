@@ -137,3 +137,23 @@ it.each([true, false])('names the computer the files are copied from only while 
     await screen.pressByTestIdAsync('workflow-run-inputs-run');
     expect(onRun).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+    ['its own offline computer', false, undefined, true],
+    ['its own online computer', true, undefined, false],
+    ['a new cloud computer', false, { kind: 'preset', homeId: 'srv_home', presetId: 'cloud' } as const, false],
+])('says before Start that %s has to be online only when it does', async (_name, online, sessionPlacement, says) => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const machine = createAnsweredMachineFixture({ id: 'studio', active: online, activeAt: online ? Date.now() : 1,
+        metadata: { host: 'studio', displayName: 'Studio' } as never });
+    getStorage().setState({ machines: { studio: machine }, machineListByServerId: { [serverId]: [machine] },
+        machineListStatusByServerId: { [serverId]: 'idle' } });
+    const onRun = vi.fn();
+    const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}} onChangeValues={() => {}} onRun={onRun} onCancel={() => {}}
+        serverId={serverId} machineId="studio" directory="/app"
+        startPlacement={{ machineName: 'Studio', testID: 'where', testIDPrefix: 'where',
+            target: { machineId: 'studio', directory: '/app', ...(sessionPlacement ? { sessionPlacement } : {}) } }} />);
+    expect(screen.getTextContent().includes(t('workflows.start.computerOffline', { machine: 'Studio' }))).toBe(says);
+    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+    expect(onRun).toHaveBeenCalledTimes(1);
+});

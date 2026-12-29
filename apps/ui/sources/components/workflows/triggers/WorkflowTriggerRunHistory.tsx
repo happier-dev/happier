@@ -60,6 +60,9 @@ const WIDE_DISPOSITION_ROW_MIN_WIDTH = 560;
 
 const NO_COMPUTER_REASON = 'noEnabledAssignment' satisfies Extract<AutomationEventAdmitUnresolvedStatusV1, { kind: 'blocked' }>['reason'];
 
+/** The folder source reported that it could no longer watch its folder. */
+const WATCHER_ERROR_REASON = 'watcher_error';
+
 /** Two sentences of one note, the cause first. */
 function joinSentences(...sentences: readonly (string | null)[]): string {
     return sentences.filter((sentence): sentence is string => Boolean(sentence)).join(' ');
@@ -81,6 +84,7 @@ function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV
     switch (entry.disposition) {
         case 'source_unavailable':
             if (entry.reasonCode === NO_COMPUTER_REASON) return t('workflows.triggers.activity.history.noComputer');
+            if (entry.reasonCode === WATCHER_ERROR_REASON) return t('workflows.triggers.activity.history.watcherError');
             return t(entry.reasonCode === 'observation_gap' ? 'workflows.triggers.activity.history.observationGap'
                 : entry.reasonCode === MACHINE_RESTRICTED_TRIGGER_REASON_V1 ? 'workflows.triggers.activity.history.accessRestricted'
                     : 'workflows.triggers.activity.history.sourceUnavailable');
@@ -110,7 +114,7 @@ type DispositionChainStep = Readonly<{
  * recorded. The step it stopped at says why; the steps after it were never reached.
  */
 function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quietOutcome?: string): readonly DispositionChainStep[] {
-    const copy = (key: 'observed' | 'unavailable' | 'matched' | 'filteredOut' | 'noMatch' | 'tooOld' | 'admitted' | 'ran' | 'failed' | 'notReached' | 'noComputerReason') =>
+    const copy = (key: 'observed' | 'unavailable' | 'matched' | 'filteredOut' | 'noMatch' | 'tooOld' | 'admitted' | 'ran' | 'failed' | 'notReached' | 'noComputerReason' | 'watcherErrorReason') =>
         t(`workflows.triggers.activity.history.${key}`);
     const step = (key: DispositionChainStep['key'], note: string, state: DispositionChainStepState): DispositionChainStep => ({
         key, label: t(CHAIN_STEP_LABEL_KEYS[key]), note, state,
@@ -121,7 +125,7 @@ function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quiet
             // The event arrived and matched; only the Workflow had nowhere to run.
             if (entry.reasonCode === NO_COMPUTER_REASON) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
                 step('decision', copy('noComputerReason'), 'gap'), notReached('effect')];
-            return [step('source', copy('unavailable'), 'gap'), notReached('match'), notReached('decision'), notReached('effect')];
+            return [step('source', copy(entry.reasonCode === WATCHER_ERROR_REASON ? 'watcherErrorReason' : 'unavailable'), 'gap'), notReached('match'), notReached('decision'), notReached('effect')];
         case 'no_matching_event':
             if (quietOutcome && !entry.runId) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
                 step('decision', quietOutcome, 'stopped'), notReached('effect')];
