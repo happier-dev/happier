@@ -408,7 +408,7 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
     releaseLive: ({ version }) => `${version} 曾在线上运行`,
     live: {
       count: ({ count }) => `当前在线 ${count}`,
-      lastEvent: ({ age }) => `最近事件 ${age}`,
+      lastEvent: ({ age }) => `最近访问 ${age}`,
       title: '实时',
       scope: ({ name }) => `${name} · 最近 30 分钟`,
       activeVisitors: '活跃访客',
@@ -457,6 +457,12 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
         properties: ({ count }) => `全部 ${count} 个属性`,
         browser: ({ count }) => `全部 ${count} 个浏览器`,
         os: ({ count }) => `全部 ${count} 个系统`,
+      },
+      empty: {
+        pages: '这段时间没有人打开页面。',
+        sources: '这段时间没有访客来自其他网站或营销活动。',
+        events: '这段时间您的网站没有发送自己的事件。',
+        devices: '这段时间没有访客。',
       },
       deviceKinds: { desktop: '桌面设备', mobile: '移动设备', tablet: '平板设备' },
       search: '搜索',

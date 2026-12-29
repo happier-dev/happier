@@ -11,10 +11,9 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionList, SelectionListFilterChip } from '@/components/ui/selectionList';
 import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -29,6 +28,7 @@ import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/uti
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
 import { TelemetryCard } from '../TelemetryCard';
+import { TelemetryMenu } from '../TelemetryMenu';
 import { telemetryCaptureFailure, telemetryCompareRecoveryReason } from '../telemetryCaptureReads';
 import {
   PRODUCT_BREAKDOWN_CARDS,
@@ -84,7 +84,22 @@ type ImpactState = typeof CLOSED_IMPACT | (Readonly<{ marker: ProductDeployMarke
   | Readonly<{ kind: 'failed'; code: string }>
 ));
 
+/** The time range the host owns, drawn in the page's one line of controls. */
+export type ProductAnalyticsRange = Readonly<{
+  testID: string;
+  selectedId: string;
+  options: readonly Readonly<{ id: string; label: string }>[];
+  onSelect: (id: string) => void;
+}>;
+/** The host's own moves for the page's one "…". */
+export type ProductAnalyticsMenu = Readonly<Pick<React.ComponentProps<typeof TelemetryMenu>,
+  'onOpenSettings' | 'onAddTelemetry' | 'openingSetup'> & {
+  onClear?: (() => Promise<void>) | null;
+}>;
+
 export type ProductAnalyticsViewProps = Readonly<{
+  range?: ProductAnalyticsRange;
+  menu?: ProductAnalyticsMenu;
   /** Null while the first read is in flight. */
   data: ProductAnalyticsData | null;
   refreshing?: boolean;
@@ -178,8 +193,6 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const { impactScope } = props;
   const impactState = compared.kind !== 'closed' && compared.scope === impactScope ? compared : CLOSED_IMPACT;
   const [diffOpen, setDiffOpen] = React.useState(false);
-  const moreAnchorRef = React.useRef<View | null>(null);
-  const [moreOpen, setMoreOpen] = React.useState(false);
   const [actionBusy, setActionBusy] = React.useState(false);
   const actionBusyRef = React.useRef(false);
   const { readImpact, onFiltersChange, filters, onOpenRelease, onExportEvents, onDeleteActor, onCreateView } = props;
@@ -214,7 +227,6 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   );
   const onSelectMoreAction = React.useCallback(
     async (id: string) => {
-      setMoreOpen(false);
       if (actionBusyRef.current) return;
       if (id === 'create-view' && viewMetric) {
         await createView({ kind: 'metric', metric: viewMetric });
@@ -287,64 +299,59 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       {props.refreshing ? <ActivitySpinner size={14} testID={`${testID}.refreshing`} /> : null}
     </View>
   );
-  const moreMenu = hasMoreActions ? (
-    <View ref={moreAnchorRef} collapsable={false}>
-      <IconButton
-        testID={`${testID}.more`}
-        iconName="dots-three"
-        variant="plain"
-        accessibilityLabel={t('deploymentTelemetry.product.actions.more')}
-        disabled={actionBusy}
-        onPress={() => setMoreOpen((open) => !open)}
-      />
-      {moreOpen ? (
-        <DropdownMenu
-          open
-          onOpenChange={setMoreOpen}
-          items={[
-            ...(onCreateView && viewMetric
-              ? [{
-                  id: 'create-view',
-                  testID: `${testID}.more.createView`,
-                  title: t('deploymentTelemetry.product.actions.createView'),
-                } satisfies DropdownMenuItem]
-              : []),
-            ...(onExportEvents
-              ? [
-                  {
-                    id: 'export',
-                    testID: `${testID}.more.export`,
-                    title: t('deploymentTelemetry.product.actions.exportEvents'),
-                    icon: <Icon name="download" size={16} color={theme.colors.text.secondary} />,
-                  } satisfies DropdownMenuItem,
-                ]
-              : []),
-            ...(onDeleteActor
-              ? [
-                  {
-                    id: 'delete-actor',
-                    testID: `${testID}.more.deleteActor`,
-                    title: t('deploymentTelemetry.product.actions.deleteActor'),
-                    destructive: true,
-                    icon: <Icon name="trash" size={16} color={theme.colors.state.danger.foreground} />,
-                  } satisfies DropdownMenuItem,
-                ]
-              : []),
-          ]}
-          onSelect={(id) => { void onSelectMoreAction(id); }}
-          trigger={null}
-          popoverAnchorRef={moreAnchorRef}
-          placement="bottom"
-          popoverAnchorAlign="end"
-          variant="slim"
-          matchTriggerWidth={false}
-          maxWidthCap={240}
-          showCategoryTitles={false}
-          popoverPortalWebTarget="body"
-        />
-      ) : null}
-    </View>
+  const moreMenu = hasMoreActions || props.menu ? (
+    <TelemetryMenu
+      testID={`${testID}.more`}
+      onOpenSettings={props.menu?.onOpenSettings}
+      onAddTelemetry={props.menu?.onAddTelemetry}
+      openingSetup={props.menu?.openingSetup}
+      onClear={props.menu?.onClear ?? null}
+      disabled={actionBusy}
+      moves={[
+        ...(onCreateView && viewMetric ? [{
+          id: 'createView',
+          title: t('deploymentTelemetry.product.actions.createView'),
+          onPress: () => { void onSelectMoreAction('create-view'); },
+        }] : []),
+        ...(onExportEvents ? [{
+          id: 'export',
+          title: t('deploymentTelemetry.product.actions.exportEvents'),
+          icon: <Icon name="download" size={16} color={theme.colors.text.secondary} />,
+          onPress: () => { void onSelectMoreAction('export'); },
+        }] : []),
+        ...(onDeleteActor ? [{
+          id: 'deleteActor',
+          title: t('deploymentTelemetry.product.actions.deleteActor'),
+          destructive: true,
+          icon: <Icon name="trash" size={16} color={theme.colors.state.danger.foreground} />,
+          onPress: () => { void onSelectMoreAction('delete-actor'); },
+        }] : []),
+      ]}
+    />
   ) : null;
+  // The range stands open while the line has room. On a phone, and beside filters, it is one chip.
+  const rangeOf = (folded: boolean) => !props.range ? null : folded ? (
+    <SelectionListFilterChip
+      filter={{
+        id: props.range.testID,
+        testID: props.range.testID,
+        label: t('deploymentTelemetry.window.label'),
+        selectedId: props.range.selectedId,
+        options: props.range.options,
+        onChange: props.range.onSelect,
+      }}
+    />
+  ) : (
+    <SegmentedTabBar
+      role="radiogroup"
+      accessibilityLabel={t('deploymentTelemetry.window.label')}
+      testIDPrefix={props.range.testID}
+      segmentSizing="content"
+      activeTabId={props.range.selectedId}
+      tabs={props.range.options}
+      onSelectTab={props.range.onSelect}
+    />
+  );
 
   const impactMarker = impactState.kind === 'closed' ? null : impactState.marker;
   useProductAnalyticsRead(
@@ -519,8 +526,11 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         }
       >
         {/* Stored events can still be exported and erased after the plan has lapsed. */}
-        {!data && props.failure?.code === 'hosted_analytics_not_included' && moreMenu ? (
-          <View style={[styles.pageInset, styles.topLine, styles.topLineEnd]}>{moreMenu}</View>
+        {props.range || (props.failure?.code === 'hosted_analytics_not_included' && moreMenu) ? (
+          <View style={[styles.pageInset, styles.topLine, props.range ? null : styles.topLineEnd]}>
+            {rangeOf(phone)}
+            {moreMenu}
+          </View>
         ) : null}
         {body}
       </View>
@@ -558,6 +568,47 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       ? removeProductFilter(filters, 'release')
       : setProductFilter(filters, { dimension: 'release', operator: 'is', value: id }),
   );
+  const filterRail = filters.length > 0 ? (
+    <>
+      <HorizontalScrollableRow
+        testID={`${testID}.filter-rail`}
+        containerStyle={styles.tokens}
+        fadeColor={theme.colors.surface.base}
+        indicatorColor={theme.colors.text.secondary}
+      >
+        <CollectionConditionTokens filter={filter} testIDPrefix={`${testID}.token`} singleLine />
+      </HorizontalScrollableRow>
+      <View style={styles.keep}>
+        <TextLinkButton
+          testID={`${testID}.clear-all`}
+          label={t('deploymentTelemetry.product.filter.clearAll')}
+          tone="quiet"
+          size="meta"
+          onPress={() => onFiltersChange([])}
+        />
+      </View>
+    </>
+  ) : null;
+  const liveSign = ready.live || props.onLiveOpenChange ? (
+    <ProductLiveNowButton
+      live={ready.live}
+      lastEventAt={ready.lastEventAt}
+      onOpenChange={props.onLiveOpenChange}
+      failure={props.liveFailure}
+      onRetry={props.onLiveRetry}
+      now={props.now}
+      scopeName={props.environmentName}
+      locale={locale}
+      phone={phone}
+      testID={`${testID}.live`}
+    />
+  ) : ready.lastEventAt !== null ? (
+    <Text variant="meta" style={styles.quiet} numberOfLines={1}>
+      {t('deploymentTelemetry.product.live.lastEvent', {
+        age: formatRelativeTimeShort(ready.lastEventAt, props.now),
+      })}
+    </Text>
+  ) : null;
   const filterLine = impact ? (
     <View style={styles.filterLine} testID={`${testID}.impact-line`}>
       {/* The versions and the way back keep their width; only the explanation gives way on a narrow line. */}
@@ -626,84 +677,37 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           }}
         />
       ) : null}
-      {filters.length > 0 ? (
-        <HorizontalScrollableRow
-          testID={`${testID}.filter-rail`}
-          containerStyle={styles.tokens}
-          fadeColor={theme.colors.surface.base}
-          indicatorColor={theme.colors.text.secondary}
-        >
-          <CollectionConditionTokens filter={filter} testIDPrefix={`${testID}.token`} singleLine />
-        </HorizontalScrollableRow>
-      ) : null}
-      {filters.length > 0 ? (
-        <View style={styles.keep}>
-          <TextLinkButton
-            testID={`${testID}.clear-all`}
-            label={t('deploymentTelemetry.product.filter.clearAll')}
-            tone="quiet"
-            size="meta"
-            onPress={() => onFiltersChange([])}
-          />
-        </View>
-      ) : null}
+      {phone ? null : filterRail}
     </View>
   );
+  // Two by two, the cards with nothing measured stand together below the others: a one-sentence card beside a full one
+  // leaves a hole. Read from each card's first list, so choosing another tab never moves the card under the pointer.
+  const measured = ({ card }: typeof shownCards[number]) =>
+    card.list(ready.breakdowns, card.segments[0]!).rows.length > 0;
+  const gridCards = !twoUp || impact ? shownCards
+    : [...shownCards.filter(measured), ...shownCards.filter(entry => !measured(entry))];
   return (
     <View
       style={styles.page}
       testID={testID}
       onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
     >
-      <View style={[styles.pageInset, styles.topLine, phone ? styles.topLinePhone : null]}>
-        {phone && (ready.live || props.onLiveOpenChange || moreMenu) ? (
-          <View style={styles.topActions}>
-            {ready.live || props.onLiveOpenChange ? (
-              <ProductLiveNowButton
-                live={ready.live}
-                lastEventAt={ready.lastEventAt}
-                onOpenChange={props.onLiveOpenChange}
-                failure={props.liveFailure}
-                onRetry={props.onLiveRetry}
-                now={props.now}
-                scopeName={props.environmentName}
-                locale={locale}
-                phone
-                testID={`${testID}.live`}
-              />
-            ) : null}
-            {refreshSign}
-            {moreMenu}
-          </View>
-        ) : null}
+      {/* One line picks what the numbers are about. On a phone, who is there and the filters set stand under it. */}
+      <View style={[styles.pageInset, styles.topLine]}>
         {filterLine}
-        {!phone && (ready.live || props.onLiveOpenChange || ready.lastEventAt !== null || moreMenu) ? (
-          <View style={styles.topActions}>
-            {refreshSign}
-            {ready.live || props.onLiveOpenChange ? (
-              <ProductLiveNowButton
-                live={ready.live}
-                lastEventAt={ready.lastEventAt}
-                onOpenChange={props.onLiveOpenChange}
-                failure={props.liveFailure}
-                onRetry={props.onLiveRetry}
-                now={props.now}
-                scopeName={props.environmentName}
-                locale={locale}
-                phone={false}
-                testID={`${testID}.live`}
-              />
-            ) : ready.lastEventAt !== null ? (
-              <Text variant="meta" style={styles.quiet}>
-                {t('deploymentTelemetry.product.live.lastEvent', {
-                  age: formatRelativeTimeShort(ready.lastEventAt, props.now),
-                })}
-              </Text>
-            ) : null}
-            {moreMenu}
-          </View>
-        ) : null}
+        <View style={styles.topActions}>
+          {phone ? null : refreshSign}
+          {phone ? null : liveSign}
+          {phone && impact ? null : rangeOf(phone || filters.length > 0 || impact !== null)}
+          {moreMenu}
+        </View>
       </View>
+      {phone && !impact && (liveSign || filterRail) ? (
+        <View style={[styles.pageInset, styles.underLine]}>
+          {liveSign ? <View style={styles.keep}>{liveSign}</View> : null}
+          {filterRail ?? refreshSign}
+        </View>
+      ) : null}
       {ready.offlineSince !== null ? (
         <View style={styles.pageInset}>
           <Text variant="meta" style={styles.quiet} testID={`${testID}.offline`}>
@@ -835,7 +839,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         </View>
       </TelemetryCard>
       <View style={[styles.cards, twoUp ? styles.cardsTwoUp : null]}>
-        {shownCards.map(({ card, segment, loaded }) => (
+        {gridCards.map(({ card, segment, loaded }) => (
           <View key={card.id} style={twoUp ? styles.half : null}>
             <TelemetryCard testID={`${testID}.card.${card.id}`} title={null} inGrid>
               <ProductBreakdownCard
@@ -909,10 +913,10 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: theme.space.s12,
+    gap: theme.space.s8,
   },
   topLineEnd: { justifyContent: 'flex-end' },
-  topLinePhone: { flexDirection: 'column', alignItems: 'stretch' },
+  underLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minHeight: 28 },
   topActions: {
     flexDirection: 'row',
     alignItems: 'center',

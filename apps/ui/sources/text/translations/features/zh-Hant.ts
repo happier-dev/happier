@@ -409,7 +409,7 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
     releaseLive: ({ version }) => `${version} 上線期間`,
     live: {
       count: ({ count }) => `目前有 ${count} 位在線`,
-      lastEvent: ({ age }) => `最近事件：${age}`,
+      lastEvent: ({ age }) => `最近造訪：${age}`,
       title: '即時動態',
       scope: ({ name }) => `${name} · 最近 30 分鐘`,
       activeVisitors: '活躍訪客',
@@ -482,6 +482,12 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
         properties: ({ count }) => `全部 ${count} 個屬性`,
         browser: ({ count }) => `全部 ${count} 個瀏覽器`,
         os: ({ count }) => `全部 ${count} 個作業系統`,
+      },
+      empty: {
+        pages: '這段時間沒有人開啟頁面。',
+        sources: '這段時間沒有訪客來自其他網站或行銷活動。',
+        events: '這段時間您的網站沒有傳送自己的事件。',
+        devices: '這段時間沒有訪客。',
       },
       deviceKinds: { desktop: '桌面', mobile: '手機', tablet: '平板' },
       search: '搜尋',

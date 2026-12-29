@@ -136,6 +136,28 @@ function siteReviewAnalytics(site: Site, { chosenMachine, services, signal }: Pl
     };
 }
 
+/** Which changed pages won or lost, the largest change first: Google's clicks, and the lab test's largest paint. */
+function deployTakeaway(pages: readonly Readonly<{
+    url: string; search: Readonly<{ pre: { clicks: number }; post: { clicks: number } }> | null; lab: ReturnType<typeof compareLab>;
+}>[]) {
+    const named = (words: string, measured: readonly { url: string; pre: number; post: number }[], shown: (value: number) => string) => {
+        const changed = [...measured].sort((a, b) => Math.abs(b.post - b.pre) - Math.abs(a.post - a.pre));
+        return changed.length ? [`${words} ${changed.map(({ url, pre, post }) => `${pageLink(url)} (${shown(pre)} → ${shown(post)})`).join(', ')}`] : [];
+    };
+    const clicks = pages.flatMap(({ url, search }) => search ? [{ url, pre: search.pre.clicks, post: search.post.clicks }] : []);
+    const paint = pages.flatMap(({ url, lab }) => (lab?.metrics ?? []).flatMap(({ metric, pre, post }) =>
+        metric === 'lcp' && Math.round(pre) !== Math.round(post) ? [{ url, pre, post }] : []));
+    const milliseconds = (value: number) => vital('LCP', value);
+    const parts = [
+        ...named('more Google clicks on', clicks.filter(({ pre, post }) => post > pre), formatSeoNumber),
+        ...named('fewer Google clicks on', clicks.filter(({ pre, post }) => post < pre), formatSeoNumber),
+        ...named('faster in the lab test (LCP):', paint.filter(({ pre, post }) => post < pre), milliseconds),
+        ...named('slower in the lab test (LCP):', paint.filter(({ pre, post }) => post > pre), milliseconds),
+    ];
+    if (parts.length) return parts.join('; ');
+    return clicks.length ? 'no changed page won or lost Google clicks' : null;
+}
+
 type LearningResult = { status: 'no_eligible_deploys' }
     | { status: 'written'; artifactId: string; insufficientSample: boolean; changedPages: number;
         deploys: readonly JsonValue[] }
@@ -254,6 +276,7 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
 
     const lines = ['# Deploy impact', '', 'What was measured before and after each deploy.'
         + (readConversions ? '' : ' Site conversions are not part of this report, because no Analytics goal was set for it.')];
+    const takeaways: string[] = [];
     let changedPages = 0;
     let searchComparisons = 0;
     let labComparisons = 0;
@@ -276,7 +299,10 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
         } else if (bing?.status === 'unavailable') lines.push('- Bing could not be read this time.');
         else if (bing) lines.push('- Bing has no numbers yet for some of the days before and after this deploy.');
         if (!field) lines.push('- Visitors’ speed is not measured. Connect the site to an Analytics environment to see it here.');
-        else if (field.results.every(result => result.status === 'unavailable')) lines.push('- Visitors’ speed could not be read this time.');
+        else if (field.results.every(result => result.status === 'unavailable')) lines.push(
+            field.results.every(result => result.status === 'unavailable' && result.code === 'events_disabled')
+                ? '- Visitors’ speed is not measured: product events are switched off for this site’s Environment.'
+                : '- Visitors’ speed could not be read this time.');
         else {
             lines.push('- Visitors’ speed, 14 days before the deploy → 14 days after it:');
             for (const metric of reviewMetrics) {
@@ -299,12 +325,14 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
         }
         if (conversions?.status === 'measured') lines.push(`- Conversions, 14 days before the deploy → 14 days after it: `
             + `${markdown(conversions.event)} ${formatSeoNumber(conversions.before)} → ${formatSeoNumber(conversions.after)}.`);
-        else if (conversions) lines.push('- Conversions could not be read this time.');
+        else if (conversions) lines.push(conversions.code === 'events_disabled'
+            ? '- Conversions are not counted: product events are switched off for this site’s Environment.'
+            : '- Conversions could not be read this time.');
 
         const search = searchResults[index];
         lines.push('', '### Changed pages', '');
         if (search?.status === 'comparable') {
-            lines.push(`Google Search compares ${documentPeriods(search.before, search.after)}.`
+            lines.push(`Google Search, ${documentPeriods(search.before, search.after)}.`
                 + (search.incomplete ? ' It listed only its top pages for at least one of these periods.' : ''));
         } else if (search?.status === 'awaiting_final_data') lines.push('Google Search has no final numbers yet for the days after this deploy.');
         else if (search?.status === 'unavailable') lines.push('Google Search could not be read this time.');
@@ -329,6 +357,8 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
             }
             return { url, search: pair, lab };
         });
+        const takeaway = deployTakeaway(pages);
+        if (takeaway) takeaways.push(`- After the deploy on ${formatSeoDate(deploy.observedAt)}: ${takeaway}.`);
         const withoutData = pages.filter(page => !page.search && !page.lab);
         if (withoutData.length) lines.push('', `${withoutData.length} changed ${withoutData.length === 1 ? 'page has' : 'pages have'} `
             + `too little data to compare yet: ${withoutData.map(page => pageLink(page.url)).join(', ')}.`);
@@ -351,8 +381,9 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
     const anySiteComparison = evidence.some(result => result?.bing?.status === 'comparable'
         || (result?.conversions?.status === 'measured' && result.conversions.before + result.conversions.after > 0));
     const insufficientSample = searchComparisons === 0 && labComparisons === 0 && fieldComparisons === 0 && !anySiteComparison;
-    lines.push('', '## Takeaways', '', insufficientSample ? 'There is not enough data yet to say whether these deploys helped.'
-        : `Changed pages: ${changedPages}. With Google Search numbers to compare: ${searchComparisons}. With lab tests to compare: ${labComparisons}.`);
+    // What changed, by the numbers above. Without a page to name there is no such section.
+    if (takeaways.length) lines.push('', '## Takeaways', '', ...takeaways);
+    if (insufficientSample) lines[2] += ' There is not enough data yet to say whether these deploys helped.';
     return { title, markdown: lines.join('\n'), changedPages, insufficientSample, deploys };
 }
 

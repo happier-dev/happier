@@ -976,7 +976,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       }
     }
     let hasDrawnAfter = false;
-    if (before !== null && before <= value.value) {
+    if (before !== null) {
       for (let i = bucketIndex + 1; i < geometry.buckets.length; i += 1) {
         if ((geometry.buckets[i]?.values[seriesIndex]?.value ?? null) !== null) {
           hasDrawnAfter = true;
@@ -985,7 +985,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       }
     }
     const risingEnd = before !== null && before <= value.value && !hasDrawnAfter;
-    return [{ mark, x, y, risingEnd, color: value.color ?? color(seriesIndex) }];
+    // A line that falls into its last point comes from above-left: the free room is under the dot.
+    const fallingEnd = before !== null && before > value.value && !hasDrawnAfter;
+    return [{ mark, x, y, risingEnd, fallingEnd, color: value.color ?? color(seriesIndex) }];
   }) : [];
   // A line's datum is a point: keyboard focus rings that point, never the thin hit column around it (C93-8).
   const ringedPoints = ringsPoint && ringedId !== null && plotWidth > 0 ? (() => {
@@ -1017,13 +1019,15 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         x1={Math.min(plotWidth - 4, Math.max(4, x))} x2={Math.min(plotWidth - 4, Math.max(4, x))} y1={Math.max(4, y)} y2={height}
         stroke={props.theme.colors.danger} strokeWidth={1} />)}
     </Svg>
-    {placedMarks.map(({ mark, x, y, risingEnd }) => {
+    {placedMarks.map(({ mark, x, y, risingEnd, fallingEnd }) => {
       const inkPx = Math.min(markLabelPx, mark.label.length * markCharPx);
+      const below = y - 6 - markLinePx < 0 || (fallingEnd && y + 6 + markLinePx <= height);
+      // A fall down to the axis leaves no line of room there: the label stands beside the dot, on the plot's floor.
+      const besidePx = fallingEnd && !below && x - 10 >= inkPx ? 10 : 0;
       // A rising end's label ends at its dot whenever its own ink fits to the left, a phone's narrow plot included:
       // judged by the 160 px box it fell back to centred and the projection ran through "now" (C93-12).
-      const preferred = x > plotWidth * 2 / 3 || (risingEnd && x >= inkPx) ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
-      const below = y - 6 - markLinePx < 0;
-      const top = below ? y + 6 : y - 6 - markLinePx;
+      const preferred = x > plotWidth * 2 / 3 || (risingEnd && x >= inkPx) || besidePx > 0 ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
+      const top = besidePx ? height - markLinePx : below ? y + 6 : y - 6 - markLinePx;
       const onSameLine = markLabelInk.filter((other) => top < other.bottom && top + markLinePx > other.top);
       const inkOf = (side: 'left' | 'right' | 'center', anchor: number) => {
         const start = side === 'right' ? anchor - inkPx : side === 'left' ? anchor
@@ -1035,8 +1039,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         return ink.start >= 0 && ink.end <= plotWidth
           && !onSameLine.some((other) => ink.start < other.end && ink.end > other.start);
       };
-      let align = clear(preferred, x) ? preferred : (['left', 'right', 'center'] as const).find((side) => clear(side, x));
-      let anchor = x;
+      let align = clear(preferred, x - besidePx) ? preferred : (['left', 'right', 'center'] as const).find((side) => clear(side, x));
+      let anchor = align === preferred ? x - besidePx : x;
       if (!align) {
         // Neighboring points at an edge can leave every dot-anchored label position occupied. Keep the labels on
         // their original lines and leave a gap past the occupied ink. The glyph-width estimate is approximate.
@@ -1060,7 +1064,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         testID={props.testID ? `${props.testID}-mark-${mark.seriesId}-${mark.bucketId}` : undefined}
         style={{ ...text.captionStrong, ...(mark.tone === 'danger' ? { color: props.theme.colors.danger } : null),
           position: 'absolute', left, width: markLabelPx, textAlign: align,
-          ...(below ? { top: y + 6 } : { bottom: height - y + 6 }) }} tabularNumbers>{mark.label}</HappierText>;
+          ...(besidePx ? { bottom: 0 } : below ? { top: y + 6 } : { bottom: height - y + 6 }) }} tabularNumbers>{mark.label}</HappierText>;
     })}
   </View> : null;
   const ink = props.liveMotion ? <LiveInk motion={props.liveMotion} reducedMotion={reducedMotion || props.variant === 'bar'}

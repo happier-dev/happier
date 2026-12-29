@@ -409,7 +409,7 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
     releaseLive: ({ version }) => `${version} estava en directe`,
     live: {
       count: ({ count }) => `${count} en directe ara`,
-      lastEvent: ({ age }) => `darrer esdeveniment ${age}`,
+      lastEvent: ({ age }) => `Darrera visita ${age}`,
       title: 'En directe ara',
       scope: ({ name }) => `${name} · darrers 30 min`,
       activeVisitors: 'visitants actius',
@@ -458,6 +458,12 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
         properties: ({ count }) => `Les ${count} propietats`,
         browser: ({ count }) => `Els ${count} navegadors`,
         os: ({ count }) => `Els ${count} sistemes`,
+      },
+      empty: {
+        pages: 'Ningú no ha obert cap pàgina en aquest període.',
+        sources: 'Ningú no ha arribat des d’un altre lloc ni des d’una campanya en aquest període.',
+        events: 'El teu lloc no ha enviat esdeveniments propis en aquest període.',
+        devices: 'No hi ha hagut visitants en aquest període.',
       },
       deviceKinds: { desktop: 'Ordinador', mobile: 'Mòbil', tablet: 'Tauleta' },
       search: 'Cerca',

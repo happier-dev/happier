@@ -735,6 +735,7 @@ export const bundledContentDe = {
                 measureAiMentions: "KI-Erwähnungen messen",
                 runPaidAiMentionResearch: "Kostenpflichtige Recherche zu KI-Erwähnungen starten",
                 runPaidGoogleOverviews: "Google AI Overviews prüfen",
+                googleOverviewsQueries: "Abfragen",
                 googleOverviewsPrice: "Jede Abfrage kostet zum Standardtarif des ausgewählten DataForSEO-Kontos bis zu 0,006 USD. Google-Suchoperatoren können den Preis erhöhen.",
                 eachSelectedQueryIncursOneBillableRequest: "Für jede ausgewählte Suchanfrage fällt eine kostenpflichtige Anfrage über das ausgewählte Konto an. Das Ergebnis wird als Artefakt gespeichert.",
                 dataforseoApiCredentials: "DataForSEO-API-Zugangsdaten",

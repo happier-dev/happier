@@ -1008,10 +1008,9 @@ describe('the site surface', () => {
     expect(await mounted.kit.findByRole('link', { name: 'https://fathom.dev/docs' })).toBeDefined();
     expect(mounted.text()).toContain('No Overview shown');
     expect(mounted.text()).toContain('Not measured');
-    expect(mounted.text()).toContain('1 cited / 2 successful');
-    await settle(mounted, '2 cited / 3 successful');
-    expect(mounted.text()).toContain('50%–100%');
-    expect(mounted.text()).toContain('3 / 4 measured');
+    expect(mounted.text()).toContain('Cited for 1 of 2 measured queries.');
+    await settle(mounted, 'Cited for 2 of 3 measured queries.');
+    expect(mounted.text()).toContain('Not measured: 1.');
     expect(historyReads).toHaveBeenCalledTimes(2);
     expect(paidSearch).toHaveBeenCalledExactlyOnceWith({
       credentialRef, domain: site.baseUrl, queries: ['best analytics tool', 'cookie-free analytics', 'privacy analytics'],
@@ -1095,7 +1094,7 @@ describe('the site surface', () => {
     expect(auditText()).toContain('/previous-regression');
     await mounted.pressByName('Investigate and draft fix PR');
     expect.soft(directDiff).toContain(`Crawl ${CRAWLS[0]!.crawlId}`);
-    expect(sessions[1]).toMatchObject({ skills: ['seo-regressions'], prompt: expect.stringMatching(/site-fathom.*crawl-141/s) });
+    expect(sessions[1]).toMatchObject({ skills: ['seo-regressions'], prompt: expect.stringMatching(/fathom\.dev.*crawl-141/s) });
   });
 
   it('uses the bound Search Console account and requests the next diff page on demand', async () => {

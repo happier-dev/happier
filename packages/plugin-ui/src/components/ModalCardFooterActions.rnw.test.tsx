@@ -56,6 +56,16 @@ describe('ModalCardFooterActions note', () => {
     } finally { mount.unmount(); }
   });
 
+  it('says a long note in full: what is still missing is never cut off', () => {
+    const note = 'Still missing: a country, a language and at least one search term that Google answers with an overview.';
+    const mount = mountFooter(<ModalCardFooterActions note={note} noteTestID="missing"><View /></ModalCardFooterActions>, true);
+    try {
+      const line = mount.container.querySelector<HTMLElement>('[data-testid="missing"]')!;
+      expect(line.textContent).toBe(note);
+      expect([line, ...line.querySelectorAll('*')].some((element) => getComputedStyle(element).textOverflow === 'ellipsis')).toBe(false);
+    } finally { mount.unmount(); }
+  });
+
   it.each([[true, true], [false, true], [false, false]])('keeps dismissal after the expanding note (note=%s, primary=%s)', (withNote, withPrimary) => {
     const mount = mountThroughReactNativeWeb(<HappierModalCardFooterActions gap={8}
       note={withNote ? <View testID="note" /> : null} cancel={<View testID="cancel" />}>

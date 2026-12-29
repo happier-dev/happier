@@ -2728,6 +2728,27 @@ describe('Collection table', () => {
     view.unmount();
   });
 
+  it('keeps a wrapping accessory and what follows it on the row beside an open detail', () => {
+    const view = mount({
+      openKey: 'a',
+      useRowActions: (entry) => ({
+        accessoryWraps: true,
+        accessory: <Button testID={`badge:${entry.id}`} title="Needs you" onPress={() => undefined} />,
+      }),
+    });
+    try {
+      view.measure(1000);
+      const row = view.query('row:b')!;
+      // The control's own line lies under the title, so nothing that holds the title and the row's end wraps.
+      const wrapping: HTMLElement[] = [];
+      for (let node = view.query('badge:b')!.parentElement; node && node !== view.container; node = node.parentElement) {
+        if (getComputedStyle(node).flexWrap === 'wrap' && node.contains(row)) wrapping.push(node);
+        if (node.querySelector('[data-testid="row:a"]')) break;
+      }
+      expect(wrapping).toEqual([]);
+    } finally { view.unmount(); }
+  });
+
   it("keeps figures aligned in rows with and without overflow, without reserving a placeholder", () => {
     const { peek: _peek, ...rowWithoutPeek } = anatomy;
     const view = mount({

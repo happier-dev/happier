@@ -122,8 +122,11 @@ export const llmsStatus = (text: Text): Readonly<Record<SeoLlmsDocument['status'
 
 /** Search Console URL Inspection, read only. Google offers no API to request indexing for a normal page. */
 export type SeoInspection = Readonly<{
-  verdict: string;
-  coverage: string | null;
+  /** Can Google show this page: yes, no, or null while Google hasn't said. */
+  shown: boolean | null;
+  answer: string;
+  /** Why, in one line: what stands in the way, else what Google says about the page. */
+  reason: string | null;
   declaredCanonical: string | null;
   googleCanonical: string | null;
   canonicalDiffers: boolean;
@@ -150,11 +153,6 @@ function inspectionState(code: string, text: Text): string {
     case 'BLOCKED_BY_META_TAG': return text('plugins.seo.ui.indexingBlockedByMetaTag', 'Blocked by a meta tag');
     case 'BLOCKED_BY_HTTP_HEADER': return text('plugins.seo.ui.indexingBlockedByHttpHeader', 'Blocked by an HTTP header');
     case 'ALLOWED': return text('plugins.seo.ui.crawlAllowed', 'Crawling allowed');
-    case 'PASS': return text('plugins.seo.ui.onGoogle', 'On Google');
-    case 'PARTIAL': return text('plugins.seo.ui.onGoogleWithProblems', 'On Google, with problems');
-    case 'FAIL': return text('plugins.seo.ui.notOnGoogle', 'Not on Google');
-    case 'NEUTRAL': return text('plugins.seo.ui.excluded', 'Excluded');
-    case 'VERDICT_UNSPECIFIED':
     case 'ROBOTS_TXT_STATE_UNSPECIFIED':
     case 'INDEXING_STATE_UNSPECIFIED':
     case 'PAGE_FETCH_STATE_UNSPECIFIED':
@@ -187,13 +185,26 @@ export function inspectionView(result: unknown, { text, locale }: SeoWords = ENG
     const shown = stringOf(value);
     return shown ? [{ label, value: inspectionState(shown, text) }] : [];
   };
+  const verdict = stringOf(index.verdict);
+  const canonicalDiffers = declared !== null && google !== null && declared !== google;
+  // The first thing that keeps Google out, in the order Google meets them.
+  const obstacle = [
+    [index.robotsTxtState, 'ALLOWED'], [index.pageFetchState, 'SUCCESSFUL'], [index.indexingState, 'INDEXING_ALLOWED'],
+  ].flatMap(([state, open]) => {
+    const code = stringOf(state);
+    return code && code !== open && !code.endsWith('_UNSPECIFIED') ? [inspectionState(code, text)] : [];
+  })[0];
   return {
-    verdict: inspectionState(stringOf(index.verdict) ?? 'VERDICT_UNSPECIFIED', text),
-    coverage: stringOf(index.coverageState),
+    shown: verdict === 'PASS' || verdict === 'PARTIAL' ? true : verdict === 'FAIL' || verdict === 'NEUTRAL' ? false : null,
+    answer: verdict === 'PASS' ? text('plugins.seo.ui.googleCanShow', 'Google can show this page')
+      : verdict === 'PARTIAL' ? text('plugins.seo.ui.googleCanShowWithProblems', 'Google can show this page, with problems')
+        : verdict === 'FAIL' || verdict === 'NEUTRAL' ? text('plugins.seo.ui.googleDoesNotShow', 'Google doesn’t show this page')
+          : text('plugins.seo.ui.googleHasNotSaid', 'Google hasn’t said whether it shows this page'),
+    reason: obstacle ?? (canonicalDiffers ? text('plugins.seo.ui.googleShowsAnotherAddress', 'Google uses another address for this page.')
+      : stringOf(index.coverageState)),
     declaredCanonical: declared,
     googleCanonical: google,
-    canonicalDiffers:
-      declared !== null && google !== null && declared !== google,
+    canonicalDiffers,
     facts: [
       ...(lastCrawl
         ? [

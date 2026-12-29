@@ -735,6 +735,7 @@ export const bundledContentZhHans = {
                 measureAiMentions: "衡量 AI 提及",
                 runPaidAiMentionResearch: "运行付费 AI 提及调研",
                 runPaidGoogleOverviews: "检查 Google AI 概览",
+                googleOverviewsQueries: "查询",
                 googleOverviewsPrice: "按所选 DataForSEO 帐户的标准价格，每个查询最多收费 0.006 美元。Google 搜索运算符可能会提高价格。",
                 eachSelectedQueryIncursOneBillableRequest: "所选的每个查询都会在所选账户上产生一次计费请求。结果会保存为工件。",
                 dataforseoApiCredentials: "DataForSEO API 凭据",

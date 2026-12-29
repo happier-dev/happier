@@ -37,12 +37,12 @@ describe('Search on the Environment Overview', () => {
     screen = undefined;
   });
 
-  async function open(source: ReturnType<typeof inventory>, serverId = target.serverId) {
+  async function open(source: ReturnType<typeof inventory>, serverId = target.serverId, report: () => JsonValue | Promise<JsonValue> = () => JSON.parse(JSON.stringify(REPORT))) {
     const openSurface = vi.fn();
     const openNewSession = vi.fn();
     const executeAction = vi.fn(async ({ action }: { action: unknown }): Promise<JsonValue> => {
       const localId = typeof action === 'object' && action !== null && 'localId' in action ? action.localId : null;
-      if (localId === SEO_ACTION_IDS.gscReport) return JSON.parse(JSON.stringify(REPORT));
+      if (localId === SEO_ACTION_IDS.gscReport) return report();
       if (localId === SEO_ACTION_IDS.audit) return JSON.parse(JSON.stringify(AUDIT));
       throw new PluginError({ code: 'unexpected_action' });
     });
@@ -65,7 +65,28 @@ describe('Search on the Environment Overview', () => {
         placement: { kind: 'exactTarget', serverId: FATHOM.serverId, machineId: FATHOM.homeMachineId },
       }),
     }));
+    const [[{ request }]] = host.openNewSession.mock.calls as unknown as [[{ request: unknown }]];
+    expect(JSON.stringify(request)).toContain(FATHOM.displayName);
+    expect(JSON.stringify(request)).not.toContain(FATHOM.id);
     expect(source.read).toHaveBeenCalledTimes(1);
+  });
+
+  it('is a summary: four numbers and one line, without the page’s own controls and notes', async () => {
+    await open(inventory([FATHOM]));
+    await vi.waitFor(() => expect(screen?.byTestId('seo-search-card')?.textContent).toContain('Clicks'));
+    const card = screen!.byTestId('seo-search-card')!;
+    for (const label of ['Clicks', 'Impressions', 'CTR', 'Avg. position']) expect(card.textContent).toContain(label);
+    expect(card.textContent).not.toContain('Final data');
+    expect(card.querySelector('[role="switch"], [role="checkbox"]')).toBeNull();
+  });
+
+  it('says in one sentence that a Site has no search data yet, with the way into SEO', async () => {
+    const host = await open(inventory([FATHOM]), target.serverId, () => JSON.parse(JSON.stringify({ ...REPORT, daily: [] })));
+    await vi.waitFor(() => expect(screen?.text()).toContain('No search data for this site yet.'));
+    expect(screen!.text()).not.toContain('Clicks');
+    expect(screen!.text()).not.toContain('—');
+    await screen!.pressByName('Open in SEO');
+    expect(host.openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { siteId: FATHOM.id } }));
   });
 
   it.each([

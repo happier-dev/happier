@@ -1937,7 +1937,7 @@ it.each(['hosted', 'local collector', 'remote collector'] as const)('compares th
         ] };
     });
     const collector = source === 'remote collector' ? 'collector-b' : placement.chosenMachine.machineId;
-    let collectorOnline = true;
+    let refusal: 'machine_offline' | 'events_disabled' | null = null;
     vi.spyOn(services.actions, 'execute').mockImplementation(async (ref: string | { localId: string }, input: JsonValue, options?: { machineId?: string; machineAvailability?: 'current' }) => {
         if (ref === 'deployments.environments.get') return { ok: true, environment: {
             telemetryPlacement: source === 'hosted' ? 'hosted' : 'machine',
@@ -1955,7 +1955,7 @@ it.each(['hosted', 'local collector', 'remote collector'] as const)('compares th
             const target = options?.machineId ?? placement.chosenMachine.machineId;
             if (target !== collector) throw new PluginError({ code: 'machine_unavailable' });
             expect(options?.machineAvailability).toBe('current');
-            if (!collectorOnline) throw new PluginError({ code: 'machine_offline' });
+            if (refusal) throw new PluginError({ code: refusal });
             return (ref.localId === 'events/trend' ? query : field)(input) as never;
         }
         return execute(ref, input) as never;
@@ -1969,7 +1969,7 @@ it.each(['hosted', 'local collector', 'remote collector'] as const)('compares th
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('CLS p75: 0 (9 samples) → 0 (9 samples)') });
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('INP p75: not enough visits yet') });
     if (source === 'remote collector') {
-        collectorOnline = false;
+        refusal = 'machine_offline';
         // The Agent keeps the exact cause; the document says it in words.
         await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({
             status: 'written', insufficientSample: true,
@@ -1977,6 +1977,12 @@ it.each(['hosted', 'local collector', 'remote collector'] as const)('compares th
         });
         expect(artifacts[1]).toMatchObject({ body: expect.stringContaining('Conversions could not be read this time.') });
         expect(artifacts[1]).not.toMatchObject({ body: expect.stringContaining('signup 0') });
+        // Product events switched off is a choice, not a failed read.
+        refusal = 'events_disabled';
+        await action('deploy-impact/learn', { siteId: site.id });
+        expect(artifacts[2]).toMatchObject({ body: expect.stringContaining('speed is not measured: product events are switched off') });
+        expect(artifacts[2]).toMatchObject({ body: expect.stringContaining('Conversions are not counted: product events are switched off') });
+        expect(artifacts[2]).not.toMatchObject({ body: expect.stringContaining('could not be read') });
     }
 });
 
@@ -2024,6 +2030,10 @@ it('writes measured Search Console changes for an eligible deployment and expose
         });
         expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('Oct 28 – Nov 3 compared with Nov 4 – Nov 10') });
         expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('clicks 0 → 4, average position 11 → 4') });
+        const body = (artifacts[0] as { body: string }).body;
+        expect(body).not.toMatch(/compares [^\n]* compared/u);
+        // The takeaway names the page that won, in the numbers above it.
+        expect(body.slice(body.indexOf('## Takeaways'))).toMatch(/more Google clicks on \[\/\]\([^)]*\) \(0 → 4\)/u);
         expect(pageWindows.slice(1)).toEqual([
             { startDate: '2026-10-28', endDate: '2026-11-03' },
             { startDate: '2026-11-04', endDate: '2026-11-10' },

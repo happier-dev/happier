@@ -683,11 +683,11 @@ export function SeoSiteSurface(
     <SeoSitePage
       header={header}
       dailySyncFailed={dailySyncFailed}
-      notice={actionError ? <Row gap="small" align="center" wrap>
-        <Action.Failure execution={actionError} onRetry={actionError === bingFailure ? retryBing : undefined} />
-        {actionError === syncFailure && ACCOUNT_REFUSALS.has(actionError.code) ? <Button title={text('plugins.seo.ui.changeAccount', 'Change account')} variant="secondary" size="small"
-          onPress={() => void connectSource(refused(sync) ? 'gsc' : 'bing')} /> : null}
-      </Row> : null}
+      notice={actionError ? <Action.Failure execution={actionError}
+        {...(actionError === syncFailure && ACCOUNT_REFUSALS.has(actionError.code) ? {
+          retryLabel: text('plugins.seo.ui.changeAccount', 'Change account'),
+          onRetry: () => connectSource(refused(sync) ? 'gsc' : 'bing'),
+        } : { onRetry: actionError === bingFailure ? retryBing : undefined })} /> : null}
       tab={tab}
       onTabChange={setTab}
       menu={[
@@ -778,7 +778,7 @@ export function SeoSiteSurface(
             setAuditMode('diff');
             setTab('audit');
           }}
-          onFixCritical={() => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, critical, words))}
+          onFixCritical={() => openAgent(fixCriticalIntent({ name: header.name }, critical, words))}
           onRecrawl={crawlNow}
         />
         </Stack>
@@ -837,12 +837,12 @@ export function SeoSiteSurface(
             };
           }}
           onFix={(issue, pages) =>
-            openAgent(fixIssueIntent({ id: siteId, name: header.name }, issue, pages, words))
+            openAgent(fixIssueIntent({ name: header.name }, issue, pages, words))
           }
           onPageAction={(kind, url) => {
             if (kind === 'fix') {
               const issue = issues.find((entry) => entry.id === openIssueId);
-              if (issue) openAgent(fixIssueIntent({ id: siteId, name: header.name }, issue, [url], words));
+              if (issue) openAgent(fixIssueIntent({ name: header.name }, issue, [url], words));
             } else void hostApi.openExternalLink(url);
           }}
           diff={{
@@ -863,7 +863,7 @@ export function SeoSiteSurface(
             provenance: diff
               ? text('plugins.seo.ui.crawl2', 'Crawl {id}', { id: diff.crawlId })
               : text('plugins.seo.ui.criticalWarnings', '{critical} critical, {warning} warnings', { critical: counts.critical, warning: counts.warning }),
-            onInvestigate: diff ? () => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, { crawlId: diff.crawlId }, words)) : undefined,
+            onInvestigate: diff ? () => openAgent(fixCriticalIntent({ name: header.name }, { crawlId: diff.crawlId }, words)) : undefined,
             onRecrawl: crawlNow,
           }}
         />

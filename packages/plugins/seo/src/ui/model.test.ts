@@ -225,7 +225,7 @@ describe('audit issues', () => {
   it('hands only the selected page to branded Open Graph remediation', () => {
     const issue = issues.find(({ code }) => code === 'missing_og_card')!;
     const page = 'https://fathom.dev/integrations/linear';
-    const intent = fixIssueIntent(FATHOM, issue, [page]);
+    const intent = fixIssueIntent({ name: FATHOM.displayName }, issue, [page]);
     expect(intent.skill).toBe('seo-growth');
     expect(intent.prompt.split(page)).toHaveLength(2);
     expect(intent.prompt).not.toContain('https://fathom.dev/integrations/jira');
@@ -236,7 +236,7 @@ describe('audit issues', () => {
   });
 
   it('asks the agent through the seo-growth skill with the issue and its pages', () => {
-    const intent = fixIssueIntent(FATHOM, issues[2]!);
+    const intent = fixIssueIntent({ name: FATHOM.displayName }, issues[2]!);
     expect(intent.skill).toBe('seo-growth');
     expect(intent.prompt).toContain('https://fathom.dev/integrations/linear');
   });
@@ -244,8 +244,9 @@ describe('audit issues', () => {
   it('tells the agent which site it is, what is wrong and what to change', () => {
     const issue = issues.find(({ code }) => code === 'noindex')!;
     const check = seoCheck('noindex')!;
-    for (const { prompt } of [fixIssueIntent(FATHOM, issue), fixCriticalIntent(FATHOM, [issue])]) {
-      expect(prompt).toContain(FATHOM.id);
+    for (const { prompt } of [fixIssueIntent({ name: FATHOM.displayName }, issue), fixCriticalIntent({ name: FATHOM.displayName }, [issue])]) {
+      expect(prompt).toContain(FATHOM.displayName);
+      expect(prompt).not.toContain(FATHOM.id);
       expect(prompt).toContain(check.why);
       expect(prompt).toContain(check.fix);
     }

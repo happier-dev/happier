@@ -17,7 +17,7 @@ export type ModalCardFooterActionsProps = Readonly<{
   cancel?: Readonly<{ onPress: () => void; testID?: string; disabled?: boolean }>;
   cancelLabel?: string;
   /**
-   * One line beside the primary: what it waits on, or its refusal (`noteTone: 'danger'`, announced as it appears). Two
+   * What the primary waits on, or its refusal (`noteTone: 'danger'`, announced as it appears), in full beside it. Two
    * short lines (a cost over "Cancel any time") stack beside the actions and join into one line on a phone sheet.
    */
   note?: HappierModalCardFooterNote | null;
@@ -50,7 +50,7 @@ export function ModalCardFooterActions(props: ModalCardFooterActionsProps) {
     accessibilityLiveRegion={refusal ? 'assertive' : undefined} aria-live={refusal ? 'assertive' : undefined}>
     {props.failure ? <ActionFailure execution={props.failure} />
       : noteLines.map((line) => <Text key={line} variant="meta" tone={refusal ? 'danger' : 'muted'}
-        numberOfLines={noteLines.length > 1 ? 1 : 2}>{line}</Text>)}
+        {...(noteLines.length > 1 ? { numberOfLines: 1 } : {})}>{line}</Text>)}
   </View> : null;
   const actions = <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.spacing.small}
     cancel={props.cancel ? <Button {...props.cancel} variant="plain"

@@ -19,7 +19,7 @@ import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import type { ProductFunnelStatus } from './ProductFunnelCard';
-import { ProductAnalyticsView } from './ProductAnalyticsView';
+import { ProductAnalyticsView, type ProductAnalyticsMenu, type ProductAnalyticsRange } from './ProductAnalyticsView';
 import { ProductDeploymentDiff } from './ProductDeploymentDiff';
 import { readProductFilterRouteParam } from './productAnalyticsModel';
 import type {
@@ -124,6 +124,8 @@ export function ProductAnalyticsTab(
     endpoint: ProductEventsEndpoint;
     canEditFunnel: boolean;
     onReloadEnvironment?: () => void;
+    range?: ProductAnalyticsRange;
+    menu?: ProductAnalyticsMenu;
   }>,
 ) {
   const language = usePreferredLanguage();
@@ -422,7 +424,8 @@ export function ProductAnalyticsTab(
       previous: { ...bucket.previous, conversionRate: previousConversionAt.get(bucket.at) ?? null },
     }));
   }, [read, funnel, windowMs]);
-  const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
+  // Nobody updates the count while its panel is closed, so a closed panel says no count.
+  const liveNow = hasHostedUpdates ? (liveOpen ? hostedLive : null) : live?.value ?? null;
   const observedUntil = offlineSince ?? (read && failure ? read.query.now : null);
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
   const data = React.useMemo<ProductAnalyticsData | null>(() => read && kpis && trend
@@ -467,6 +470,8 @@ export function ProductAnalyticsTab(
       retention={retentionState}
       onRetentionRetry={onRetentionRetry}
       endpoint={props.endpoint}
+      range={props.range}
+      menu={props.menu}
     />
   );
 }

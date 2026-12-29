@@ -15,6 +15,7 @@ import {
   EmptyState,
   Action,
   HappierPressable,
+  HappierSkeletonBlock,
   Icon,
   IconButton,
   Item,
@@ -25,6 +26,7 @@ import {
   Select,
   StackedSeriesChart,
   Stack,
+  SurfaceState,
   Text,
   usePluginTheme,
   useSeriesAreaWash,
@@ -106,6 +108,8 @@ export type SeoOverviewProps = Readonly<{
 
 const DEFAULT_PLOTTED: readonly SeoKpiId[] = ['clicks', 'impressions'];
 const CHART_HEIGHT = 220;
+/** The Environment's summary draws the same lines on a plot half as high. */
+const SUMMARY_CHART_HEIGHT = 112;
 const SPARK_HEIGHT = 24;
 /** The room a version chip is centred in over its deploy's hairline. */
 const MARKER_SLOT = 72;
@@ -209,6 +213,7 @@ function Sparkline(
         size="inline"
         viewportHeight={SPARK_HEIGHT}
         strokeWidth={1}
+        fitLine
         showAxis={false}
         showLegend={false}
         showGrid={false}
@@ -219,18 +224,22 @@ function Sparkline(
   );
 }
 
-/** One measure: its number, its change, its sparkline; pressing it plots or unplots it on the chart below. */
 /** One measure's figure: its name, its number and change, and its 28-day hairline. Shared by the tiles and the Environment card. */
-export function SeoKpiFigure(props: Readonly<{ kpi: SeoKpi | null; label: string; plotted: boolean }>) {
+export function SeoKpiFigure(props: Readonly<{ kpi: SeoKpi | null; label: string; plotted: boolean; loading?: boolean | undefined }>) {
+  const theme = usePluginTheme();
   const { kpi } = props;
   return (
     <>
       <Text variant="meta" tone="secondary" value={props.label} />
       <Row gap="xsmall" align="baseline">
+        {props.loading && !kpi ? (
+          <HappierSkeletonBlock color={theme.colors.divider} width={56} height={16} style={{ alignSelf: 'center' }} />
+        ) : null}
         <Text
           variant="title"
           tone={props.plotted ? 'neutral' : 'secondary'}
-          value={kpi?.value ?? '—'}
+          // While it is read, the number keeps its line and its place under its name.
+          value={kpi?.value ?? (props.loading ? '\u00a0' : '—')}
         />
         {kpi?.change ? (
           <Text
@@ -249,6 +258,7 @@ export function SeoKpiFigure(props: Readonly<{ kpi: SeoKpi | null; label: string
   );
 }
 
+/** One measure: its number, its change, its sparkline; pressing it plots or unplots it on the chart below. */
 function KpiTile(
   props: Readonly<{
     kpi: SeoKpi | null;
@@ -441,6 +451,10 @@ function SearchChart(
     days: readonly SeoChartDay[];
     plotted: readonly SeoKpiId[];
     markers: readonly SeoDeployMarker[];
+    /** The Environment's summary: a lower plot that names its own lines, without the exact values' Details. */
+    summary?: boolean;
+    /** The days are still being read: the plot keeps its room. */
+    pending?: boolean;
     onOpenDiff?: ((id: string) => void) | undefined;
     onOpenSearchImpact?: ((crawlId: string) => void) | undefined;
   }>,
@@ -506,7 +520,7 @@ function SearchChart(
       return day ? [{ label: day.label, bucket }] : [];
     });
   }, [props.days]);
-  if (series.length === 0) return <Stack style={{ height: CHART_HEIGHT + MARKER_BAND }} />;
+  if (series.length === 0) return <Stack style={{ height: (props.summary ? SUMMARY_CHART_HEIGHT : CHART_HEIGHT) + MARKER_BAND }} />;
   return (
     <Stack style={{ paddingTop: props.markers.length > 0 ? MARKER_BAND : 0 }}>
     <StackedSeriesChart
@@ -514,11 +528,12 @@ function SearchChart(
       label={text('plugins.seo.ui.clicksAndImpressions', 'Clicks and impressions')}
       series={series}
       variant="area"
-      size="full"
-      viewportHeight={CHART_HEIGHT}
+      size={props.summary ? 'tile' : 'full'}
+      viewportHeight={props.summary ? SUMMARY_CHART_HEIGHT : CHART_HEIGHT}
+      pending={props.pending ?? false}
       showScaleValues
       scaleGutter={40}
-      showLegend={false}
+      showLegend={props.summary ?? false}
       showGrid
       axisTicks={ticks}
       valueFormatter={(value) =>
@@ -542,6 +557,42 @@ function SearchChart(
   );
 }
 
+const NO_MARKERS: readonly SeoDeployMarker[] = [];
+
+/** A site's search on its Environment: four numbers and their two lines. The rest of SEO is one press away. */
+export function SearchSummary(props: Readonly<{ history: Exclude<SeoSearchHistory, { kind: 'offline' }>; action: React.ReactNode }>) {
+  const text = usePluginTranslation();
+  const theme = usePluginTheme();
+  const { history } = props;
+  const loading = history.kind === 'loading';
+  const ready = history.kind === 'ready' ? history : null;
+  const measured = ready?.days.some(day => day.clicks !== null || day.impressions !== null);
+  return (
+    <ItemGroup testID="seo-search-card" title={text('plugins.seo.ui.search', 'Search')} action={props.action}>
+      {history.kind === 'failed' ? (
+        <Action.Failure title={history.title} execution={history.failure} onRetry={history.onRetry} />
+      ) : ready && !measured ? (
+        <SurfaceState kind="empty" size="line"
+          title={text('plugins.seo.ui.noSearchDataForSite', 'No search data for this site yet.')} />
+      ) : (
+        // The numbers and lines stand on the page's text edge. The deploys are this page's own history, not marked here again.
+        <ContentInset>
+          <Stack gap="large" style={{ paddingVertical: theme.spacing.medium }}>
+            <Row gap="large" wrap>
+              {KPI_IDS.map((id) => (
+                <Stack key={id} gap="xsmall" testID={`seo-kpi-${id}`} style={{ flexGrow: 1, flexBasis: 0, minWidth: 140 }}>
+                  <SeoKpiFigure label={kpiLabel(id, text)} plotted loading={loading} kpi={ready?.kpis.find((kpi) => kpi.id === id) ?? null} />
+                </Stack>
+              ))}
+            </Row>
+            <SearchChart summary pending={loading} days={ready?.days ?? []} plotted={DEFAULT_PLOTTED} markers={NO_MARKERS} />
+          </Stack>
+        </ContentInset>
+      )}
+    </ItemGroup>
+  );
+}
+
 export function SearchCard(props: Readonly<{
   history: SeoSearchHistory;
   onOpenDeployDiff?: SeoOverviewProps['onOpenDeployDiff'];
@@ -549,7 +600,6 @@ export function SearchCard(props: Readonly<{
   unplottedSearchDeploys?: SeoOverviewProps['unplottedSearchDeploys'];
   /** Search Console isn't connected: only the deploys another source can compare, no empty tiles or chart. */
   deploysOnly?: boolean;
-  action?: React.ReactNode;
 }>) {
   const text = usePluginTranslation();
   const theme = usePluginTheme();
@@ -567,7 +617,7 @@ export function SearchCard(props: Readonly<{
         : [...current, id],
     );
   return (
-    <ItemGroup testID="seo-search-card" title={props.action ? text('plugins.seo.ui.search', 'Search') : undefined} action={props.action}>
+    <ItemGroup testID="seo-search-card">
       {props.deploysOnly ? null : <Row gap="none" wrap>
         {KPI_IDS.map((id) => (
           <KpiTile
@@ -617,7 +667,7 @@ export function SearchCard(props: Readonly<{
               </Row>
             </> : null}
             {impactId && impactLabel && props.renderDeploySearchImpact ? (
-              <Stack gap="small">
+              <Stack gap="small" style={{ paddingTop: theme.spacing.medium }}>
                 <Row gap="small" align="center" wrap>
                   <Text variant="label" emphasis="semiBold" value={text('plugins.seo.ui.searchImpact2', 'Search impact · {version}', { version: impactLabel })} />
                   <Button title={text('plugins.seo.ui.closeSearchImpact', 'Close search impact')} variant="plain" size="small" onPress={() => setImpactId(null)} />

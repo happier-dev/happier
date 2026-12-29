@@ -1,5 +1,5 @@
 import {
-  Action, Button, ContentInset, Item, ItemGroup, Link, LoadingState, Stack, usePluginHostApi, usePluginTranslation,
+  Action, Button, Item, ItemGroup, Link, LoadingState, Stack, usePluginHostApi,
 } from '@happier-dev/plugin-ui';
 import { isObjectRecord } from '@happier-dev/plugin-sdk/validation';
 import {
@@ -7,51 +7,46 @@ import {
   type dataForSeoGoogleOverviewsResult,
 } from '@happier-dev/seo-protocol/v1';
 import { marketText } from './MarketFields.js';
-import { formatSeoDate, formatSeoTime } from './seoIntlCache.js';
+import { formatSeoDate, formatSeoNumber, formatSeoTime } from './seoIntlCache.js';
 import { seoFailure, useSeoPagedRead } from './useSeoRead.js';
 import { useSeoWords } from './useSeoWords.js';
 
 type OverviewRun = ReturnType<typeof dataForSeoGoogleOverviewSummary.parse>;
 type HistoryPage = { items: { artifactId: string; run: OverviewRun }[]; nextCursor: string | null };
-type Translate = ReturnType<typeof usePluginTranslation>;
+type SeoWords = ReturnType<typeof useSeoWords>;
 
-function counts(text: Translate, run: Pick<OverviewRun, 'cited' | 'successful' | 'total'>) {
-  return text('plugins.seo.ui.overviewCounts', '{cited} cited / {successful} successful · {successful} / {total} measured', run);
+function counts({ text, locale }: SeoWords, { cited, successful, total }: Pick<OverviewRun, 'cited' | 'successful' | 'total'>) {
+  if (!successful) return text('plugins.seo.ui.noQuestionCouldBeMeasured', 'No question could be measured.');
+  const count = (value: number) => formatSeoNumber(value, locale);
+  const cites = text('plugins.seo.ui.overviewCitedFor', 'Cited for {cited} of {measured} measured queries.', { cited: count(cited), measured: count(successful) });
+  return total > successful
+    ? `${cites} ${text('plugins.seo.ui.overviewNotMeasured', 'Not measured: {count}.', { count: count(total - successful) })}` : cites;
 }
 
 export function GoogleOverviewResults({ measured }: {
   measured: ReturnType<typeof dataForSeoGoogleOverviewsResult.parse>;
 }) {
-  const text = usePluginTranslation();
+  const words = useSeoWords();
+  const { text } = words;
   return (
-    <ItemGroup title={text('plugins.seo.ui.googleAiOverviews', 'Google AI Overviews')} description={counts(text, measured)}>
+    <ItemGroup title={text('plugins.seo.ui.googleAiOverviews', 'Google AI Overviews')} description={counts(words, measured)}>
       {measured.observations.map(row => {
         if (row.status === 'failed') {
           return (
-            <Stack key={row.query} gap="small">
-              <Item title={row.query} />
-              <ContentInset>
-                <Action.Failure title={text('plugins.seo.ui.notMeasured', 'Not measured')} execution={seoFailure({ code: row.code }, text)} />
-              </ContentInset>
-            </Stack>
+            <Item key={row.query} title={row.query}>
+              <Action.Failure title={text('plugins.seo.ui.notMeasured', 'Not measured')} execution={seoFailure({ code: row.code }, text)} />
+            </Item>
           );
         }
         if (row.status === 'not_shown') {
           return <Item key={row.query} title={row.query} subtitle={text('plugins.seo.ui.noOverviewShown', 'No Overview shown')} />;
         }
         return (
-          <Stack key={row.query} gap="small">
-            <Item title={row.query} subtitle={row.citedPages.length
-              ? text('plugins.seo.ui.overviewSiteCited', 'Site cited in Overview')
-              : text('plugins.seo.ui.overviewSiteNotCited', 'Overview shown, site not cited')} />
-            {row.citedPages.length ? (
-              <ContentInset>
-                <Stack gap="small">
-                  {row.citedPages.map(url => <Link key={url} title={url} url={url} />)}
-                </Stack>
-              </ContentInset>
-            ) : null}
-          </Stack>
+          <Item key={row.query} title={row.query} subtitle={row.citedPages.length
+            ? text('plugins.seo.ui.overviewSiteCited', 'Site cited in Overview')
+            : text('plugins.seo.ui.overviewSiteNotCited', 'Overview shown, site not cited')}>
+            {row.citedPages.length ? row.citedPages.map(url => <Link key={url} title={url} url={url} />) : null}
+          </Item>
         );
       })}
     </ItemGroup>
@@ -99,36 +94,23 @@ export function GoogleOverviewHistory({ site, latestArtifactId, onOpen }: {
     if (group) group.push(item);
     else markets.set(market, [item]);
   }
-  const percentage = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
   return (
     <ItemGroup title={historyTitle}>
       {markets.size === 0 ? <Item title={text('plugins.seo.ui.noSavedOverviewRuns', 'No saved Overview runs for this site')} /> : null}
       {[...markets].map(([market, items]) => {
         const totals = { cited: 0, successful: 0, total: 0 };
-        let min = Infinity;
-        let max = -Infinity;
         for (const { run } of items) {
           totals.cited += run.cited;
           totals.successful += run.successful;
           totals.total += run.total;
-          if (run.successful) {
-            const rate = run.cited / run.successful;
-            min = Math.min(min, rate);
-            max = Math.max(max, rate);
-          }
         }
-        const description = counts(text, totals);
         return (
           <Stack key={market} gap="small">
-            <Item title={market}
-              subtitle={totals.successful
-                ? text('plugins.seo.ui.overviewRange', '{counts} · Range {min}–{max}', {
-                  counts: description, min: percentage.format(min), max: percentage.format(max),
-                })
-                : description} />
+            {/* One run says its own numbers in the row below; several are added up beside their market. */}
+            <Item title={market} {...(items.length > 1 ? { subtitle: counts(words, totals) } : {})} />
             {items.map(({ artifactId, run }) => (
               <Item key={artifactId} title={`${formatSeoDate(run.observedAtMs, locale)} · ${formatSeoTime(run.observedAtMs, locale)}`}
-                subtitle={counts(text, run)}
+                subtitle={counts(words, run)}
                 accessory={<Button title={text('plugins.seo.ui.open2', 'Open')} variant="secondary" size="small"
                   onPress={() => onOpen(artifactId)} />} />
             ))}

@@ -735,6 +735,7 @@ export const bundledContentRu = {
                 measureAiMentions: "Измерить упоминания ИИ",
                 runPaidAiMentionResearch: "Запустить платное исследование упоминаний ИИ",
                 runPaidGoogleOverviews: "Проверить обзоры ИИ Google",
+                googleOverviewsQueries: "Запросы",
                 googleOverviewsPrice: "Каждый запрос стоит до 0,006 доллара США по стандартному тарифу выбранного аккаунта DataForSEO. Поисковые операторы Google могут повысить цену.",
                 eachSelectedQueryIncursOneBillableRequest: "Каждый выбранный запрос создаёт один платный запрос в выбранном аккаунте. Результат сохраняется как артефакт.",
                 dataforseoApiCredentials: "Учётные данные API DataForSEO",

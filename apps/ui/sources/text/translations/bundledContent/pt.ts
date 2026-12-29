@@ -735,6 +735,7 @@ export const bundledContentPt = {
                 measureAiMentions: "Medir menções em IA",
                 runPaidAiMentionResearch: "Executar pesquisa paga de menções em IA",
                 runPaidGoogleOverviews: "Verificar visões gerais de IA do Google",
+                googleOverviewsQueries: "Consultas",
                 googleOverviewsPrice: "Cada consulta custa até US$ 0,006 na tarifa padrão da conta DataForSEO selecionada. Operadores de pesquisa do Google podem aumentar o preço.",
                 eachSelectedQueryIncursOneBillableRequest: "Cada consulta selecionada gera uma requisição cobrada na conta selecionada. O resultado é salvo como artefato.",
                 dataforseoApiCredentials: "Credenciais da API do DataForSEO",

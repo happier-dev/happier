@@ -2381,7 +2381,8 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   // On a narrow resting row a wrapping accessory goes under the title, on the text column (`ListCells`), so it never
   // squeezes the name nor wraps with the `⋯` onto a line of its own under the mark. Its cell stays (empty), so the
   // `⋯` keeps the title line's end and the row its press target.
-  const beneath = actions.accessoryWraps === true && stage.narrowRows && geometry === 'list'
+  // The list beside its open detail is as narrow, and its rows' arrow stays at the title line's end as well.
+  const beneath = actions.accessoryWraps === true && (stage.narrowRows || stage.composition === 'split') && geometry === 'list'
     && rowAccessory !== undefined && rowAccessory !== null ? rowAccessory : null;
   // One accessory cell in every geometry, even when it is empty beside a detail: a row whose cells come and go
   // would remount its press target, and table and split must keep the same row.

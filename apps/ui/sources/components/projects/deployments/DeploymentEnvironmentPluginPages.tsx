@@ -17,6 +17,7 @@ import {
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { isBundledEnvironmentDatabasePlacement } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
+import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -111,16 +112,18 @@ export function DeploymentEnvironmentPluginPages({ target, lifetime, catalog }: 
     const openPage = usePluginPageCatalogActivationHandler();
     return <PluginSurfaceFocusEligibilityProvider active>
         {searchPlacement && projection.phase === 'current' && projection.interactionEnabled ? (
-            <PluginSurfacePlacementHost
-                placement={searchPlacement}
-                deploymentEnvironment={target}
-                serverId={target.serverId}
-                platform={projection.platform}
-                pluginUiProjection={projection.pluginUiProjection}
-                isHostCurrent={lifetime.isCurrent}
-                projectionInteractionEnabled={projection.interactionEnabled}
-                optionalContent
-            />
+            <PageContentColumn>
+                <PluginSurfacePlacementHost
+                    placement={searchPlacement}
+                    deploymentEnvironment={target}
+                    serverId={target.serverId}
+                    platform={projection.platform}
+                    pluginUiProjection={projection.pluginUiProjection}
+                    isHostCurrent={lifetime.isCurrent}
+                    projectionInteractionEnabled={projection.interactionEnabled}
+                    optionalContent
+                />
+            </PageContentColumn>
         ) : null}
         {pages.filter(page => !isBundledEnvironmentDatabasePlacement(page.pluginId, page.placement)).map(page => <ItemGroup key={page.id} title={page.label} description={page.description}
             action={<SectionActionButton testID={`environment-plugin-page-expand:${page.id}`}

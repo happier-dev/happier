@@ -20,6 +20,7 @@ import {
   Icon,
   ItemGroup,
   Popover,
+  Item,
   Row,
   Select,
   StackedSeriesChart,
@@ -133,6 +134,9 @@ function ValuePill(props: Readonly<{ lane: SeoSpeedLane }>) {
   );
 }
 
+/** A small plain button's own inset: alone on its line, its words stand on the lane's edge. */
+const PLAIN_BUTTON_INSET = 14;
+
 function LaneLabel(
   props: Readonly<{ lane: SeoSpeedLane; busy: boolean; onAction: () => void }>,
 ) {
@@ -152,26 +156,15 @@ function LaneLabel(
         </Row>
         <Text variant="meta" tone="secondary" value={lane.source} />
       </Stack>
-      {lane.unavailable ? (
-        <Stack gap="xsmall" align="flex-start">
-          <Text variant="meta" tone="secondary" value={lane.unavailable.line} />
-          <Button
-            title={lane.unavailable.action}
-            variant="plain"
-            size="small"
-            busy={props.busy}
-            onPress={props.onAction}
-          />
-        </Stack>
-      ) : (
-        <Row gap="medium" wrap align="center">
-          {lane.facts.map((fact) => (
-            <Row key={fact.text} gap="xsmall" align="center">
-              <Icon name={fact.icon} size="small" tone="secondary" />
-              <Text variant="meta" tone="secondary" value={fact.text} />
-            </Row>
-          ))}
-          {lane.refresh ? (
+      <Row gap="medium" wrap align="center">
+        {lane.facts.map((fact) => (
+          <Row key={fact.text} gap="xsmall" align="center">
+            <Icon name={fact.icon} size="small" tone="secondary" />
+            <Text variant="meta" tone="secondary" value={fact.text} />
+          </Row>
+        ))}
+        {lane.refresh ? (
+          <Stack style={{ marginHorizontal: -PLAIN_BUTTON_INSET }}>
             <Button
               title={lane.refresh}
               variant="plain"
@@ -179,9 +172,9 @@ function LaneLabel(
               busy={props.busy}
               onPress={props.onAction}
             />
-          ) : null}
-        </Row>
-      )}
+          </Stack>
+        ) : null}
+      </Row>
     </Stack>
   );
 }
@@ -367,47 +360,41 @@ function RunRow(props: Readonly<{ run: SeoLabRun; onOpen: () => void }>) {
   const delta = labDeployDelta(run, words);
   const when = formatMoment(run.observedAt, Date.now(), words);
   return (
-    <Row gap="medium" align="center" style={SECTION_INSET} testID={`seo-lab-row-${run.id}`}>
-      <Stack grow gap="none">
-        <Text variant="label" value={run.url} numberOfLines={1} />
-        <Text
-          variant="meta"
-          tone="secondary"
-          value={[
-            run.source === 'psi' ? 'PageSpeed Insights' : text('plugins.seo.ui.localChrome', 'Local Chrome'),
-            run.strategy,
-            when,
-            ...(run.commitSha ? [text('plugins.seo.ui.deploy2', 'deploy {version}', { version: run.commitSha.slice(0, 7) })] : []),
-          ].join(' · ')}
-        />
-      </Stack>
-      <Stack gap="none" align="flex-end">
-        <Text
-          variant="label"
-          tone={
-            tbt?.band === 'poor'
-              ? 'danger'
-              : tbt?.band === 'needsImprovement'
-                ? 'warning'
-                : 'neutral'
-          }
-          value={tbt ? `TBT ${tbt.value}` : '—'}
-        />
-        {delta ? (
+    <Item
+      title={run.url}
+      titleNumberOfLines={1}
+      subtitle={[
+        run.source === 'psi' ? 'PageSpeed Insights' : text('plugins.seo.ui.localChrome', 'Local Chrome'),
+        run.strategy,
+        when,
+        ...(run.commitSha ? [text('plugins.seo.ui.deploy2', 'deploy {version}', { version: run.commitSha.slice(0, 7) })] : []),
+      ].join(' · ')}
+      accessory={
+        // One line: the change first, so every row's time ends on the same edge.
+        <Row gap="small" align="baseline">
+          {delta ? (
+            <Text
+              variant="meta"
+              tone={delta.worse ? 'warning' : 'secondary'}
+              value={delta.text}
+            />
+          ) : null}
           <Text
-            variant="meta"
-            tone={delta.worse ? 'warning' : 'secondary'}
-            value={delta.text}
+            variant="label"
+            tone={
+              tbt?.band === 'poor'
+                ? 'danger'
+                : tbt?.band === 'needsImprovement'
+                  ? 'warning'
+                  : 'neutral'
+            }
+            value={tbt ? `TBT ${tbt.value}` : '—'}
           />
-        ) : null}
-      </Stack>
-      <Button
-        title={text('plugins.seo.ui.details', 'Details')}
-        variant="plain"
-        size="small"
-        onPress={props.onOpen}
-      />
-    </Row>
+        </Row>
+      }
+      onPress={props.onOpen}
+      testID={`seo-lab-row-${run.id}`}
+    />
   );
 }
 
@@ -577,13 +564,13 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
         title={text('plugins.seo.ui.coreWebVitals', 'Core Web Vitals')}
         description={text('plugins.seo.ui.realUsersChromeUsersAnd', 'Real users, Chrome users and lab runs stay apart; each lane keeps its source.')}
       >
-        {props.lanes.map((lane) => lane.id === 'rum' && lane.unavailable ? (
+        {props.lanes.map((lane) => lane.unavailable ? (
           <SurfaceState
             key={lane.id}
             kind="unavailable"
             size="line"
             title={lane.unavailable.line}
-            action={{ label: lane.unavailable.action, onPress: () => props.onLaneAction(lane.id) }}
+            action={{ label: lane.unavailable.action, busy: props.busyLane === lane.id, onPress: () => props.onLaneAction(lane.id) }}
           />
         ) : (
           <Row

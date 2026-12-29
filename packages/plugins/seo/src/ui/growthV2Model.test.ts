@@ -196,12 +196,23 @@ describe('crawl: purposes, inspection and receipts', () => {
       },
     });
     expect(view).toMatchObject({
-      verdict: 'On Google',
+      shown: true,
+      answer: 'Google can show this page',
       canonicalDiffers: true,
     });
     expect(
       view.facts.find((fact) => fact.label === 'Found in sitemap')?.value,
     ).toBe('No');
+  });
+
+  it.each([
+    [{ verdict: 'NEUTRAL', coverageState: 'Excluded by ‘noindex’ tag' }, false, 'Google doesn’t show this page'],
+    [{ verdict: 'FAIL', robotsTxtState: 'DISALLOWED' }, false, 'Google doesn’t show this page'],
+    [{ verdict: 'VERDICT_UNSPECIFIED' }, null, 'Google hasn’t said whether it shows this page'],
+  ])('answers whether Google can show the page: %j', (indexStatusResult, shown, answer) => {
+    const view = inspectionView({ indexStatusResult });
+    expect(view).toMatchObject({ shown, answer });
+    if (shown === false) expect(view.reason).toBeTruthy();
   });
 
   it('offers Retry for a 429 and never calls a 202 indexed', () => {

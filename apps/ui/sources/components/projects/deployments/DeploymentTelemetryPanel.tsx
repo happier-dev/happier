@@ -39,10 +39,8 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { Item } from '@/components/ui/lists/Item';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -59,6 +57,7 @@ import { useTelemetryCaptureLogFilters } from './useTelemetryCaptureLogFilters';
 import { ProductAnalyticsTab } from './productAnalytics/ProductAnalyticsTab';
 import { readProductEventsEndpoint, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { TelemetryExceptionSummary } from './TelemetryExceptionSummary';
+import { TelemetryMenu } from './TelemetryMenu';
 import { TelemetryMetrics } from './TelemetryMetrics';
 import { formatTelemetryCapabilityStatus } from './telemetryCapabilityStatus';
 import { TelemetryCapabilityReadiness } from './TelemetryCapabilityReadiness';
@@ -319,21 +318,7 @@ function HostedProductAnalyticsPanel(
   );
   return (
     <PageContentColumn testID="project-deployments.telemetry.hosted-analytics">
-      <View style={styles.panel}>
-        <View style={styles.lines}>
-          <View style={styles.barControls}>
-            <SegmentedTabBar<WindowId>
-              compact
-              segmentSizing="content"
-              testIDPrefix="project-deployments.telemetry.hosted.window"
-              accessibilityLabel={t('deploymentTelemetry.window.label')}
-              activeTabId={windowId}
-              tabs={windowTabs}
-              onSelectTab={setWindowId}
-            />
-            {props.onOpenSettings ? <TelemetryMenu onOpenSettings={props.onOpenSettings} onClear={null} /> : null}
-          </View>
-        </View>
+      <View style={[styles.panel, styles.productPanel]}>
         <CoreCollectionScope translationNamespace="plugins.telemetry">
           <ProductAnalyticsTab
             reads={reads}
@@ -341,6 +326,9 @@ function HostedProductAnalyticsPanel(
             environmentName={props.environmentName}
             collectorName="Hosted Analytics"
             window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
+            range={{ testID: 'project-deployments.telemetry.hosted.window', selectedId: windowId, options: windowTabs,
+              onSelect: id => setWindowId(id as WindowId) }}
+            menu={{ onOpenSettings: props.onOpenSettings }}
             refreshKey={refreshRevision === undefined ? undefined : null}
             refreshRevision={refreshRevision}
             watchFailure={currentSubscription?.failure}
@@ -740,6 +728,8 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
     : (!hosted || readiness === 'receiving') && typeof status?.lastReceivedAt === 'number' ? t('deploymentTelemetry.recording.receiving', {
       time: formatWithCachedDateTimeFormatter(status.lastReceivedAt, locale, RECEIVING_TIME_FORMAT_OPTIONS),
     }) : keptOn;
+  // The Product page draws the range and the menu in its own one line, beside its filters.
+  const productPage = tab === 'product' && !trace && reads && props.eventsEndpoint && props.environmentName !== undefined;
   const body = failed && data === null ? (
     <SurfaceStateCard
       testID={offline ? 'project-deployments.telemetry.offline' : 'project-deployments.telemetry.unavailable'}
@@ -777,7 +767,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
       }}
       selection={llmSelection}
       onSelect={selection => setLlmFilter({ reads, selection })} {...(addTelemetry ? { onAddWithAgent: addTelemetry } : {})} />
-  ) : tab === 'product' && reads && props.eventsEndpoint && props.environmentName !== undefined ? (
+  ) : productPage && reads && props.eventsEndpoint && props.environmentName !== undefined ? (
     <ProductAnalyticsTab key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
       reads={reads} active={active} environmentName={props.environmentName} collectorName={machine}
       window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
@@ -787,6 +777,9 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
       lifetime={lifetime} createResourceClient={createResourceClient} servingDeploymentId={servingDeploymentId}
       projectSourceId={environment.projectSourceId} environmentId={environment.id}
       collectorReadiness={waitsForDeploy ? 'redeploy_required' : null}
+      range={{ testID: 'project-deployments.telemetry.window', selectedId: windowId, options: windowTabs,
+        onSelect: id => onSelectWindow(id as WindowId) }}
+      menu={{ onOpenSettings: onOpenSettingsMenu, onAddTelemetry: addTelemetry, openingSetup, onClear: clear }}
       endpoint={props.eventsEndpoint} canEditFunnel={canManage} />
   ) : tab === 'metrics' && reads ? (
     <TelemetryMetrics key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
@@ -811,6 +804,11 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
     <SurfaceStateCard testID="project-deployments.telemetry.reading" kind="loading" size="line" title={t('common.loading')} />
   );
 
+  const collectorLine = (
+    <Text variant="meta" style={storageFull ? styles.factsAttention : styles.facts} testID="project-deployments.telemetry.collector">
+      {collectorLabelText}
+    </Text>
+  );
   // Before the first data, what each choice waits for leads (lab p7Setup-waiting). Once requests arrive the data leads
   // and what is still missing follows it (lab p7Setup-tab).
   const setupLeads = status?.lastReceivedAt === null;
@@ -896,13 +894,9 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
                 onPress: () => router.push(machinePageHref({ door: 'rail', target: { machineId: collectorId, serverId: serverId ?? undefined } })),
               }}
             />
-          ) : (
-            <Text variant="meta" style={storageFull ? styles.factsAttention : styles.facts} testID="project-deployments.telemetry.collector">
-              {collectorLabelText}
-            </Text>
-          )
+          ) : productPage && !storageFull ? null : collectorLine
         )}
-        controls={(
+        controls={productPage ? null : (
           <View style={styles.barControls}>
             <SegmentedTabBar<WindowId>
               role="radiogroup"
@@ -932,6 +926,9 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
       </View>
       {/* The capture views are the shared public owners; a core page binds them through its Collection scope. */}
       <CoreCollectionScope translationNamespace="plugins.telemetry">{body}</CoreCollectionScope>
+      {/* On the Product page the numbers come first; where they are kept is said after them. */}
+      {productPage && detail && !storageFull && !showCollectorMissing && !offline
+        ? <View style={styles.afterword}>{collectorLine}</View> : null}
       {setupLeads ? null : readinessSection}
       {addingCheck && checkSetup ? (
         <AddCheckSetup
@@ -965,76 +962,6 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
     </PageContentColumn>
   );
 });
-
-/**
- * The one "…" of a capture view, on an Environment's Telemetry tab and a checkout's Dev servers page: its rare
- * moves (settings, retrying after a gap, turning capture off) and Clear, the destructive one, last.
- */
-export function TelemetryMenu({ onOpenSettings = null, onAddTelemetry = null, openingSetup = false, onRetry = null,
-  onRestart = null, restarting = false, onTurnOff = null,
-  onClear,
-  testID = 'project-deployments.telemetry.menu' }: Readonly<{
-  onOpenSettings?: (() => void) | null;
-  onAddTelemetry?: (() => void) | null;
-  openingSetup?: boolean;
-  onRetry?: (() => Promise<void>) | null;
-  onRestart?: (() => void) | null;
-  restarting?: boolean;
-  onTurnOff?: (() => Promise<void>) | null;
-  onClear: (() => Promise<void>) | null;
-  testID?: string;
-}>) {
-  const [open, setOpen] = React.useState(false);
-  const [clearing, setClearing] = React.useState(false);
-  const [turningOff, setTurningOff] = React.useState(false);
-  const [retrying, setRetrying] = React.useState(false);
-  const items = [
-    ...(onOpenSettings ? [{ id: 'settings', testID: `${testID}.settings`,
-      title: t('deploymentTelemetry.menu.settings') }] : []),
-    ...(onAddTelemetry ? [{ id: 'add-telemetry', testID: `${testID}.add-telemetry`,
-      title: t('deploymentTelemetry.menu.addTelemetry'), disabled: openingSetup }] : []),
-    ...(onRetry ? [{ id: 'retry', testID: `${testID}.retry`,
-      title: t('deploymentTelemetry.local.retry'), disabled: retrying }] : []),
-    ...(onRestart ? [{ id: 'restart', testID: `${testID}.restart`,
-      title: t('localServices.actions.restartTitle'), disabled: restarting }] : []),
-    ...(onTurnOff ? [{ id: 'turn-off', testID: `${testID}.turn-off`,
-      title: t('deploymentTelemetry.local.turnOff'), disabled: turningOff }] : []),
-    ...(onClear ? [{ id: 'clear', testID: `${testID}.clear`,
-      title: t('deploymentTelemetry.menu.clear'), destructive: true, disabled: clearing }] : []),
-  ];
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={setOpen}
-      items={items}
-      matchTriggerWidth={false}
-      placement="bottom"
-      popoverAccessibilityLabel={t('common.more')}
-      onSelect={id => {
-        setOpen(false);
-        if (id === 'settings') onOpenSettings?.();
-        if (id === 'add-telemetry') onAddTelemetry?.();
-        if (id === 'restart') onRestart?.();
-        if (id === 'retry' && onRetry && !retrying) {
-          setRetrying(true);
-          void onRetry().finally(() => setRetrying(false));
-        }
-        if (id === 'turn-off' && onTurnOff && !turningOff) {
-          setTurningOff(true);
-          void onTurnOff().finally(() => setTurningOff(false));
-        }
-        if (id === 'clear' && onClear && !clearing) {
-          setClearing(true);
-          void onClear().finally(() => setClearing(false));
-        }
-      }}
-      trigger={({ toggle }) => (
-        <IconButton testID={testID} iconName="dots-three" variant="plain"
-          accessibilityLabel={t('common.more')} onPress={toggle} />
-      )}
-    />
-  );
-}
 
 type RequestRead =
   | Readonly<{ kind: 'loading' }>
@@ -1330,9 +1257,11 @@ function TelemetryQueryDetail(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
   panel: { gap: theme.space.s16 },
+  productPanel: { paddingTop: theme.space.s16 },
   // The tab's own lines stand on the edge its Collection and the page's sections inset to.
   // Its bar keeps the section gap under the page's own tabs (lab p7Flows-mark).
   lines: { gap: theme.space.s16, paddingTop: theme.space.s16, paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
+  afterword: { paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
   facts: { color: theme.colors.text.secondary },
   factsAttention: { color: theme.colors.state.attention.textForeground },
   failedStatus: { color: theme.colors.state.danger.foreground },

@@ -739,6 +739,7 @@ export const bundledContentEn = {
                 measureAiMentions: "Measure AI mentions",
                 runPaidAiMentionResearch: "Run paid AI mention research",
                 runPaidGoogleOverviews: "Check Google AI Overviews",
+                googleOverviewsQueries: "Queries",
                 googleOverviewsPrice: "Each query costs up to $0.006 at standard pricing on the selected DataForSEO account. Google search operators can increase the price.",
                 eachSelectedQueryIncursOneBillableRequest: "Each selected query incurs one billable request on the selected account. The result is saved as an Artifact.",
                 dataforseoApiCredentials: "DataForSEO API credentials",

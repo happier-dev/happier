@@ -409,7 +409,7 @@ const es: Shared_deploymentTelemetryTranslations.Copy = {
     releaseLive: ({ version }) => `${version} estaba en producción`,
     live: {
       count: ({ count }) => `${count} en vivo ahora`,
-      lastEvent: ({ age }) => `último evento ${age}`,
+      lastEvent: ({ age }) => `Última visita ${age}`,
       title: 'En vivo ahora',
       scope: ({ name }) => `${name} · últimos 30 min`,
       activeVisitors: 'visitantes activos',
@@ -458,6 +458,12 @@ const es: Shared_deploymentTelemetryTranslations.Copy = {
         properties: ({ count }) => `Las ${count} propiedades`,
         browser: ({ count }) => `Los ${count} navegadores`,
         os: ({ count }) => `Los ${count} sistemas`,
+      },
+      empty: {
+        pages: 'Nadie abrió una página en este periodo.',
+        sources: 'Nadie llegó desde otro sitio ni desde una campaña en este periodo.',
+        events: 'Tu sitio no envió eventos propios en este periodo.',
+        devices: 'No hubo visitantes en este periodo.',
       },
       deviceKinds: { desktop: 'Escritorio', mobile: 'Móvil', tablet: 'Tableta' },
       search: 'Buscar',

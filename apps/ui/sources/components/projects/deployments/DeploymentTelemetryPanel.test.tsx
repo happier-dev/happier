@@ -3558,7 +3558,7 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(screen.findByTestId(state === 'receiving' ? `${root}.trend` : `${root}.unavailable`)).not.toBeNull();
       await screen.pressByTestIdAsync(`${root}.more`);
-      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull());
       expect(Boolean(screen.findByTestId(`${root}.more.deleteActor`))).toBe(erase);
     } finally {
       await screen.unmount();

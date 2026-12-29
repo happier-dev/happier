@@ -21,6 +21,8 @@ export const dataForSeoGoogleOverviewsConfirmation = {
         key: 'bundledPlugins.seoDataforseo.text.googleOverviewsPrice',
         fallback: 'Each query costs up to $0.006 at standard pricing on the selected DataForSEO account. Google search operators can increase the price.',
     },
+    // What is paid for stands with its price: a person sees every query before they agree.
+    inputFields: [{ path: 'queries', title: { key: 'bundledPlugins.seoDataforseo.text.googleOverviewsQueries', fallback: 'Queries' } }],
 } as const;
 
 export function dataForSeoDomain(value: string): string | null {

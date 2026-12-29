@@ -11,7 +11,7 @@ export function DeploymentTelemetryToolbar(props: Readonly<{
   return (
     <View style={styles.bar}>
       {props.tabs}
-      <View style={styles.line}>{props.controls}</View>
+      {props.controls ? <View style={styles.line}>{props.controls}</View> : null}
       {props.status ? <View style={styles.line}>{props.status}</View> : null}
     </View>
   );

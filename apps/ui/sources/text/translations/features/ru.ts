@@ -417,7 +417,7 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
     releaseLive: ({ version }) => `Версия ${version} была активна`,
     live: {
       count: ({ count }) => `Сейчас онлайн: ${count}`,
-      lastEvent: ({ age }) => `последнее событие ${age}`,
+      lastEvent: ({ age }) => `Последний визит ${age}`,
       title: 'Сейчас онлайн',
       scope: ({ name }) => `${name} · последние 30 мин`,
       activeVisitors: 'активных посетителей',
@@ -466,6 +466,12 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
         properties: ({ count }) => `Все свойства: ${count}`,
         browser: ({ count }) => `Все браузеры: ${count}`,
         os: ({ count }) => `Все системы: ${count}`,
+      },
+      empty: {
+        pages: 'За этот период никто не открыл ни одной страницы.',
+        sources: 'За этот период никто не пришёл с другого сайта или из кампании.',
+        events: 'За этот период сайт не отправил собственных событий.',
+        devices: 'За этот период посетителей не было.',
       },
       deviceKinds: { desktop: 'Компьютер', mobile: 'Телефон', tablet: 'Планшет' },
       search: 'Поиск',

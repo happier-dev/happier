@@ -851,7 +851,8 @@ export type SeoAgentIntent = Readonly<{
   prompt: string;
 }>;
 
-type SeoIntentSite = Readonly<{ id: string; name: string }>;
+/** A person reads the request before it is sent, so it says the Site by its name; the skills say how to find it. */
+type SeoIntentSite = Readonly<{ name: string }>;
 
 /** What is wrong and what to change, in the check's own words; a contributed check has only its title. */
 const issueAdvice = (issue: SeoIssue): string[] => {
@@ -872,7 +873,7 @@ export function fixIssueIntent(
     skill: 'seo-growth',
     title: text('plugins.seo.ui.fixOn', 'Fix {issue} on {site}', { issue: inSentence(issue.title, locale), site: site.name }),
     prompt: [
-      `Use the seo-growth skill to fix "${issueName(issue)}" on ${site.name} (site ${site.id}, ${issue.severity}, check ${issue.code}).`,
+      `Use the seo-growth skill to fix "${issueName(issue)}" on ${site.name} (${issue.severity}, check ${issue.code}).`,
       ...issueAdvice(issue),
       `Pages: ${pages.join(', ')}.`,
       ...(issue.code === 'missing_og_card' ? [
@@ -896,7 +897,7 @@ export function fixCriticalIntent(
       skill: 'seo-regressions',
       title: text('plugins.seo.ui.investigateAndDraftFixPr', 'Investigate and draft fix PR'),
       prompt: [
-        `Use the seo-regressions skill to investigate the deploy comparison for ${site.name} (site ${site.id}, crawl ${target.crawlId}).`,
+        `Use the seo-regressions skill to investigate the deploy comparison for ${site.name} (crawl ${target.crawlId}).`,
         'Read the complete comparison and open one draft pull request for verified fixes.',
       ].join('\n'),
     };
@@ -906,7 +907,7 @@ export function fixCriticalIntent(
     skill: 'seo-regressions',
     title: text('plugins.seo.ui.fixCriticalOn', 'Fix {count} critical on {site}', { count: issues.length, site: site.name }),
     prompt: [
-      `Use the seo-regressions skill to fix the critical search issues on ${site.name} (site ${site.id}):`,
+      `Use the seo-regressions skill to fix the critical search issues on ${site.name}:`,
       ...issues.map((issue) => [`- ${issueName(issue)}: ${issue.pages.join(', ')}.`, ...issueAdvice(issue)].join(' ')),
       'Open one draft pull request with the fixes.',
     ].join('\n'),

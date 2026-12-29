@@ -580,6 +580,9 @@ export function HappierSurfaceState(props: HappierSurfaceStateProps) {
   );
 }
 
+/** In a row beside other controls the line still ends at its container's edge, so its sentence wraps instead of leaving the page. */
+const LINE_BOUNDS = { minWidth: 0, maxWidth: '100%' } as const;
+
 /**
  * One error, empty or waiting line (final-acceptance 10, owner 11-06): the cause on the leading edge and its
  * recovery on the trailing edge of the same row. A failure that carries Details is a small block instead (owner
@@ -690,7 +693,7 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
       </>
     );
     return (
-      <View>
+      <View style={LINE_BOUNDS}>
         <View
           testID={props.testID}
           {...blockRegion}
@@ -714,8 +717,8 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
     <View
       style={
         props.fillsContainer
-          ? { flexGrow: 1, justifyContent: 'center' }
-          : undefined
+          ? { ...LINE_BOUNDS, flexGrow: 1, justifyContent: 'center' }
+          : LINE_BOUNDS
       }
     >
       <View {...blockRegion}>

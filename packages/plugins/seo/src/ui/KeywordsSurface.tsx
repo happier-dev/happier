@@ -218,7 +218,9 @@ function KeywordTrackingPeriods({ source, result }: Readonly<{ source: keyof Tra
   if (result.status === 'unavailable') return <ErrorState title={text('plugins.seo.ui.keywordTrackingUnavailable', '{name} keyword tracking unavailable', { name })} details={result.code} />;
   const { periods: { current, prior }, cannibalization } = result.evidence;
   const period = ({ startDate, endDate }: NonNullable<typeof current>) => `${formatDay(startDate, locale)} – ${formatDay(endDate, locale)}`;
-  const covered = !current ? text('plugins.seo.ui.awaitingSearchData', 'waiting for search data')
+  // Bing's days can be here for weeks before its first keyword numbers: that is no wait for a sync.
+  const covered = !current ? source === 'bing' ? text('plugins.seo.ui.bingKeywordsNotYet', 'no keyword numbers yet')
+      : text('plugins.seo.ui.awaitingSearchData', 'waiting for search data')
     : prior ? text('plugins.seo.ui.comparedWith3', '{before} compared with {after}', { before: period(current), after: period(prior) })
     : `${period(current)} · ${text('plugins.seo.ui.comparable28DayPeriodsUnavailable', 'no earlier 28 days to compare with yet')}`;
   return <Text variant="meta" tone="secondary" value={[`${name}: ${covered}`,

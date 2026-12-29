@@ -409,7 +409,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     releaseLive: ({ version }) => `${version} が公開中でした`,
     live: {
       count: ({ count }) => `現在 ${count} 人がアクセス中`,
-      lastEvent: ({ age }) => `最終イベント ${age}`,
+      lastEvent: ({ age }) => `最終訪問 ${age}`,
       title: 'リアルタイム',
       scope: ({ name }) => `${name} · 過去30分`,
       activeVisitors: 'アクティブな訪問者',
@@ -458,6 +458,12 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
         properties: ({ count }) => `すべての ${count} 件のプロパティ`,
         browser: ({ count }) => `すべての ${count} 件のブラウザー`,
         os: ({ count }) => `すべての ${count} 件のシステム`,
+      },
+      empty: {
+        pages: 'この期間にページを開いた人はいません。',
+        sources: 'この期間に他のサイトやキャンペーンから来た人はいません。',
+        events: 'この期間にサイト独自のイベントは送信されていません。',
+        devices: 'この期間の訪問者はいません。',
       },
       deviceKinds: { desktop: 'デスクトップ', mobile: 'モバイル', tablet: 'タブレット' },
       search: '検索',

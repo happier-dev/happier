@@ -1589,6 +1589,27 @@ describe('labelled points inside a line chart', () => {
     } finally { mount.unmount(); }
   });
 
+  it('keeps the label of a falling last point off the line that falls into it', () => {
+    const labelOf = (last: number) => {
+      const series = [{ id: 'signups', label: 'Signups', points: [{ id: 't0', x: 0, y: 90 }, { id: 't1', x: 50, y: 95 }, { id: 't2', x: 100, y: last }] }];
+      const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Signups" width={300} viewportHeight={150} size="full"
+        series={series} minimumMaximum={100} testID="burn" marks={[{ seriesId: 'signups', bucketId: 't2', label: '(to date)' }]} />);
+      try {
+        const dot = find(mount.container, 'burn-mark-dot-signups-t2');
+        const { style } = find(mount.container, 'burn-mark-signups-t2');
+        return { dotTop: Number(dot.getAttribute('cy')), dotX: Number(dot.getAttribute('cx')), top: style.top, bottom: style.bottom,
+          right: parseFloat(style.left) + parseFloat(style.width) };
+      } finally { mount.unmount(); }
+    };
+    // The line comes from above-left, so the room under the dot is free.
+    const midway = labelOf(50);
+    expect(parseFloat(midway.top)).toBeGreaterThan(midway.dotTop);
+    // On the axis no line of text fits under the dot: the label stands beside it, on the plot's floor.
+    const floor = labelOf(2);
+    expect(floor.bottom).toBe('0px');
+    expect(floor.right).toBeLessThan(floor.dotX);
+  });
+
   it('never prints one mark over another, and draws a mark on the limit whole (D308-2)', () => {
     // The run-out point sits on the plot's top a little right of "75% now": its label, set below its dot and centred,
     // printed over the other mark's.

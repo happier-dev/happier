@@ -2,7 +2,7 @@ import { Button, Row, usePluginHostApi, useSurfaceContext } from '@happier-dev/p
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { auditIssues, fixCriticalIntent, projectSearchCardHistory, type SeoAgentIntent, type SeoAuditRead, type SeoReport } from './model.js';
-import { SearchCard } from './Overview.js';
+import { SearchSummary } from './Overview.js';
 import { useSeoSites } from './siteReads.js';
 import { useSeoRead } from './useSeoRead.js';
 import { useSeoWords } from './useSeoWords.js';
@@ -41,11 +41,11 @@ function LinkedSearchCard({ site }: Readonly<{ site: Site }>) {
   const critical = audit.kind === 'ready' ? auditIssues(audit.value, words).filter(issue => issue.severity === 'Critical') : [];
 
   function fixWithAgent() {
-    const intent = fixCriticalIntent({ id: site.id, name: site.displayName }, critical, words);
+    const intent = fixCriticalIntent({ name: site.displayName }, critical, words);
     void host.openNewSession(seoAgentSessionRequest(intent, site));
   }
 
-  return <SearchCard
+  return <SearchSummary
     history={report.kind === 'ready' ? {
       kind: 'ready',
       ...projectSearchCardHistory(report.value, report.value.daily, '28d', { now: Date.now() }, words),

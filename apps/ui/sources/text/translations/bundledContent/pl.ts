@@ -735,6 +735,7 @@ export const bundledContentPl = {
                 measureAiMentions: "Zmierz wzmianki AI",
                 runPaidAiMentionResearch: "Uruchom płatne badanie wzmianek AI",
                 runPaidGoogleOverviews: "Sprawdź przeglądy od AI w Google",
+                googleOverviewsQueries: "Zapytania",
                 googleOverviewsPrice: "Każde zapytanie kosztuje do 0,006 USD według taryfy standardowej wybranego konta DataForSEO. Operatory wyszukiwania Google mogą zwiększyć cenę.",
                 eachSelectedQueryIncursOneBillableRequest: "Każde wybrane zapytanie generuje jedno płatne żądanie na wybranym koncie. Wynik zostanie zapisany jako Artefakt.",
                 dataforseoApiCredentials: "Dane uwierzytelniające API DataForSEO",

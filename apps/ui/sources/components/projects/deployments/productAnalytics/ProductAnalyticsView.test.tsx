@@ -1827,6 +1827,26 @@ describe('ProductAnalyticsView', () => {
     expect(screen.findByTestId(`${TEST_ID}.live.panel`)).toBeNull();
   });
 
+  it('shows the green dot only while somebody is there, else the last visit', async () => {
+    const live = createProductAnalyticsFixture();
+    const screen = await renderScreen(view());
+    expect(screen.findByTestId(`${TEST_ID}.live.dot`)).not.toBeNull();
+    await screen.update(view({ data: { ...live, live: null, lastEventAt: PRODUCT_ANALYTICS_NOW - 3_600_000 }, onLiveOpenChange: () => undefined }));
+    expect(screen.findByTestId(`${TEST_ID}.live.dot`)).toBeNull();
+    expect(screen.findByTestId(`${TEST_ID}.live`)?.props.accessibilityLabel).toContain('Last visit');
+  });
+
+  it('says an empty Sources or Events card in one sentence, without columns or a way to a view of nothing', async () => {
+    const data = createProductAnalyticsFixture();
+    const none = { rows: [], total: 0 };
+    const screen = await renderScreen(view({ data: { ...data, breakdowns: { ...data.breakdowns,
+      sources: { referrers: none, utmSource: none, campaign: none } } } }));
+    const text = textIn(screen.findByTestId(`${TEST_ID}.sources`));
+    expect(text).toContain(t('deploymentTelemetry.product.cards.empty.sources'));
+    expect(text).not.toContain(t('deploymentTelemetry.product.cards.columns.visitors'));
+    expect(screen.findByTestId(`${TEST_ID}.pages.empty`)).toBeNull();
+  });
+
   it('uses the scrubbed minute clock, visitors and throughput from the real Live Now observation', async () => {
     const fixture = createCaptureSqliteFixture();
     const minute = 60_000;
@@ -1880,7 +1900,8 @@ describe('ProductAnalyticsView', () => {
         const next = await analytics.queryLive({ partition, until: readAt + minute + 10_000 });
         const nextLive = readProductLiveSnapshot(new TextEncoder().encode(JSON.stringify({ result: next })));
         await screen.update(view({ data: createProductAnalyticsFixture({ live: nextLive }), now: now + minute }));
-        expect.soft(screen.findByTestId(`${TEST_ID}.live`)?.props.accessibilityLabel).toBe(t('deploymentTelemetry.product.live.title'));
+        expect.soft(screen.findByTestId(`${TEST_ID}.live`)?.props.accessibilityLabel).toContain('Last visit');
+        expect.soft(screen.findByTestId(`${TEST_ID}.live.dot`)).toBeNull();
         expect(readout()).toContain(`1${visitors}3${throughput}`);
         expect(readout()).toContain(clock);
       } finally {
@@ -2127,7 +2148,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => {
         screen.pressByTestId(`${root}.more`);
       });
-      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull());
 
       nativeExport.os = 'ios';
       await act(async () => {
@@ -2191,7 +2212,7 @@ describe('ProductAnalyticsView', () => {
     try {
       await vi.waitFor(() => expect(screen.findByTestId(`${root}.trend`)).not.toBeNull());
       await screen.pressByTestIdAsync(`${root}.more`);
-      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull());
       expect(Boolean(screen.findByTestId(`${root}.more.deleteActor`))).toBe(canManage);
     } finally {
       await screen.unmount();
@@ -2218,7 +2239,7 @@ describe('ProductAnalyticsView', () => {
       }
       if (operation === 'overview') return { trend, previous: trend, pageviews: trend,
         visitMetrics: { current: visits, previous: visits }, breakdowns: {
-        device: breakdown, service: breakdown, path: breakdown, referrer: breakdown, event: breakdown, browser: breakdown,
+        device: breakdown, service: breakdown, path: { rows: [{ key: '/pricing', events: 1, uniqueActors: 1 }], hasMore: false }, referrer: breakdown, event: breakdown, browser: breakdown,
       } };
       if (operation === 'retention') return {
         cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null },
@@ -2321,9 +2342,10 @@ describe('ProductAnalyticsView', () => {
         }
         await screen.pressByTestIdAsync(`${root}.kpi.${source}`);
         await screen.pressByTestIdAsync(`${root}.more`);
-        expect(screen.findByTestId(`${root}.more.createView`), `Save action for the displayed ${source} measure`).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.createView`), `Save action for the displayed ${source} measure`).not.toBeNull());
         await screen.pressByTestIdAsync(`${root}.more.createView`);
       }
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
       const period = {
         serverId: 'hosted-home', environmentId: 'env',
         since: PRODUCT_ANALYTICS_NOW - 86_400_000, until: PRODUCT_ANALYTICS_NOW,
@@ -2413,6 +2435,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => {
         screen.pressByTestId(`${root}.more`);
       });
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.deleteActor`)).not.toBeNull());
       await act(async () => {
         screen.pressByTestId(`${root}.more.deleteActor`);
       });
@@ -2423,6 +2446,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => {
         screen.pressByTestId(`${root}.more`);
       });
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.deleteActor`)).not.toBeNull());
       await act(async () => {
         screen.pressByTestId(`${root}.more.deleteActor`);
       });
@@ -2441,7 +2465,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => {
         screen.pressByTestId(`${root}.more`);
       });
-      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull());
       expect(screen.findByTestId(`${root}.more.deleteActor`)).toBeNull();
     } finally {
       now.mockRestore();

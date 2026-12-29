@@ -26,8 +26,8 @@ import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateS
 import { Text } from '@/components/ui/text/Text';
 import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { TelemetryMenu } from '@/components/projects/deployments/TelemetryMenu';
 import {
-  TelemetryMenu,
   TelemetryRequestDetail,
   telemetryWindowTabs,
   WINDOW_MS as ENVIRONMENT_WINDOW_MS,

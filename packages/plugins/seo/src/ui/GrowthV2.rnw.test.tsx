@@ -237,6 +237,9 @@ describe('URL Inspection', () => {
     expect(mounted.text()).toContain('Google has no API to request indexing');
     expect(mounted.text()).toContain('Google-selected canonical');
     expect(mounted.text()).toContain('https://fathom.dev/plans');
+    // Whether Google can show the page, and why, comes before every other fact.
+    expect(mounted.byTestId('seo-inspection-answer')?.textContent).toContain('Google can show this page');
+    expect(mounted.byTestId('seo-inspection-answer')?.textContent).toContain('Google uses another address for this page.');
     await mounted.pressByName('Fix canonical with agent');
     expect(onFix).toHaveBeenCalledTimes(1);
   });

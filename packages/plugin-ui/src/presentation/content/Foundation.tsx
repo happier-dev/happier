@@ -333,7 +333,8 @@ function HappierPlainMetadata(
       role="group"
       accessibilityLabel={props.title}
       testID={props.testID}
-      style={{ gap: props.theme.spacing.small }}
+      // A label stands on its value; the next pair starts clearly further down.
+      style={{ gap: props.theme.spacing.medium }}
     >
       {props.title ? (
         <HappierLabel theme={props.theme}>
@@ -347,7 +348,6 @@ function HappierPlainMetadata(
           accessibilityLabel={entry.accessibilityLabel}
           style={{
             flexDirection: 'column',
-            gap: props.theme.spacing.xsmall,
           }}
         >
           <HappierText style={labelStyle}>
