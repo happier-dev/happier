@@ -123,6 +123,7 @@ export const zhHantCrews = {
     copySharedCrew: ({ name }) => `${name} 不是你的。請用這些變更儲存你自己的小隊。`,
     copyWhenGone: ({ name }) => `${name} 已不再與你共用。請用這些變更儲存你自己的小隊。`,
     memberGone: '此代理程式已不在該工作階段的小隊中',
+    memberNotFromWorkflow: '工作流程步驟無法啟動小隊中的代理程式。請為此步驟選擇代理程式、角色或預設。',
     updated: ({ name }) => `${name} 已更新`,
     updatedHint: "下一個工作階段將這樣開始",
     updatedStillListed: "已儲存。這些變更仍顯示在此工作階段中。",

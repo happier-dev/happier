@@ -11,6 +11,7 @@ import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibil
 import { readProfileEnabledById, type ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { resolveVisibleBuiltInLaunchProfiles } from '@/sync/domains/profiles/visibleBuiltInLaunchProfiles';
 import { useCurrentSecretBindingsByProfileIdMutable, useSetting } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 
 import { resolveProfileBackendTargetKeyForEntry } from './edit/profileBackendEntryStorage';
 import { buildProfilesListGroups, getDefaultProfileListStrings, getProfileFacts, getProfileSubtitle } from './profileListModel';
@@ -93,7 +94,8 @@ export function useProfilesListModel(params: Readonly<{
             preferredAgentTitle: preferred
                 ? resolvedBackendEntries.find((entry) => resolveProfileBackendTargetKeyForEntry(entry) === preferred
                     || entry.backendTargetKey === preferred)?.title ?? null
-                : null };
+                // One that starts as a Role or Crew and names no Agent uses theirs, as its own page says.
+                : 'startsAs' in profile && profile.startsAs ? t('crews.roleDefault') : null };
     }, [enabledAgentIds, resolvedBackendEntries, strings]);
     const describeProfile = React.useCallback((profile: AIBackendProfile) => getProfileSubtitle(describe(profile)), [describe]);
     const describeProfileFacts = React.useCallback((profile: AIBackendProfile, preferredAgentTargetKey?: string | null) =>

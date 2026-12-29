@@ -123,6 +123,7 @@ export const caCrews = {
     copySharedCrew: ({ name }) => `${name} no és teu. Desa’n un de propi amb aquests canvis.`,
     copyWhenGone: ({ name }) => `${name} ja no es comparteix amb tu. Desa’n un de propi amb aquests canvis.`,
     memberGone: 'Aquest agent ja no és a l’equip d’aquesta sessió',
+    memberNotFromWorkflow: 'Un pas d’un flux de treball no pot iniciar un agent d’un equip. Tria un agent, un rol o un preajust per a aquest pas.',
     updated: ({ name }) => `${name} s’ha actualitzat`,
     updatedHint: "La pròxima sessió començarà així",
     updatedStillListed: "S’ha desat. Els canvis encara surten en aquesta sessió.",

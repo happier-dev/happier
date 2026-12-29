@@ -123,6 +123,7 @@ export const esCrews = {
     copySharedCrew: ({ name }) => `${name} no es tuyo. Guarda uno propio con estos cambios.`,
     copyWhenGone: ({ name }) => `${name} ya no se comparte contigo. Guarda uno propio con estos cambios.`,
     memberGone: 'Este agente ya no está en el equipo de esta sesión',
+    memberNotFromWorkflow: 'Un paso de un flujo de trabajo no puede iniciar un agente de un equipo. Elige un agente, un rol o un preajuste para este paso.',
     updated: ({ name }) => `${name} está actualizado`,
     updatedHint: "La próxima sesión empezará así",
     updatedStillListed: "Guardado. Los cambios siguen apareciendo en esta sesión.",

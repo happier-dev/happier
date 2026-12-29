@@ -123,6 +123,7 @@ export const itCrews = {
     copySharedCrew: ({ name }) => `${name} non è tua. Salvane una tua con queste modifiche.`,
     copyWhenGone: ({ name }) => `${name} non è più condivisa con te. Salvane una tua con queste modifiche.`,
     memberGone: 'Questo agente non è più nella squadra di questa sessione',
+    memberNotFromWorkflow: 'Un passaggio di un flusso di lavoro non può avviare un agente di una squadra. Scegli un agente, un ruolo o una preimpostazione per questo passaggio.',
     updated: ({ name }) => `${name} è aggiornata`,
     updatedHint: "La prossima sessione inizierà così",
     updatedStillListed: "Salvato. Le modifiche compaiono ancora in questa sessione.",

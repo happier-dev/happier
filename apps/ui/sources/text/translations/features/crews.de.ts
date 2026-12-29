@@ -123,6 +123,7 @@ export const deCrews = {
     copySharedCrew: ({ name }) => `${name} gehört dir nicht. Speichere eine eigene Crew mit diesen Änderungen.`,
     copyWhenGone: ({ name }) => `${name} wird nicht mehr mit dir geteilt. Speichere eine eigene Crew mit diesen Änderungen.`,
     memberGone: 'Dieser Agent gehört nicht mehr zur Crew dieser Session',
+    memberNotFromWorkflow: 'Ein Workflow-Schritt kann keinen Agent aus einer Crew starten. Wähle für diesen Schritt einen Agent, eine Rolle oder eine Voreinstellung.',
     updated: ({ name }) => `${name} ist aktualisiert`,
     updatedHint: "Die nächste Session beginnt so",
     updatedStillListed: "Gespeichert. Die Änderungen werden in dieser Session noch angezeigt.",

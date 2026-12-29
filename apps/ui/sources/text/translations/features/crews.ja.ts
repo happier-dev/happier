@@ -123,6 +123,7 @@ export const jaCrews = {
     copySharedCrew: ({ name }) => `${name} はあなたのクルーではありません。この変更を含む自分のクルーを保存できます。`,
     copyWhenGone: ({ name }) => `${name} は共有されなくなりました。この変更を含む自分のクルーを保存できます。`,
     memberGone: 'このエージェントは、このセッションのクルーから外れています',
+    memberNotFromWorkflow: 'ワークフローのステップからクルーのエージェントを開始することはできません。このステップにはエージェント、ロール、プリセットのいずれかを選んでください。',
     updated: ({ name }) => `${name} を更新しました`,
     updatedHint: "次のセッションはこの構成で始まります",
     updatedStillListed: "保存しました。変更はこのセッションにまだ表示されています。",

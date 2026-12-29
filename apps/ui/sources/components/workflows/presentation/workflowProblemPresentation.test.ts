@@ -308,6 +308,8 @@ describe('workflowProblemPresentation', () => {
     });
 
     it('keeps the typed Agent reply timeout on an interrupted Run', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'crew_row_unavailable' }))
+            .toMatchObject({ message: 'crews.memberNotFromWorkflow' });
         expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'session_reply_timeout' })).toMatchObject({
             message: 'workflows.problem.sessionReplyTimedOut', repair: 'none', accessibilitySemantics: 'alert',
         });

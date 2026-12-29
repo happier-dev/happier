@@ -127,6 +127,7 @@ export const enCrews = {
     copySharedCrew: ({ name }: { name: string }) => `${name} isn’t yours. Save your own with these changes.`,
     copyWhenGone: ({ name }: { name: string }) => `${name} is no longer shared with you. Save your own with these changes.`,
     memberGone: 'This agent is no longer in this session’s crew',
+    memberNotFromWorkflow: 'A workflow step can’t start an agent from a crew. Choose an Agent, a Role or a Preset for this step.',
     updated: ({ name }: { name: string }) => `${name} is updated`,
     updatedHint: 'The next session starts this way',
     updatedStillListed: 'Saved. Its changes still show in this session.',

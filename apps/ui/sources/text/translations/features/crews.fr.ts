@@ -123,6 +123,7 @@ export const frCrews = {
     copySharedCrew: ({ name }) => `${name} n’est pas à vous. Enregistrez la vôtre avec ces modifications.`,
     copyWhenGone: ({ name }) => `${name} n’est plus partagée avec vous. Enregistrez la vôtre avec ces modifications.`,
     memberGone: 'Cet agent ne fait plus partie de l’équipe de cette session',
+    memberNotFromWorkflow: 'Une étape de workflow ne peut pas démarrer un agent d’une équipe. Choisissez un agent, un rôle ou un préréglage pour cette étape.',
     updated: ({ name }) => `${name} est à jour`,
     updatedHint: "La prochaine session commencera ainsi",
     updatedStillListed: "Enregistré. Les modifications apparaissent encore dans cette session.",

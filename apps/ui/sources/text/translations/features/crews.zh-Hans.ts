@@ -123,6 +123,7 @@ export const zhHansCrews = {
     copySharedCrew: ({ name }) => `${name} 不是你的。请用这些更改保存你自己的小队。`,
     copyWhenGone: ({ name }) => `${name} 已不再与你共享。请用这些更改保存你自己的小队。`,
     memberGone: '此智能体已不在该会话的小队中',
+    memberNotFromWorkflow: '工作流步骤无法启动小队中的智能体。请为此步骤选择智能体、角色或预设。',
     updated: ({ name }) => `${name} 已更新`,
     updatedHint: "下一个会话将这样开始",
     updatedStillListed: "已保存。这些更改仍显示在此会话中。",

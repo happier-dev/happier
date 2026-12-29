@@ -776,6 +776,10 @@ export function describeKnownWorkflowRunFailure(
     if (code === 'machine_access_withdrawn' satisfies SessionLifecycleStateReason) return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'session.machineNoLongerAvailable',
     });
+    // A step of a Workflow opens no Crew, whatever Session it runs beside.
+    if (code === 'crew_row_unavailable') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'crews.memberNotFromWorkflow',
+    });
     if (code === 'session_reply_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.sessionReplyTimedOut',
     });

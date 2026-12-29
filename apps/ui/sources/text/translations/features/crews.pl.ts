@@ -123,6 +123,7 @@ export const plCrews = {
     copySharedCrew: ({ name }) => `${name} nie należy do Ciebie. Zapisz własną załogę z tymi zmianami.`,
     copyWhenGone: ({ name }) => `${name} nie jest już Ci udostępniana. Zapisz własną załogę z tymi zmianami.`,
     memberGone: 'Tego agenta nie ma już w załodze tej sesji',
+    memberNotFromWorkflow: 'Krok przepływu pracy nie może uruchomić agenta z załogi. Wybierz dla tego kroku agenta, rolę albo ustawienie wstępne.',
     updated: ({ name }) => `Zaktualizowano: ${name}`,
     updatedHint: "Następna sesja zacznie się w ten sposób",
     updatedStillListed: "Zapisano. Zmiany są nadal widoczne w tej sesji.",

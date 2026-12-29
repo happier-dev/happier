@@ -120,11 +120,12 @@ describe('useSlimProfileAgentEntries', () => {
             ? 'agent:happier.agent.custom-acp/custom-acp:definition:custom-backend'
             : 'agent:acme.review/agent';
 
-        const profiles = [true, false].map((compatible) => AIBackendProfileSchema.parse({
+        const compatibility = [true, false].map((compatible) => AIBackendProfileSchema.parse({
             id: compatible ? 'eligible' : 'refused', name: compatible ? 'Eligible' : 'Refused',
             compatibility: {}, compatibilityByTargetKey: { [targetKey]: compatible }, environmentVariables: [],
             createdAt: 1, updatedAt: 1, isBuiltIn: false, version: '1.0.0',
         }));
+        const profiles = [...compatibility, { ...compatibility[0]!, id: 'role', name: 'As a Role', startsAs: { kind: 'role', roleId: 'assistant' } }];
         try {
             const startAs = await renderHook(() => useStartAsPresetSource({
                 profiles, favoriteProfileIds: [], machineId, serverId, defaultPresetId: DEFAULT_SESSION_PRESET_ID,
@@ -137,6 +138,8 @@ describe('useSlimProfileAgentEntries', () => {
                 const rowIds = source.rows?.map((row) => row.id);
                 expect(rowIds).toEqual(expect.arrayContaining([DEFAULT_SESSION_PRESET_ID, 'eligible']));
                 expect(rowIds).not.toContain('refused');
+                // It names no Agent of its own: the Role's one starts, never "any".
+                expect(source.rows?.find((row) => row.id === 'role')?.summary).toBe('crews.roleDefault');
                 expect(settings.findByTestId(`profiles-list-row:${DEFAULT_SESSION_PRESET_ID}`)).not.toBeNull();
                 expect(settings.findByTestId('profiles-list-row:eligible')).not.toBeNull();
                 expect(settings.findByTestId('profiles-list-row:refused')).not.toBeNull();
