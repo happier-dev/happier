@@ -167,8 +167,10 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
     if (groups.some(value => value === null)) return { status: 'unavailable' };
     const artifactCurrent = model.artifactSource.phase === 'current';
     const artifactFailed = model.artifactSource.phase === 'partial' || model.artifactSource.phase === 'failed';
-    const liveSourceFailed = model.executionRunAttention.failed || liveItemsIncomplete;
-    const result = AppShellActionOutputSchemas[actionId].parse({ status: artifactCurrent && !liveSourceFailed ? 'ready' : 'partial', groups, items,
+    const liveSourceFailed = model.executionRunAttention.failed || liveItemsIncomplete
+        || model.workflowAttention.phase === 'failed' || model.workflowAttention.refreshFailed
+        || model.automationAttention.phase === 'failed' || model.automationAttention.refreshFailed;
+    const result = AppShellActionOutputSchemas[actionId].parse({ status: model.isComplete && artifactCurrent && !liveSourceFailed ? 'ready' : 'partial', groups, items,
         coverage: { discussions: model.discussionAttention.coverage,
             sources: [{ source: 'notices', status: artifactCurrent ? 'complete' : 'partial',
                 ...(artifactFailed ? { reason: 'content_unavailable' } : {}) },
@@ -184,7 +186,7 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
                 && areServerProfileIdentifiersEquivalent(operation.serverId, scope.serverId)
                 ? [{ serverId: operation.serverId, operationId: operation.snapshot.operationId, reason }] : []),
         isLoading: model.isLoading,
-        refreshFailed: artifactFailed || model.workflowAttention.refreshFailed || model.automationAttention.refreshFailed || liveSourceFailed,
+        refreshFailed: artifactFailed || liveSourceFailed,
     });
     context.signal?.throwIfAborted();
     return owner.isCurrent() ? result : { status: 'unavailable' };

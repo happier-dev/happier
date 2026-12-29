@@ -361,6 +361,13 @@ it.each([false, true])('reads canonical Inbox rows with Voice approval delegatio
         expect(await execute('inbox.get', {}, context)).toMatchObject({ ok: true, result: { status: 'ready', groups: [
             { root: { kind: 'automation', serverId: 'home-b', automationId: run.automationId, runId: run.id } },
         ] } });
+        for (const source of ['automationAttention', 'workflowAttention'] as const) {
+            snapshot = { ...model, [source]: { ...model[source], refreshFailed: true } };
+            expect(await execute('inbox.get', {}, context)).toMatchObject({ ok: true, result: {
+                status: 'partial', refreshFailed: true, groups: result.groups,
+                coverage: { sources: expect.arrayContaining([{ source: 'live_items', status: 'partial', reason: 'content_unavailable' }]) },
+            } });
+        }
         snapshot = model;
         current = false;
         expect(await invokeMountedWorkRead({ actionId: 'inbox.get', input: {}, context })).toEqual({ status: 'unavailable' });
