@@ -204,9 +204,8 @@ async function flush(): Promise<void> {
     }
 }
 
-it.each(['oneSessionForAllEntries', 'oneSessionPerEntry'] as const)('presents the spawn refusal code and cause for %s', async destination => {
+it.each(['oneSessionForAllEntries', 'oneSessionPerEntry'] as const)('keeps the spawn refusal code and cause for the bar, without a notice over it, for %s', async destination => {
     const failureCause = { phase: 'session.spawn_new', errorClass: 'Error', errorCode: 'SPAWN_VALIDATION_FAILED', httpStatus: null } as const;
-    const received: unknown[] = [];
     const notifications: string[] = [];
     await mount({
         executeAction: async id => id === 'projects.list' ? { items: [], truncated: false }
@@ -216,18 +215,12 @@ it.each(['oneSessionForAllEntries', 'oneSessionPerEntry'] as const)('presents th
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
             directory: { kind: 'path', path: '/workspace' },
         } }),
-        presentActionFailure: async ({ failure }) => { received.push(failure); return {
-            reason: 'Cannot create session', nextStep: 'Try again', technicalDetails: [
-                { key: 'code', label: 'Code', value: failure.errorCode },
-                { key: 'cause', label: 'Cause', value: failure.failureCause?.errorCode ?? '' },
-            ],
-        }; },
         notify: async message => { notifications.push(message); },
     });
     await act(async () => { controller?.run({ action: action(null), destination, entries: [ENTRY] }); });
     await flush();
-    expect(received).toEqual([expect.objectContaining({ errorCode: 'spawn_failed', failureCause })]);
-    expect(notifications.join(' ')).toContain('SPAWN_VALIDATION_FAILED');
+    expect(controller?.phase).toMatchObject({ kind: 'settled', results: [{ outcome: { start: { failureCode: 'spawn_failed', failureCause } } }] });
+    expect(notifications).toEqual([]);
 });
 
 beforeEach(() => {

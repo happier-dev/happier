@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface, List, useListMultiSelectionController } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 import { TriageBulkActionBar } from './BulkActionBar.js';
+import type { TriageBulkSettledPhaseV1 } from '../../sessions/bulkEntrySessionsController.js';
+import { testkitEntryRef } from '../../corpus/testkit/observations.test-support.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let fixture: PluginUiTestkit | undefined;
@@ -40,4 +42,47 @@ it('distinguishes Pin from Unpin by glyph in the selection bar', async () => {
   const glyph = (name: string) => document.querySelector(`[aria-label="${name} selected"] [data-icon-token]`)?.getAttribute('data-icon-token');
   expect(glyph('Pin')).toBe('pin');
   expect(glyph('Unpin')).toBe('close');
+});
+
+type Result = TriageBulkSettledPhaseV1['results'][number];
+const refusedStart = (key: string): Result => ({ unit: { creationKey: key, entries: [{ key, entryRef: testkitEntryRef() }] }, status: 'settled',
+  outcome: { start: { v: 1, type: 'creationFailed', failureCode: 'permission_denied', failureCause: {
+    phase: 'rpc.admission.execution', errorClass: 'Error', errorCode: 'RPC_FORBIDDEN', httpStatus: 403 } }, entries: [] } }) as unknown as Result;
+
+async function mountSettled(results: readonly Result[], onTryTakeAgain?: () => void): Promise<void> {
+  const keys = results.map(result => result.unit.creationKey);
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'bulk-settled', mountNonce: keys.join('-') },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => {
+        const store = useListMultiSelectionController({ scopeKey: 'entries', rows: 'collection' });
+        React.useEffect(() => { store.setSelectedKeys(keys); }, [store]);
+        return <List items={keys} keyForItem={item => item} accessibilityLabel="Tasks"
+          selection={{ multiple: { store } }} renderItem={item => <List.Item title={item} />}
+          footer={<TriageBulkActionBar actions={[]} selectedWorkflowSubjects={() => []}
+            destinationUnavailableReason={() => null} selectedActionId={null}
+            phase={{ kind: 'settled', results, selectionKeys: keys, unavailableKeys: [], refusals: [] }}
+            takeAgain={onTryTakeAgain === undefined ? undefined : { key: keys[0]!, onPress: onTryTakeAgain }}
+            retryable={false} onRun={() => undefined} onRetry={() => undefined} onCancel={() => undefined}
+            onDismiss={() => store.exit()} pins={{ busy: false, unavailableReason: null, onRun: () => undefined }} />} />;
+      }), surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { presentActionFailure: async ({ failure }) => ({ reason: 'Permission denied', nextStep: null, technicalDetails: [
+        { key: 'cause', label: 'Cause code', value: failure.failureCause?.errorCode ?? '' }] }) },
+    });
+  });
+}
+
+it('says in words that one Task did not start and why, and takes it again', async () => {
+  let again = 0;
+  await mountSettled([refusedStart('task')], () => { again += 1; });
+  await vi.waitFor(() => expect(document.body.textContent).toContain('This session could not be created. Permission denied'));
+  expect(document.body.textContent).not.toMatch(/RPC_FORBIDDEN|permission_denied|\d (started|unconfirmed|not started|could not be used)/u);
+  await act(async () => { await fixture!.press(await fixture!.getByRole('button', { name: 'Try again' })); });
+  expect(again).toBe(1);
+});
+
+it('counts only what happened for several, with the reason of the first refusal', async () => {
+  await mountSettled([refusedStart('one'), refusedStart('two')]);
+  await vi.waitFor(() => expect(document.body.textContent).toContain('2 not started: Permission denied'));
+  expect(document.body.textContent).not.toMatch(/0 |RPC_FORBIDDEN/u);
 });

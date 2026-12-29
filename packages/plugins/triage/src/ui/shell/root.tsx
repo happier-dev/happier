@@ -1671,15 +1671,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     return subjects;
   }, [readSelectedBulkEntries, readSourceDescriptor]);
 
-  /** The running bulk press is a Take from one Ready row. */
-  const takePress = React.useRef(false);
+  /** The Ready row whose Take is the running, or the last, bulk press. */
+  const takePress = React.useRef<string | null>(null);
   const runBulkAction = React.useCallback((input: Readonly<{
     action: TriageActionV1;
     destination: TriageBulkSessionDestinationV1;
     keys: readonly string[];
     take?: TriageTakeTaskV1;
   }>) => {
-    takePress.current = input.take !== undefined;
+    takePress.current = input.take === undefined ? null : input.keys[0] ?? null;
     void (async () => {
       const executable = await configuredActions.resolveForExecution(
         input.action.actionId,
@@ -1768,13 +1768,14 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       ...(released === undefined ? {} : { replaceAttempt: released.attemptBinding }) } });
   }, [bulkSelection, releasedClaims, runBulkAction, takeAction, window.readOwner]);
   React.useEffect(() => {
-    if (!takePress.current || bulkSessions.phase.kind !== 'settled') return;
+    if (takePress.current === null || bulkSessions.phase.kind !== 'settled') return;
     // The row leaves Ready, or shows who has it.
     refresh();
     if (bulkSessions.phase.results.length > 0 && bulkSessions.phase.results.every(result => result.status === 'settled' && result.outcome.start.type === 'linked'
       && !result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1))) dismissBulkSelection();
   // Once per settled press: the callbacks change with the list this read replaces.
   }, [bulkSessions.phase]);
+  const takenKey = takePress.current;
 
   /**
    * The Collection model over the rows (COLLECTION.md §2): the one grouping axis, the window's honesty, the peek
@@ -3444,6 +3445,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               onRun={runBulkAction}
               retryable={bulkSessions.retryable}
               onRetry={bulkSessions.retry}
+              {...(takenKey === null || takeAction === undefined ? {} : { takeAgain: { key: takenKey, onPress: () => takeTask(takenKey) } })}
               onCancel={bulkSessions.cancel}
               onDismiss={dismissBulkSelection}
               pins={{ busy: marks.busyKey !== null, unavailableReason: marks.unavailableReason, onRun: pinBulkSelection }}

@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/plugin-ui';
 
 import type { TriageListWindowV1 } from '../../projection/listWindow.js';
+import { useTriagePluralCount } from '../pluralCount.js';
 
 export const TRIAGE_READY_HIDDEN_FOOTER_TEST_ID_V1 =
   'triage-ready-hidden-footer';
@@ -23,6 +24,7 @@ export function TriageReadyHiddenFooter(
   }>,
 ): React.ReactElement | null {
   const text = usePluginTranslation();
+  const plural = useTriagePluralCount();
   const waiting = props.counts?.blocker_not_terminal ?? 0;
   const unreadable = props.counts?.blocker_unreadable ?? 0;
   const total = waiting + unreadable;
@@ -31,11 +33,10 @@ export function TriageReadyHiddenFooter(
     ...(waiting === 0
       ? []
       : [
-          text(
-            'plugins.triage.tasks.ready.hiddenWaiting',
-            '{count} wait on blockers',
-            { count: String(waiting) },
-          ),
+          plural('tasks.ready.hiddenWaiting', waiting, {
+            one: '{count} waits on a blocker',
+            other: '{count} wait on blockers',
+          }),
         ]),
     ...(unreadable === 0
       ? []
@@ -57,10 +58,14 @@ export function TriageReadyHiddenFooter(
       <Text
         variant="meta"
         tone="secondary"
-        value={text(
-          'plugins.triage.tasks.ready.hidden',
-          '{count} not ready: {reasons}',
-          { count: String(total), reasons: parts.join(', ') },
+        value={plural(
+          'tasks.ready.hidden',
+          total,
+          {
+            one: '{count} not ready: {reasons}',
+            other: '{count} not ready: {reasons}',
+          },
+          { reasons: parts.join(', ') },
         )}
       />
       <Button

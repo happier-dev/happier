@@ -21,10 +21,13 @@ import {
 } from '../../settings/actions.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import type { TriageNewSessionFailureV1 } from '../header/newSessionSeedCommand.js';
+import { describeTriageEntrySessionPhaseV1 } from '../header/sessionStartOutcome.js';
+import { useTriagePluralCount } from '../pluralCount.js';
 import type { TriageBulkSessionDestinationV1 } from './bulkSessionPlan.js';
-import { summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1 } from './bulkSessionOutcome.js';
+import { summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1, type TriageBulkSettlementSummaryV1 } from './bulkSessionOutcome.js';
 import type {
   TriageBulkSessionsPhaseV1,
+  TriageBulkSettledPhaseV1,
   TriageBulkUnavailableReasonV1,
 } from './useBulkEntrySessions.js';
 import { canRetryTriageBulkSessionsForSelectionV1, isTriageBulkSessionsPhaseRunningV1 } from './useBulkEntrySessions.js';
@@ -85,6 +88,8 @@ export type TriageBulkActionBarPropsV1 = Readonly<{
   selectedActionId: string | null;
   retryable: boolean;
   onRetry: () => void;
+  /** The one Ready row this bar's result belongs to: a start that made nothing is taken again from here. */
+  takeAgain?: Readonly<{ key: string; onPress: () => void }>;
   onCancel: () => void;
   /** Clears the shared selection and retires any settled bulk result. */
   onDismiss: () => void;
@@ -223,6 +228,9 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
 
   if (!snapshot.isSelectionMode) return null;
   const busy = isTriageBulkSessionsPhaseRunningV1(props.phase);
+  const retry = canRetryTriageBulkSessionsForSelectionV1(props, snapshot.selectedKeys) ? props.onRetry
+    : props.takeAgain !== undefined && snapshot.selectedKeys.size === 1 && snapshot.selectedKeys.has(props.takeAgain.key)
+      && startedNothing(props.phase) ? props.takeAgain.onPress : null;
 
   return (
     <Stack gap="small">
@@ -267,18 +275,36 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
         {props.phase.kind === 'idle' && unavailableDestinationReason !== null
           ? <TriageBulkUnavailableStatus reason={unavailableDestinationReason} />
           : <TriageBulkPhaseStatus phase={props.phase} />}
-        {!canRetryTriageBulkSessionsForSelectionV1(props, snapshot.selectedKeys) ? null : (
+        {retry === null ? null : (
           <Button
             titleKey="plugins.triage.surface.bulk.retry"
             title="Try again"
             variant="secondary"
             size="small"
-            onPress={props.onRetry}
+            onPress={retry}
           />
         )}
       </Row>
     </Stack>
   );
+}
+
+/** A start that was refused before any Session existed: the same Task can simply be taken again. */
+function startedNothing(phase: TriageBulkSessionsPhaseV1): boolean {
+  if (phase.kind === 'unavailable') return phase.reason !== 'handoffOutcomeUnknown';
+  return phase.kind === 'settled' && phase.results.length > 0
+    && phase.results.every(result => result.status === 'settled' && result.outcome.start.type === 'creationFailed');
+}
+
+/** The counts that say something, in one line: a zero is never news. */
+function useTriageBulkCounts(): (counts: Partial<TriageBulkSettlementSummaryV1>) => string {
+  const plural = useTriagePluralCount();
+  return ({ opened = 0, unknown = 0, notStarted = 0, left = 0 }) => [
+    opened === 0 ? null : plural('surface.bulk.settled.started', opened, { one: '{count} started', other: '{count} started' }),
+    unknown === 0 ? null : plural('surface.bulk.settled.unconfirmed', unknown, { one: '{count} unconfirmed', other: '{count} unconfirmed' }),
+    notStarted === 0 ? null : plural('surface.bulk.settled.notStarted', notStarted, { one: '{count} not started', other: '{count} not started' }),
+    left === 0 ? null : plural('surface.bulk.settled.unusable', left, { one: '{count} could not be used', other: '{count} could not be used' }),
+  ].filter(part => part !== null).join(', ');
 }
 
 /**
@@ -294,6 +320,7 @@ function TriageBulkPhaseStatus(props: Readonly<{
   phase: TriageBulkSessionsPhaseV1;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
+  const counts = useTriageBulkCounts();
   const phase = props.phase;
   if (phase.kind === 'idle') return null;
   if (phase.kind === 'resolving' || phase.kind === 'choosing') {
@@ -335,11 +362,7 @@ function TriageBulkPhaseStatus(props: Readonly<{
         {seeded}
         <Status
           tone="warning"
-          label={text(
-            'plugins.triage.surface.bulk.settled',
-            '{opened} started, {unknown} unconfirmed, {notStarted} not started, {left} could not be used',
-            { opened: '0', unknown: '0', notStarted: '0', left: String(refused) },
-          )}
+          label={counts({ left: refused })}
         />
       </Stack>
     );
@@ -349,19 +372,12 @@ function TriageBulkPhaseStatus(props: Readonly<{
       label="Somebody changed or took this task first, so nothing was sent to the new session." />;
   }
   if (phase.kind === 'settled') {
-    const { opened, unknown, notStarted, left } = summarizeTriageBulkSettlementV1({
+    const summary = summarizeTriageBulkSettlementV1({
       results: phase.results,
       unavailableCount: phase.unavailableKeys.length,
       refusalCount: phase.refusals.length,
     });
-    const label = text(
-      'plugins.triage.surface.bulk.settled',
-      '{opened} started, {unknown} unconfirmed, {notStarted} not started, {left} could not be used',
-      { opened: String(opened), unknown: String(unknown), notStarted: String(notStarted), left: String(left) },
-    );
-    const settlement = phase.failure === undefined
-      ? <Status tone={unknown > 0 || left > 0 || notStarted > 0 ? 'warning' : 'secondary'} label={label} />
-      : <TriageBulkFailureLine label={label} failure={phase.failure} />;
+    const settlement = <TriageBulkSettlementLine phase={phase} summary={summary} counts={counts(summary)} />;
     if (phase.retryRefusal === undefined) return settlement;
     return (
       <Stack gap="xsmall">
@@ -377,6 +393,36 @@ function TriageBulkPhaseStatus(props: Readonly<{
   return <TriageBulkUnavailableStatus reason={phase.reason} failure={phase.failure} />;
 }
 
+/**
+ * One start that made no Session is a sentence, the same one a single press gives. Several are counted. Either way the
+ * refusal's reason stands beside it in the host's words, and its codes stay behind Details.
+ */
+function TriageBulkSettlementLine({ phase, summary, counts }: Readonly<{
+  phase: TriageBulkSettledPhaseV1;
+  summary: TriageBulkSettlementSummaryV1;
+  counts: string;
+}>) {
+  const text = usePluginTranslation();
+  const { opened, unknown, notStarted, left } = summary;
+  const only = phase.results.length === 1 && opened === 0 && left === 0 ? phase.results[0] : undefined;
+  const refused = phase.results.find(result => result.status === 'settled' && result.outcome.start.type === 'creationFailed');
+  // A start the person stopped has no failure to explain: its count says it.
+  const described = only?.status === 'settled' ? only
+    : only === undefined && refused?.status === 'settled' ? refused : undefined;
+  const notice = described !== undefined
+    ? describeTriageEntrySessionPhaseV1({ kind: 'settled', result: described.outcome.start })
+    : only?.status === 'unknownOutcome' ? describeTriageEntrySessionPhaseV1({ kind: 'unavailable', reason: 'startOutcomeUnknown' })
+      : only !== undefined && phase.failure !== undefined ? describeTriageEntrySessionPhaseV1({ kind: 'unavailable', reason: 'dispatch' }) : null;
+  const sentence = only === undefined || notice === null ? null : text(notice.labelKey, notice.label);
+  const failure = notice?.failure ?? phase.failure;
+  const label = sentence ?? counts;
+  if (failure === undefined) {
+    return <Status tone={unknown > 0 || left > 0 || notStarted > 0 ? 'warning' : 'secondary'} label={label} />;
+  }
+  return <ActionFailureDetails code={notice?.failureCode ?? failure.codes[0]} details={notice?.failureDetails} requestId={failure.requestId}
+    inline={{ fallback: label, diagnostics: failure.codes, withReason: reason => sentence === null ? `${label}: ${reason}` : `${sentence} ${reason}` }} />;
+}
+
 function TriageBulkUnavailableStatus(props: Readonly<{
   reason: TriageBulkUnavailableReasonV1;
   failure?: TriageNewSessionFailureV1;
@@ -389,7 +435,8 @@ function TriageBulkUnavailableStatus(props: Readonly<{
 }
 
 function TriageBulkFailureLine({ label, failure }: Readonly<{ label: string; failure: TriageNewSessionFailureV1 }>) {
-  return <ActionFailureDetails requestId={failure.requestId} inline={{ fallback: label, diagnostics: failure.codes }} />;
+  return <ActionFailureDetails code={failure.codes[0]} requestId={failure.requestId}
+    inline={{ fallback: label, diagnostics: failure.codes, withReason: reason => `${label} ${reason}` }} />;
 }
 
 /**

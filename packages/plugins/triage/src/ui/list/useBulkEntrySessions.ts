@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import { projectPluginActionControlExecutionV1 } from '@happier-dev/plugin-ui/hostApi';
 import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
@@ -17,25 +16,9 @@ export function useTriageBulkEntrySessions(options?: TriageBulkSessionsOptionsV1
     const snapshot = React.useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getSnapshot);
     const failure = snapshot.phase.kind === 'unavailable' || snapshot.phase.kind === 'settled' ? snapshot.phase.failure : undefined;
     React.useEffect(() => {
-        if (failure === undefined) return;
-        void presentTriageMountedUiActionFailure(host, new PluginError({
-            code: failure.codes[0] ?? 'unavailable',
-            diagnostics: failure.codes.slice(1).map(code => ({ code, severity: 'error' })),
-            ...(failure.requestId === undefined ? {} : { details: { requestId: failure.requestId } }),
-        }), text);
-    }, [failure, host, text]);
-    React.useEffect(() => {
-        if (snapshot.phase.kind !== 'settled') return;
-        for (const result of snapshot.phase.results) {
-            if (result.status !== 'settled') continue;
-            const start = result.outcome.start;
-            if (start.type !== 'creationFailed' || start.failureCode === undefined) continue;
-            void presentTriageMountedUiActionFailure(host, new PluginError({
-                code: start.failureCode,
-                ...(start.failureCause === undefined ? {} : { failureCause: start.failureCause }),
-            }), text);
-        }
-    }, [snapshot.phase, host, text]);
+        // The bar says it in words where the press was made; the codes go to the diagnostics log.
+        for (const code of failure?.codes ?? []) host.diagnostic({ code, severity: 'error' });
+    }, [failure, host]);
     const cancel = React.useCallback(async () => {
         try { await owner.getSnapshot().cancel(); }
         catch (error) { await presentTriageMountedUiActionFailure(host, error, text); }

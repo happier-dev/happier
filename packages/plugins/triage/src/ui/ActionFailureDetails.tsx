@@ -7,7 +7,8 @@ import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 /** One presentation and technical-reference owner for Triage read and write failures. */
 export function ActionFailureDetails({ code, message, details, requestId, detail, phase, effectAttempted, showReason = true, title, inline }: Readonly<{
   code?: string; message?: string; details?: ProtocolJsonValue; requestId?: string; detail?: string; phase?: string; effectAttempted?: boolean; showReason?: boolean; title?: string;
-  inline?: Readonly<{ fallback: string; diagnostics?: readonly string[]; action?: React.ReactNode }>;
+  /** `withReason` keeps the caller's own sentence and adds the host's reason to it; without it the reason stands alone. */
+  inline?: Readonly<{ fallback: string; withReason?: (reason: string) => string; diagnostics?: readonly string[]; action?: React.ReactNode }>;
 }>) {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
@@ -43,7 +44,11 @@ export function ActionFailureDetails({ code, message, details, requestId, detail
     if (!lines.some(existing => existing.key === line.key)) lines.push(line);
   }
   if (inline !== undefined) {
-    return <ErrorState layout="line" kind="unavailable" title={presentation?.reason ?? inline.fallback}
+    // A failure without words of its own is presented as its code, which belongs under Details.
+    const reason = presentation?.reason;
+    const title = inline.withReason === undefined ? reason ?? inline.fallback
+      : reason == null || reason === code ? inline.fallback : inline.withReason(reason);
+    return <ErrorState layout="line" kind="unavailable" title={title}
       details={[...new Set([...lines.map(line => line.value), ...(inline.diagnostics ?? [])])].join('\n') || undefined}
       action={inline.action} />;
   }

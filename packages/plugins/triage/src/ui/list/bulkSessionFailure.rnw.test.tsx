@@ -11,12 +11,14 @@ import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../../settings/actions.js';
 import { testkitEntryRef } from '../../corpus/testkit/observations.test-support.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-it('presents a bulk authoring failure Code and Request ID through the existing notification owner', async () => {
-  const received: unknown[] = [];
+it('logs a bulk authoring failure code and leaves its words to the bar, without a second notice over it', async () => {
+  const diagnostics: string[] = [];
   const notifications: string[] = [];
   const entryRef = testkitEntryRef();
+  let failure: unknown;
   function Surface() {
     const controller = useTriageBulkEntrySessions();
+    failure = controller.phase.kind === 'unavailable' ? controller.phase.failure : undefined;
     return <Button title="Start bulk" onPress={() => controller.run({
       action: TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'fix')!, destination: 'attachAllToNewSession',
       entries: [{ key: 'one', entryRef, workflowSubject: 'issue', display: { scopeLabel: 'example', locator: { v: 1 } },
@@ -29,15 +31,12 @@ it('presents a bulk authoring failure Code and Request ID through the existing n
     handlers: { executeAction: async ({ action }) => { if (action === 'projects.list') return { items: [], truncated: false };
         throw new Error('Unexpected Action'); },
       openNewSession: async () => { throw new PluginError({ code: 'authoring_unavailable', details: { requestId: 'bulk-ui-17' } }); },
-      presentActionFailure: async ({ failure }) => { received.push(failure); return { reason: 'Cannot open', nextStep: 'Try again', technicalDetails: [
-        { key: 'code', label: 'Code', value: failure.errorCode }, { key: 'requestId', label: 'Request ID', value: failure.requestId! },
-      ] }; }, notify: async ({ message }) => { notifications.push(message); } },
+      diagnostic: ({ data }) => { diagnostics.push((data as { code: string }).code); }, notify: async ({ message }) => { notifications.push(message); } },
   });
   try {
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Start bulk' })); });
-    await vi.waitFor(() => expect(notifications.join(' ')).toContain('bulk-ui-17'));
-    expect(received).toEqual([expect.objectContaining({ errorCode: 'authoring_unavailable', requestId: 'bulk-ui-17' })]);
-    expect(notifications.join(' ')).toContain('authoring_unavailable');
-    expect(notifications.join(' ')).toContain('bulk-ui-17');
+    await vi.waitFor(() => expect(diagnostics).toContain('authoring_unavailable'));
+    expect(failure).toMatchObject({ codes: expect.arrayContaining(['authoring_unavailable']), requestId: 'bulk-ui-17' });
+    expect(notifications).toEqual([]);
   } finally { await act(async () => { await page.dispose(); }); }
 });

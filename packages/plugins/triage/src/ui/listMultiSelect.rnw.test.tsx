@@ -1615,7 +1615,8 @@ describe('selecting several PRs & Issues rows', () => {
             },
         ]);
         expect(harness.wasRetired).toBe(false);
-        expect(document.body.textContent).toContain('2 started, 0 unconfirmed, 0 not started, 0 could not be used');
+        expect(document.body.textContent).toContain('2 started');
+        expect(document.body.textContent).not.toMatch(/unconfirmed|not started|could not be used/u);
     });
 
     it.each([
@@ -1672,9 +1673,8 @@ describe('selecting several PRs & Issues rows', () => {
         expect(harness.spawnInputs).toHaveLength(3);
         expect((harness.spawnInputs[2] as { creationKey: string }).creationKey).toBe(unfinishedCreationKey);
         expect((harness.spawnInputs[2] as { creationKey: string }).creationKey).not.toBe(firstCreationKey);
-        expect(document.body.textContent).toContain(
-            '2 started, 0 unconfirmed, 0 not started, 0 could not be used',
-        );
+        expect(document.body.textContent).toContain('2 started');
+        expect(document.body.textContent).not.toMatch(/unconfirmed|not started|could not be used/u);
         if (caller === 'agent') {
             await act(async () => { expect(await invokeMounted({ kind: 'retryRun' })).toEqual({ status: 'unavailable' }); });
             expect(harness.spawnInputs).toHaveLength(3);

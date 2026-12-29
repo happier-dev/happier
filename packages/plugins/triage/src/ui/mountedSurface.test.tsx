@@ -1523,8 +1523,9 @@ describe('the mounted PRs & Issues surface', () => {
             if (action !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) return await base(request);
             const input = TriageStartEntrySessionInputV1Schema.parse(request.input);
             starts.push(input);
+            if (starts.length === 1) return { v: 1, type: 'creationFailed', failureCode: 'permission_denied' } as never;
             const index = todos.findIndex(task => task.id === input.entryRef.entryId);
-            const faster = starts.length === 2;
+            const faster = starts.length === 3;
             todos[index] = { ...todos[index]!, version: 4, state: 'started', claimedAt: 2, readiness: { ready: false, reason: 'task_claimed' },
                 attemptBinding: { sessionId: faster ? 'somebody-else' : 'mine' } };
             return (faster
@@ -1548,18 +1549,22 @@ describe('the mounted PRs & Issues surface', () => {
             await act(async () => { await shell.press(await shell.getByRole('button', { name: `Take ${title}` })); });
         };
         await take('Ready task 0');
-        await vi.waitFor(() => expect(starts).toHaveLength(1));
-        expect(starts[0]).toMatchObject({ entryRef: { entryId: 'ready-0' }, take: { expectedVersion: 3 }, finalOpen: 'suppressed' });
+        // A refused start says so in the bar, and the same Task is taken again from there.
+        await vi.waitFor(() => expect(document.body.textContent).toContain('This session could not be created.'));
+        expect(document.body.textContent).not.toMatch(/\d (?:started|unconfirmed|not started|could not be used)/u);
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Try again' })); });
+        await vi.waitFor(() => expect(starts).toHaveLength(2));
+        expect(starts[1]).toMatchObject({ entryRef: { entryId: 'ready-0' }, take: { expectedVersion: 3 }, finalOpen: 'suppressed' });
         await vi.waitFor(async () => {
             expect(document.body.textContent).not.toContain('Ready task 0');
             // The bar of a finished Take goes away by itself.
             expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).toBeNull();
         });
-        expect(taskReads).toBe(2);
+        expect(taskReads).toBe(3);
 
         await take('Ready task 1');
         await vi.waitFor(() => expect(document.body.textContent).toContain('Somebody changed or took this task first, so nothing was sent to the new session.'));
-        await vi.waitFor(() => expect(taskReads).toBe(3));
+        await vi.waitFor(() => expect(taskReads).toBe(4));
         expect(document.querySelector('[aria-label="Try again"]')).toBeNull();
     });
 

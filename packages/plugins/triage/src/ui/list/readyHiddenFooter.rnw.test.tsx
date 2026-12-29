@@ -60,6 +60,18 @@ it('says what the Ready lens set aside, from the window census, and lifts the le
   expect(shown).toBe(1);
 });
 
+it('says one waiting Task as one', async () => {
+  await mount(
+    <TriageReadyHiddenFooter
+      counts={{ blocker_not_terminal: 1, blocker_unreadable: 0 }}
+      onShow={() => {}}
+    />,
+  );
+  expect(document.body.textContent).toContain(
+    '1 not ready: 1 waits on a blocker',
+  );
+});
+
 it('names only the reasons present, and draws nothing when the lens set nothing aside or there is no census', async () => {
   await mount(
     <TriageReadyHiddenFooter
