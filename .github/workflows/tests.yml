@@ -2077,9 +2077,7 @@ jobs:
           -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
 
       - name: Run integration tests
-        run: |
-          chromium_path="$(node -p 'require("playwright").chromium.executablePath()')"
-          HAPPIER_TEST_CHROMIUM_PATH="$chromium_path" pnpm --filter @happier-dev/app run test:integration
+        run: pnpm --filter @happier-dev/app run test:integration
 
   ui:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (always() && (!inputs.select_jobs_explicitly || inputs.run_ui)) }}

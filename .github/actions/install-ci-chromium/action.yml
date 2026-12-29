@@ -31,6 +31,12 @@ runs:
       # Playwright reuses installed browser revisions. Its Linux system dependencies
       # are installed on every runner, including on an exact browser cache hit.
       run: pnpm exec playwright install --with-deps chromium
+    - name: Export the full Chromium executable for layout tests
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        chromium_path="$(node -p 'require("playwright").chromium.executablePath()')"
+        echo "HAPPIER_TEST_CHROMIUM_PATH=$chromium_path" >> "$GITHUB_ENV"
     - name: Save Chromium binaries
       if: ${{ steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
