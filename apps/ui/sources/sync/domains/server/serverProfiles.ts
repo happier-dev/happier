@@ -1775,9 +1775,12 @@ function buildActiveSnapshotFromState(
     // Navigating to a Home's own web UI names that Home, just as ?server= does.
     // Static Cloud/Metro and desktop bundle origins are not serving Homes.
     // This is ephemeral entry context; it does not persist another selection.
-    const servingHomeSelected = sameOriginUrl !== null
-        && comparableUrlKey(sameOriginUrl) === comparableUrlKey(window.location.origin)
-        && comparableUrlKey(sameOriginUrl) === comparableUrlKey(selected?.canonicalServerUrl ?? selected?.serverUrl ?? '');
+    // The web deployment can name its Home under a path on the same origin. Match that whole
+    // address, so a sibling Home never inherits the selection.
+    const configuredHome = readConfiguredServerUrlEnv();
+    const servingHomeKeys = sameOriginUrl === null || comparableUrlKey(sameOriginUrl) !== comparableUrlKey(window.location.origin) ? []
+        : [sameOriginUrl, ...(resolveHomeClientCertificateOrigin(configuredHome) === window.location.origin ? [configuredHome] : [])].map(comparableUrlKey);
+    const servingHomeSelected = servingHomeKeys.includes(comparableUrlKey(selected?.canonicalServerUrl ?? selected?.serverUrl ?? ''));
     const isSelectionExplicit = tabExplicit || state.activeServerIdIsExplicit === true || servingHomeSelected;
 
     if (selected) {

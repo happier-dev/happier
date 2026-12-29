@@ -3333,6 +3333,22 @@ describe('serverProfiles', () => {
         expect(profiles.getActiveServerSnapshot().isSelectionExplicit).toBe(true);
     });
 
+    it.each([
+        { configured: 'https://selfhost.example.test/home', selected: 'https://selfhost.example.test/home', explicit: true },
+        { configured: 'https://selfhost.example.test/home', selected: 'https://selfhost.example.test/other', explicit: false },
+        { configured: 'https://api.example.test/home', selected: 'https://api.example.test/home', explicit: false },
+    ])('recognizes the serving Home only at the configured browser endpoint ($selected)', async ({ configured, selected, explicit }) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = configured;
+        process.env.EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS = JSON.stringify([selected]);
+        stubWebRuntime('https://selfhost.example.test');
+
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({
+            serverUrl: selected,
+            isSelectionExplicit: explicit,
+        });
+    });
+
     it('avoids seeding Metro/local UI origins as a relay server in stack context', async () => {
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
