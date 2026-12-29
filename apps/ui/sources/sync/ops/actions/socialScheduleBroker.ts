@@ -37,7 +37,8 @@ export function createUiCloudSocialScheduleBroker(
     async function bindAccount() {
         if (!pin) return null;
         const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
-        return bindUiBrokerAccount(account, signal, pin);
+        const custody = bindUiBrokerAccount(account, signal, pin);
+        return custody.kind === 'bound' ? custody.broker : null;
     }
     const bind = () => binding ??= bindAccount();
     const entries = new Map<string, ReturnType<typeof readEntry>>();
