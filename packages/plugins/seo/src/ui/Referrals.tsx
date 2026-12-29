@@ -50,8 +50,10 @@ export type SeoReferralsProps = Readonly<{
   /** Null until a grouped per-post attribution read is available for this site. */
   posts: readonly SeoReferralPost[] | null;
   hasMorePosts?: boolean;
-  /** False when runtime discovery reports Social unavailable: totals stay, post links go. Null while nothing asked it. */
+  /** False when Social is unavailable; null while its availability is unknown. */
   socialAvailable: boolean | null;
+  socialFailure?: SeoFailure;
+  retrySocial?: () => void;
   analyticsMissing: boolean;
   analyticsFailure?: SeoFailure;
   retryAnalytics?: () => void;
@@ -164,6 +166,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
               onPress={props.onChooseGoal} />
           </Row>
         ) : null}
+        {props.socialFailure ? <Action.Failure execution={props.socialFailure} onRetry={props.retrySocial} /> : null}
         {props.openPostError ? <Action.Failure execution={props.openPostError} /> : null}
         {props.posts === null ? (
           <Stack style={SECTION_INSET}>

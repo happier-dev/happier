@@ -42,7 +42,7 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
       },
       // The history lives on a Machine that can be away; whether Social is installed does not.
       () => readSocialAvailability(host, signal)
-        .then(() => ({ needYou: null })),
+        .then(available => available ? { needYou: null } : null),
     ).then((next) => {
       if (!signal.aborted) setSocial(next);
     }).catch(() => {

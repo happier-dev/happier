@@ -3413,18 +3413,20 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     { scenario: 'without a Site goal', goal: null, socialMissing: false },
     { scenario: 'with a Site goal and Social', goal: 'subscription', socialMissing: false },
     { scenario: 'with a Site goal and Social unavailable at navigation', goal: 'subscription', socialMissing: true },
-    { scenario: 'with a Site goal and Social unavailable in the catalogue', goal: 'subscription', socialMissing: true, unavailableAtDiscovery: true },
-  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, socialMissing, unavailableAtDiscovery }) => {
+    { scenario: 'with a Site goal and Social unavailable in the catalogue', goal: 'subscription', socialMissing: true, discoveryRefusal: 'plugin_action_unavailable' },
+    { scenario: 'with a Site goal and a Social schema read that cannot complete', goal: 'subscription', socialMissing: false, discoveryRefusal: 'unavailable' },
+  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, socialMissing, discoveryRefusal }) => {
     const boundary = handlers(false, []);
     const openSurface = vi.fn(async () => {
       if (socialMissing) throw new PluginError({ code: 'unavailable' });
     });
     const publicationKey = 'post.exact.from.preview';
+    let catalogueRefusal = discoveryRefusal;
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       if (call.action === 'action.spec.get') {
         const { id } = call.input as { id: string };
-        if (unavailableAtDiscovery && id === 'happier.social/actions/scheduled-list')
-          throw new PluginError({ code: 'plugin_action_unavailable' });
+        if (catalogueRefusal && id === 'happier.social/actions/scheduled-list')
+          throw new PluginError({ code: catalogueRefusal });
         return json({ actionSpec: {} });
       }
       const { localId } = call.action as { localId?: string };
@@ -3476,9 +3478,22 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: { publicationKey } }));
     } else {
       expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('3 visits · 0 conversions');
-      if (unavailableAtDiscovery) {
+      if (discoveryRefusal) {
+        expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'action.spec.get',
+          input: { id: 'happier.social/actions/scheduled-list', includeOutputSchema: false } }));
         expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
         expect(openSurface).not.toHaveBeenCalled();
+        const posts = mounted.byTestId('seo-referral-posts')?.textContent;
+        if (discoveryRefusal === 'unavailable') {
+          expect(posts).not.toContain('Social is not installed');
+          const retry = [...mounted.byTestId('seo-referral-posts')!.querySelectorAll<HTMLElement>('[role="button"], button')]
+            .find(button => button.textContent === 'Retry' || button.getAttribute('aria-label') === 'Retry');
+          expect(retry).toBeDefined();
+          catalogueRefusal = undefined;
+          await act(async () => retry!.click());
+          await mounted.pressByName('Open post');
+          expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: { publicationKey } }));
+        } else expect(posts).toContain('Social is not installed');
         return;
       }
       await mounted.pressByName('Open post');
