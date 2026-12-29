@@ -751,6 +751,48 @@ describe('Design collaboration', () => {
         expect([...drafts.values()]).toContainEqual(expect.objectContaining({ text: 'Unsent companion note' }));
     });
 
+    it.each(['unknown', 'accepted'] as const)('keeps the newer sticker retry when an older answer is %s', async older => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const first = Promise.withResolvers<{ accepted: boolean; outcomeUnknown?: boolean }>();
+        const second = Promise.withResolvers<{ accepted: boolean; outcomeUnknown: boolean }>();
+        const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>();
+        if (older === 'accepted') onComment.mockResolvedValueOnce({ accepted: false, outcomeUnknown: true });
+        onComment.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockResolvedValue({ accepted: false, outcomeUnknown: true });
+        type DraftValue = Extract<Parameters<PluginUiHostApi['deviceState']>[0], { operation: 'update' }>['initial'];
+        const drafts = new Map<string, DraftValue>();
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') drafts.set(mutation.key, { ...(drafts.get(mutation.key) ?? mutation.initial), ...mutation.set });
+            return { status: 'ready', value: drafts.get(mutation.key) ?? null };
+        };
+        let choice: (typeof refusedMedia)[number] = refusedMedia[0];
+        const props = { work, chrome: 'touch' as const, initialFeedback: { frameId, layerId, audience: 'discussion' as const },
+            onComment, commentDraftDevice: { request, key: 'pricing-draft' },
+            expressionHost: { openExpressionPicker: async () => ({ kind: 'compose' as const, delivery: 'send' as const, choice }) } };
+        const before = await mount(props);
+        await writeNote(before.container.querySelector('.dce-thread')!, 'Older note');
+        await act(async () => before.button('Add expression')!.click());
+        if (older === 'accepted') await act(async () => before.button('Post comment')!.click());
+        await before.unmount();
+
+        const current = await mount(props);
+        if (older === 'accepted') await act(async () => current.button(`Remove ${choice.label}`)!.click());
+        await writeNote(current.container.querySelector('.dce-thread')!, 'Newer note');
+        choice = refusedMedia[1];
+        await act(async () => current.button('Add expression')!.click());
+        await act(async () => second.resolve({ accepted: false, outcomeUnknown: true }));
+        await act(async () => first.resolve(older === 'unknown' ? { accepted: false, outcomeUnknown: true } : { accepted: true }));
+        await current.unmount();
+
+        const reopened = await mount(props);
+        onTestFinished(reopened.unmount);
+        expect(reopened.container.querySelector('textarea')?.value).toBe('Newer note');
+        await act(async () => reopened.button('Post comment')!.click());
+        const newerCall = older === 'accepted' ? 2 : 1;
+        expect(onComment.mock.calls[newerCall + 1]).toEqual(onComment.mock.calls[newerCall]);
+    });
+
     it('reuses the comment retry id across an audience detour and after a sticker opens its thread', async () => {
         const work = createPricingWork();
         const frameId = 'pricing-page';
