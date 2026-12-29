@@ -1343,13 +1343,13 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     }, [initialViewKey, isActive, fileContent, hasRenderableDiff, persistedDraft?.isEditingFile,
         headerModel.editUnavailableReason, scmSnapshot?.capabilities?.readBlame]);
 
-    const onStageFile = React.useCallback(() => {
+    const onStageFile = useEventCallback(() => {
         void handleStage(true);
-    }, [handleStage]);
+    });
 
-    const onUnstageFile = React.useCallback(() => {
+    const onUnstageFile = useEventCallback(() => {
         void handleStage(false);
-    }, [handleStage]);
+    });
 
     const onApplySelectedLines = React.useCallback(async () => {
         setRangeSelectionActive(false);
@@ -1623,17 +1623,20 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const menuActions = useRetainedMenuActions(buildFilePageMenuActions(menuContext, phonePage ? 'phone' : 'page',
         { details: fileDetails, wrapChecked: effectiveWrapLines, downloadBusy: share.busy }));
     const loadingEditorText = readForEdit && isLoading && (!fileContent || Boolean(fileContent.partial));
-    const pageEditControl = resolveFilePageEditControl({
-        fileEditorEnabled: editorSurfaceEnabled && !loadingEditorText && !isBinaryContent && headerModel.editUnavailableReason === null,
+    const filePageEditEnabled = editorSurfaceEnabled && !loadingEditorText && !isBinaryContent && headerModel.editUnavailableReason === null;
+    // Only a mounted key row carries Save: both editor bodies (code and Markdown) mount it in Edit (B1-PE-03).
+    const keyRowCarriesSave = editorAccessory !== null && displayMode === 'file' && isEditorSelected;
+    const machineUnreachable = checkoutReachability.unreachable;
+    const pageEditControl = React.useMemo(() => resolveFilePageEditControl({
+        fileEditorEnabled: filePageEditEnabled,
         isEditingFile: isEditorSelected,
         editor: editorHeader,
         onStart: requestStartEditingFile,
         onSave: saveFileEdits,
         onCancel: cancelEditingFile,
-        machineUnreachable: checkoutReachability.unreachable,
-        // Only a mounted key row carries Save: both editor bodies (code and Markdown) mount it in Edit (B1-PE-03).
-        keyRowCarriesSave: editorAccessory !== null && displayMode === 'file' && isEditorSelected,
-    });
+        machineUnreachable,
+        keyRowCarriesSave,
+    }), [filePageEditEnabled, isEditorSelected, editorHeader, requestStartEditingFile, saveFileEdits, cancelEditingFile, machineUnreachable, keyRowCarriesSave]);
     // A PDF (lab FV5): the viewer owns its pages, scale and Find; the page remembers zoom and place per file
     // and shows the facts the viewer reports (page count, the phone's "3 of 14").
     const pdfBody = displayMode === 'file' && fileContent?.isBinary === true && fileViewer.kind === 'pdf';
