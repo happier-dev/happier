@@ -291,6 +291,54 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     } finally { await operations.disposeProviderSession(); }
   });
 
+  it('sends the first App prompt after --continue proves its historical transcript identity', async () => {
+    const providerSessionId = 'claude-continued-session';
+    const transcriptPath = '/tmp/claude-continued-session.jsonl';
+    const previousPrompt = {
+      type: 'user', uuid: 'previous-native-prompt', sessionId: providerSessionId,
+      message: { role: 'user', content: 'the earlier native prompt' },
+    };
+    const transcripts = createManualTranscriptFollowFixture([previousPrompt]);
+    const terminalHost = createTerminalHostFixture();
+    // The host waits for Home to commit this Session's provider identity before admitting its source.
+    const committedIdentity = Promise.withResolvers<string | undefined>();
+    const followSource = vi.fn(async () => {
+      await committedIdentity.promise;
+      return { dispose: async () => undefined };
+    });
+    const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+      transcripts: { ...transcripts.service, followSource },
+    });
+    const operations = createClaudeUnifiedTerminalProviderOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'continued-terminal',
+      hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default', nativeArgs: ['--continue'],
+    });
+    operations.subscribeProviderEvents(event => {
+      if (event.kind === 'session-id-publish' && event.publishedSessionId === providerSessionId) {
+        committedIdentity.resolve(event.nativeSessionLogPath);
+      }
+    });
+    let hookCompletion: Promise<unknown> | undefined;
+    try {
+      await operations.startProviderSession();
+      const hook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0].onSessionHook;
+      if (!hook) throw new Error('session hook server was not started');
+      hookCompletion = Promise.resolve(hook(providerSessionId, {
+        hook_event_name: 'SessionStart', session_id: providerSessionId, source: 'resume', transcript_path: transcriptPath,
+      }));
+      await vi.waitFor(() => expect(followSource).toHaveBeenCalledWith({ providerSessionId, replay: 'historical' }));
+      await operations.sendProviderTurnPrompt('first App prompt', { localId: 'first-app-prompt', userMessageSeq: 19 });
+
+      const injectUserPrompt = vi.mocked(terminalHost.service.injectUserPrompt);
+      await vi.waitFor(() => expect(injectUserPrompt.mock.calls.map(([, input]) => input.text)).toEqual(['first App prompt']));
+      await expect(committedIdentity.promise).resolves.toBe(transcriptPath);
+    } finally {
+      committedIdentity.resolve(undefined);
+      await hookCompletion;
+      await operations.disposeProviderSession();
+    }
+  });
+
   it('refuses malformed native configuration before terminal launch and preserves the original file', async () => {
     const configDir = await mkdtemp(join(tmpdir(), 'claudeterm-invalid-config-'));
     const configPath = join(configDir, '.claude.json');

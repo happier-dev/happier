@@ -54,10 +54,11 @@ export type ClaudeUnifiedProviderTranscriptPublisherParams = Readonly<{
   ctx: ProviderTranscriptContext;
   historicalProviderSessionId?: string;
   onSourceFollowFailure?: (error: Error) => void;
+  onProveTranscriptIdentity?: (binding: ClaudeUnifiedProviderTranscriptAcceptedBinding) => void;
   onPublishPayload?: (payload: ClaudeProviderTranscriptPayload) => void | Promise<void>;
   /**
-   * Optional observer invoked for EVERY parsed raw transcript row, BEFORE the
-   * visibility filter that drops `attachment`/`system` rows from the rendered
+   * Observes parsed raw transcript rows outside initial resume catch-up, before
+   * the visibility filter drops `attachment`/`system` rows from the rendered
    * transcript. This is the single shared raw-row seam where derived work-state
    * sources (e.g. the native `/goal` source, which consumes `goal_status`
    * attachments + the system-init `slash_commands`) observe the stream without
@@ -506,7 +507,22 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     }
   }
 
+  function proveTranscriptIdentity(activeBinding: TranscriptBinding, row: RawJSONLines): boolean {
+    const primary = isClaudeUnifiedPrimaryTranscriptRow(row, activeBinding.providerSessionId);
+    if (primary && !activeBinding.sourceMaterialized) {
+      // The host can only admit the ordered source after Home commits the proven identity.
+      activeBinding.sourceMaterialized = true;
+      params.onProveTranscriptIdentity?.(toAcceptedBinding(activeBinding));
+    }
+    return primary;
+  }
+
   async function observeRawRow(activeBinding: TranscriptBinding, row: RawJSONLines): Promise<void> {
+    const catchingUpResume = initialResumeCatchUpBindings.has(activeBinding);
+    // Explicit reopens still admit the saved identity before publishing replay proof.
+    if (catchingUpResume && params.historicalProviderSessionId !== undefined) return;
+    const primary = proveTranscriptIdentity(activeBinding, row);
+    if (catchingUpResume) return;
     try {
       await params.onObserveRow?.(row, {
         providerSessionId: activeBinding.providerSessionId,
@@ -516,17 +532,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     } catch (error) {
       params.ctx.logger.debug('[ClaudeUnifiedTerminal] transcript row observer failed (non-fatal)', { error });
     }
-    if (isClaudeUnifiedPrimaryTranscriptRow(row, activeBinding.providerSessionId)) {
-      // The native row observer publishes the proven identity before the host's
-      // ordered source reader admits that exact committed identity.
-      activeBinding.sourceMaterialized = true;
-      await ensureSourceFollow(activeBinding);
-    }
-  }
-
-  function shouldObserveRawRow(activeBinding: TranscriptBinding, row: Readonly<Record<string, unknown>>): boolean {
-    void row;
-    return !initialResumeCatchUpBindings.has(activeBinding);
+    if (primary) await ensureSourceFollow(activeBinding);
   }
 
   async function processLine(activeBinding: TranscriptBinding, rawLine: string): Promise<void> {
@@ -545,9 +551,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
         && isRecord(rawRow.attachment)
         && rawRow.attachment.type === 'queued_command';
       if (nativeQueuedCommandOperation || isQueuedCommandAttachment) {
-        if (shouldObserveRawRow(activeBinding, rawRow)) {
-          await observeRawRow(activeBinding, rawRow as RawJSONLines);
-        }
+        await observeRawRow(activeBinding, rawRow as RawJSONLines);
         // Independent file-follow drives derived work state only. Acceptance is ordered by
         // the host after prior transcript rows have reached durable import custody.
         return;
@@ -563,9 +567,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     }
     // Single shared raw-row seam: derived work-state sources observe every parsed
     // row (incl. `attachment`/`system`) before the visibility filter drops them.
-    if (shouldObserveRawRow(activeBinding, row)) {
-      await observeRawRow(activeBinding, row);
-    }
+    await observeRawRow(activeBinding, row);
     const payload = projectClaudeTranscriptRowToProviderPayload({
       providerSessionId: activeBinding.providerSessionId,
       row,
@@ -594,6 +596,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     if (input.phase === 'initial_replay') {
       const row = parseRawJsonLinesObject(input.row);
       if (row) {
+        if (!activeBinding.sourceMaterialized) proveTranscriptIdentity(activeBinding, row);
         // Replay settles task results through the same ordered projector as live rows.
         const projectedTaskResult = activeBinding.taskNotificationProjector.project(row, undefined, activeBinding.providerSessionId);
         await params.onObserveRow?.(row, {
@@ -627,6 +630,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     if (operation) return;
     const row = parseRawJsonLinesObject(input.row);
     if (!row) return;
+    if (!activeBinding.sourceMaterialized) proveTranscriptIdentity(activeBinding, row);
     const fact = readClaudeTaskLifecycleEnvelope(row);
     const projectedTaskResult = fact ? activeBinding.taskNotificationProjector.project(row) : null;
     await params.onObserveRow?.(row, {

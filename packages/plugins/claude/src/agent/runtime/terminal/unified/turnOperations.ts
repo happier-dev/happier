@@ -959,16 +959,16 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (unechoedTextLog.matches(typedPrompt.text)) unechoedTextLog.relinquish(typedPrompt.text, { once: true });
       else await publishHistorical?.(typedPrompt);
     },
+    onProveTranscriptIdentity: ({ providerSessionId, transcriptPath }) => {
+      adoptProviderSessionId({
+        providerSessionId,
+        transcriptPath,
+        transcriptPathProven: true,
+        reason: 'claude-unified-native-transcript',
+      });
+    },
     onObserveRow: async (row, observation) => {
       const primary = isClaudeUnifiedPrimaryTranscriptRow(row, observation.providerSessionId);
-      if (primary) {
-        adoptProviderSessionId({
-          providerSessionId: observation.providerSessionId,
-          transcriptPath: observation.transcriptPath,
-          transcriptPathProven: true,
-          reason: 'claude-unified-native-transcript',
-        });
-      }
       const replayingSource = observation.phase === 'initial_replay';
       const { publishHistorical } = observation;
       if ((observation.orderedSource || replayingSource)
