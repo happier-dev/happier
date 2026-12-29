@@ -2852,7 +2852,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // The attempt names the folder: a claim that ended before its Run was accepted leaves an unfinished one behind.
         if (openTriggeredRepository && !unused && poolProject && sessionPlacement?.kind === 'pool'
           && sessionPlacement.projectFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(sessionPlacement.projectFiles)
-          && claim.automationCause?.kind === 'trigger') {
+          && (cause.kind === 'trigger' || cause.kind === 'manual')) {
           const signal = claim.signal ?? new AbortController().signal;
           const [{ prepareEnrolledSessionProjectFiles }, { createManagedSessionDirectories }] = await Promise.all([
             import('@/session/creation/prepareEnrolledSessionProjectFiles'), import('@/session/creation/managedSessionDirectories')]);
