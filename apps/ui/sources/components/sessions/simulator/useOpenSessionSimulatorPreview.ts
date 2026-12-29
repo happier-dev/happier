@@ -15,8 +15,8 @@ import { createSimulatorPreviewDetailsTab } from './simulatorPreviewDetailsTab';
 /**
  * The one way to open a Session's simulator preview: its Details tab, which the Session details
  * runtime fills for the Session's Machine. Offered only while the Home's `devices.simulatorPreview`
- * decision is enabled and that Machine's daemon snapshot lists a simulator; otherwise null, so no
- * caller renders an entry that cannot land. The menu's existing open state admits each snapshot
+ * decision is enabled and that Machine's daemon doesn't answer that it has no simulator. A list that
+ * could not be read keeps the entry: the tab it opens says why. The menu's existing open state admits each snapshot
  * read, keeping the last answer while closed and while the next opening asks again.
  */
 export function useOpenSessionSimulatorPreview(
@@ -35,15 +35,15 @@ export function useOpenSessionSimulatorPreview(
     const admitted = featureEnabled && machineId !== null;
     const machineKey = admitted ? JSON.stringify([serverId, machineId]) : null;
     // The daemon's last answer for this Machine; another Machine's answer never carries over.
-    const [listed, setListed] = React.useState<Readonly<{ machineKey: string; hasSimulator: boolean }> | null>(null);
+    const [listed, setListed] = React.useState<Readonly<{ machineKey: string; offered: boolean }> | null>(null);
     React.useEffect(() => {
         if (!input.active || !machineKey || !machineId) return;
         const controller = new AbortController();
         void fetchSimulatorPreviewSnapshotViaMachineRpc({ machineId, serverId, signal: controller.signal }).then((result) => {
             if (controller.signal.aborted) return;
-            const hasSimulator = result.ok && result.snapshot.resources.length > 0;
-            setListed((previous) => previous?.machineKey === machineKey && previous.hasSimulator === hasSimulator
-                ? previous : { machineKey, hasSimulator });
+            const offered = !result.ok || result.snapshot.resources.length > 0;
+            setListed((previous) => previous?.machineKey === machineKey && previous.offered === offered
+                ? previous : { machineKey, offered });
         });
         return () => controller.abort();
     }, [machineId, machineKey, serverId, input.active]);
@@ -51,7 +51,7 @@ export function useOpenSessionSimulatorPreview(
     const openDetailsTab = useOptionalDetailsTabOpener(
         useDestinationPaneScopeId(createSessionPaneScopeId(input.sessionId, serverId ?? undefined)),
     );
-    const usable = machineKey !== null && listed?.machineKey === machineKey && listed.hasSimulator && openDetailsTab !== null;
+    const usable = machineKey !== null && listed?.machineKey === machineKey && listed.offered && openDetailsTab !== null;
     const open = React.useCallback(() => {
         openDetailsTab?.(createSimulatorPreviewDetailsTab({ title: t('simulatorPreview.title') }), { intent: 'pinned' });
     }, [openDetailsTab]);
