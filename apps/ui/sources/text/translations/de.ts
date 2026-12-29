@@ -9131,6 +9131,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
       composerExecutionRunControls: "Review oder Lauf starten",
       crewStart: {
         search: "Voreinstellungen, Rollen und Crews suchen",
+        leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} startet ${names}`,
         keepRunningAsBot: "Als Bot weiterlaufen lassen",
         wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} Agenten arbeiten in deinem ganzen Home-Ordner.`,
         botDescription: "Die Leitung bleibt mit Namen und Gesicht aktiv",

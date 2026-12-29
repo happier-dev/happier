@@ -4060,6 +4060,9 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             };
             expect(readProfiles().selectedProfileId).toBeNull();
             expect(readProfiles().startAsLabel).toBe('Code');
+            // The composer's own permission and folder, for the details of a choice that sets neither.
+            expect(readProfiles().startAsPermissionLabel).toEqual(expect.any(String));
+            expect(readProfiles().startAsFolderLabel).toEqual(expect.any(String));
 
             authoringMemoryState.lastUsedProfile = 'profile_new';
             await hook.rerender();

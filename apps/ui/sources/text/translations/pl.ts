@@ -9018,6 +9018,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     composerExecutionRunControls: "Rozpoczynanie przeglądu lub wykonania",
     crewStart: {
       search: "Szukaj ustawień wstępnych, ról i zespołów",
+      leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} uruchamia: ${names}`,
       keepRunningAsBot: "Kontynuuj działanie jako bot",
       wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: agenci (${count}) będą pracować w całym Twoim folderze domowym.`,
       botDescription: "Lider pozostanie aktywny jako bot z nazwą i awatarem",

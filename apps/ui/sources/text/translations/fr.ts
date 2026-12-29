@@ -8990,6 +8990,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     composerExecutionRunControls: "Lancer une revue ou une exécution",
     crewStart: {
       search: "Rechercher des préréglages, des rôles et des équipes",
+      leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} démarre ${names}`,
       keepRunningAsBot: "Continuer en tant que bot",
       wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name} : ${count} agents travailleront dans tout votre dossier personnel.`,
       botDescription: "Le responsable reste actif avec un nom et un visage",

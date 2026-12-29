@@ -2745,6 +2745,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         try {
             await act(async () => { await vi.waitFor(() => expect({ startAs: props().startAsLabel, machine: props().selectedMachineId, canCreate: props().canCreate })
                 .toEqual({ startAs: 'Web crew', machine: 'credential-devbox', canCreate: true }), { timeout: 10_000 }); });
+            expect(props().statusBadges?.find(badge => badge.key === 'crew-start')?.renderPopover).toBeTypeOf('function');
             act(() => { void props().handleCreateSession(); });
             await vi.waitFor(() => expect(starts).toEqual([expect.objectContaining({
                 executionTarget: expect.objectContaining({ machineId: 'credential-devbox' }) })]), { timeout: 10_000 });

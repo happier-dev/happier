@@ -7863,6 +7863,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     selectAiProfileDescription: "選擇預設、小隊或角色。它決定此工作階段的運作方式。",
     crewStart: {
       search: "搜尋預設、角色和小隊",
+      leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} 啟動 ${names}`,
       keepRunningAsBot: "以機器人身分繼續執行",
       wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}：${count} 個代理程式將在你的整個主資料夾中工作。`,
       botDescription: "領隊將以有名字和頭像的機器人身分保持執行",

@@ -237,7 +237,6 @@ import { applyNewSessionDraftAgentIntent, useNewSessionAgentPickerEngineSelectio
 import { useNewSessionProfileSelectionPresentation } from '@/components/sessions/new/hooks/screenModel/useNewSessionProfileSelectionPresentation';
 import { BUILT_IN_SESSION_PRESETS, DEFAULT_SESSION_PRESET_ID, readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { projectSessionStartPresetV1, resolveSessionStartV1, type SessionStartRoutingV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
-import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useRoleCatalogEntryValue, useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
 import { useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import { useNewSessionProfileActions } from '@/components/sessions/new/hooks/screenModel/useNewSessionProfileActions';
@@ -433,6 +432,8 @@ import type { AgentCloudControllerProps } from '@/agents/registry/agentCloudDecl
 import { buildCloudEnvironmentSelection, readCloudCredential, readCloudEnvironmentCredentialRef, readCloudEnvironmentDefaults, readCloudEnvironmentFields, readCloudPayerLabel, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import { useNewSessionCrewStatusBadge } from '@/components/sessions/new/startAs/useNewSessionCrewStatusBadge';
 import { AgentCloudEnvironmentFields, readCloudDefaultRepository } from '../placement/AgentCloudEnvironmentFields';
 import { resolveScmRemoteWebLink } from '@happier-dev/protocol/scm/remoteWebUrl';
 
@@ -5660,7 +5661,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 dotColor: theme.colors.status.connecting, isPulsing: true };
     }, [agentLaunchRefusal, startFailureLine, changeManagedMachine, cloudAccountMissing, cloudAccountPickerKey, cloudAuthoring.ready, cloudAuthoring.reason, cloudSelected, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,
         launchStatus.line, launchWaitingStatus, openCloudAccountPicker, requestComposerPicker, selectedPoolOverfull, theme, translateCloud]);
-    const crewLeadName = previewCrew?.lead?.label ?? (startRole ? roleDisplayName(startRole) : undefined);
+    const crewStatusBadge = useNewSessionCrewStatusBadge({ crew: previewCrew, crewId: previewCrewId, serverId: targetServerId,
+        accountLifetime: roleAccountLifetime, keepRunningAsBot: selectedCrewId !== null && keepRunningAsBot === true });
     const showHomeCloudPlainBadge = cloudUsesHome && homeCloudConsentNotice === null;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {
         const badges = [...launchStatus.badges, ...(input?.statusBadges ?? []),
@@ -5670,12 +5672,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             label: t('settingsAccount.notEndToEndEncrypted'),
             icon: tint => <Icon name="lock-open" size={ICON_SIZE.xs} color={tint} />,
         });
-        if (selectedCrewId && previewCrew) {
-            const facts = [previewCrew.name, crewLeadName, keepRunningAsBot ? t('newSession.crewStart.keepRunningAsBot') : undefined];
-            badges.push({ key: 'crew-start', placement: 'withStatus', emphasis: 'quiet', label: facts.filter(Boolean).join(' · ') });
-        }
+        if (crewStatusBadge) badges.push(crewStatusBadge);
         return badges;
-    }, [crewLeadName, input?.statusBadges, keepRunningAsBot, launchStatus.badges, previewCrew, promptLinkBanner.statusBadge, selectedCrewId, showHomeCloudPlainBadge]);
+    }, [crewStatusBadge, input?.statusBadges, launchStatus.badges, promptLinkBanner.statusBadge, showHomeCloudPlainBadge]);
 
     // Instructions before the first input (plans 60 §2, 61 I61-1) are one setup-rail chip (owner 2026-10-30):
     // a Bot draft invites them; any draft that already carries a document or retained authoring shows it,
@@ -5873,6 +5872,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
             setFavoriteProfileIds,
             selectedProfileId,
             startAsLabel,
+            startAsFolderLabel: directoryKind === 'path' && selectedPath.trim()
+                ? formatPathRelativeToHome(selectedPath, displayedMachineHomeDir ?? undefined, { homeLabel: t('workspacePresentation.homeFolder') })
+                : t('newSession.folder.noFolder'),
+            // A permission the chosen setup brings is not the composer's; another choice wouldn't start with it.
+            startAsPermissionLabel: inheritedPermissionMode !== undefined && !permissionModeExplicit ? undefined
+                : getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
             roleSelection,
             crewSelection,
             useOwnAccountForThisStart,
@@ -6054,9 +6059,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         profilesProps: wizardProfilesProps,
         serverId: targetServerId,
         machineName: selectedMachineSentenceName ?? (selectedMachineId || undefined),
-        folderLabel: directoryKind === 'path' && selectedPath.trim()
-            ? formatPathRelativeToHome(selectedPath, displayedMachineHomeDir ?? undefined, { homeLabel: t('workspacePresentation.homeFolder') })
-            : t('newSession.folder.noFolder'),
         popoverBoundaryRef,
     });
 

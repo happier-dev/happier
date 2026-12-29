@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
+import { buildCrewRosterMarkV1, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
 import { lockedArtifactLine } from '@/components/artifacts/presentLockedArtifact';
@@ -149,11 +149,8 @@ function StartAsCrewRoster({ serverId, api, ready, crewId, roleNames, markId, se
   selection?: NewSessionCrewSelection;
 }>) {
   const styles = stylesheet;
-  const presentEngine = useRoleEnginePresentation(serverId);
   const detail = useCrewDetail(api, crewId, ready && selection === undefined);
   const crew = selection?.selectedCrew ?? (detail.result?.ok ? detail.result.value.crew : null);
-  const agentIdForRow = React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[]) =>
-    markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1)), [markId]);
   if (!crew) {
     const failed = selection?.selectedCrewFailed ?? detail.result?.ok === false;
     return failed ? (
@@ -163,6 +160,19 @@ function StartAsCrewRoster({ serverId, api, ready, crewId, roleNames, markId, se
       </View>
     ) : <Text variant="meta">{t('common.loading')}</Text>;
   }
+  return <CrewStartRoster crew={crew} serverId={serverId} roleNames={roleNames} markId={markId} />;
+}
+
+/** The agents of a Crew that has been read, each with its own mark, name and engine. */
+export function CrewStartRoster({ crew, serverId, roleNames, markId }: Readonly<{
+  crew: CrewArtifactV1;
+  serverId?: string | null;
+  roleNames: ReadonlyMap<string, string>;
+  markId: ReturnType<typeof useCrewMarkIds>;
+}>) {
+  const presentEngine = useRoleEnginePresentation(serverId);
+  const agentIdForRow = React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[]) =>
+    markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1)), [markId]);
   return <CrewRosterList crew={crew} density="compact" agentIdForRow={agentIdForRow}
     titleOf={(row) => row.label ?? (row.roleId ? roleNames.get(row.roleId) ?? t('roles.rail.unavailableRole') : t('crews.rowName'))}
     metaOf={({ setup }) => {

@@ -8886,6 +8886,7 @@ export const zhHans: TranslationStructure = {
     composerExecutionRunControls: "开始审查或运行",
     crewStart: {
       search: "搜索预设、角色和小队",
+      leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} 启动 ${names}`,
       keepRunningAsBot: "以机器人身份继续运行",
       wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}：${count} 个代理将在你的整个主文件夹中工作。`,
       botDescription: "领队将以有名字和头像的机器人身份保持运行",

@@ -8629,6 +8629,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     composerExecutionRunControls: "Inicia una revisió o una execució",
     crewStart: {
       search: "Cerca predefinits, rols i equips",
+      leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} inicia ${names}`,
       keepRunningAsBot: "Continua com a bot",
       wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agents treballaran a tota la teva carpeta personal.`,
       botDescription: "El líder continua actiu amb un nom i una cara",

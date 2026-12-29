@@ -43,6 +43,8 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'setFavoriteProfileIds'
         | 'selectedProfileId'
         | 'startAsLabel'
+        | 'startAsFolderLabel'
+        | 'startAsPermissionLabel'
         | 'roleSelection'
         | 'crewSelection'
         | 'useOwnAccountForThisStart'

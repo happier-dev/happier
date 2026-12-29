@@ -129,6 +129,9 @@ export interface NewSessionWizardProfilesProps {
     setFavoriteProfileIds: (ids: string[]) => void | Promise<void>;
     selectedProfileId: string | null;
     startAsLabel?: string;
+    /** The folder and permission this composer starts with, for the details of a choice that leaves them to it. */
+    startAsFolderLabel?: string;
+    startAsPermissionLabel?: string;
     roleSelection?: import('../startAs/startAsPickerTypes').NewSessionRoleSelection;
     crewSelection?: import('../startAs/startAsPickerTypes').NewSessionCrewSelection;
     useOwnAccountForThisStart?: () => void;

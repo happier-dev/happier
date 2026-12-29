@@ -11,12 +11,13 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
-import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
+import { storage, useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
 import { StartAsPicker } from './StartAsPicker';
-import type { NewSessionCrewSelection, NewSessionRoleSelection, StartAsChoice, StartAsFact, StartAsRow, StartAsSection } from './startAsPickerTypes';
+import { readLastUsedCrewId } from './readLastUsedCrewId';
+import { startAsChoiceKey, type NewSessionCrewSelection, type NewSessionRoleSelection, type StartAsChoice, type StartAsFact, type StartAsRow, type StartAsSection } from './startAsPickerTypes';
 import { useStartAsCrewSource } from './useStartAsCrewSource';
 import { useStartAsPresetSource } from './useStartAsPresetSource';
 import { useStartAsRoleSource } from './useStartAsRoleSource';
@@ -32,6 +33,8 @@ type Props = Readonly<{
   serverId?: string | null;
   machineName?: string | null;
   folderLabel?: string | null;
+  /** What this start may do without asking, as the composer says it; absent while the chosen setup decides it. */
+  permissionLabel?: string | null;
   /** Absent where this composer can't start as a Role or a Crew; its section is then not listed. */
   roleSelection?: NewSessionRoleSelection;
   crewSelection?: NewSessionCrewSelection;
@@ -98,19 +101,22 @@ export function NewSessionStartAsContent(props: Props) {
   const selected: StartAsChoice = crewSelection?.value ? { kind: 'crew', id: crewSelection.value }
     : roleSelection?.value ? { kind: 'role', id: roleSelection.value }
       : { kind: 'preset', id: profilesListProps.selectedProfileId || DEFAULT_SESSION_PRESET_ID };
-  // Recent: what was chosen when the picker opened, then the last Preset a Session started with. It stays put
-  // while the picker is open, so choosing a Crew never moves the row under the pointer.
+  // Recent: what was chosen when the picker opened, then the last Preset and the last Crew a Session started with.
+  // It stays put while the picker is open, so choosing a Crew never moves the row under the pointer.
   const [recent] = React.useState((): StartAsChoice[] => {
-    const lastId = typeof lastUsedProfile === 'string' && lastUsedProfile.length > 0 ? lastUsedProfile : null;
-    return lastId && !(selected.kind === 'preset' && selected.id === lastId)
-      ? [selected, { kind: 'preset', id: lastId }]
-      : [selected];
+    const lastCrewId = crewSelection ? readLastUsedCrewId(storage.getState().sessions) : null;
+    const used: StartAsChoice[] = [
+      ...(typeof lastUsedProfile === 'string' && lastUsedProfile.length > 0 ? [{ kind: 'preset' as const, id: lastUsedProfile }] : []),
+      ...(lastCrewId ? [{ kind: 'crew' as const, id: lastCrewId }] : []),
+    ];
+    return [selected, ...used.filter((choice) => startAsChoiceKey(choice) !== startAsChoiceKey(selected))];
   });
 
   const composerFacts = React.useMemo((): StartAsFact[] => [
     ...(props.machineName ? [{ id: 'machine', label: t('newSession.startAs.machine'), value: props.machineName }] : []),
     ...(props.folderLabel ? [{ id: 'folder', label: t('newSession.wizardSection.folder'), value: props.folderLabel }] : []),
-  ], [props.folderLabel, props.machineName]);
+    ...(props.permissionLabel ? [{ id: 'permission', label: t('newSession.startAs.permission'), value: props.permissionLabel }] : []),
+  ], [props.folderLabel, props.machineName, props.permissionLabel]);
 
   const onChoose = useEventCallback((row: StartAsRow) => {
     if (row.kind === 'role') roleSelection?.onChange(row.id);

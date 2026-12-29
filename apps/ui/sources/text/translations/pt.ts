@@ -9268,6 +9268,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     composerExecutionRunControls: "Iniciar uma revisão ou execução",
     crewStart: {
       search: "Pesquisar predefinições, funções e equipas",
+      leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} inicia ${names}`,
       keepRunningAsBot: "Continuar a funcionar como bot",
       wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agentes vão trabalhar em toda a sua pasta pessoal.`,
       botDescription: "O líder permanece ativo com um nome e um rosto",

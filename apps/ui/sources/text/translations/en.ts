@@ -9752,6 +9752,7 @@ const enNewSession = {
   title: 'Start New Session',
   crewStart: {
     search: "Search presets, roles and crews",
+    leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} starts ${names}`,
     keepRunningAsBot: "Keep running as a Bot",
     wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agents will work in your whole home folder.`,
     botDescription: "The lead stays on with a name and a face",

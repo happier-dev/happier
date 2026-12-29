@@ -9167,6 +9167,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     composerExecutionRunControls: "Iniciar una revisión o una ejecución",
     crewStart: {
       search: "Buscar preajustes, roles y equipos",
+      leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} inicia ${names}`,
       keepRunningAsBot: "Seguir funcionando como bot",
       wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agentes trabajarán en toda tu carpeta personal.`,
       botDescription: "El líder sigue activo con nombre y cara",

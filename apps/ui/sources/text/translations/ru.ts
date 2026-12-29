@@ -8909,6 +8909,7 @@ export const ru: TranslationStructure = {
     composerExecutionRunControls: "Начало проверки или запуска",
     crewStart: {
       search: "Поиск настроек, ролей и команд",
+      leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} запускает: ${names}`,
       keepRunningAsBot: "Продолжать работу как бот",
       wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: агенты (${count}) будут работать во всей вашей домашней папке.`,
       botDescription: "Руководитель останется активным с именем и аватаром",

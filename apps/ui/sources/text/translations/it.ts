@@ -9399,6 +9399,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     composerExecutionRunControls: "Avvia una revisione o un’esecuzione",
     crewStart: {
       search: "Cerca preset, ruoli e squadre",
+      leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} avvia ${names}`,
       keepRunningAsBot: "Continua come bot",
       wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agenti lavoreranno in tutta la tua cartella home.`,
       botDescription: "Il responsabile resta attivo con un nome e un volto",

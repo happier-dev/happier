@@ -48,6 +48,8 @@ export function useNewSessionWizardProps(params: Readonly<{
 
     // Profiles section
     startAsLabel?: NewSessionWizardProfilesProps['startAsLabel'];
+    startAsFolderLabel?: NewSessionWizardProfilesProps['startAsFolderLabel'];
+    startAsPermissionLabel?: NewSessionWizardProfilesProps['startAsPermissionLabel'];
     roleSelection?: NewSessionWizardProfilesProps['roleSelection'];
     crewSelection?: NewSessionWizardProfilesProps['crewSelection'];
     useOwnAccountForThisStart?: NewSessionWizardProfilesProps['useOwnAccountForThisStart'];
@@ -308,6 +310,8 @@ export function useNewSessionWizardProps(params: Readonly<{
     const wizardProfilesProps = React.useMemo((): NewSessionWizardProfilesProps => {
         return {
             startAsLabel: params.startAsLabel,
+            startAsFolderLabel: params.startAsFolderLabel,
+            startAsPermissionLabel: params.startAsPermissionLabel,
             roleSelection: params.roleSelection,
             crewSelection: params.crewSelection,
             useOwnAccountForThisStart: params.useOwnAccountForThisStart,
@@ -351,6 +355,8 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.setFavoriteProfileIds,
         params.suppressNextSecretAutoPromptKeyRef,
         params.startAsLabel,
+        params.startAsFolderLabel,
+        params.startAsPermissionLabel,
         params.roleSelection,
         params.crewSelection,
         params.useOwnAccountForThisStart,

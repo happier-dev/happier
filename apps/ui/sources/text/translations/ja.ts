@@ -9481,6 +9481,7 @@ localTailscale: {
     composerExecutionRunControls: "レビューや実行を開始",
     crewStart: {
       search: "プリセット、ロール、クルーを検索",
+      leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} が ${names} を開始`,
       keepRunningAsBot: "ボットとして稼働を続ける",
       wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}：${count} 個のエージェントがホームフォルダ全体で作業します。`,
       botDescription: "リードが名前と顔を持つボットとして稼働を続けます",

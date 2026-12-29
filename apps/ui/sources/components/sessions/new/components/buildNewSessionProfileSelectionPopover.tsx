@@ -14,7 +14,6 @@ type Params = Readonly<{
     profilesProps: NewSessionWizardProfilesProps;
     serverId?: string | null;
     machineName?: string | null;
-    folderLabel?: string | null;
     popoverBoundaryRef: React.RefObject<any> | null;
 }>;
 
@@ -84,7 +83,8 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
                 useOwnAccount={params.profilesProps.useOwnAccountForThisStart}
                 serverId={params.serverId}
                 machineName={params.machineName}
-                folderLabel={params.folderLabel}
+                folderLabel={params.profilesProps.startAsFolderLabel}
+                permissionLabel={params.profilesProps.startAsPermissionLabel}
             />
         ),
     };
