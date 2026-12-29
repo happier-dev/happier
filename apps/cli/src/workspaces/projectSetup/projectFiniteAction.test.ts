@@ -1,3 +1,15 @@
+import { spawnSync } from 'node:child_process';
+import { createEmptyActionAutomationPortV1 } from '../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
+import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { openProject } from '@/workspaces/activation/openProject';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
+import { createScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
+import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegistry';
+import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
+import { createGithubScmHostingProviderAdapter } from '../../../../../packages/plugins/scm-github/src/adapter';
+import { createGithubRestAdapter } from '../../../../../packages/plugins/scm-github/src/pullRequests/restAdapter';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
@@ -395,6 +407,201 @@ describe('authenticated finite Project Action owner', () => {
                 reviewedEffectDigest, currentEffectDigest: reviewedEffectDigest, approvedAtMs: 1, expectedRevision: 'absent', authority: 'present_user' }),
         };
     }
+
+    describe.skipIf(process.platform === 'win32')('a Session-proposed Project script', () => {
+        const name = 'seed-test-data';
+        const files = ['.happier/project.json', 'seed.sh'] as const;
+        const marker = 'seed-fixture\n';
+        const prompt = 'Create seed.sh and declare seed-test-data in .happier/project.json; write fixture data only when run; do not commit.';
+
+        async function propose(h: Awaited<ReturnType<typeof harness>>) {
+            const git = (args: string[]) => runScmExecutable(h.root, 'git', args);
+            git(['init', '-b', 'main']);
+            git(['config', 'user.name', 'Test Author']);
+            git(['config', 'user.email', 'test-author@example.test']);
+            git(['add', 'Makefile']);
+            git(['commit', '-m', 'Initial checkout']);
+            const base = git(['rev-parse', 'HEAD']);
+            git(['switch', '-c', 'seed-proposal']);
+
+            const executor = createActionExecutor({
+                actionAutomations: createEmptyActionAutomationPortV1(),
+                // The coding Agent is the external boundary. Its writes use the
+                // directory and initial task delivered by the Session Action.
+                sessionSpawnNew: async ({ admittedInput, executionTarget }) => {
+                    if (admittedInput?.directory?.kind !== 'path' || !executionTarget) throw new Error('Unaddressed Session');
+                    expect(admittedInput.directory).toEqual({ kind: 'path', path: h.root });
+                    expect(admittedInput.initialInput).toMatchObject({ text: prompt });
+                    const checkout = admittedInput.directory.path;
+                    await mkdir(join(checkout, '.happier'));
+                    await writeFile(join(checkout, files[0]), JSON.stringify({
+                        version: 1, scripts: { [name]: { source: { kind: 'command', command: 'sh ./seed.sh' } } },
+                    }) + '\n');
+                    await writeFile(join(checkout, files[1]), "#!/bin/sh\nprintf '%s\\n' seed-fixture > seed.marker\n");
+                    return { type: 'success', disposition: 'created', sessionId: 'seed-session', executionTarget,
+                        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'fixture-initial-input' } };
+                },
+            });
+            const input = SessionSpawnNewInputV2Schema.parse({
+                creationKey: 'seed-session', executionTarget: { serverId: h.address.serverId, machineId: h.address.machineId },
+                directory: { kind: 'path', path: h.address.rootPath },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                initialInput: { text: prompt },
+            });
+            const started = await executor.execute('session.spawn_new', projectSessionSpawnNewActionInputV2(input),
+                { surface: 'cli', authority: 'present_user', serverId: h.address.serverId, runtimeAccountId: 'owner' });
+            expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { sessionId: 'seed-session' } });
+
+            const registry = createTestGitScmBackendRegistry();
+            const scm = (actionId: Parameters<typeof executeScmActionOperation>[0]['actionId'],
+                input: Record<string, unknown> = {}, backend = registry) => executeScmActionOperation({
+                actionId, input: { cwd: h.root, ...input }, workingDirectory: h.root, registry: backend,
+                accessPolicy: { kind: 'restrictedRoots', roots: [h.root] },
+            });
+            const snapshot = await scm('scm.status.snapshot');
+            expect(snapshot).toMatchObject({ success: true, snapshot: { entries: files.map(path => ({ path })) } });
+            for (const [path, content] of [[files[0], JSON.stringify(name)], [files[1], 'seed-fixture']] as const) {
+                const diff = await scm('scm.diff.file', { path, area: 'both' });
+                expect(diff).toMatchObject({ success: true, diff: expect.stringContaining(content) });
+            }
+            expect(git(['rev-parse', 'HEAD'])).toBe(base);
+            expect(git(['diff', '--cached', '--name-only'])).toBe('');
+            await expect(access(join(h.root, 'seed.marker'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+            return { git, scm, base, commit: () => scm('scm.commit.create', {
+                message: 'Add test data seed', scope: { kind: 'paths', include: files },
+            }) };
+        }
+
+        it('runs the reviewed script from a checkout reopened after the explicit commit', async ({ onTestFinished }) => {
+            const home = await mkdtemp(join(tmpdir(), 'happier-seed-home-'));
+            roots.push(home);
+            const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
+            onTestFinished(() => { scope.restore(); reloadConfiguration(); });
+            const homeId = 'srv_seed_home';
+            const serverUrl = 'https://home.example';
+            scope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: homeId, HAPPIER_SERVER_URL: serverUrl });
+            reloadConfiguration();
+            await seedTestServerProfile({ id: homeId, homeId, serverUrl });
+            const h = await harness(undefined, null, 'machine', ownerToken, homeId, homeId);
+            const { git, commit, base } = await propose(h);
+            const committed = await commit();
+            expect(committed, JSON.stringify(committed)).toMatchObject({ success: true });
+            expect(git(['rev-parse', 'HEAD^'])).toBe(base);
+            expect(git(['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD']).split('\n')).toEqual(files);
+
+            const parent = await mkdtemp(join(tmpdir(), 'happier-reopened-seed-'));
+            roots.push(parent);
+            const checkout = join(parent, 'checkout');
+            runScmExecutable(parent, 'git', ['clone', '--branch', 'seed-proposal', h.root, checkout]);
+            expect(runScmExecutable(checkout, 'git', ['rev-parse', 'HEAD'])).toBe(git(['rev-parse', 'HEAD']));
+            h.get.mockImplementation(async url => ({ status: 200,
+                data: String(url).endsWith('/v1/machines/machine') ? { machine: {
+                    id: 'machine', active: true, installationId: 'installation', metadataVersion: 1,
+                    metadata: encodePlainMachineStoredContent({ host: 'machine', platform: 'linux', homeDir: home,
+                        happyCliVersion: 'test', happyHomeDir: home }),
+                    daemonStateVersion: 0, daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                } } : String(url).endsWith('/v1/account/encryption/currentness') ? createAccountEncryptionCurrentnessFixture()
+                    : { mode: 'plain', updatedAt: 1 } }));
+            const projectRows = createProjectAccountRowsHttpBoundary([]);
+            const otherHomePost = h.post.getMockImplementation()!;
+            h.post.mockImplementation((url, body, config) => String(url).includes('/project-rows/')
+                ? projectRows(String(url), body) : otherHomePost(url, body, config));
+            const opened = await openProject({ serverId: h.address.serverId, machineId: h.address.machineId,
+                source: { kind: 'folder', path: checkout }, materialization: { kind: 'attach' },
+            }, { serverId: h.runtime.serverId, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl,
+                machineId: h.runtime.machineId, accountId: h.runtime.accountId, readCredentials: async () => h.runtime.credentials,
+                registry: createTestGitScmBackendRegistry(),
+            }, { ...h.context, callerAuthority: 'present_user' });
+            expect(opened, JSON.stringify(opened)).toMatchObject({ kind: 'opened', directory: checkout });
+            if (opened.kind !== 'opened' || !('machineId' in opened.workspace)) throw new Error('Expected the reopened Machine checkout');
+            const outcome = await h.rpcInvoke('projects.script.run', {
+                workspace: opened.workspace, selection: { kind: 'named', name },
+            });
+            expect(outcome, JSON.stringify(outcome)).toMatchObject({ operation: { operationId: 'operation' } });
+            const terminal = h.operationRuntime.runner.waitForTerminal({ accountId: 'owner', machineId: 'machine' }, 'operation');
+            try {
+                await Promise.race([h.firstSpawn, terminal.then(result => { throw new Error(JSON.stringify(result)); })]);
+                const { params, pty } = h.spawned[0]!;
+                expect(params.options.cwd).toBe(checkout);
+                if (!Array.isArray(params.args)) throw new Error('Expected the POSIX argument vector');
+                const process = spawnSync(params.file, params.args, { cwd: params.options.cwd, env: params.options.env });
+                pty.exit(process.status ?? 1);
+                expect(process.error).toBeUndefined();
+                expect(await terminal).toMatchObject({ state: 'succeeded' });
+                expect(await readFile(join(checkout, 'seed.marker'), 'utf8')).toBe(marker);
+                await expect(access(join(h.root, 'seed.marker'))).rejects.toMatchObject({ code: 'ENOENT' });
+            } finally { await h.operationRuntime.runner.retireProjectFiniteOperations(); }
+        });
+
+        it('sends the explicitly published proposal branch across the forge HTTP boundary', async () => {
+            const h = await harness();
+            const { git, scm, commit, base } = await propose(h);
+            expect(await commit()).toMatchObject({ success: true });
+            const head = git(['rev-parse', 'HEAD']);
+            expect(head).not.toBe(base);
+            const remote = await mkdtemp(join(tmpdir(), 'happier-seed-remote-'));
+            roots.push(remote);
+            runScmExecutable(remote, 'git', ['init', '--bare', '-b', 'main']);
+            git(['remote', 'add', 'origin', 'https://github.com/test-project/fixtures.git']);
+            git(['remote', 'set-url', '--push', 'origin', remote]);
+            git(['push', 'origin', 'main']);
+            const pushed = await scm('scm.remote.push', { remote: 'origin', branch: 'seed-proposal' });
+            expect(pushed, JSON.stringify(pushed)).toMatchObject({ success: true });
+            expect(runScmExecutable(remote, 'git', ['rev-parse', 'refs/heads/seed-proposal'])).toBe(head);
+            git(['branch', '--set-upstream-to', 'origin/seed-proposal']);
+            git(['config', '--unset', 'remote.origin.pushurl']);
+            git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+
+            const posts: Array<{ path: string; body: unknown }> = [];
+            const title = 'Add test data seed';
+            const providers = createScmHostingProviderRegistry({
+                providers: [{ id: 'github', pluginId: 'happier.scm.forge.github', kind: 'github',
+                    displayName: 'GitHub', capabilities: ['detect', 'pullRequest'], authService: 'github-account' }],
+                runtimeRegistrations: [{ pluginId: 'happier.scm.forge.github', occurrenceId: 'seed-fixture',
+                    registration: { id: 'github', adapter: { routing: createGithubScmHostingProviderAdapter(),
+                        pullRequests: createGithubRestAdapter({ fetcher: async (url, init) => {
+                            if (init?.method !== 'POST') return Response.json([]);
+                            posts.push({ path: new URL(url).pathname, body: JSON.parse(String(init.body)) });
+                            return Response.json({ number: 17, title, state: 'open', draft: false,
+                                html_url: 'https://github.com/test-project/fixtures/pull/17',
+                                base: { ref: 'main', sha: base },
+                                head: { ref: 'seed-proposal', sha: head, repo: { full_name: 'test-project/fixtures' } },
+                            });
+                        } }),
+                    } },
+                }],
+            });
+            const registration = createGitScmBackendRuntimeRegistration();
+            const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+                definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.backend.git/git',
+                executableDefinition: registration.runtime!, registration,
+                hostingProviderRuntimeServices: {
+                    resolveScmHostingProviderRegistry: async () => providers,
+                    resolveScmHostingTokenMaterialization: async () => ({ kind: 'available', token: 'fixture-forge-token' }),
+                },
+            })]);
+            const result = await scm('scm.pullRequest.openOrReuse', { base: 'main', head: 'seed-proposal', title, body: '' }, registry);
+            expect(result, JSON.stringify(result)).toMatchObject({ success: true });
+            expect(posts).toEqual([{ path: '/repos/test-project/fixtures/pulls',
+                body: expect.objectContaining({ base: 'main', head: 'seed-proposal', title }) }]);
+        });
+
+        it('refuses a different Account and a checkout mismatched with the requested workspace', async () => {
+            const h = await harness();
+            await propose(h);
+            const input = { workspace: h.address, selection: { kind: 'named', name } };
+            const foreign = { ...h.context, machineAdmission: { ...h.context.machineAdmission!, actorAccountId: 'other-account' } };
+            expect(await h.rpcInvoke('projects.script.run', input, foreign))
+                .toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
+            const wrongCheckout = await mkdtemp(join(tmpdir(), 'happier-wrong-seed-checkout-'));
+            roots.push(wrongCheckout);
+            expect(await h.rpcInvoke('projects.script.run', { ...input, workspace: { ...input.workspace, rootPath: wrongCheckout } }))
+                .toMatchObject({ ok: false, errorCode: 'project_workspace_changed' });
+            expect(h.spawned).toEqual([]);
+            await expect(access(join(h.root, 'seed.marker'))).rejects.toMatchObject({ code: 'ENOENT' });
+        });
+    });
 
     it('keeps registered finite Exec useful through Machine admission and the canonical finalizer when owner isolation is off', async () => {
         const h = await harness();
