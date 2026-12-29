@@ -306,10 +306,19 @@ export function resolveSessionPersonalAttentionForViewer(
         const homeAttention = withOthersMessageAttention(session.viewer.attention, source?.lifecycle ?? session, session.archivedAt);
         const attention = session.viewer.readState.state === 'tracking' && readExternalSessionUnread(session, source) === true
             ? addSessionPersonalAttentionReasonV1(homeAttention, 'unread') : homeAttention;
-        const pending = attention.reasons.includes('user_action_required') ? source ? readSessionListPresentationPendingFlags(source, messages)
-            : derivePendingRequestFlagsFromSession(session as Session, messages, statesCache) : null;
-        const reasons = pending && !pending.hasPendingUserActionRequests
-            ? attention.reasons.filter(reason => reason !== 'user_action_required') : attention.reasons;
+        // The Session's request projection can observe settlement before private viewer attention catches up.
+        const permissionCount = source ? source.pending.projected?.permissionCount
+            : (session as Session).pendingPermissionRequestCount;
+        const checkPermission = permissionCount === 0 && attention.reasons.includes('permission_required');
+        const pending = checkPermission || attention.reasons.includes('user_action_required')
+            ? source ? readSessionListPresentationPendingFlags(source, messages)
+                : derivePendingRequestFlagsFromSession(session as Session, messages, statesCache)
+            : null;
+        const permissionSettled = checkPermission && pending?.hasPendingPermissionRequests === false;
+        const userActionSettled = pending?.hasPendingUserActionRequests === false;
+        const reasons = permissionSettled || userActionSettled ? attention.reasons.filter(reason =>
+            !(reason === 'permission_required' && permissionSettled)
+            && !(reason === 'user_action_required' && userActionSettled)) : attention.reasons;
         const openedAttention = reasons.length === attention.reasons.length ? attention : {
             ...attention, reasons, needsAttention: reasons.length > 0, primary: reasons[0] ?? null,
         };
