@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createWorkItemsAccountFixture } from '@/dev/testkit/fixtures/workItemsPlugin';
 import { createBoardTaskActionContext } from '@/components/boards/model/boardTaskActionContext';
 
@@ -262,11 +263,12 @@ it.each([
             const declaration = contributes.actions[0]!;
             const invocation = createPluginActionInvocation({ pluginId, localId, declaration,
                 occurrenceSignal: registration.lifecycle.signal, isCurrent: registration.lifecycle.isCurrent });
-            const reviewing = Promise.withResolvers<void>();
-            const confirm = Promise.withResolvers<void>();
+            const reviewing = createDeferred<void>();
+            const confirm = createDeferred<void>();
             const gate = createPluginActionPresentUserGate({
                 resolve: () => ({ status: 'resolved', action: declaration, isCurrent: registration.lifecycle.isCurrent,
-                    policy: { ...declaration, qualifiedId: invocation.qualifiedId, occurrenceId: activation.occurrenceId,
+                    policy: { dangerLevel: declaration.dangerLevel, scopes: declaration.scopes, surfaces: declaration.surfaces,
+                        qualifiedId: invocation.qualifiedId, occurrenceId: activation.occurrenceId,
                         approvalRequiredByActionSettings: true, authorization: {
                             generation: { targetGeneration: activation.occurrenceId,
                                 desiredGeneration: activation.occurrenceId, appliedGeneration: activation.occurrenceId },

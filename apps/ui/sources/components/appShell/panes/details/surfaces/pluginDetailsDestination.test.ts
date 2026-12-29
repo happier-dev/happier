@@ -1395,7 +1395,6 @@ describe('a launched Details tab settling its mount', () => {
         const { placement, projection } = createDetailsTabProjection();
         const scopeId = 'session:session-1';
         const accountLifetime = captureActiveServerAccountScopeLifetime();
-        const outerScope = { scopeId, accountLifetime };
         let open: OpenSurface | undefined;
         const publishOpen = (next: OpenSurface | undefined) => { open = next; };
         const renderer = createPluginDetailsDestinationSurfaceRenderer({
@@ -1423,8 +1422,9 @@ describe('a launched Details tab settling its mount', () => {
             });
         }
 
-        const screen = await renderScreen(React.createElement(PluginDetailsDestinationLaunchScope, outerScope,
-            React.createElement(PhoneScenes)));
+        const screen = await renderScreen(React.createElement(PluginDetailsDestinationLaunchScope, {
+            scopeId, accountLifetime, children: React.createElement(PhoneScenes),
+        }));
         if (!open) throw new Error('Chat pane did not publish its destination opener');
         const launchInput = { draftId: 'draft-from-message' };
         const openFromChat = open;

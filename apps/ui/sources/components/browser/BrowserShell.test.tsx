@@ -603,7 +603,7 @@ describe('BrowserShell', () => {
     await screen.update(<BrowserShell {...props} />);
     expect(readTry()).toBeUndefined();
     await screen.update(<BrowserShell {...props} onTryApp={onTryApp} state={{ ...state,
-      viewsById: { ...state.viewsById, [view.viewId]: { ...view, currentUrl: undefined } },
+      viewsById: { ...state.viewsById, [view.viewId]: { ...view, currentUrl: null } },
     }} />);
     expect(readTry()).toBeUndefined();
   });

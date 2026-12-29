@@ -2090,7 +2090,11 @@ describe('Environment → Settings: checks, backups, previews', () => {
       readEnvironment: async () => ({ ...detail, targetLinks: detail.targetLinks.map(row => row.targetLink) }),
       listEnvironments: async () => ({ ok: true, items: [], nextCursor: null, coverage: 'complete' }),
       acquirePluginRuntimeRegistryLease: async () => ({ registry: { contributes }, release: async () => {} }),
-      listActionFormConnectedAccountOptions: async () => connected ? [{ value: watcherAccount, label: 'Fixture GitHub' }] : [],
+      listActionFormConnectedAccountOptions: async ({ selectOption }) => {
+        if (!connected) return [];
+        const option = selectOption({ value: watcherAccount, label: 'Fixture GitHub' });
+        return option === null ? [] : [option];
+      },
     });
     let effects = 0;
     const admissions: Array<Readonly<{ input: unknown; requestId?: string; reviewDigest?: string }>> = [];
