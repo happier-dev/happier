@@ -8,18 +8,19 @@ export type RenderedReportHtml = Readonly<{
 }>;
 
 /** Render one immutable report snapshot; every attachment is derived from those exact frozen bytes. */
-export async function renderReportSnapshotHtml(input: ReportSnapshotV1, options: Readonly<{ pdf?: boolean }> = {}): Promise<RenderedReportHtml> {
+export async function renderReportSnapshotHtml(input: ReportSnapshotV1, options: Readonly<{ pdfOnly: true } | { pdf?: boolean }> = {}): Promise<RenderedReportHtml> {
     const snapshot = ReportSnapshotV1Schema.parse(input);
     const chartCid = 'board-report-chart.png';
     const { renderReportSnapshotBody } = await import('../account/profile/render/publicProfileRenderer.generated.mjs');
     const rendered = renderReportSnapshotBody({ snapshot, chartCid });
     const attachments: NotificationAttachment[] = [];
-    if (rendered.chartSvg) {
+    const pdfOnly = 'pdfOnly' in options;
+    if (!pdfOnly && rendered.chartSvg) {
         const sharp = await loadSharp();
         const bytes = await sharp(Buffer.from(rendered.chartSvg)).flatten({ background: '#ffffff' }).ensureAlpha().png().toBuffer();
         attachments.push({ cid: chartCid, filename: chartCid, mime: 'image/png', bytes: new Uint8Array(bytes) });
     }
-    if (options.pdf) {
+    if (pdfOnly || options.pdf) {
         const { renderReportPdf } = await import('./reportPdfRenderer');
         const { title, bytes } = await renderReportPdf({ ...rendered, asOf: snapshot.asOf });
         // A name every computer can save: Windows refuses these characters.
@@ -27,7 +28,7 @@ export async function renderReportSnapshotHtml(input: ReportSnapshotV1, options:
         attachments.push({ filename, mime: 'application/pdf', bytes });
     }
     return {
-        html: `<!doctype html><html><head><meta charset="utf-8"><style>${rendered.css.replaceAll('<', '\\3c ')}</style></head><body>${rendered.markup}</body></html>`,
+        html: pdfOnly ? '' : `<!doctype html><html><head><meta charset="utf-8"><style>${rendered.css.replaceAll('<', '\\3c ')}</style></head><body>${rendered.markup}</body></html>`,
         attachments,
     };
 }
