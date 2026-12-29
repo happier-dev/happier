@@ -6,7 +6,7 @@ import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigation
 import type { WorkflowLocatorRepairController, WorkflowLocatorRepairState } from '@/components/workflows/run/useWorkflowLocatorRepair';
 import { WorkflowLocatorRepairView } from '@/components/workflows/run/WorkflowLocatorRepairCard';
 import { readWorkflowMissingControl } from '@/components/workflows/run/workflowLocatorRepair';
-import { WorkflowRunContent } from '@/components/workflows/run/WorkflowRunContent';
+import { WorkflowRunContent, type WorkflowRunDetailView } from '@/components/workflows/run/WorkflowRunContent';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
 import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -70,6 +70,7 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
             mode: 'replace', nextCursor: null, parentRevision: data.run.revision });
     }, [data, scope]);
     const [selected, setSelected] = React.useState<string | null>(STOPS[0]!);
+    const [view, setView] = React.useState<WorkflowRunDetailView>('flow');
     const control = selected === null ? null : readWorkflowMissingControl({ definition: data.definition, children: data.frozenChildren,
         invocations: data.invocations, progressById: data.progressById, selectedInvocationId: selected, allFailedPagesLoaded: true });
     const repair: WorkflowLocatorRepairController = { pending: null, waiting: null, problem: null, search: () => {}, accept: () => {}, retryRead: () => {}, ...scene };
@@ -98,6 +99,8 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
                 selectedInvocationProgress={selected === null ? null : data.progressById.get(selected) ?? null}
                 onSelectInvocation={setSelected}
                 onDeselectInvocation={() => setSelected(null)}
+                view={view}
+                onChangeView={setView}
                 onRunAgain={() => {}}
                 onRunFailedTests={() => {}}
                 onDebugInEditor={() => {}}

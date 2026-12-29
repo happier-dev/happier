@@ -225,7 +225,7 @@ function presentAnswer(repair: WorkflowLocatorRepairController | null, after: re
             action: { id: 'accept', title: t('workflowLocatorRepair.action.accept'), leads: true, onPress: repair.accept, needsMachine: true, loading: pending === 'accept' } };
         case 'accepted': {
             const run = describeWorkflowRunState(state.run);
-            const passed = state.run.state === 'succeeded' && run.variant !== 'warning' && run.variant !== 'danger';
+            const passed = state.run.state === 'succeeded' && run.variant !== 'danger';
             const line = passed ? 'passed' as const : state.run.state === 'failed' ? 'red' as const
                 : state.run.state === 'queued' || state.run.state === 'claimed' || state.run.state === 'running' ? 'running' as const : null;
             return { mark: line === 'running' ? 'working' : <WorkflowRunStateMark presentation={run} />,
