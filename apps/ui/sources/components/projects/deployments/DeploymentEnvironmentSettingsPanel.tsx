@@ -1076,11 +1076,6 @@ function BackupRows(props: SectionProps) {
     mode="info"
   />;
 
-  if (readOnly) return configSection(<>
-    <DeploymentBackupControls operations={backupOperations} facts={backupFacts.facts}
-      machineName={props.machineName} testID={props.testID} />
-  </>);
-
   const { controllerMachineId } = props.detail.environment;
   const controllerMachineName = controllerMachineId === null ? null : props.machineName(controllerMachineId);
   const pausedServices = [...new Set(backup.sources.flatMap(source => source.kind === 'volume' ? [source.service] : []))].join(', ');
@@ -1138,7 +1133,7 @@ function BackupRows(props: SectionProps) {
         title={managedDatabaseTitle(managedLink.content)}
         subtitle={t('projects.deployments.databaseBackupsDescription')} onPress={() => props.onOpenDatabase?.(managedLink.targetLink.id)} /> : null}
       {operationsHere ? backupStatus : null}
-      {operationsHere && backupActions ? (
+      {readOnly || (operationsHere && backupActions) ? (
         <DeploymentBackupControls operations={backupOperations} facts={backupFacts.facts}
           setup={setupProps ? { props: setupProps, configuration: backup } : null}
           machineName={props.machineName} testID={props.testID} />
