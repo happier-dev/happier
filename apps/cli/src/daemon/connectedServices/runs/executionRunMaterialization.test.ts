@@ -48,7 +48,7 @@ import { logger } from '@/ui/logger';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { createConnectedServiceLaunchAuthGroupSwitch } from '../resolveConnectedServiceAuthForLaunch';
-import { CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, ConnectedServiceRunMaterializationFailureResponseSchema, ConnectedServiceRunRejectedStartResultSchema } from './materializeContract';
+import { CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, ConnectedServiceRunMaterializationFailureResponseSchema } from './materializeContract';
 import { RunOwnAgentV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
 import { keepSignInsForSessionRuns } from '../sessionGrants/lentConnectedAccounts';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -744,7 +744,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
     it.each([
         { agentId: 'claude', localId: 'claude-subscription' },
         { agentId: 'codex', localId: 'openai-codex' },
-    ])('reopens the admitted $agentId Run while the pool still reports exhausted', async ({ agentId, localId }) => {
+    ])('opens and reopens a $agentId Run while the pool reports exhausted', async ({ agentId, localId }) => {
         const service = { pluginId: `happier.agent.${agentId}`, localId };
         const serviceId = `${service.pluginId}/${localId}`;
         let stillLimited = false;
@@ -834,12 +834,11 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                 status: 'running', startedAtMs: 1,
             } as const;
             await retainExecutionRunState({ ...retainedState, runId: freshRunId });
-            const result = await bridge.materialize({ ...request, runId: freshRunId, activationId: randomUUID() });
-            expect(result).toMatchObject({ ok: false, errorCode: 'no_eligible_member',
-                failureCause: { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' } });
-            expect(ConnectedServiceRunMaterializationFailureResponseSchema.parse(result)).toEqual(result);
-            expect(ConnectedServiceRunRejectedStartResultSchema.parse(result)).toEqual(result);
-            expect(registry.getRunTargetByRunKey(freshRunId)).toBeNull();
+            // Like a Session, a new Run opens on the current account, meets its limit there and waits for the reset.
+            const fresh = await bridge.materialize({ ...request, runId: freshRunId, activationId: randomUUID() });
+            expect(fresh).toMatchObject({ ok: true, env: { FIXTURE_LOGIN: 'first' } });
+            if (!fresh.ok) throw new Error(fresh.errorMessage);
+            await bridge.release({ runId: freshRunId, runnerPid: request.runnerPid, activationId: fresh.activationId });
 
             const reopened = await bridge.materialize({ ...request, activationId: randomUUID(),
                 recovery: { activationId: opened.activationId, nativeResumeId: 'native-checkpoint' },

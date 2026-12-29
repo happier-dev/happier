@@ -1075,8 +1075,7 @@ export function createExecutionRunConnectedServicesBridge(
                         materializationKey: runKey,
                         sessionDirectory: input.cwd,
                         vendorResumeId: nativeResumeId,
-                        // Only an admitted native conversation can reopen on a still-exhausted pool.
-                        allowQuotaExhaustedPoolLaunch: nativeResumeId !== null,
+                        allowQuotaExhaustedPoolLaunch: true,
                         resumeReachabilityRequired: input.recovery !== undefined
                             || Boolean(nativeResumeId && contributionLease.catalogEntry?.verifyResumeReachable),
                         ...(input.modelId ? { modelId: input.modelId } : {}),
