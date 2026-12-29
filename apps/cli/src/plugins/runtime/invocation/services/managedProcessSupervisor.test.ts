@@ -1034,7 +1034,9 @@ describe('createManagedServiceProcessSupervisorHost', () => {
                     diagnostic.code === 'plugin_managed_server_process_exited');
                 if (termination === 'signal') {
                     // The launcher can report its own nonzero status instead of the child's signal.
-                    const failure = LocalServiceEstablishmentFailureV1Schema.parse(exit?.details?.establishmentFailure);
+                    const details = exit?.details;
+                    const failure = LocalServiceEstablishmentFailureV1Schema.parse(details && typeof details === 'object'
+                        && 'establishmentFailure' in details ? details.establishmentFailure : undefined);
                     expect(failure).toMatchObject({ cause: 'process_exited', afterReady: true });
                     if (failure.exitCode === undefined) {
                         expect(failure.signal).toBe('SIGTERM');
