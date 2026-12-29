@@ -242,7 +242,7 @@ async function captureFixedEnvironmentOwners(params: WorkflowCodecParams, contex
       const result = DeploymentEnvironmentGetResultV1Schema.safeParse(loaded);
       if (result.success && result.data.ok) {
         const { environment } = result.data;
-        if (environment.id === environmentId && environment.serverId === serverId) {
+        if (environment.id === environmentId) {
           return [environmentId, environment.owner] as const;
         }
       }

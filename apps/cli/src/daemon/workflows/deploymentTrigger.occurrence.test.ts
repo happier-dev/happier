@@ -124,11 +124,14 @@ describe('normalized deployment trigger occurrence', () => {
     expect(await admit('develop')).toEqual({ kind: 'skipped' });
     expect((await admit('release', 'closed')).kind).toBe('refused');
   });
-  it('keeps the existing push refusal when the Run is claimed away from the Environment controller', async () => {
+  it.each([false, true])('keeps the existing push refusal away from the Environment controller (saved owner: %s)', async savedOwner => {
     const resolved = resolveDeploymentTriggerOccurrence(occurrence(push));
     if (resolved.kind !== 'available') throw new Error('Expected the push occurrence');
     const { environment, targetLink, snapshot } = deploySnapshot(resolved.occurrence);
-    const result = await admitDeploymentTriggerOccurrence({ occurrence: resolved.occurrence, snapshot,
+    const result = await admitDeploymentTriggerOccurrence({ occurrence: resolved.occurrence,
+      snapshot: savedOwner ? { ...snapshot, materializedLeaves: snapshot.materializedLeaves.map(leaf => ({
+        ...leaf, automaticDeploymentOwner: environment.owner,
+      })) } : snapshot,
       machineId: 'different-machine', context: { surface: 'cli', authority: 'account_automation' },
       executor: { execute: async actionId => {
         if (actionId === 'deployments.environments.get') {

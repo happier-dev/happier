@@ -4038,7 +4038,7 @@ describe('Account source watcher assignment', () => {
         if (!environmentReadable) return { ok: false, errorCode: 'permission_denied' };
         if (!('environmentId' in input) || (input.environmentId !== 'staging' && input.environmentId !== 'production')) throw new Error('Expected a fixed Environment');
         return { ok: true, targetLinks: [], environment: DeploymentEnvironmentHeaderV1Schema.parse({
-          v: 1, id: input.environmentId, serverId: input.serverId, projectSourceId: 'project', revision: 1,
+          v: 1, id: input.environmentId, serverId: 'srv_fixture_home', projectSourceId: 'project', revision: 1,
           owner: owners[input.environmentId], protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
           dataEditorMode: 'managers', dataAgentAccess: 'none', controllerMachineId: project.machineId,
           runtimeTargetLinkId: 'runtime', contentArtifactId: 'environment-content', contentHeaderVersion: 1,
