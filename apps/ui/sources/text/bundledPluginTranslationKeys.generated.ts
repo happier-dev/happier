@@ -1929,6 +1929,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.oldTransportStopUnconfirmed'
     | 'plugins.channels.surface.openInChannels'
     | 'plugins.channels.surface.ownAppTitle'
+    | 'plugins.channels.surface.pairingNamedThreadInParent'
     | 'plugins.channels.surface.pairingThreadInParent'
     | 'plugins.channels.surface.pollBlocked'
     | 'plugins.channels.surface.pollBlockedDescription'
@@ -13947,6 +13948,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.oldTransportStopUnconfirmed",
   "plugins.channels.surface.openInChannels",
   "plugins.channels.surface.ownAppTitle",
+  "plugins.channels.surface.pairingNamedThreadInParent",
   "plugins.channels.surface.pairingThreadInParent",
   "plugins.channels.surface.pollBlocked",
   "plugins.channels.surface.pollBlockedDescription",

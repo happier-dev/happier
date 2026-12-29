@@ -1931,6 +1931,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.oldTransportStopUnconfirmed": "之前的连接可能仍在运行",
   "plugins.channels.surface.openInChannels": "在频道中打开",
   "plugins.channels.surface.ownAppTitle": "{provider}（你自己的应用）",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{parent} 中的 {topic}",
   "plugins.channels.surface.pairingThreadInParent": "{parent} 中的话题",
   "plugins.channels.surface.pollBlocked": "连接需要处理",
   "plugins.channels.surface.pollBlockedDescription": "Happier 已停止重试此连接。请检查已保存的策略，然后重试。",

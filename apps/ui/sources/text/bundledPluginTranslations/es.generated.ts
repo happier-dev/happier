@@ -1931,6 +1931,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.oldTransportStopUnconfirmed": "Es posible que la conexión anterior siga activa",
   "plugins.channels.surface.openInChannels": "Abrir en Canales",
   "plugins.channels.surface.ownAppTitle": "{provider}, tu propia app",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} en {parent}",
   "plugins.channels.surface.pairingThreadInParent": "Un tema en {parent}",
   "plugins.channels.surface.pollBlocked": "La conexión necesita atención",
   "plugins.channels.surface.pollBlockedDescription": "Happier ha dejado de reintentar esta conexión. Revisa la política guardada y vuelve a intentarlo.",

@@ -1931,6 +1931,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.oldTransportStopUnconfirmed": "Предыдущее подключение, возможно, ещё работает",
   "plugins.channels.surface.openInChannels": "Открыть в Каналах",
   "plugins.channels.surface.ownAppTitle": "{provider}, своё приложение",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} в {parent}",
   "plugins.channels.surface.pairingThreadInParent": "Тема в {parent}",
   "plugins.channels.surface.pollBlocked": "Подключение требует внимания",
   "plugins.channels.surface.pollBlockedDescription": "Happier прекратил повторные попытки подключения. Проверьте сохранённые правила и повторите попытку.",

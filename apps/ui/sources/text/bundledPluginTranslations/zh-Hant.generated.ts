@@ -1931,6 +1931,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.oldTransportStopUnconfirmed": "先前的連線可能仍在執行",
   "plugins.channels.surface.openInChannels": "在頻道中開啟",
   "plugins.channels.surface.ownAppTitle": "{provider}（你自己的應用程式）",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{parent} 中的 {topic}",
   "plugins.channels.surface.pairingThreadInParent": "{parent} 中的主題",
   "plugins.channels.surface.pollBlocked": "連線需要處理",
   "plugins.channels.surface.pollBlockedDescription": "Happier 已停止重試此連線。請檢查已儲存的原則，然後重試。",

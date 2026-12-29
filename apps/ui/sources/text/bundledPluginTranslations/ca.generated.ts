@@ -1931,6 +1931,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.oldTransportStopUnconfirmed": "La connexió anterior potser encara està activa",
   "plugins.channels.surface.openInChannels": "Obre a Canals",
   "plugins.channels.surface.ownAppTitle": "{provider}, la teva app",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} a {parent}",
   "plugins.channels.surface.pairingThreadInParent": "Un tema de {parent}",
   "plugins.channels.surface.pollBlocked": "La connexió necessita atenció",
   "plugins.channels.surface.pollBlockedDescription": "Happier ha deixat de reintentar aquesta connexió. Revisa la política desada i torna-ho a provar.",

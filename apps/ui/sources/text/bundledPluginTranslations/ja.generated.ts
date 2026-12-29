@@ -1931,6 +1931,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.oldTransportStopUnconfirmed": "以前の接続がまだ動いている可能性があります",
   "plugins.channels.surface.openInChannels": "チャンネルで開く",
   "plugins.channels.surface.ownAppTitle": "{provider}（自分のアプリ）",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{parent} の {topic}",
   "plugins.channels.surface.pairingThreadInParent": "{parent} のトピック",
   "plugins.channels.surface.pollBlocked": "接続の確認が必要です",
   "plugins.channels.surface.pollBlockedDescription": "Happier はこの接続の自動再試行を停止しました。保存済みのポリシーを確認してから、再試行してください。",

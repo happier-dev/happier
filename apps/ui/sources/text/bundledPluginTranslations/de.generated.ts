@@ -1931,6 +1931,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.oldTransportStopUnconfirmed": "Die vorherige Verbindung läuft möglicherweise noch",
   "plugins.channels.surface.openInChannels": "In Kanälen öffnen",
   "plugins.channels.surface.ownAppTitle": "{provider}, eigene App",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} in {parent}",
   "plugins.channels.surface.pairingThreadInParent": "Ein Thema in {parent}",
   "plugins.channels.surface.pollBlocked": "Verbindung benötigt Aufmerksamkeit",
   "plugins.channels.surface.pollBlockedDescription": "Happier versucht diese Verbindung nicht mehr automatisch. Prüfe die gespeicherte Richtlinie und versuche es erneut.",
