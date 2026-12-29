@@ -248,7 +248,7 @@ export function ReviewFindingCode(
         reviewCommentsEnabled={false}
         reviewCommentDrafts={NO_REVIEW_COMMENT_DRAFTS}
         virtualized={false}
-        showLineNumbers
+        showLineNumbers={props.located !== false}
         showPrefix={props.highlightLineIds === undefined}
         wrapLines
         {...(firstHighlight === undefined ? {} : { highlightLineId: firstHighlight, highlightLineIds: props.highlightLineIds })}

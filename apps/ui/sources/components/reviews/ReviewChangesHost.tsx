@@ -93,6 +93,9 @@ const ReviewEvidenceExcerptRow = React.memo(function ReviewEvidenceExcerptRow(pr
         () => (snapshot?.kind === 'text' ? capturedExcerpt(snapshot, path, line) : null),
         [line, path, snapshot],
     );
+    // The computer cuts a finding's excerpt from one side of the file, so its lines follow each other. Lines a person
+    // picked in the changes can mix added and deleted ones, and then no single numbering is right.
+    const excerptLocated = line !== null && (snapshot?.source === 'workingTree' || comment.finding !== undefined);
     const singleCommentList = React.useMemo(() => [comment], [comment]);
     return <View style={excerptStyles.item}>
         <HappierPressable testID={`review-changes-excerpt:${comment.id}`} accessibilityRole="button"
@@ -109,6 +112,7 @@ const ReviewEvidenceExcerptRow = React.memo(function ReviewEvidenceExcerptRow(pr
             unifiedDiff={excerptProps.unifiedDiff}
             highlightLineIds={excerptProps.highlightLineIds}
             path={path}
+            located={excerptLocated}
             reviewComments={singleCommentList}
             reviewCommentSource={snapshot.source === 'workingTree' ? 'file' : 'diff'} /> : null}
         <ReviewCommentSnapshotView comment={comment} labels={labels} />
@@ -136,8 +140,8 @@ const ReviewEvidenceExcerpts = React.memo(function ReviewEvidenceExcerpts(props:
 });
 
 /**
- * A captured excerpt as the finding's Where draws code: its lines numbered from where they sit in the file, the
- * lines the finding is about banded. The lines go in as one context hunk under the file's diff header; a row's id
+ * A captured excerpt as the finding's Where draws code: its lines numbered from where they sit in the file (the
+ * numbers are drawn only when the excerpt knows them), the lines the finding is about banded. The lines go in as one context hunk under the file's diff header; a row's id
  * is `c:<raw line index>`, so the excerpt's first line follows the two file lines and the hunk header.
  */
 function capturedExcerpt(snapshot: Readonly<{ beforeContext: readonly string[]; selectedLines: readonly string[]; afterContext: readonly string[] }>,

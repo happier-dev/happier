@@ -213,6 +213,26 @@ it('keeps sealed finding excerpts readable without a capture or Machine read', a
     await screen.unmount();
 });
 
+it.each([
+    ['lines of the file', 'workingTree', undefined, true],
+    ['a finding the computer read from one side of the changes', 'diffSide', { title: 'Finding', summary: 'Why', severity: 'low', category: 'correctness' }, true],
+    ['added and deleted lines a person picked together', 'diffSide', undefined, false],
+] as const)('numbers a saved excerpt only when it knows its lines: %s', async (_name, source, finding, numbered) => {
+    fixture = await createSessionFilesViewFixture({ machine: null });
+    const { ReviewChangesHost } = await import('./ReviewChangesHost');
+    const comment = buildReviewCommentFixture({ id: 'excerpt', anchor: { kind: 'line', filePath: 'src/a.ts', line: 417 },
+        ...(finding ? { finding: { id: 'excerpt', ...finding } } : {}),
+        snapshot: { kind: 'text', selectedLinesHash: 'sealed-lines', contextWindowHash: 'sealed-context', capturedAt: 1, fileLength: 900, source,
+            isUncommitted: false, isUntracked: false, beforeContext: [], selectedLines: ['picked line'], afterContext: ['line after it'],
+            truncated: false, hasBidiControls: false, likelyMinified: false } });
+    const screen = await fixture.render(<ReviewChangesHost reviewId="shared-review" roundOrdinal={2}
+        scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }} capture={null} comments={[comment]}
+        view="files" onSelectView={() => {}} onOpenComment={() => {}} />);
+    expect(screen.getTextContent()).toContain('line after it');
+    expect(screen.getTextContent().includes('418')).toBe(numbered);
+    await screen.unmount();
+});
+
 it('tells a teammate the changes are on a computer they do not have, and shows the excerpts', async () => {
     fixture = await createSessionFilesViewFixture({ machine: null, rootPath: '/repo', rpc: request => {
         if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
