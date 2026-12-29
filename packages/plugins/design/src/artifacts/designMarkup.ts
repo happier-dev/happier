@@ -178,8 +178,8 @@ function tryParseDesignCssDeclarationsFast(source: string): FastDeclarationsOutc
     return { kind: 'parsed', styles, dropped, hasImportant, hasUppercaseProp };
 }
 
-export function parseDesignCssDeclarations(source: string): DesignStylesV1 | undefined {
-    return readDesignCssDeclarations(source);
+export function parseDesignCssDeclarations(source: string, reportDropped?: () => void): DesignStylesV1 | undefined {
+    return readDesignCssDeclarations(source, reportDropped);
 }
 
 /** With `reportDropped`, keeps what is supported and says once when something written there can't be kept. */

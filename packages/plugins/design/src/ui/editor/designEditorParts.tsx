@@ -882,8 +882,9 @@ export function parseDesignCssLines(
   text: string,
   before: readonly Readonly<{ property: string; value: string }>[],
 ): DesignCssPatch[] | undefined {
-  const next = parseDesignCssDeclarations(text);
-  if (!next) return;
+  let dropped = false;
+  const next = parseDesignCssDeclarations(text, () => { dropped = true; });
+  if (!next || dropped) return;
   const previous = new Map(before.map(({ property, value }) => [property, value]));
   const order = Object.keys(next);
   const resultingOrder = [

@@ -1191,6 +1191,47 @@ describe('DesignCanvasEditor', () => {
     ).toEqual([{ 'z-index': null, filter: 'blur(4px)' }]);
   });
 
+  it.each(['display:-webkit-box;display:flex;color:blue', 'color: /* brand */blue'])(
+    'keeps lossy Edit CSS input open until corrected (%s)', async css => {
+      const frameId = 'pricing-page';
+      let work = createPricingWork();
+      const layerId = layerIdByName(work, frameId, 'Start a Team');
+      const open = () => mount({ work, chrome: 'studio', initialSelection: { frameId, layerId }, onEdit: (id, operations) => {
+        work = editDesignWorkLayers(work, id, operations, work.frames[id]!.frameRevision + 1).work;
+      } });
+      const before = work;
+      const editor = await open();
+      try {
+        await act(async () => editor.button('Edit CSS')!.click());
+        const input = editor.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="CSS"]')!;
+        const apply = async (value: string) => {
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          });
+          await act(async () => editor.button('Apply')!.click());
+        };
+        await apply(css);
+        expect(work).toBe(before);
+        expect(input.isConnected).toBe(true);
+        expect(input.value).toBe(css);
+        expect(input.getAttribute('aria-invalid')).toBe('true');
+        await apply('color:blue');
+        expect(input.isConnected).toBe(false);
+      } finally {
+        await editor.unmount();
+      }
+      const reopened = await open();
+      try {
+        await act(async () => reopened.button('Edit CSS')!.click());
+        const input = reopened.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="CSS"]')!;
+        expect(input.value).toBe('color: blue;');
+      } finally {
+        await reopened.unmount();
+      }
+    },
+  );
+
   it('reopens a layer with blank Blend as Normal and can change it again', async () => {
     const frameId = 'pricing-page';
     const initial = createPricingWork();
