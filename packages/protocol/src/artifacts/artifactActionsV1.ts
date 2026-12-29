@@ -61,7 +61,12 @@ const anonymousCloudLink = z.refine<z.infer<typeof publicLinkScope>>(value =>
   value.audience !== 'signed_in' || value.cloudDestination === undefined, { message: 'Cloud publication requires an anonymous link' });
 export const ArtifactPublicLinkListInputV1Schema = z.strictObject({ ...publicLinkScope.shape,
   additionalPreviewArtifactIds: z.optional(z.array(subject.shape.artifactId).check(z.minLength(1))),
-}).check(anonymousCloudLink, z.refine(value => value.additionalPreviewArtifactIds === undefined || value.audience !== 'signed_in'));
+  preferredPreviewArtifactId: z.optional(subject.shape.artifactId),
+}).check(anonymousCloudLink,
+  z.refine(value => value.additionalPreviewArtifactIds === undefined || value.audience !== 'signed_in'),
+  z.refine(value => value.preferredPreviewArtifactId === undefined || Boolean(value.cloudDestination
+    && value.additionalPreviewArtifactIds
+    && (value.artifactId === value.preferredPreviewArtifactId || value.additionalPreviewArtifactIds.includes(value.preferredPreviewArtifactId)))));
 const acknowledgement = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { revision: ArtifactRevisionV1Schema }));
 export const ArtifactPublicLinkCreateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { ...z.pick(StoredContentPublicShareCreateRequestV1Schema, {
   expiresAt: true, maxUses: true, isConsentRequired: true,
@@ -445,6 +450,7 @@ export const ArtifactActionOutputSchemasV1 = {
   'artifact.public_link.update': lazyZodSchema(() => z.strictObject({ ...ArtifactPublicShareUpdateResponseV1Schema.shape,
     publishedVersion: z.optional(DesignPreviewPublishedVersionV1Schema), frozen: z.optional(DesignPreviewFrozenV1Schema) })),
   'artifact.public_link.list': lazyZodSchema(() => z.strictObject({ ...StoredContentPublicSharesListResponseV1Schema.shape,
+    selectedShareId: z.optional(StoredContentPublicShareV1Schema.shape.id),
     unsplashPhotoDelivery: z.optional(z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1)),
     frozen: z.optional(DesignPreviewFrozenV1Schema),
     publishedVersion: z.optional(DesignPreviewPublishedVersionV1Schema),

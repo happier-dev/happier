@@ -423,6 +423,10 @@ export const CloudDesignPreviewPublicationV1Schema = lazyZodSchema(() => z.stric
 }));
 export type CloudDesignPreviewPublicationV1 = z.infer<typeof CloudDesignPreviewPublicationV1Schema>;
 
+export const CloudDesignPreviewPublicationsV1Schema = lazyZodSchema(() => z.strictObject({
+  publications: z.array(z.omit(CloudDesignPreviewPublicationV1Schema, { body: true, blob: true })),
+}));
+
 export const StoredContentPublicShareAccessLogV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), accessedAt: z.number().check(z.int(), z.nonnegative()),
   ipAddress: z.nullable(z.string()), userAgent: z.nullable(z.string()),

@@ -159,6 +159,7 @@ const host = vi.hoisted(() => ({
     publicDeleteError: null as string | null,
     publicUpdateError: null as string | null,
     cloudPublication: null as CloudDesignPreviewPublicationV1 | null,
+    secondCloudPublication: null as CloudDesignPreviewPublicationV1 | null,
     cloudRequests: [] as Array<Readonly<{ path: string; method: string; accountId: string | null }>>,
     cloudUnreachable: false,
     cloudCreateResponse: null as (() => Response) | null,
@@ -297,29 +298,36 @@ async function serveHome(): Promise<void> {
                     && request.path === CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1) {
                     return host.cloudCreateResponse?.() ?? Response.json({ error: 'public_share_isolation_unavailable' }, { status: 503 });
                 }
-                const share = host.cloudPublication?.publicShare;
-                const publicationPath = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${share?.subject.id}`;
-                const addressedPath = request.method === 'GET' ? publicationPath : `${publicationPath}/${share?.id}`;
-                const batchMatch = request.method === 'GET' && share
-                    && request.url.searchParams.getAll('additionalArtifactId').includes(share.subject.id);
-                if (request.accountId !== CLOUD_ACCOUNT || !host.cloudPublication || (request.path !== addressedPath && !batchMatch)) {
-                    return Response.json({ error: 'public_share_unavailable' }, { status: 404 });
+                const publications = [host.cloudPublication, host.secondCloudPublication].filter(row => row !== null);
+                const artifactId = request.path.slice(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1.length + 1);
+                const additionalIds = request.url.searchParams.getAll('additionalArtifactId');
+                if (request.accountId !== CLOUD_ACCOUNT) return Response.json({ error: 'public_share_unavailable' }, { status: 404 });
+                if (request.method === 'GET' && additionalIds.length > 0) {
+                    const all = publications.filter(row => [artifactId, ...additionalIds].includes(row.publicShare.subject.id))
+                        .sort((left, right) => right.publicShare.createdAt - left.publicShare.createdAt);
+                    return all.length ? Response.json({ publications: all })
+                        : Response.json({ error: 'public_share_unavailable' }, { status: 404 });
                 }
+                const publication = request.method === 'GET'
+                    ? publications.find(row => row.publicShare.subject.id === artifactId)
+                    : publications.find(({ publicShare: share }) =>
+                        request.path === `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${share.subject.id}/${share.id}`);
+                if (!publication) return Response.json({ error: 'public_share_unavailable' }, { status: 404 });
                 const previewBodyVersion = request.url.searchParams.get('previewBodyVersion');
-                if (request.method === 'GET' && previewBodyVersion !== null
-                    && Number(previewBodyVersion) !== host.cloudPublication.bodyVersion) {
+                if (request.method === 'GET' && previewBodyVersion !== null && Number(previewBodyVersion) !== publication.bodyVersion) {
                     return Response.json({ error: 'version-mismatch' }, { status: 409 });
                 }
+                const slot = publication === host.cloudPublication ? 'cloudPublication' : 'secondCloudPublication';
                 if (request.method === 'PATCH') {
                     const { commentMode, expiresAt } = CloudDesignPreviewPublicationUpdateV1Schema.parse(request.body);
-                    host.cloudPublication = { ...host.cloudPublication, publicShare: { ...host.cloudPublication.publicShare,
-                        ...(commentMode ? { commentMode } : {}), ...(expiresAt === undefined ? {} : { expiresAt }), updatedAt: host.cloudPublication.publicShare.updatedAt + 1 } };
+                    host[slot] = { ...publication, publicShare: { ...publication.publicShare,
+                        ...(commentMode ? { commentMode } : {}), ...(expiresAt === undefined ? {} : { expiresAt }), updatedAt: publication.publicShare.updatedAt + 1 } };
                 }
                 if (request.method === 'DELETE') {
-                    host.cloudPublication = null;
+                    host[slot] = null;
                     return Response.json({ success: true });
                 }
-                return Response.json(host.cloudPublication);
+                return Response.json(host[slot]);
             }
             // The sheet targets its captured profile scope, not the focused Home's transport.
             if (request.home !== 'home') return undefined;
@@ -1148,6 +1156,7 @@ describe('DocumentShareSheet', () => {
         host.publicDeleteError = null;
         host.publicUpdateError = null;
         host.cloudPublication = null;
+        host.secondCloudPublication = null;
         host.cloudRequests = [];
         host.cloudUnreachable = false;
         host.cloudCreateResponse = null;
@@ -2517,6 +2526,53 @@ describe('DocumentShareSheet', () => {
             })));
         } finally {
             await hook.unmount();
+            await disconnect();
+        }
+    });
+
+    it('reopens on the newest Cloud publication and can turn off only the older one', async () => {
+        const disconnect = await connectCloudAccount();
+        const olderId = 'c4a03e95-f381-4a05-9785-e4e1f06c6fdf';
+        const publication = (artifactId: string, id: string, createdAt: number, bodyVersion: number): CloudDesignPreviewPublicationV1 => ({
+            publicShare: { id, subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null, useCount: 0,
+                isConsentRequired: false, networkOff: false, createdAt, updatedAt: createdAt, keyDerivation: 'fragment_v1' },
+            viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion, dataEncryptionKey: 'YQ==',
+            sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+        });
+        host.cloudPublication = publication(olderId, 'older-cloud-share', 1, 4);
+        host.secondCloudPublication = publication(CLOUD_PREVIEW_ID, 'newer-cloud-share', 7200001, 6);
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION };
+        const subject = { key: 'cloud-design', list: async () => [{ artifactId: olderId }, { artifactId: CLOUD_PREVIEW_ID }], prepare: async () => null };
+        function PreviewLink() {
+            const link = useDocumentPublicLinkController({ scope, subject, cloud, enabled: true, canManage: true });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" />;
+        }
+        const screen = await renderScreen(<PreviewLink />);
+        try {
+            const picker = 'document-share-public-link-select';
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('Frozen at version 6');
+                expect(screen.findByTestId(picker)).not.toBeNull();
+            });
+            const olderChoice = `${picker}:${olderId}`;
+            await screen.pressByTestIdAsync(picker);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(olderChoice)).not.toBeNull());
+            await screen.pressByTestIdAsync(olderChoice);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Frozen at version 4'));
+            await screen.pressByTestIdAsync('session-public-link-turn-off');
+            await answerNativeReview();
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('Frozen at version 6');
+                expect(screen.findByTestId(picker)).toBeNull();
+                expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+            });
+            expect(host.cloudRequests.slice(-2)).toEqual([
+                { method: 'DELETE', path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${olderId}/older-cloud-share`, accountId: CLOUD_ACCOUNT },
+                { method: 'GET', path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${olderId}?additionalArtifactId=${CLOUD_PREVIEW_ID}`, accountId: CLOUD_ACCOUNT },
+            ]);
+        } finally {
+            await screen.unmount();
             await disconnect();
         }
     });

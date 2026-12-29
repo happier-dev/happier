@@ -100,8 +100,9 @@ describe("stored-content public share owner (real SQLite)", () => {
             recipient: { kind: 'other', recipient }, purpose: 'discussion', dataKey: discussionKey, randomBytes,
         });
         const wrapGuest = (dataKey: Uint8Array) => sealPublicShareDataKeyV1({ dataKey, secret: fragmentSecret, randomBytes });
-        const created = await publishCloudDesignPreview({ artifactId, userId: owner.ownerId, configEnv: process.env,
-            authentication: { authority: 'present_user', env: process.env, authenticationEvidence: undefined } }, {
+        const context = { userId: owner.ownerId, configEnv: process.env,
+            authentication: { authority: 'present_user' as const, env: process.env, authenticationEvidence: undefined } };
+        const publicationRequest = {
             artifactId, header, body, dataEncryptionKey: owner.dataEncryptionKey,
             expectedOwnerContentPublicKeyFingerprint: owner.expectedOwnerContentPublicKeyFingerprint!,
             encryptedDataKey: wrapGuest(key), lookupId, commentMode: 'open', hideGuestEmail: false, maxUses: 10, blob,
@@ -111,7 +112,8 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
                 titleContent: { t: 'encrypted', c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, title: 'Review' }, discussionKey)) },
             },
-        });
+        } as const;
+        const created = await publishCloudDesignPreview({ ...context, artifactId }, publicationRequest);
         expect(created).toMatchObject({ ok: true });
         if (!created.ok) throw new Error('Cloud publication fixture was refused');
         await withAuthenticatedTestApp(app => {
@@ -135,9 +137,31 @@ describe("stored-content public share owner (real SQLite)", () => {
             const batchUrl = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${crypto.randomUUID()}?additionalArtifactId=${artifactId}`;
             const batch = await app.inject({ url: batchUrl, headers });
             expect(batch.statusCode, batch.body).toBe(200);
-            expect(batch.json()).toEqual(ordinary.json());
+            expect(batch.json()).toEqual({ publications: [ordinary.json()] });
             const outsiderBatch = await app.inject({ url: batchUrl, headers: { ...headers, 'x-test-user-id': outsider.id } });
             expect(outsiderBatch.statusCode, outsiderBatch.body).toBe(404);
+            // The same Design can have several independently published preview artifacts.
+            const secondId = crypto.randomUUID();
+            const second = await publishCloudDesignPreview({ ...context, artifactId: secondId }, {
+                ...publicationRequest, artifactId: secondId, lookupId: crypto.randomUUID(), ...await sealPackage('Another publication'),
+            });
+            if (!second.ok) throw new Error(`Second Cloud publication refused: ${second.error}`);
+            await db.publicSessionShare.update({ where: { id: created.value.publicShare.id }, data: { createdAt: new Date(1000) } });
+            await db.publicSessionShare.update({ where: { id: second.value.publicShare.id }, data: { createdAt: new Date(2000) } });
+            const reopenUrl = `${url}?additionalArtifactId=${secondId}`;
+            const reopenedBatch = await app.inject({ url: reopenUrl, headers });
+            expect(reopenedBatch.statusCode, reopenedBatch.body).toBe(200);
+            expect(reopenedBatch.json()).toMatchObject({ publications: [
+                { publicShare: { id: second.value.publicShare.id, subject: { id: secondId } } },
+                { publicShare: { id: created.value.publicShare.id, subject: { id: artifactId } } },
+            ] });
+            const withdraw = await app.inject({ method: 'DELETE', headers,
+                url: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${secondId}/${second.value.publicShare.id}` });
+            expect(withdraw.statusCode, withdraw.body).toBe(200);
+            const remaining = await app.inject({ url: reopenUrl, headers });
+            expect(remaining.statusCode, remaining.body).toBe(200);
+            expect(remaining.json()).toMatchObject({ publications: [{ publicShare: { id: created.value.publicShare.id } }] });
+
             const preview = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1`, headers });
             expect(preview.statusCode, preview.body).toBe(200);
             expect(preview.json()).toMatchObject({ publicShare: { id: created.value.publicShare.id, useCount: 0 },

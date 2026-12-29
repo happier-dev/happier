@@ -630,8 +630,13 @@ The Design Link card requests the captured Cloud body version on the existing
 Directory publication GET when opening What guests see. Matching Cloud builds
 can return that version’s encrypted body and current blob. The request names
 only the body version. A published version that has since changed gives the
-existing version-mismatch result. Normal list and refresh calls keep their
-existing projections.
+existing version-mismatch result. Single-publication reads and refresh calls
+keep their existing projections.
+
+The Cloud GET with repeated `additionalArtifactId` parameters now returns
+`{ publications: [...] }`, with all matching publication headers newest first.
+This unreleased 0.3 batch contract needs matching App, Action Protocol, and
+Cloud Account Service builds.
 
 ## Managed PostgreSQL backups (unreleased 0.3)
 

@@ -86,17 +86,17 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
     account.assertCurrent();
     const client = await openDesignCloudPreviewDestination(destination, requester, signal);
     account.assertCurrent();
-    function checkPublication(publication: CloudDesignPreviewPublicationV1, additionalArtifactIds?: readonly string[]) {
+    function checkPublication(publication: CloudDesignPreviewPublicationV1, additionalArtifactIds?: ReadonlySet<string>) {
         account.assertCurrent();
         const { publicShare } = publication;
-        if (publicShare.subject.kind !== 'artifact' || (publicShare.subject.id !== artifactId && !additionalArtifactIds?.includes(publicShare.subject.id))
+        if (publicShare.subject.kind !== 'artifact' || (publicShare.subject.id !== artifactId && !additionalArtifactIds?.has(publicShare.subject.id))
             || publicShare.audience !== undefined) throw cloudDesignPreviewFailure('public_share_subject_mismatch');
         return publication;
     }
-    const readPublication = async (additionalArtifactIds?: readonly string[]) => {
-        const publication = await client.read(artifactId, signal, additionalArtifactIds ? { additionalArtifactIds } : undefined);
+    const readPublication = async () => {
+        const publication = await client.read(artifactId, signal);
         account.assertCurrent();
-        return publication && checkPublication(publication, additionalArtifactIds);
+        return publication && checkPublication(publication);
     };
     if (actionId === 'artifact.public_link.create') {
         const { artifactId, cloudDestination: _destination, audience: _audience, preserveExisting: _preserve, ...options } =
@@ -131,11 +131,23 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
         return { artifactId, shareId, revoked: true };
     }
     if (actionId === 'artifact.public_link.list') {
-        const { additionalPreviewArtifactIds } = ArtifactActionInputSchemasV1[actionId].parse(params.input);
-        const publication = await readPublication(additionalPreviewArtifactIds);
+        const { additionalPreviewArtifactIds, preferredPreviewArtifactId } = ArtifactActionInputSchemasV1[actionId].parse(params.input);
+        let publications: CloudDesignPreviewPublicationV1[];
+        if (additionalPreviewArtifactIds) {
+            const allowedPreviewIds = new Set(additionalPreviewArtifactIds);
+            publications = (await client.readBatch(artifactId, additionalPreviewArtifactIds, signal))
+                .map(row => checkPublication(row, allowedPreviewIds));
+        } else {
+            const single = await readPublication();
+            publications = single ? [single] : [];
+        }
+        account.assertCurrent();
+        const publication = publications.find(row => row.publicShare.subject.id === preferredPreviewArtifactId) ?? publications[0];
         if (!publication) return { publicShares: [] };
         const { publicShare, header } = publication;
-        const result = { publicShares: [publicShare], publishedVersion: { kind: 'cloud' as const, bodyVersion: publication.bodyVersion } };
+        const result = { publicShares: publications.map(row => row.publicShare),
+            ...(additionalPreviewArtifactIds ? { selectedShareId: publicShare.id } : {}),
+            publishedVersion: { kind: 'cloud' as const, bodyVersion: publication.bodyVersion } };
         if (!header) return result;
         const key = await client.openDataKey(publication.dataEncryptionKey, 'artifact', signal);
         if (!key) return result;

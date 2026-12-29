@@ -108,28 +108,45 @@ async function preparePublicationBlob(input: PublicationAddress, blob: BlobInput
     }));
 }
 
-export async function getCloudDesignPublication(input: PublicationAddress & Readonly<{ configEnv: NodeJS.ProcessEnv }>
-    & (Readonly<{ includeBody?: boolean; previewBodyVersion?: number }> | Readonly<{ additionalArtifactIds: readonly string[] }>)) {
-    const previewBodyVersion = 'previewBodyVersion' in input ? input.previewBodyVersion : undefined;
+function projectPublicationHeader(artifact: PublicationArtifact & Readonly<{ header: Uint8Array }>, share: PublicationShare,
+    discussionDataEncryptionKey: Uint8Array | null | undefined, configEnv: NodeJS.ProcessEnv) {
+    const result = projectPublication(artifact, share, discussionDataEncryptionKey, configEnv);
+    return result.ok ? { ...result, value: { ...result.value, header: privacyKit.encodeBase64(artifact.header) } } : result;
+}
+
+export async function getCloudDesignPublications(input: PublicationAddress & Readonly<{
+    configEnv: NodeJS.ProcessEnv; additionalArtifactIds: readonly string[];
+}>) {
+    const rows = await inReadSnapshot(tx => tx.publicSessionShare.findMany({
+        ...cloudDesignPublicationSelection({
+            userId: input.userId, artifactId: { in: [input.artifactId, ...input.additionalArtifactIds] },
+        }, true),
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }));
+    const publications: CloudDesignPreviewPublicationV1[] = [];
+    for (const row of rows) {
+        if (!row.artifact) continue;
+        const projected = projectPublicationHeader(row.artifact, row, row.reviewDiscussion?.dataEncryptionKey, input.configEnv);
+        if (!projected.ok) return projected;
+        publications.push(projected.value);
+    }
+    return publications.length ? { ok: true as const, value: { publications } } : unavailable();
+}
+
+export async function getCloudDesignPublication(input: PublicationAddress & Readonly<{
+    configEnv: NodeJS.ProcessEnv; includeBody?: boolean; previewBodyVersion?: number;
+}>) {
+    const { previewBodyVersion } = input;
     const preview = previewBodyVersion !== undefined;
-    const includeBody = preview || ('includeBody' in input && input.includeBody === true);
+    const includeBody = preview || input.includeBody === true;
     const captured = await inReadSnapshot(async tx => {
-        const publication = await (async () => {
-            if (!('additionalArtifactIds' in input)) return readCloudDesignPublicationInTx(tx, input, true, includeBody, preview);
-            const ids = [input.artifactId, ...input.additionalArtifactIds];
-            const rows = await tx.publicSessionShare.findMany(cloudDesignPublicationSelection({
-                userId: input.userId, artifactId: { in: ids },
-            }, true));
-            const byId = new Map(rows.map(row => [row.artifactId, row]));
-            const first = ids.find(id => byId.has(id));
-            return first === undefined ? null : byId.get(first);
-        })();
+        const publication = await readCloudDesignPublicationInTx(tx, input, true, includeBody, preview);
         if (!publication?.artifact) return unavailable();
         if (preview && publication.artifact.bodyVersion !== previewBodyVersion) return fail('version-mismatch');
-        const result = projectPublication(publication.artifact, publication, publication.reviewDiscussion?.dataEncryptionKey, input.configEnv);
+        const result = projectPublicationHeader(publication.artifact, publication, publication.reviewDiscussion?.dataEncryptionKey, input.configEnv);
         if (!result.ok) return result;
         return { ...result, blobId: preview ? publication.artifact.currentBlobId : null,
-            value: { ...result.value, header: privacyKit.encodeBase64(publication.artifact.header),
+            value: { ...result.value,
                 ...(includeBody ? { body: privacyKit.encodeBase64(publication.artifact.body) } : {}) },
         };
     });

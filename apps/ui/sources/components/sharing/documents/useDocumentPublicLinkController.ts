@@ -201,18 +201,22 @@ export function useDocumentPublicLinkController(input: Readonly<{
                         artifactId: candidate, ...(audience === 'signed_in' ? { audience } : {}),
                         ...(cloudDestination ? { cloudDestination } : {}),
                         ...(batch ? { additionalPreviewArtifactIds: batch.slice(1).map(row => row.artifactId) } : {}),
+                        ...(batch && cloudHosted && preferred ? { preferredPreviewArtifactId: preferred.artifactId } : {}),
                     });
                     if (!response || !current()) return undefined;
-                    const active = response.publicShares.find(row => row.subject.kind === 'artifact' && (workflow
-                        || (batch ? batch.some(({ artifactId }) => row.subject.id === artifactId) : row.subject.id === candidate)));
+                    const active = batch && cloudHosted
+                        ? response.publicShares.find(row => row.id === response.selectedShareId)
+                        : response.publicShares.find(row => row.subject.kind === 'artifact' && (workflow
+                            || (batch ? batch.some(({ artifactId }) => row.subject.id === artifactId) : row.subject.id === candidate)));
                     if (!active) continue;
                     // The served copy states its own facts. A Cloud link reports only Cloud's copy, which a refused
                     // update leaves behind the Home preview; an unstamped Home copy falls back to the Home list.
                     const listedFrozen = batch ? batch.find(({ artifactId }) => active.subject.id === artifactId)?.frozen : frozen;
                     const served = response.frozen ?? (cloudHosted ? undefined : listedFrozen);
-                    const activeDesignLinks = batch && !cloudHosted && response.publicShares.length > 1
-                        ? candidates.flatMap(({ artifactId }) => response.publicShares.filter(row => row.subject.kind === 'artifact' && row.subject.id === artifactId))
-                        : undefined;
+                    const activeDesignLinks = cloudHosted && batch ? response.publicShares
+                        : batch && response.publicShares.length > 1
+                            ? candidates.flatMap(({ artifactId }) => response.publicShares.filter(row => row.subject.kind === 'artifact' && row.subject.id === artifactId))
+                            : undefined;
                     return { active, activeDesignLinks, unsplashPhotoDelivery: response.unsplashPhotoDelivery, frozen: served, publishedVersion: response.publishedVersion };
                 }
                 return null;
@@ -235,7 +239,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
             apply(publicationRead?.active ?? null, publicationRead || workflow ? {
                 unsplashPhotoDelivery: publicationRead?.unsplashPhotoDelivery, frozen: publicationRead?.frozen,
                 publishedVersion: publicationRead?.publishedVersion,
-                activeDesignLinks: publicationRead?.activeDesignLinks ?? (subject && !cloudHosted ? [] : undefined),
+                activeDesignLinks: publicationRead?.activeDesignLinks ?? (subject ? [] : undefined),
                 workflowDisclosure: disclosure,
             } : undefined);
         } catch (failure) {
@@ -334,14 +338,14 @@ export function useDocumentPublicLinkController(input: Readonly<{
             return;
         }
         if (!isCurrent()) return;
-        if (subject) targetArtifact.current = null;
-        if (subject && !cloudHosted) {
+        if (subject) {
+            targetArtifact.current = null;
             if (issued.current?.shareId === current.id) issued.current = null;
             await refreshRef.current();
             return;
         }
         apply(null);
-    }, [apply, audience, cloudDestination, cloudHosted, isCurrent, request, subject]);
+    }, [apply, audience, cloudDestination, isCurrent, request, subject]);
     /** Settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
     const updateSettings = React.useCallback(async (settings: PublicShareCommentSettingsV1 | { expiresAt: number | null }) => {
         const active = publication.current;
