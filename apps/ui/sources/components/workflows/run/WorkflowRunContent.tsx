@@ -1939,6 +1939,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 reviewId={producedReviewId} workflowId={props.resultReview?.workflowId ?? null}
                 workflowFailureCode={props.run.errorCode}
                 openedFromHeader={resultIsReview}
+                showEarlierOpen={isTerminalWorkflowRunState(props.run.state)}
                 testID={`${testIDPrefix}-review`} style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge,
                     phone && !showViewSwitch ? styles.sectionBeforeView : null]} /> : null}
 

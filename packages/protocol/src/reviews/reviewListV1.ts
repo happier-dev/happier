@@ -121,6 +121,8 @@ export const ReviewWorkflowHistoryResponseV1Schema = z.strictObject({
     previousAppearances: z.array(ReviewCommentAppearanceInputV1Schema),
     newSincePrevious: z.nullable(z.boolean()),
     openReviewCount: timestamp,
+    /** The latest earlier Review where this finding still waits for a decision, and its comment there. */
+    latestOpen: z.optional(z.strictObject({ reviewId: id, commentId: id, createdAt: timestamp })),
   })),
 });
 export type ReviewWorkflowHistoryResponseV1 = z.infer<typeof ReviewWorkflowHistoryResponseV1Schema>;

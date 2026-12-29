@@ -71,6 +71,11 @@ const review = {
 };
 let serverId = '';
 let listRequests: unknown[] = [];
+const storeReviewArtifact = (id: string, title: string) => homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+  id, title, isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId: id, title },
+  body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['first'], runs: [] }] }),
+  ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+}, 'alice'));
 
 beforeEach(async () => {
   await homes.reset();
@@ -83,12 +88,7 @@ beforeEach(async () => {
   });
   publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://hunts-run.test', generation: 1 });
   storage.getState().activateProfileScope({ serverId, accountId: 'alice' });
-  homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
-    id: reviewId, title: 'Security sweep', isDecrypted: true,
-    header: { kind: 'review.v1', v: 1, reviewId, title: 'Security sweep' },
-    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['first'], runs: [] }] }),
-    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-  }, 'alice'));
+  storeReviewArtifact(reviewId, 'Security sweep');
   homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', {
     select: (input) => (input as { operation?: string }).operation === 'invocations.list'
       ? { body: { parentRevision: 1, invocations: [] } }
@@ -218,6 +218,37 @@ it('shows the Review its run produced, with findings so far and how many earlier
     expect(effects.push).toHaveBeenCalledWith(
       expect.stringContaining(reviewId),
     );
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('keeps an open finding that this Hunt did not report again, leading to the earlier Review that decides it', async () => {
+  const current = { findingIdentity: identity, priorReviewCount: 0, priorRunCount: 0, firstObservedAt: 1, inCurrentReview: true,
+    inPreviousReview: false, currentAppearances: [], previousAppearances: [], newSincePrevious: true, openReviewCount: 0 };
+  const earlier = { ...current, inCurrentReview: false, inPreviousReview: true, newSincePrevious: false, priorReviewCount: 1, priorRunCount: 1 };
+  homes.answer(serverId, 'POST /v1/reviews/history/list', { body: { previousReviewId: 'review-earlier', items: [current,
+    { ...earlier, findingIdentity: 'b'.repeat(64), openReviewCount: 1, latestOpen: { reviewId: 'review-earlier', commentId: 'left-open', createdAt: 1 } },
+    // Decided in its own Review: nothing to do, so nothing to show.
+    { ...earlier, findingIdentity: 'decided' }] } });
+  storeReviewArtifact('review-earlier', 'Security sweep of 3 June');
+  homes.answer(serverId, 'GET /v1/reviews/comments', { select: (_body, request) => {
+    const asked = new URL(request.url).searchParams.get('reviewId');
+    return { body: { cursor: null, items: asked !== 'review-earlier' ? [] : [storePlainReviewCommentFixture(buildReviewCommentFixture({
+      id: 'left-open', reviewId: 'review-earlier', accountId: 'alice', findingIdentity: 'b'.repeat(64), findingId: 'left-open',
+      finding: { id: 'left-open', title: 'Upload path is not checked', summary: 'Any path is written.', severity: 'high', category: 'security' } }))] } };
+  } });
+  const page = (settled: boolean) => <WorkflowRunReview runId="hunt-run" scope={{ serverId, accountId: 'alice' }} enabled showEarlierOpen={settled} />;
+  const screen = await renderScreen(page(true));
+  try {
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Upload path is not checked'));
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.earlierOpenNote'));
+    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingUnreadable'));
+    await screen.pressByTestIdAsync('review-earlier-open:left-open');
+    expect(effects.push).toHaveBeenCalledWith(expect.stringMatching(/review-earlier.*left-open/));
+    // A Hunt still at work may yet report it again.
+    await act(async () => { screen.update(page(false)); });
+    expect(screen.getTextContent()).not.toContain('Upload path is not checked');
   } finally {
     await screen.unmount();
   }

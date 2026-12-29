@@ -390,7 +390,8 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
     type Row = { previousReviewId: string | null; findingIdentity: string | null; priorReviewCount: number | bigint;
         firstObservedAt: Date | string | number | bigint; inCurrentReview: number | bigint; inPreviousReview: number | bigint; openReviewCount: number | bigint;
         priorRunCount: number | bigint | null; appearanceReviewId: string | null; roundOrdinal: number | null;
-        runId: string | null; reviewerId: string | null; machineId: string | null; sessionId: string | null };
+        runId: string | null; reviewerId: string | null; machineId: string | null; sessionId: string | null;
+        openReviewId: string | null; openCommentId: string | null; openCreatedAt: Date | string | number | bigint | null };
     const inWorkflow = sql`FROM ${identifier('Artifact')} a JOIN ${identifier('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${col('a', 'id')}
         WHERE ${authorized(input.actorAccountId)} AND ${col('m', 'workflowId')} = ${input.workflowId}`;
     // The history counts in the database, so what a Team keeps behind its sign-in leaves it first.
@@ -418,12 +419,18 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
         JOIN review_comment_appearances p ON ${col('p', 'comment_id')} = ${col('c', 'id')} WHERE ${roots('c')}),
     run_counts AS (SELECT ${identifier('findingIdentity')}, COUNT(*) AS ${identifier('priorRunCount')} FROM (
         SELECT DISTINCT ${identifier('findingIdentity')}, review_id, round_ordinal, run_id, machine_id, session_id FROM appearance_facts
-        WHERE review_id <> ${input.reviewId}) qualified_runs GROUP BY ${identifier('findingIdentity')})
+        WHERE review_id <> ${input.reviewId}) qualified_runs GROUP BY ${identifier('findingIdentity')}),
+    earlier_open AS (SELECT ${col('c', 'finding_identity')} AS ${identifier('findingIdentity')}, r.id AS review_id, ${col('c', 'id')} AS comment_id, r.observed,
+        ROW_NUMBER() OVER (PARTITION BY ${col('c', 'finding_identity')} ORDER BY r.observed DESC, r.id DESC, ${col('c', 'id')}) AS recency
+        FROM earlier_reviews r JOIN review_comments c ON ${col('c', 'review_id')} = r.id WHERE ${roots('c')} AND ${actionable('c')})
     SELECT (SELECT id FROM previous_review) AS ${identifier('previousReviewId')}, g.*, rc.${identifier('priorRunCount')},
         p.review_id AS ${identifier('appearanceReviewId')}, p.round_ordinal AS ${identifier('roundOrdinal')},
-        p.run_id AS ${identifier('runId')}, p.reviewer_id AS ${identifier('reviewerId')}, p.machine_id AS ${identifier('machineId')}, p.session_id AS ${identifier('sessionId')}
+        p.run_id AS ${identifier('runId')}, p.reviewer_id AS ${identifier('reviewerId')}, p.machine_id AS ${identifier('machineId')}, p.session_id AS ${identifier('sessionId')},
+        o.review_id AS ${identifier('openReviewId')}, o.comment_id AS ${identifier('openCommentId')},
+        o.observed AS ${identifier('openCreatedAt')}
     FROM current_review LEFT JOIN grouped g ON 1=1
     LEFT JOIN run_counts rc ON rc.${identifier('findingIdentity')} = g.${identifier('findingIdentity')}
+    LEFT JOIN earlier_open o ON o.${identifier('findingIdentity')} = g.${identifier('findingIdentity')} AND o.recency = 1
     LEFT JOIN appearance_facts p ON p.${identifier('findingIdentity')} = g.${identifier('findingIdentity')}
         AND (p.review_id = ${input.reviewId} OR p.review_id = (SELECT id FROM previous_review))
     ORDER BY g.${identifier('findingIdentity')}, p.review_id, p.round_ordinal, p.run_id, p.reviewer_id`);
@@ -437,7 +444,10 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
                 priorRunCount: Number(row.priorRunCount ?? 0), firstObservedAt: millis(row.firstObservedAt),
                 inCurrentReview: Number(row.inCurrentReview) > 0, inPreviousReview: Number(row.inPreviousReview) > 0,
                 newSincePrevious: previousReviewId === null ? null : Number(row.inCurrentReview) > 0 && Number(row.inPreviousReview) === 0,
-                openReviewCount: Number(row.openReviewCount), currentAppearances: [], previousAppearances: [] };
+                openReviewCount: Number(row.openReviewCount),
+                ...(row.openReviewId === null || row.openCommentId === null || row.openCreatedAt === null ? {}
+                    : { latestOpen: { reviewId: row.openReviewId, commentId: row.openCommentId, createdAt: millis(row.openCreatedAt) } }),
+                currentAppearances: [], previousAppearances: [] };
             grouped.set(row.findingIdentity, item);
         }
         if (row.appearanceReviewId !== null) {

@@ -4,6 +4,7 @@ import { View } from 'react-native';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { projectReviewFindingRoots } from '@/components/reviews/finding/reviewFindingRoots';
+import { ReviewEarlierOpenFindings } from '@/components/reviews/detail/ReviewEarlierOpenFindings';
 import { reviewHistoryFacts } from '@/components/reviews/detail/reviewFindingFacts';
 import { ReviewSummaryHost } from '@/components/reviews/summary/ReviewSummaryHost';
 import type { ReviewSummaryRow } from '@/components/reviews/summary/ReviewSummary';
@@ -89,6 +90,8 @@ export function WorkflowRunReview(
     workflowId?: string | null;
     /** The run page's own header opens this Review (its result), so the summary offers no second way in. */
     openedFromHeader?: boolean;
+    /** The Run settled on its own page: what earlier runs left open and this one didn't report stands under its findings. */
+    showEarlierOpen?: boolean;
     style?: StyleProp<ViewStyle>;
     testID?: string;
     /** A transcript fold retains its ordinary Run entry when this Run produced no Review. */
@@ -214,6 +217,7 @@ export function WorkflowRunReview(
         {...(props.openedFromHeader ? {} : { onOpenReview: open })}
         footerAction={props.footerAction}
       />
+      {props.showEarlierOpen ? <ReviewEarlierOpenFindings items={history.data?.items} scope={props.scope} /> : null}
     </View>
   );
 }

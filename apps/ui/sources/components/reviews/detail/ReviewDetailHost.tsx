@@ -78,6 +78,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { filterReviewChangesComments, reviewChangesCommentEngineIds } from './reviewChangesComments';
+import { ReviewEarlierOpenFindings } from './ReviewEarlierOpenFindings';
 import { ReviewFindingsList, ReviewFindingsLoading, type ReviewFindingsRowSelection } from './ReviewFindingsList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -1242,6 +1243,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
             {...(words ? { reason: words } : {})} {...(action ? { action } : {})} />;
         })}
         {commentReadControls}
+        {/* After this Hunt's own findings: what an earlier one left open and this one didn't report. While it works it still may. */}
+        {!embedded && !comments.cursor && comments.status === 'loaded' && round && round.state !== 'running'
+          ? <ReviewEarlierOpenFindings items={history.data?.items} scope={scope} /> : null}
         {!embedded && canEdit && selecting && !comments.cursor ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         {questionRunsLoading
           ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}

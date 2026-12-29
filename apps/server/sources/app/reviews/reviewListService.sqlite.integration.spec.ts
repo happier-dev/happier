@@ -671,6 +671,18 @@ describe('Review metadata demand', () => {
         expect(await countOpenElsewhere()).toBe(1);
         await db.reviewComment.update({ where: { id: currentRoot }, data: { reviewTriageStatus: 'accept' } });
         expect(await countOpenElsewhere()).toBe(1);
+
+        // A finding this Review did not find again names the latest earlier Review where it still waits for a decision.
+        await db.reviewComment.update({ where: { id: firstRoot }, data: { reviewTriageStatus: null } });
+        await db.reviewComment.delete({ where: { id: currentRoot } });
+        const earlierOnly = async () => (await inTx(tx => readReviewHistoryInTx(tx,
+            { actorAccountId: owner.id, workflowId, reviewId: current }))).items;
+        expect(await earlierOnly()).toMatchObject([{ inCurrentReview: false, openReviewCount: 2,
+            latestOpen: { reviewId: previous, commentId: priorRoot, createdAt: 2000 } }]);
+        await db.reviewComment.update({ where: { id: priorRoot }, data: { reviewTriageStatus: 'accept' } });
+        expect(await earlierOnly()).toMatchObject([{ openReviewCount: 1, latestOpen: { reviewId: earlier, commentId: firstRoot, createdAt: 1000 } }]);
+        await db.reviewComment.update({ where: { id: firstRoot }, data: { reviewTriageStatus: 'reject' } });
+        expect((await earlierOnly())[0]).not.toHaveProperty('latestOpen');
     });
 
     it('selects received Account, Team and Group Review candidates before paging', async () => {

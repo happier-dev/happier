@@ -195,7 +195,10 @@ export type ReviewWalkthroughTranslations = {
         preExisting: string;
         historyNewSincePrevious: string;
         historyOpenElsewhere: (params: Count) => string;
-        historyNotFoundThisTime: string;
+        /** Findings of earlier Hunt runs that still wait for a decision and that this run did not report again. */
+        earlierOpenTitle: string;
+        earlierOpenNote: string;
+        earlierOpenWhere: (params: Readonly<{ title: string | null; time: string }>) => string;
         openReview: string;
         emptyTitle: string;
         emptyReason: string;
@@ -577,7 +580,9 @@ export const en: ReviewWalkthroughTranslations = {
         preExisting: 'Was there before these changes',
         historyNewSincePrevious: 'New since the last run',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'Open in 1 other review' : `Open in ${count} other reviews`,
-        historyNotFoundThisTime: 'Not found this time',
+        earlierOpenTitle: 'Still open from earlier runs',
+        earlierOpenNote: 'This run didn’t report them again. They may still be there.',
+        earlierOpenWhere: ({ title, time }) => (title ? `${title} · ${time} ago` : `${time} ago`),
         openReview: 'Open review',
         emptyTitle: 'No reviews yet',
         emptyReason: 'Ask reviewers to check a session, branch or pull request before you merge.',

@@ -2216,6 +2216,7 @@ describe('Artifact composed view reads', () => {
     });
 
     it('reads workflow finding history with the Review Findings and makes no history read for a direct Review', async () => {
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
         const { served, scope } = await serveReviewHome(request => {
             if (request.path === '/v1/reviews/get') {
                 const reviewId = (request.body as { reviewId: string }).reviewId;
@@ -2232,17 +2233,32 @@ describe('Artifact composed view reads', () => {
                 findingIdentity: 'f'.repeat(64), priorReviewCount: 2, priorRunCount: 4, firstObservedAt: 1,
                 inCurrentReview: true, inPreviousReview: true, currentAppearances: [], previousAppearances: [],
                 newSincePrevious: false, openReviewCount: 1,
+            }, {
+                findingIdentity: 'e'.repeat(64), priorReviewCount: 1, priorRunCount: 1, firstObservedAt: 1,
+                inCurrentReview: false, inPreviousReview: true, currentAppearances: [], previousAppearances: [],
+                newSincePrevious: false, openReviewCount: 1, latestOpen: { reviewId: 'earlier-review', commentId: 'left-open', createdAt: 1 },
             }] });
+            if (request.path === '/v1/artifacts/read') return artifacts.handle(request.path, { method: request.method,
+                body: JSON.stringify(request.body) }) ?? undefined;
+            if (request.path === '/v1/reviews/comments') return Response.json({ cursor: null, items: request.url.searchParams.get('reviewId') === 'earlier-review'
+                ? [storePlainReviewCommentFixture(buildReviewCommentFixture({ id: 'left-open', reviewId: 'earlier-review', accountId: 'owner',
+                    roundOrdinal: 1, findingIdentity: 'e'.repeat(64), finding: { id: 'left-open', title: 'Upload path is not checked',
+                        summary: 'Any path is written.', severity: 'high', category: 'security' } }))] : [] });
         });
         const review = (id: string): DecryptedArtifact => ({ id, sourceServerId: scope.serverId, title: 'Repository Review', isDecrypted: true,
             header: { kind: 'review.v1', v: 1, reviewId: id, title: 'Repository Review' },
             body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
             ownerAccountId: 'owner', access: 'view', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        for (const id of ['workflow-review-history', 'direct-review-history', 'earlier-review']) {
+            artifacts.replaceStoredRow(createPlainArtifactHttpFixture(review(id), 'owner'));
+        }
         const screen = await renderScreen(<ArtifactView artifactId="workflow-review-history" artifact={review('workflow-review-history')} presentation="page" />);
         try {
             await waitForHomeGovernance(() => expect(served.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(1));
             // A Hunt finding's standing across runs is a fact on its row: one read, with the opened Findings.
             await waitForHomeGovernance(() => expect(served.requests.filter(request => request.path === '/v1/reviews/history/list')).toHaveLength(1));
+            // This Hunt reported nothing, yet what an earlier one left open stays in sight.
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Upload path is not checked'));
             await screen.pressByTestIdAsync('review-detail:tab:activity');
             await flushHookEffects();
             expect(served.requests.filter(request => request.path === '/v1/reviews/history/list')).toMatchObject([
