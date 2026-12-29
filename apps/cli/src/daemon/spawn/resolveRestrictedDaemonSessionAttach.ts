@@ -146,13 +146,19 @@ export async function openOwnSessionHere(input: Readonly<{
   return { material: opened.material, stoppedByPerson: kept.personStoppedAt !== undefined,
     directoryKind: kept.respawn.directoryKind, readProjectWorkspace: async () => {
     const { directory, directoryKind } = kept.respawn;
-    const project = runsFor.startValues?.project === true
-      ? (await (await import('./readScopedSessionStartProject')).readScopedSessionStartProject(home, sessionId, runsFor, signal)).project
-      : undefined;
-    const placement = { path: directory, machineId: runsFor.attribution.machineId,
-      ...(directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}) };
-    const rows = project?.rows ?? { workspaceRefs: [] };
-    return { rows, resolution: resolveSessionProjectKeyV1(placement, runsFor.homeServerIdentityId, rows.workspaceRefs) };
+    const { readScopedSessionStartProject } = await import('./readScopedSessionStartProject');
+    const { startProjectMissing } = await import('./readRestrictedDaemonSessionEnvironment');
+    const scoped = await readScopedSessionStartProject(home, sessionId, runsFor, signal).catch(error => {
+      if (!runsFor.startValues?.project && error instanceof Error && 'code' in error && error.code === startProjectMissing.code) return null;
+      throw error;
+    });
+    const selected = scoped?.projectWorkspaceRef;
+    const placement = selected ? { workspaceId: selected.id } : {
+      path: directory, machineId: runsFor.attribution.machineId,
+      ...(directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
+    };
+    const rows = scoped?.project.rows ?? { workspaceRefs: [] };
+    return { rows, resolution: resolveSessionProjectKeyV1(placement, selected?.serverId ?? runsFor.homeServerIdentityId, rows.workspaceRefs) };
   } };
 }
 

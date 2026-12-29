@@ -21,6 +21,7 @@ import {
 import { clearRequesterSignInRenewalInTx, publishRequesterSignInRenewalInTx } from '@/app/session/secretGrants/requesterSignInRenewal';
 import { publishPlainGuestInputWakeForAccessChangeInTx } from '@/app/session/pending/publishPendingMutation';
 import { deleteSessionRequesterSignInGrantsInTx } from '@/app/session/secretGrants/requesterSignInGrant';
+import { retireSessionProjectGrantsForLostMachineAccessInTx } from '@/app/session/secretGrants/sessionProjectGrantRecord';
 
 const captured = Symbol("Machine access impact");
 
@@ -290,6 +291,7 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     }
     await publishAutomationAssignmentResidencyChangesInTx(tx, residencyChanges);
     for (const { machineId, revoked, narrowed } of publications) {
+        await retireSessionProjectGrantsForLostMachineAccessInTx(tx, machineId, [...revoked]);
         const machine = graph.get(machineId);
         if (!machine) continue;
         for (const accountId of new Set([...revoked, ...narrowed])) {

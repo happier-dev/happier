@@ -2,6 +2,7 @@ import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev
 import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, SessionSecretGrantResultV1Schema,
   type MachineSessionSecretGrantContentV1, type SessionSecretGrantResultV1, type SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 import type { SessionDataKeyCipher } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
@@ -13,10 +14,20 @@ export type RestrictedSessionGrantRefusal = Readonly<{
   refusal: Extract<SessionSecretGrantResultV1, { ok: false }> | Readonly<{ error: 'credential_scope_denied' }>;
 }>;
 
+export const projectSessionGrantAuthenticationFailed = { code: 'project_session_grant_authentication_failed',
+  message: "This computer couldn't verify the Project grant. Open the Session in the App to bring it again." } as const;
+
+export type OpenedRestrictedSessionGrant = MachineSessionSecretGrantContentV1
+  & Readonly<{ projectWorkspaceRef?: ProjectAccountWorkspaceRefKeyV1 }>;
+
+export type ProjectSessionGrantAuthenticationFailure = Readonly<{
+  projectAuthenticationFailure: typeof projectSessionGrantAuthenticationFailed;
+}>;
+
 /**
  * Reads the new Session's own grants with the installed Action and its installation proof.
  * Returns each asked-for credential's opened content keyed by its subject, the credentials that aren't there, or `null` when
- * any is unreadable.
+ * any is unreadable. An unopened Project grant for this exact Session and installation has its own refusal.
  * A Team credential Home withholds ends the read with the Team owner's reason: it will not come back for this birth.
  */
 export async function readInstalledRestrictedSessionGrants(input: Readonly<{
@@ -28,6 +39,8 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   credentials: readonly MachineSessionSecretGrantSubjectV1['credential'][];
   /** Those of them the Session goes on without: one that isn't there is left out of the answer. */
   optional?: readonly MachineSessionSecretGrantSubjectV1['credential'][];
+  /** A selection made after start belongs to ordinary Project use. */
+  skipSelectedProject?: boolean;
   /** The key this Session's messages use, asked for once its grants are there, also when none is asked for: its person's App
    * publishes both. `null` for a plain Session, `undefined` when it can't be opened. */
   readSessionCipher(): Promise<SessionDataKeyCipher | null | undefined>;
@@ -35,8 +48,9 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   signal?: AbortSignal;
   onHttpRefusal?: (status: number, grantRefusal?: string) => void;
-}>): Promise<ReadonlyMap<string, MachineSessionSecretGrantContentV1> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
-  | Readonly<{ missing: readonly MachineSessionSecretGrantSubjectV1['credential'][] }> | RestrictedSessionGrantRefusal | null> {
+}>): Promise<ReadonlyMap<string, OpenedRestrictedSessionGrant> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
+  | Readonly<{ missing: readonly MachineSessionSecretGrantSubjectV1['credential'][] }>
+  | RestrictedSessionGrantRefusal | ProjectSessionGrantAuthenticationFailure | null> {
   input.signal?.throwIfAborted();
   const { machineId, installationId, custodianAccountId } = input.binding;
   const body = { operation: 'read', sessionId: input.sessionId, machineId, installationId } as const;
@@ -74,7 +88,7 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   const asked = new Set(input.credentials.map(subjectKey));
   const withheld = result.data.withheld?.find(entry => asked.has(machineSecretGrantSubjectKey(entry.subject)));
   if (withheld) return Object.freeze({ withheld: withheld.reason });
-  const opened = new Map<string, MachineSessionSecretGrantContentV1>();
+  const opened = new Map<string, OpenedRestrictedSessionGrant>();
   // Match a Saved Secret by resource first, then apply the revision pinned at start.
   const indexedKey = (credential: MachineSessionSecretGrantSubjectV1['credential']) =>
     subjectKey(credential.kind === 'savedSecret' ? { ...credential, resourceRevision: 0 } : credential);
@@ -92,11 +106,19 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   if (sessionCipher === undefined) return null;
   const issuer = { homeId: input.binding.serverIdentityId, accountId: input.binding.accountId };
   for (const [key, grant] of matches) {
+    if (input.skipSelectedProject && grant.credential.kind === 'startProject' && grant.credential.workspaceRef) continue;
     const content = await openMachineSessionSecretGrantV1({ ...body, issuer, grant,
       installationXWingSeed: input.installationXWingSeed, sessionCipher });
     input.signal?.throwIfAborted();
-    if (content?.kind !== grant.credential.kind) return null;
-    opened.set(key, content);
+    if (content?.kind !== grant.credential.kind) {
+      if (grant.credential.kind === 'startProject' && grant.sessionId === input.sessionId
+        && grant.machineId === machineId && grant.installationId === installationId) {
+        return { projectAuthenticationFailure: projectSessionGrantAuthenticationFailed };
+      }
+      return null;
+    }
+    opened.set(key, grant.credential.kind === 'startProject' && grant.credential.workspaceRef
+      ? { ...content, projectWorkspaceRef: grant.credential.workspaceRef } : content);
   }
   return opened;
 }

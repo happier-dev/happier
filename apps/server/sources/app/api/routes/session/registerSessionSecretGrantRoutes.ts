@@ -14,6 +14,7 @@ import { publishApiTokenStartSecretsInTx } from "@/app/session/secretGrants/apiT
 import {
     accessSessionSecretGrantsInTx,
     readSessionLentAccountsInTx,
+    readSessionProjectSelectionInTx,
     listWaitingRequesterSignInRenewalsInTx,
 } from "@/app/session/secretGrants/sessionSecretGrants";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -36,7 +37,9 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         }
         const restricted = request.restrictedMachineSessionAdmission;
         const proof = request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER];
-        const presentUserIssuer = isNonMachinePresentUserSignIn(request);
+        const changesProject = request.body.operation === "set" && request.body.project !== undefined;
+        const presentUserIssuer = isNonMachinePresentUserSignIn(request)
+            && !(changesProject && (request.authOtherComputer || request.externalActionExecutionAuthorized));
         const actor = { accountId: request.userId, presentUserIssuer,
             ...(presentUserIssuer && request.authSignInId ? { requesterSignInIssuerEpoch: request.authTokenEpoch } : {}),
             ...(request.authSignInId && (request.authMachineId && isVerifiedPresentPersonRequest(request)
@@ -69,10 +72,17 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
     app.get("/v1/sessions/:sessionId/machine-secret-grants/lent", {
         preHandler: app.authenticate,
         schema: { params: z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
+            querystring: z.object({ project: z.optional(z.literal("1")) }),
             response: { 200: SessionLentAccountsResponseV1Schema, 403: z.union([result, AccountRouteAuthenticationForbiddenResponseSchema]) } },
     }, async (request, reply) => {
-        if (!isNonMachinePresentUserSignIn(request)) return reply.code(403).send({ ok: false, error: "machine_unavailable" });
-        return { lent: await inReadSnapshot(tx => readSessionLentAccountsInTx(tx,
-            { accountId: request.userId, sessionId: request.params.sessionId })) };
+        const project = request.query.project === "1";
+        if (!isNonMachinePresentUserSignIn(request) || (project && (request.authOtherComputer || request.externalActionExecutionAuthorized))) {
+            return reply.code(403).send({ ok: false, error: "machine_unavailable" });
+        }
+        const input = { accountId: request.userId, sessionId: request.params.sessionId };
+        return inReadSnapshot(async tx => ({
+            lent: await readSessionLentAccountsInTx(tx, input),
+            ...(project ? { projectSelection: await readSessionProjectSelectionInTx(tx, input) } : {}),
+        }));
     });
 }

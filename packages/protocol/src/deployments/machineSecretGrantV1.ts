@@ -25,6 +25,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { openXWingBoxV1, sealXWingBoxV1 } from '../crypto/xWingBoxV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { AccessProviderRefV1Schema } from '../plugins/contributions/accessProviderSelection.js';
 
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
@@ -58,7 +59,8 @@ const sessionCredential = z.discriminatedUnion('kind', [
         resourceRevision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }),
     z.strictObject({ kind: z.literal('startEnvironment') }),
     z.strictObject({ kind: z.literal('startSkills') }),
-    z.strictObject({ kind: z.literal('startProject') }),
+    // A Project chosen after birth names its checkout while keeping the same one-Project storage slot.
+    z.strictObject({ kind: z.literal('startProject'), workspaceRef: z.optional(ProjectAccountWorkspaceRefKeyV1Schema) }),
     z.strictObject({ kind: z.literal('requesterSignIn') }),
 ]);
 const sessionSubject = z.strictObject({ ...recipient, kind: z.literal('session'), sessionId: id,

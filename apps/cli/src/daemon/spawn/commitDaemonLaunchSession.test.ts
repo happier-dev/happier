@@ -55,7 +55,7 @@ import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/bui
 import { buildExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
 
 import axios from 'axios';
-import { decrypt, encrypt } from '@/api/encryption';
+import { createSessionDataKeyCipher, decrypt, encrypt } from '@/api/encryption';
 import { encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { SessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
@@ -515,9 +515,13 @@ describe('commitDaemonLaunchSession', () => {
           role: { name: 'Helper', instructions: [{ kind: 'inline' as const, id: 'intro', scope: 'session' as const, text: 'private-role-text' }], runsAs: { kind: 'session' as const },
             workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true } }] } }, secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const, project: true as const } : undefined;
         // The person's own Project in the folder: the start says that it comes, a grant of its own carries it.
-        const sealProject = (project: StartProjectV1) => sealMachineSessionSecretGrantV1({
-          issuer: { homeId, accountId }, sessionCipher,
-          subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startProject' } },
+        const projectWorkspace = { serverId: homeId, id: 'later-project', machineId, rootPath: '/late-project', createdAtMs: 1 };
+        const workspaceRef = { kind: 'workspace-ref' as const, serverId: projectWorkspace.serverId, id: projectWorkspace.id };
+        const sealProject = (project: StartProjectV1, cipher = sessionCipher, selectedAfterStart = false) => sealMachineSessionSecretGrantV1({
+          issuer: { homeId, accountId }, sessionCipher: cipher,
+          subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: {
+            kind: 'startProject', ...(selectedAfterStart ? { workspaceRef } : {}),
+          } },
           installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
           content: { kind: 'startProject', project }, randomBytes,
         });
@@ -584,6 +588,7 @@ describe('commitDaemonLaunchSession', () => {
         let waitingTransportError: Error | undefined;
         let recordedBindingReadUnavailable = false;
         let personMessageAt: number | undefined;
+        let refusesProjectRead = false;
         let returnedBeforeDispatchAt: number | undefined;
         // A kept start signs its own calls; before that the fixture's two proofs stand for the runner's.
         let reopening = false;
@@ -693,7 +698,7 @@ describe('commitDaemonLaunchSession', () => {
           if (published && fixture === 'Home grant read returns 503') return { status: 503, data: { error: 'unavailable' } };
           if (published && fixture === 'Home grant read resets') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
           if (published && fixture === 'Home grant read returns 409') return { status: 409, data: { error: 'generation_conflict' } };
-          if (published && fixture === 'Home grant read is refused') return { status: 403, data: { error: 'credential_scope_denied' } };
+          if (published && (fixture === 'Home grant read is refused' || refusesProjectRead)) return { status: 403, data: { error: 'credential_scope_denied' } };
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
             : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : []), ...teamModelGrants] } };
         });
@@ -1000,20 +1005,40 @@ describe('commitDaemonLaunchSession', () => {
                 personMessageAt = undefined;
                 bornSession = beforeStop;
                 if (startSecret) {
-                  // Every launch reads the Project as the person's device sealed it last: what they removed is gone.
+                  // This request follows the earlier explicit stop.
+                  personMessageAt = 21;
                   const home = { token, serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' };
                   const read = async () => (await readScopedSessionStartProject(home, sessionId, requester)).project;
                   expect(await read()).toEqual(ownProject);
-                  const renewed = { rows: { workspaceRefs: [] }, secrets: { PROJECT_TOKEN: 'changed-project-value' } };
-                  projectGrant = await sealProject(renewed);
+                  const renewed = { rows: { workspaceRefs: [projectWorkspace] }, secrets: { PROJECT_TOKEN: 'changed-project-value' } };
+                  projectGrant = await sealProject(renewed, sessionCipher, true);
                   expect(await read()).toEqual(renewed);
-                  // Without it nothing starts, and the person learns what to do.
+
+                  // Wrong Session key, exact machine recipient: opening fails inside the installation envelope.
+                  const wrongKey = createSessionDataKeyCipher(new Uint8Array(randomBytes(32)));
+                  const wrongGrant = await sealProject({ ...renewed, secrets: { PROJECT_TOKEN: 'unopened-project-value' } }, wrongKey, true);
+                  projectGrant = wrongGrant;
+                  const unopenedProject = { code: 'project_session_grant_authentication_failed' };
+                  await expect(read()).rejects.toMatchObject(unopenedProject);
+                  expect(await reopen(seal(ownKey))).toMatchObject({ ok: true, session: { sessionId } });
+
+                  refusesProjectRead = true;
+                  await expect(read()).rejects.toMatchObject({ code: 'credential_scope_denied' });
+                  refusesProjectRead = false;
+                  await expect(read()).rejects.toMatchObject(unopenedProject);
+                  projectGrant = await sealProject(renewed, sessionCipher, true);
+                  expect(await read()).toEqual(renewed);
+
+                  // Removing the grant withdraws the Project from the next acquisition.
                   projectGrant = undefined;
                   const missing = { code: 'project_account_rows_unavailable', message: expect.stringContaining('Open the Session in the App') };
                   await expect(read()).rejects.toMatchObject(missing);
-                  expect(await reopen(seal(ownKey))).toMatchObject({ ok: false, result: { errorDetail: missing } });
+                  projectGrant = wrongGrant;
+                  await expect(read()).rejects.toMatchObject(unopenedProject);
+                  projectGrant = undefined;
+                  expect(await reopen(seal(ownKey))).toMatchObject({ ok: true, session: { sessionId } });
                   projectGrant = await sealProject(renewed);
-                  failedStarts.pop();
+                  personMessageAt = undefined;
                 }
                 // A tool server's own secret that is gone holds nothing back; one that something else uses too still does.
                 const picked = requester.picks!.secretReferenceOverlay!.bindings;

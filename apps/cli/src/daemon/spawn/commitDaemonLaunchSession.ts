@@ -262,6 +262,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
       suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [], chosenSkills: requester?.startValues?.skills ?? [],
       bringsProject: requester?.startValues?.project === true,
+      projectRead: scopedSessionReopen ? 'reopen' : 'birth',
       ...(scopedSessionReopen && requester?.startValues?.mcp
         ? { optionalSecretNames: listStartToolKeysV1(requester.startValues.mcp).map(({ name }) => name) } : {}),
       openSession: () => openRestrictedDaemonSession(sessionRead),
@@ -269,7 +270,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       readRecordedTeamModel: readAcceptedTeamModel,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
-    if (!grants || 'refusal' in grants || 'connectedAccountMissing' in grants) return refuse('grants');
+    if (!grants || 'refusal' in grants || 'connectedAccountMissing' in grants || 'projectAuthenticationFailure' in grants) return refuse('grants');
     if ('projectMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure(startProjectMissing.code, startProjectMissing.message) };
     if ('teamCredentialMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
     if ('missingSecretNames' in grants) return { ok: false as const, result: projectSpawnValidationFailure('saved_secret_unavailable',

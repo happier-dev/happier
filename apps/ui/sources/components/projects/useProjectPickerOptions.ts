@@ -13,22 +13,30 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type ProjectPickerOption = QualifiedProjectKeyV1 & Readonly<{ label: string; disabled?: boolean }>;
 
-/** The existing Project picker choices, shared by Sessions and Store: same projection and names as Projects. */
+/** Project choices use the same projection and names as Projects. */
+export function projectPickerOptions(input: Pick<Parameters<typeof projectProjectListV1>[0],
+    'serverId' | 'workspaceRefs' | 'organizations' | 'machineId'>): readonly ProjectPickerOption[] {
+    const { serverId, workspaceRefs, organizations, machineId } = input;
+    if (!serverId) return [];
+    const { projectGroups, items } = projectProjectListV1({
+        serverId, workspaceRefs, organizations, machineId,
+        normalizeServerId: resolveServerProfileScopeIdForIdentifier,
+    });
+    const onMachine = machineId === undefined ? null : new Set(items.map(item => item.project.projectKey));
+    const displays = buildProjectGroupDisplayIndex(workspaceRefs, organizations);
+    return projectGroups.flatMap(group => group.items.length > 0 && (onMachine === null || onMachine.has(group.projectKey.projectKey))
+        ? [{ serverId, projectKey: group.projectKey.projectKey,
+            label: displays.get(projectGroupIdentityKey(group.projectKey))?.title ?? group.projectKey.projectKey }]
+        : []);
+}
+
 export function useProjectPickerOptions(enabled = true): readonly ProjectPickerOption[] {
     const serverId = String(useActiveServerSnapshot(enabled).serverId ?? '').trim();
     const workspaceRefs = useWorkspaceRefs(enabled);
     const organizations = useProjectOrganizations(enabled);
-    return React.useMemo(() => {
-        if (!serverId) return [];
-        const { projectGroups } = projectProjectListV1({ serverId,
-            workspaceRefs: Array.isArray(workspaceRefs) ? workspaceRefs : [], organizations,
-            normalizeServerId: resolveServerProfileScopeIdForIdentifier });
-        const displays = buildProjectGroupDisplayIndex(workspaceRefs ?? [], organizations);
-        return projectGroups.flatMap(group => group.items.length > 0
-            ? [{ serverId, projectKey: group.projectKey.projectKey,
-                label: displays.get(projectGroupIdentityKey(group.projectKey))?.title ?? group.projectKey.projectKey }]
-            : []);
-    }, [organizations, serverId, workspaceRefs]);
+    return React.useMemo(() => projectPickerOptions({
+        serverId, workspaceRefs: workspaceRefs ?? [], organizations,
+    }), [organizations, serverId, workspaceRefs]);
 }
 
 /** An opened picker joins the Account's existing initial census and observes its readiness. */

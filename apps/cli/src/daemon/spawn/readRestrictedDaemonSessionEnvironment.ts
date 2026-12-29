@@ -4,6 +4,7 @@ import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/
 import type { MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { listStartToolKeysV1, listToolServerSecretRefsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
@@ -15,7 +16,8 @@ import { createSessionDataKeyCipher } from '@/api/encryption';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { readConfirmedRestrictedMachineInstallation, readUnsignedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import type { StartSkills } from '@/prompts/skills/runtime/startSkills';
-import { readInstalledRestrictedSessionGrants, type RestrictedSessionGrantRefusal } from '@/session/transport/http/restrictedSessionGrantRead';
+import { readInstalledRestrictedSessionGrants, type OpenedRestrictedSessionGrant, type ProjectSessionGrantAuthenticationFailure,
+  type RestrictedSessionGrantRefusal } from '@/session/transport/http/restrictedSessionGrantRead';
 
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 import type { openRestrictedDaemonSession } from './resolveRestrictedDaemonSessionAttach';
@@ -51,6 +53,7 @@ export type RestrictedDaemonSessionGrants = Readonly<{
   teamModel?: RestrictedDaemonSessionTeamModel;
   startSkills?: StartSkills;
   startProject?: StartProjectV1;
+  projectWorkspaceRef?: ProjectAccountWorkspaceRefKeyV1;
   signIn?: Extract<MachineSessionSecretGrantContentV1, { kind: 'requesterSignIn' }>['credentials'];
 }>;
 
@@ -96,6 +99,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   chosenSkills: StartSkills['chosen'];
   /** The start brought the person's own Project, delivered as this Session's own grant. */
   bringsProject: boolean;
+  projectRead?: 'birth' | 'reopen';
   /** Reads the sign-in the person's device brought again for a Session whose own one ended. */
   bringsSignIn?: boolean;
   /** Opens this Session with the key its grants were made with. */
@@ -105,7 +109,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   signal?: AbortSignal;
   onRefusal?: (stage: string, httpStatus?: number, grantRefusal?: string) => void;
 }>): Promise<RestrictedDaemonSessionGrants | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
-  | RestrictedSessionGrantRefusal | MissingSessionGrants | null> {
+  | RestrictedSessionGrantRefusal | ProjectSessionGrantAuthenticationFailure | MissingSessionGrants | null> {
   const { binding, token, authority, sessionId, selection, connectedSelection, teamSelection, suppliedSecretNames, chosenSkills, signal } = input;
   const { custodianAccountId, machineId, installationId, serverIdentityId: homeId } = binding;
   const startEnvironment = { kind: 'startEnvironment' as const };
@@ -122,7 +126,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   // A secret that something else in the Session uses too isn't optional.
   const required = new Set(selection.flatMap(({ name, credential }) => input.optionalSecretNames?.includes(name) ? [] : [credential.resourceId]));
   const optional = selection.flatMap(({ credential }) => required.has(credential.resourceId) ? [] : [credential]);
-  const readSelectedGrants = (grants: ReadonlyMap<string, MachineSessionSecretGrantContentV1>): RestrictedDaemonSessionGrants | null => {
+  const readSelectedGrants = (grants: ReadonlyMap<string, OpenedRestrictedSessionGrant>): RestrictedDaemonSessionGrants | null => {
     const open = (credential: (typeof credentials)[number]) =>
       grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential }));
     const environment: Record<string, string> = {};
@@ -161,7 +165,8 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     const project = input.bringsProject ? open(startProject) : undefined;
     const broughtSignIn = input.bringsSignIn ? open(requesterSignIn) : undefined;
     return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials),
-      ...(project?.kind === 'startProject' ? { startProject: project.project } : {}),
+      ...(project?.kind === 'startProject' ? { startProject: project.project,
+        ...(project.projectWorkspaceRef ? { projectWorkspaceRef: project.projectWorkspaceRef } : {}) } : {}),
       ...(broughtSignIn?.kind === 'requesterSignIn' ? { signIn: broughtSignIn.credentials } : {}),
       ...(teamModel ? { teamModel: { binding: teamModel.pick,
         ...(modelMaterial?.kind === 'teamCredential' ? { material: modelMaterial.payload } : {}) } } : {}),
@@ -208,7 +213,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   let seed: Uint8Array | undefined;
   let sessionKey: Uint8Array | undefined;
   let deadline: AbortSignal | undefined;
-  let missing: MissingSessionGrants | RestrictedSessionGrantRefusal | null = null;
+  let missing: MissingSessionGrants | RestrictedSessionGrantRefusal | ProjectSessionGrantAuthenticationFailure | null = null;
   try {
     seed = await readOrCreateInstallationXWingSeed(confirmed.installation);
     const budget = input.remainingStartupMs?.() ?? 0;
@@ -222,7 +227,9 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       input.onRefusal?.('grants');
       const grants = await readInstalledRestrictedSessionGrants({ sessionId, binding,
         serverUrl: authority.projection.serverHttpBaseUrl, installationPrivateKey: confirmed.installation.privateKey,
-        installationXWingSeed: seed, credentials, optional,
+        installationXWingSeed: seed, credentials,
+        optional: input.projectRead === 'reopen' ? [...optional, startProject] : optional,
+        skipSelectedProject: input.projectRead !== undefined,
         readSessionCipher: async () => {
           if (binding.accountEncryptionMode === 'plain') return null;
           const session = await input.openSession();
@@ -237,8 +244,10 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       if (grants && 'withheld' in grants) return grants;
       // A birth can get a refusal before the requester publishes its access key and grants.
       // Keep that refusal as the result if publication never makes the read succeed.
-      missing = grants && 'refusal' in grants ? grants : grants && 'missing' in grants ? readMissing(grants.missing) : null;
-      const opened = grants && !('refusal' in grants) && !('missing' in grants) ? readSelectedGrants(grants) : null;
+      missing = grants && ('refusal' in grants || 'projectAuthenticationFailure' in grants)
+        ? grants : grants && 'missing' in grants ? readMissing(grants.missing) : null;
+      const opened = grants && !('refusal' in grants) && !('projectAuthenticationFailure' in grants) && !('missing' in grants)
+        ? readSelectedGrants(grants) : null;
       const selected = opened && await readRecordedModel(opened, readSignal);
       if (opened?.teamModel && !selected) missing = { teamCredentialMissing: true };
       if (selected || publicationBeforeRead || !canAwaitPublication) return selected ?? missing;

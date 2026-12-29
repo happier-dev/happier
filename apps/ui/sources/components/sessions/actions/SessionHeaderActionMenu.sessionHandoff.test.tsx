@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { hitAreaOverlap, readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { SESSION_HEADER_ACTION_SIZE_PX } from './sessionHeaderIconMetrics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -938,6 +939,64 @@ describe('SessionHeaderActionMenu handoff', () => {
         checked: false,
         accessibilityLabel: 'sessionBoard.companion.a11y.show',
       })]));
+  });
+
+  it('offers the Project picker from the guest’s running Session on a shared Machine', async () => {
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const show = vi.mocked((await import('@/modal')).Modal.show);
+    show.mockClear();
+    const session = createSessionFixture({
+      id: 'sess_project', active: true, serverId: 'server_a', encryptionMode: 'e2ee',
+    });
+    const { storage: canonicalStorage } = await import('@/sync/domains/state/storageStore');
+    canonicalStorage.setState({
+      machineListByServerId: { server_a: [createMachineFixture({ isShared: true })] },
+    });
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
+      sessionId={session.id}
+      session={session}
+      actionAccountLifetime={{
+        scope: { serverId: 'server_a', accountId: 'account_a' },
+        isCurrent: () => true,
+        onRetire: () => ({ dispose() {} }),
+      }}
+    />);
+
+    const dropdown = screen.findByType('DropdownMenu' as React.ElementType);
+    expect(dropdown.props.items.map((item: { id: string }) => item.id)).toContain('header.changeProject');
+    expect(show).not.toHaveBeenCalled();
+
+    await act(async () => { dropdown.props.onSelect('header.changeProject'); });
+
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({
+      chrome: expect.objectContaining({ testID: 'session-project-picker' }),
+    }));
+  });
+
+  it.each([false, undefined])('omits Change project when this Home records the Machine as shared = %s', async isShared => {
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const session = createSessionFixture({
+      id: 'sess_project', active: true, serverId: 'server_a', encryptionMode: 'e2ee',
+    });
+    const { storage: canonicalStorage } = await import('@/sync/domains/state/storageStore');
+    canonicalStorage.setState({
+      machineListByServerId: {
+        server_a: isShared === undefined ? [] : [createMachineFixture({ isShared })],
+        server_b: [createMachineFixture({ isShared: true })],
+      },
+    });
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
+      sessionId={session.id}
+      session={session}
+      actionAccountLifetime={{
+        scope: { serverId: 'server_a', accountId: 'account_a' },
+        isCurrent: () => true,
+        onRetire: () => ({ dispose() {} }),
+      }}
+    />);
+
+    const dropdown = screen.findByType('DropdownMenu' as React.ElementType);
+    expect(dropdown.props.items.map((item: { id: string }) => item.id)).not.toContain('header.changeProject');
   });
 
   it('offers one standalone resume request for an inactive resumable session', async () => {

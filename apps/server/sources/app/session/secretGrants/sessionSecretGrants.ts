@@ -6,6 +6,7 @@ import {
 import {
     computeSessionSecretGrantRequestDigestV1,
     type SessionLentAccountsV1,
+    type SessionProjectSelectionV1,
     type SessionSecretGrantRequestV1,
     type SessionSecretGrantResultV1,
     type SessionSecretGrantWithheldV1,
@@ -43,6 +44,8 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import { log } from '@/utils/logging/log';
 import { readWaitingRequesterSignInRenewalsInTx } from './requesterSignInRenewal';
+import { isSessionGrantProjectAvailableInTx, sessionProjectGrantStorageKey, setSessionProjectGrantInTx } from './sessionProjectGrant';
+import { readSessionProjectGrantContent } from './sessionProjectGrantRecord';
 import { hasFullGuestSignInAccessInTx, readPlacementWaitingForRequesterSignInInTx, readSessionRequesterSignInGrantIdInTx } from './requesterSignInGrant';
 
 export async function listWaitingRequesterSignInRenewalsInTx(tx: Tx, accountId: string, machineIds?: readonly string[]) {
@@ -82,7 +85,11 @@ function failure(error: GrantFailure['error'], reason?: GrantFailure['reason']):
 
 function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
     const subject = row.contentEnvelope ? storedSessionSubject(row) : null;
-    return subject && { ...subject, sealedContent: row.contentEnvelope };
+    if (!subject) return null;
+    if (subject.credential.kind !== 'startProject' || row.name === null) return { ...subject, sealedContent: row.contentEnvelope };
+    const selection = readSessionProjectGrantContent(row);
+    return selection && { ...subject, sealedContent: selection.sealedContent,
+        credential: { kind: 'startProject', workspaceRef: selection.project } };
 }
 
 function storedSessionSubject(row: GrantRow): MachineSessionSecretGrantSubjectV1 | null {
@@ -126,36 +133,53 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     request: SessionSecretGrantRequestV1,
 ): Promise<SessionSecretGrantResultV1> {
     const actorAccountId = actor.accountId;
-    const issued = request.operation === 'set' ? request.grants : [];
+    const project = request.operation === 'set' ? request.project : undefined;
+    const changesProject = project !== undefined;
+    if (changesProject && (!actor.presentUserIssuer || actor.machineSignInId || actor.enrolledStepIssuer || actor.apiTokenStartIssuer)) {
+        return failure('machine_unavailable');
+    }
+    let issued = request.operation === 'set' ? request.grants : [];
     if (request.operation === 'set' || request.operation === 'pick') {
         if (!actor.presentUserIssuer && !((actor.machineSignInId || actor.enrolledStepIssuer || actor.apiTokenStartIssuer) && actor.restrictedSpawnPublicationProof)) {
             return failure('machine_unavailable');
         }
         await acquireAccountAndSessionFencesInTx(tx, {
             accountIds: [actorAccountId], sessionIds: [request.sessionId],
-            // Saved Secret revision writes hold the serializing Account fence before retiring old grants.
-            intent: issued.some(grant => grant.credential.kind === 'savedSecret') ? 'serializing' : 'content',
+            // Saved Secret revisions and Project removals hold the same Account fence when retiring old grants.
+            intent: changesProject || issued.some(grant => grant.credential.kind === 'savedSecret') ? 'serializing' : 'content',
         });
     }
     const publicationProof = request.operation !== 'read' ? actor.restrictedSpawnPublicationProof : undefined;
     const session = await tx.session.findUnique({ where: { id: request.sessionId }, select: { id: true, accountId: true, archivedAt: true,
-        ...(publicationProof ? { tag: true, encryptionMode: true, runtimeMachineTarget: true } : {}) } });
+        runtimeMachineTarget: true, originKind: true, ...(publicationProof ? { tag: true, encryptionMode: true } : {}) } });
     if (!session || session.accountId !== actorAccountId || session.archivedAt) return failure('session_unavailable');
     const target = { sessionId: request.sessionId, machineId: request.machineId, installationId: request.installationId };
     const exactTarget = (grant: MachineSessionSecretGrantV1) => grant.sessionId === target.sessionId
         && grant.machineId === target.machineId && grant.installationId === target.installationId;
     if (request.operation === 'set' || request.operation === 'pick') {
         const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, accountId: actorAccountId,
-            sessionId: target.sessionId, machineId: target.machineId, lockAuthority: true });
+            sessionId: target.sessionId, machineId: target.machineId, lockAuthority: true, currentAccessOnly: changesProject });
         if (admission?.installationId !== target.installationId) return failure('machine_unavailable');
         const { machineId } = target;
-        const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accessClass: true } });
         const recipient = await readMachineInstallationRecipientInTx(tx, { machineId, ...(actor.enrolledStepIssuer ? { enrolledForRun: true } : {}) });
         if (recipient.status !== 'available'
             || recipient.recipient.installationId !== target.installationId
             || recipient.recipient.accountId !== admission.custodianAccountId) return failure('machine_unavailable');
         if (issued.some(grant => !exactTarget(grant))) return failure('grant_invalid');
+        if (request.operation === 'set' && project !== undefined) {
+            const placement = readStoredSessionMachineBinding(session);
+            if (admission.custodianAccountId === actorAccountId || placement?.machineId !== target.machineId
+                || placement.installationId !== target.installationId || placement.homeId !== recipient.recipient.homeId) {
+                return failure('machine_unavailable');
+            }
+            if (request.requesterSignInId !== undefined) return failure('grant_invalid');
+            return setSessionProjectGrantInTx(tx, { ...target, accountId: actorAccountId, project, grants: issued });
+        }
+        if (issued.some(({ credential }) => credential.kind === 'startProject' && credential.workspaceRef !== undefined)) {
+            return failure('grant_invalid');
+        }
 
+        const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accessClass: true } });
         let signedPublication = false;
         let signedMove: { homeId: string; fromMachineId: string; fromInstallationId: string } | undefined;
         if (publicationProof && (admission.custodianAccountId !== actorAccountId || machine?.accessClass === 'restricted')
@@ -202,7 +226,9 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             }
         }
         const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target },
-            select: { subjectKey: true, resourceId: true, contentEnvelope: true } });
+            select: { subjectKey: true, resourceId: true, name: true, contentEnvelope: true } });
+        const projectSlot = issued.some(({ credential }) => credential.kind === 'startProject')
+            ? rows.find(row => row.subjectKey === sessionProjectGrantStorageKey(target)) : undefined;
         const stored = new Set(rows.map(row => row.subjectKey));
         const changedSecrets = new Set(rows.filter(isChangedSecret).map(row => row.resourceId));
         // The person's own device renews what this Session already has, or began with: nothing else is added.
@@ -234,6 +260,11 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             const picked = await writeSessionTeamCredentialBindingsInTx(tx, { sessionId: target.sessionId,
                 accountId: actorAccountId, intents: request.teamCredentialBindings, authentication: actor.authentication });
             return picked.ok ? { ok: true, grants: [] } : failure('grant_invalid', picked.reason);
+        }
+
+        // An older App may still send a folder Project while renewing other credentials or replaying a birth.
+        if (projectSlot && (projectSlot.name !== null || projectSlot.contentEnvelope === '')) {
+            issued = issued.filter(({ credential }) => credential.kind !== 'startProject');
         }
 
         const credentials = issued.map(grant => grant.credential);
@@ -383,6 +414,14 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     for (const row of rows) {
         const grant = storedSessionGrant(row);
         if (!grant) continue;
+        const project = grant.credential.kind === 'startProject' ? grant.credential.workspaceRef : undefined;
+        if (project) {
+            const placement = readStoredSessionMachineBinding(session);
+            if (placement?.machineId !== target.machineId || placement.installationId !== target.installationId
+                || (session.originKind === 'run_step' && !await hasCurrentSessionScopedMachineAccessInTx({ tx,
+                    accountId: actorAccountId, sessionId: target.sessionId, machineId: target.machineId, currentAccessOnly: true }))
+                || !await isSessionGrantProjectAvailableInTx(tx, { accountId: actorAccountId, machineId: target.machineId, project })) continue;
+        }
         if (isSignIn(grant) && (!row.name || !await hasFullGuestSignInAccessInTx(tx, { machineId: target.machineId, accountId: actorAccountId })
             || await findOtherComputerSignInInTx(tx, actorAccountId, target.machineId) !== row.name)) continue;
         if (grant.credential.kind === 'teamCredential') {
@@ -427,6 +466,7 @@ export async function readSessionLentAccountsInTx(tx: Tx, input: Readonly<{ acco
         session: { id: input.sessionId, accountId: input.accountId, archivedAt: null } }, orderBy: { subjectKey: 'asc' } });
     const subjects = rows.flatMap(row => {
         const subject = storedSessionSubject(row);
+        if (subject?.credential.kind === 'startProject' && (row.name !== null || !row.contentEnvelope)) return [];
         return subject && (isRenewed(subject) || isChangedSecret(row)) ? [subject] : [];
     });
     const waits = await readSessionWithoutItsSignInInTx(tx, input);
@@ -435,17 +475,49 @@ export async function readSessionLentAccountsInTx(tx: Tx, input: Readonly<{ acco
     const target = subjects[0];
     if (!target) return null;
     const { machineId, installationId } = target;
+    const installation = await readLentInstallationInTx(tx, { ...input, machineId, installationId });
+    return installation && { ...installation,
+        subjects: subjects.filter(subject => subject.machineId === machineId && subject.installationId === installationId) };
+}
+
+/** The current committed guest placement supplies the recipient even before the person has lent a Project. */
+export async function readSessionProjectSelectionInTx(tx: Tx, input: Readonly<{
+    accountId: string; sessionId: string;
+}>): Promise<SessionProjectSelectionV1 | null> {
+    const session = await tx.session.findUnique({ where: { id: input.sessionId },
+        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true } });
+    if (!session || session.accountId !== input.accountId) return null;
+    const target = readStoredSessionMachineBinding(session);
+    if (!target) return null;
+    const { machineId, installationId } = target;
+    const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, ...input, machineId, currentAccessOnly: true });
+    if (!admission || admission.installationId !== installationId || admission.custodianAccountId === input.accountId) return null;
+    const installation = await readLentInstallationInTx(tx, { ...input, machineId, installationId,
+        admittedCustodianAccountId: admission.custodianAccountId });
+    if (!installation || installation.homeId !== target.homeId) return null;
+    const row = await tx.machineSecretGrant.findUnique({ where: { subjectKey: sessionProjectGrantStorageKey(target) },
+        select: { name: true, contentEnvelope: true } });
+    const project = row ? readSessionProjectGrantContent(row)?.project : undefined;
+    const workspaceRef = project && await isSessionGrantProjectAvailableInTx(tx, { ...input, machineId, project }) ? project : null;
+    const hasProject = workspaceRef !== null || Boolean(row?.name === null && row.contentEnvelope);
+    return { ...installation, machineId, installationId, workspaceRef, hasProject };
+}
+
+async function readLentInstallationInTx(tx: Tx, input: Readonly<{
+    accountId: string; machineId: string; installationId: string; admittedCustodianAccountId?: string;
+}>): Promise<Pick<SessionLentAccountsV1, 'homeId' | 'custodianAccountId' | 'installation'> | null> {
+    const { machineId, installationId } = input;
     const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accountId: true, accessClass: true, revokedAt: true,
         replacedByMachineId: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true } });
     const recipient = machine && projectMachineInstallationRecipient(machine);
     if (!machine || !recipient || !machine.installationPublicKey || machine.installationId !== installationId
         || machine.revokedAt || machine.replacedByMachineId || machine.accountId === input.accountId
-        || !await resolveEffectiveMachineAccessClassInTx(tx, { machineId, actorAccountId: input.accountId })) return null;
+        || (input.admittedCustodianAccountId ? machine.accountId !== input.admittedCustodianAccountId
+            : !await resolveEffectiveMachineAccessClassInTx(tx, { machineId, actorAccountId: input.accountId }))) return null;
     const custodian = (await readCurrentAccountResourceRecipientsInTx(tx, [machine.accountId])).get(machine.accountId);
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     if (!homeId) return null;
     return { homeId, custodianAccountId: machine.accountId,
-        subjects: subjects.filter(subject => subject.machineId === machineId && subject.installationId === installationId),
         installation: { installationId, accessClass: machine.accessClass,
             installationPublicKey: encodeBase64(machine.installationPublicKey, 'base64url'), ...recipient,
             // The guest's device verifies this signed key itself; the Home's own verified projection stays here.

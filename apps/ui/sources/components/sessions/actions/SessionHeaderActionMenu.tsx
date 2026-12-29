@@ -98,6 +98,12 @@ import {
   createSessionActionTarget,
   describeSessionActionTargetDecisions,
 } from '@/components/sessions/actions/sessionActionContext';
+import { presentSessionProjectPicker } from './SessionProjectPicker';
+import { peekScopedAccountEncryptionMode, useAccountEncryptionModeRevision } from '@/components/settings/account/useAccountEncryptionMode';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
+import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import { useSessionStopComputer } from './useSessionStopComputer';
 import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
 import {
@@ -111,6 +117,7 @@ import {
   SESSION_ACTION_DELETE_ID,
   SESSION_ACTION_EDIT_TAGS_ID,
   SESSION_ACTION_MOVE_TO_FOLDER_ID,
+  SESSION_CHANGE_PROJECT_MENU_ID,
   SESSION_ACTION_RENAME_ID,
   SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
   SESSION_ACTION_RESUME_ID,
@@ -380,6 +387,8 @@ function didSessionHeaderActionMenuPropsChange(
   if (prev.session.serverId !== next.session.serverId) return true;
   if (!areSessionActionMenuMetadataSemanticallyEqual(prev.session, next.session)) return true;
   if (prev.session.active !== next.session.active) return true;
+  if (prev.session.encryptionMode !== next.session.encryptionMode) return true;
+  if (readSharedSessionMachineId(prev.session) !== readSharedSessionMachineId(next.session)) return true;
   if (prev.session.owner !== next.session.owner) return true;
   if (prev.session.archivedAt !== next.session.archivedAt) return true;
   if (prev.session.access !== next.session.access) return true;
@@ -499,6 +508,26 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const actionDraftAccountScope = props.actionAccountLifetime?.isCurrent() === true
     ? props.actionAccountLifetime.scope
     : null;
+  const projectPickerScope = !props.commandsOnly && session.active && isSessionAccessOwner(session.access, session.accessLevel)
+    && actionDraftAccountScope && sessionServerId
+    && areServerProfileIdentifiersEquivalent(actionDraftAccountScope.serverId, sessionServerId)
+    ? actionDraftAccountScope
+    : null;
+  const projectMachineId = projectPickerScope
+    ? readSharedSessionMachineId(session) ?? resolveSessionMachineId(readSessionOwnerMetadataView(session))
+    : null;
+  const projectMachineTargets = React.useMemo(
+    () => projectMachineId ? [{ serverId: sessionServerId, machineId: projectMachineId }] : [],
+    [projectMachineId, sessionServerId],
+  );
+  const projectMachineIsShared = useServerScopedMachineRecordSelection(projectMachineTargets, state =>
+    projectMachineId !== null && resolveServerScopedMachine(state, sessionServerId, projectMachineId)?.isShared === true);
+  const plainProjectScope = projectMachineIsShared && session.encryptionMode === 'plain' ? projectPickerScope : null;
+  useAccountEncryptionModeRevision(plainProjectScope?.serverId);
+  const projectPickerLifetime = projectMachineIsShared
+    && (!plainProjectScope || peekScopedAccountEncryptionMode(plainProjectScope) !== 'e2ee')
+    ? props.actionAccountLifetime
+    : undefined;
   const sessionReplayEnabled = useSetting('sessionReplayEnabled');
   const voice = useSetting('voice');
   const hasGlobalVoiceAgentConversation = useHasGlobalVoiceAgentConversation();
@@ -943,6 +972,10 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         resolveSessionReminderPresentation(reminderRecord, nowMs), nowMs, reminderAction.canSchedule));
     }
 
+    if (projectPickerLifetime) {
+      push('session', { id: SESSION_CHANGE_PROJECT_MENU_ID, title: t('session.actionMenu.changeProject'),
+        icon: <Icon name="folder" size={16} color={iconColor} /> });
+    }
     if (props.collaborationHeader) {
       push('session', { id: 'header.share', title: t('common.share'),
         icon: <Icon name="share-network" size={16} color={iconColor} /> });
@@ -1022,6 +1055,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     open,
     actionsPresented,
     props.actionAccountLifetime,
+    projectPickerLifetime,
     sessionAppearancesSupported,
     organizationEditors.tagsAvailable,
     organizationEditors.foldersAvailable,
@@ -1089,6 +1123,15 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     if (actionId === SESSION_ACTION_EDIT_TAGS_ID) {
       setOpen(false);
       return openSessionTagsEditor({ target: sessionActionTarget, sourceLabel: getSessionName(session), binding: organizationActions.binding });
+    }
+    if (actionId === SESSION_CHANGE_PROJECT_MENU_ID && projectPickerLifetime) {
+      setOpen(false);
+      presentSessionProjectPicker({
+        session, lifetime: projectPickerLifetime,
+        signal: sessionPresentationControllerRef.current?.signal,
+        anchor: selection?.anchor,
+      });
+      return;
     }
     if (actionId === SESSION_ACTION_MOVE_TO_FOLDER_ID) {
       setOpen(false);

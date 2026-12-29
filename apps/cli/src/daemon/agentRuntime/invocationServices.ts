@@ -74,7 +74,7 @@ import { isAnotherAccountsSession, readSessionAccountId, readTrackedRequester, k
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { RunnerDaemonProviderTransitionPreparationV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
-import { readScopedSessionStartProject } from '../spawn/readScopedSessionStartProject';
+import { readScopedSessionLaunchProject } from '../spawn/readScopedSessionStartProject';
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { recordRunningModelBinding } from './runningModelBinding';
 
@@ -1689,11 +1689,13 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                       startNames: [...Object.keys(tracked.spawnOptions?.environmentVariables ?? {}), ...scoped.startValues.secretEnvironmentNames ?? [],
                         ...invocationContext.secretReferenceOverlay ? listSecretReferenceOverlayV1BindingNames(invocationContext.secretReferenceOverlay) : []],
                       readProject: async (projectSignal: AbortSignal) => {
+                        const project = await readScopedSessionLaunchProject({
+                          token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
+                        }, sessionId, scoped, projectSignal);
+                        if (!project || project.projectWorkspaceRef) return null;
                         const host = await params.getApiMachineForSessions()?.resolveProjectFiniteRuntime({ signal: projectSignal });
                         if (!host) throw new PluginError({ code: 'project_finite_execution_unavailable', message: 'Project native launch context is unavailable' });
-                        return { host, requesterIdentity: await resolveIsolationIdentity(projectSignal),
-                          ...await readScopedSessionStartProject({ token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl },
-                            sessionId, scoped, projectSignal) };
+                        return { host, requesterIdentity: await resolveIsolationIdentity(projectSignal), ...project };
                       },
                     } : {}) } } : {}),
                   references: {

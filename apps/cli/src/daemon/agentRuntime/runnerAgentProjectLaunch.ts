@@ -119,7 +119,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     disposeNativeOperation?: () => Promise<void>;
     /** Another person's scoped Session. No Account here may prepare a Project for it: it has the one its start brought, or none. */
     scopedSession?: Readonly<{ accountId: string; /** The person's own Git name, when the start brought one. */ gitIdentity?: ScmGitIdentity;
-        startNames?: readonly string[]; readProject?(signal: AbortSignal): Promise<ScopedSessionProject> }>;
+        startNames?: readonly string[]; readProject?(signal: AbortSignal): Promise<ScopedSessionProject | null> }>;
     isCurrent(): boolean | Promise<boolean>;
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
     /** The native invocation's already-qualified installed Account Agent.
@@ -181,15 +181,20 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
         await assertCurrent();
         if (input.scopedSession?.readProject) {
             const { gitIdentity, startNames = [], readProject } = input.scopedSession;
-            owner ??= createScopedSessionProjectLaunchOwner({ ...await observe('runtime_resolution', () => readProject(signal)),
-                cwd: input.cwd, signal: input.signal, startNames, environment, assertCurrent,
-                ...(input.operation ? { operation: input.operation } : {}),
-                ...(input.setupAnswers ? { setupAnswers: input.setupAnswers } : {}),
-                // A Run can't put its question to another person. It starts without the steps that wait for one.
-                ...(input.executionRun ? { nobodyToAsk: () => true } : input.reopensUnasked ? { nobodyToAsk: input.reopensUnasked } : {}),
-                ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
-            const prepared = await observe('project_preparation', () => owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess));
-            return { ...prepared, gitIdentity: await resolveLaunchGitIdentity({ person: gitIdentity ?? null, isCustodian: false }) };
+            if (!owner) {
+                const scoped = await observe('runtime_resolution', () => readProject(signal));
+                if (scoped) owner = createScopedSessionProjectLaunchOwner({ ...scoped,
+                    cwd: input.cwd, signal: input.signal, startNames, environment, assertCurrent,
+                    ...(input.operation ? { operation: input.operation } : {}),
+                    ...(input.setupAnswers ? { setupAnswers: input.setupAnswers } : {}),
+                    // A Run can't put its question to another person. It starts without the steps that wait for one.
+                    ...(input.executionRun ? { nobodyToAsk: () => true } : input.reopensUnasked ? { nobodyToAsk: input.reopensUnasked } : {}),
+                    ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
+            }
+            if (owner) {
+                const prepared = await observe('project_preparation', () => owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess));
+                return { ...prepared, gitIdentity: await resolveLaunchGitIdentity({ person: gitIdentity ?? null, isCustodian: false }) };
+            }
         }
         // A guest's Git identity: the repository's own or the one their start brought, never the Machine owner's.
         if (withoutProject) return { gitIdentity: await resolveLaunchGitIdentity({ person: input.scopedSession?.gitIdentity ?? null, isCustodian: false }) };

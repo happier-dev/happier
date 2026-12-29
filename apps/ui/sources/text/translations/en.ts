@@ -11683,6 +11683,10 @@ const enSession = {
       noRoute: 'No route to another machine right now',
       peerUnavailable: 'Its machine isn’t accepting handoffs right now',
     },
+    changeProject: 'Change project',
+    projectRequiresEncryptedSession: "This Session isn't encrypted, so a Project can't be brought into it",
+    currentProject: ({ name }: { name: string }) => `Current project: ${name}`,
+    removeFromProject: 'Remove from project',
     compactUnsupported: ({ agent }: { agent: string }) => `${agent} can’t compact a session yet`,
     compactChecking: ({ agent }: { agent: string }) => `Checking whether ${agent} can compact`,
     /** Group labels of a session's ⋯ menu; the first group (what opens) has none. */

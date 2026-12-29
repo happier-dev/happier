@@ -1,19 +1,45 @@
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 
 import type { StoppedScopedSession } from '../sessionRegistry';
 import { startProjectMissing } from './readRestrictedDaemonSessionEnvironment';
 import { readScopedSessionGrants } from './readScopedSessionGrants';
 import type { readScopedSessionHomeAuthority } from './scopedSessionHomeCalls';
 
-/** The guest's own Project for their Session here, as their device sealed it last. It is opened for one launch and kept nowhere. */
+/** The guest's own Project for this exact Session here, as their device sealed it last. */
 export async function readScopedSessionStartProject(home: Parameters<typeof readScopedSessionHomeAuthority>[0], sessionId: string,
   requester: StoppedScopedSession['scopedSessionRequester'], signal?: AbortSignal): Promise<Readonly<{
+    projectWorkspaceRef?: ProjectAccountWorkspaceRefKeyV1;
     project: StartProjectV1; authorization: NonNullable<Awaited<ReturnType<typeof readScopedSessionHomeAuthority>>>['authorization'];
     requester: ExternalActionRequesterHttpProjectionV1;
   }>> {
   const read = await readScopedSessionGrants(home, sessionId, requester, { bringsProject: true }, signal);
-  if (read && 'grants' in read && read.grants.startProject) return { project: read.grants.startProject, authorization: read.authorization, requester: read.requester };
+  return requireScopedProject(read);
+}
+
+/** Native launch uses the original birth grant when present. */
+export async function readScopedSessionLaunchProject(home: Parameters<typeof readScopedSessionHomeAuthority>[0], sessionId: string,
+  requester: StoppedScopedSession['scopedSessionRequester'], signal: AbortSignal) {
+  const read = await readScopedSessionGrants(home, sessionId, requester, { bringsProject: true, projectRead: 'reopen' }, signal);
+  if (read && 'grants' in read && !read.grants.startProject) return null;
+  return requireScopedProject(read);
+}
+
+function requireScopedProject(read: Awaited<ReturnType<typeof readScopedSessionGrants>>) {
+  if (read && 'grants' in read && read.grants.startProject) {
+    return { project: read.grants.startProject,
+      ...(read.grants.projectWorkspaceRef ? { projectWorkspaceRef: read.grants.projectWorkspaceRef } : {}),
+      authorization: read.authorization, requester: read.requester };
+  }
+  if (read && 'projectAuthenticationFailure' in read) {
+    const refusal = read.projectAuthenticationFailure;
+    throw Object.assign(new Error(refusal.message), { code: refusal.code });
+  }
+  if (read && 'refusal' in read) {
+    const { error } = read.refusal;
+    throw Object.assign(new Error(error), { code: error, ...('reason' in read.refusal ? { reason: read.refusal.reason } : {}) });
+  }
   throw Object.assign(new Error(startProjectMissing.message), { code: startProjectMissing.code });
 }
 

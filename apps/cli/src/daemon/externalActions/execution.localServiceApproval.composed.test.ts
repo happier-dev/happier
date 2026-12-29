@@ -68,7 +68,7 @@ vi.mock('@/daemon/controlServer', async importOriginal => ({ ...await importOrig
   return { port: 43129, stop: async () => {} };
 } }));
 
-it.each(['declared Service', 'owner with portable Home Start approval', 'guest declared Service', 'encrypted guest declared Service', 'encrypted guest with portable Home Start approval', 'encrypted guest without placement', 'encrypted guest asks for another Project', 'incomplete native declaration'] as const)('handles Session Agent Start for %s', async scenario => {
+it.each(['declared Service', 'owner with portable Home Start approval', 'guest declared Service', 'encrypted guest declared Service', 'encrypted guest selects a Project after start', 'encrypted guest requests an unshared checkout after Project selection', 'encrypted guest with portable Home Start approval', 'encrypted guest without placement', 'encrypted guest asks for another Project', 'incomplete native declaration'] as const)('handles Session Agent Start for %s', async scenario => {
   expect(getActionSpec('localServices.launcher.start').surfaces.agent).toBe(true);
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null;
     resetServerFeaturesClientForTests(); withdrawActiveProjectAccountRowsSnapshot(); });
@@ -87,7 +87,8 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
     credentialProvenance: 'stored_session' as const };
   const encryptedGuest = scenario.startsWith('encrypted guest');
   const missingPlacement = scenario === 'encrypted guest without placement';
-  const otherProject = scenario === 'encrypted guest asks for another Project';
+  const lateWrongProject = scenario === 'encrypted guest requests an unshared checkout after Project selection';
+  const otherProject = scenario === 'encrypted guest asks for another Project' || lateWrongProject;
   const guest = scenario === 'guest declared Service' || encryptedGuest;
   const accountMode = encryptedGuest ? 'e2ee' as const : 'plain' as const;
   const custodianAccountId = guest ? 'custodian' : 'requester';
@@ -103,7 +104,8 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
   const installedCredentials = encryptedGuest ? { ...custodianCredentials,
     encryption: { type: 'legacy' as const, secret: ownerSecret },
   } : custodianCredentials;
-  const directStart = scenario === 'encrypted guest declared Service';
+  const lateProject = scenario === 'encrypted guest selects a Project after start' || lateWrongProject;
+  const directStart = scenario === 'encrypted guest declared Service' || lateProject;
   // The guest App shared the person's Action choices when it started the Session.
   if (encryptedGuest) {
     const defaults = { v: 1 as const, actions: {} };
@@ -201,18 +203,21 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
       restrictedSessionSpawnCodec: true,
     } });
     const scopedSessionRequester = {
-      start, startValues: { project: true as const }, attribution: { ...h.f.bootstrap.attribution, serverId: homeId },
+      start, ...(lateProject ? {} : { startValues: { project: true as const } }),
+      attribution: { ...h.f.bootstrap.attribution, serverId: homeId },
       homeServerIdentityId: homeId, sessionKeyDigest: digestScopedSessionKey(h.sessionId, dataKey),
     };
     await writeSessionMarker({ trackingKey: h.tracked.trackingKey, pid: h.runner.pid, processStartTimeMs: h.runner.processStartTimeMs,
-      happySessionId: h.sessionId, respawn: { version: 1, directory: rootPath }, scopedSessionRequester });
+      happySessionId: h.sessionId, respawn: { version: 1, directory: lateProject ? otherRoot : rootPath }, scopedSessionRequester });
     const device = await prepareStartProjectV1({ rows: { workspaceRefs: [guestFolder, otherFolder] }, directory: rootPath,
       machineId: 'machine', readArtifact: async () => null, readSavedSecrets: async () => new Map() });
     const rows = await addProjectExecutionSettingsV1({ actionId: 'localServices.launcher.start', input: {} },
       device.project.rows, async () => missingPlacement ? { status: 'unavailable' } : { status: 'ready', settings: placement });
     const sessionCipher = createSessionDataKeyCipher(dataKey);
     const grant = await sealMachineSessionSecretGrantV1({ issuer: { homeId, accountId: 'requester' }, sessionCipher,
-      subject: { v: 1, kind: 'session', sessionId: h.sessionId, machineId: 'machine', installationId, credential: { kind: 'startProject' } },
+      subject: { v: 1, kind: 'session', sessionId: h.sessionId, machineId: 'machine', installationId, credential: {
+        kind: 'startProject', ...(lateProject ? { workspaceRef: { kind: 'workspace-ref', serverId, id: guestFolder.id } } : {}),
+      } },
       installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'), randomBytes,
       content: { kind: 'startProject', project: { rows } } });
     return { grant, machineEnvelope: encodeBase64(machineEnvelope) };
@@ -446,8 +451,8 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
     expect(result, JSON.stringify({ result, roots, mintFailures, phases, grantReads })).toMatchObject({ ok: true,
       result: { kind: 'action.execution', outcome: missingPlacement
         ? { ok: false, errorCode: 'project_service_placement_unavailable', error: 'Happier couldn’t read where this Project’s services run.' }
-        : { ok: true, result: { status: 'denied', reasonCode: 'wrong_workspace' } } } });
-    expect(grantReads).toEqual(missingPlacement ? ['sealed grant', 'session detail'] : []);
+        : { ok: true, result: { status: 'denied', reasonCode: lateWrongProject ? 'project_workspace_unavailable' : 'wrong_workspace' } } } });
+    expect(grantReads).toEqual(['sealed grant', 'session detail']);
     expect(privateProjectReads).toEqual([]);
     expect(artifact).toBeUndefined();
     expect(instances()).toHaveLength(0);

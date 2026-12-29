@@ -123,11 +123,10 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       const kept = await readKeptScopedSession(subject.sessionId);
       const requester = kept?.scopedSessionRequester;
       const start = requester?.start?.binding;
-      if (!kept || !requester || !requester.startValues?.project || !start
+      if (!kept || !requester || !start
         || start.accountId !== subject.accountId || start.custodianAccountId !== externalActionAccountId
         || start.machineId !== registeredMachineId || start.installationId !== subject.installationId
         || start.serverIdentityId !== subject.homeId || requester.homeServerIdentityId !== subject.homeId) throw unavailable();
-      if (normalizeWorkspaceRootPathV1(kept.respawn.directory) !== normalizeWorkspaceRootPathV1(request.workspace.rootPath)) throw wrongWorkspace();
       const { projectScopedSessionAccountRows, readScopedSessionStartProject } = await import('../spawn/readScopedSessionStartProject');
       const scoped = await readScopedSessionStartProject({ token: credentials.token, serverId: finiteServerId,
         serverHttpBaseUrl: subject.serverHttpBaseUrl }, subject.sessionId, requester, signal).catch(error => {
@@ -135,6 +134,9 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
         if (error instanceof Error && 'code' in error && error.code === startProjectMissing.code) throw unavailable();
         throw error;
       });
+      // An explicit grant carries the selected checkout. The Project workspace owner validates the request against its rows.
+      if (!scoped.projectWorkspaceRef
+        && normalizeWorkspaceRootPathV1(kept.respawn.directory) !== normalizeWorkspaceRootPathV1(request.workspace.rootPath)) throw wrongWorkspace();
       return { accountAuthorization: projectScopedSessionAccountRows(scoped),
         resolveWorkspaceExecutionConfig: async (context, ingress) => createSentWorkspaceExecutionConfigClientV1(scoped.project.rows,
           () => !ingress.signal.aborted && !context.signal?.aborted) };

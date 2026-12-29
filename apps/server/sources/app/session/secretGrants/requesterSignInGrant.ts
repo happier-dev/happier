@@ -3,6 +3,7 @@ import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionI
 import { machineSecretGrantStorageKey } from '@/app/deployments/environmentSecretGrantRepository';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import type { Tx } from '@/storage/inTx';
+import { sessionProjectGrantNamePrefix } from './sessionProjectGrantRecord';
 
 export async function hasFullGuestSignInAccessInTx(tx: Tx, input: Readonly<{ machineId: string; accountId: string }>): Promise<boolean> {
     const machine = await tx.machine.findUnique({ where: { id: input.machineId }, select: { accountId: true, accessClass: true } });
@@ -32,6 +33,6 @@ export async function readPlacementWaitingForRequesterSignInInTx(tx: Tx, session
 }
 
 export async function deleteSessionRequesterSignInGrantsInTx(tx: Tx, machineIdsByAccount: ReadonlyMap<string, readonly string[]>): Promise<void> {
-    await tx.machineSecretGrant.deleteMany({ where: { kind: 'session', name: { not: null },
+    await tx.machineSecretGrant.deleteMany({ where: { kind: 'session', name: { not: { startsWith: sessionProjectGrantNamePrefix } },
         OR: [...machineIdsByAccount].map(([accountId, machineIds]) => ({ machineId: { in: [...machineIds] }, session: { accountId } })) } });
 }
