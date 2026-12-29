@@ -1097,8 +1097,6 @@ async function waitForReplacementRunnerAuthority(
         const state = DaemonLocallyPersistedStateSchema.safeParse(JSON.parse(content));
         if (!state.success || state.data.httpPort === 0) return undefined;
 
-        // The bootstrap publishes its listener after retained attachment and
-        // its currentness fence. The authority file alone is published earlier.
         const current = await readAgentRuntimeDaemonServiceAuthority(expected);
         const samePort = state.data.httpPort === incumbent?.httpPort;
         const sameListener = samePort && (incumbent?.controlToken === undefined
@@ -1107,8 +1105,10 @@ async function waitForReplacementRunnerAuthority(
           && (!sameListener || (incumbent?.capability !== undefined && current.capability !== incumbent.capability))) {
           return { authority: current, state: state.data };
         }
-        // A successor ready without this runner's authority is a refusal.
-        return sameListener ? undefined : null;
+        // The listener can be published before retained authority is restored.
+        // Ready means registered at the Home, not attachments restored.
+        const starting = 'machineControlReady' in state.data && state.data.machineControlReady === false;
+        return sameListener || starting ? undefined : null;
       };
       const attachment = await readAttachment();
       if (attachment !== undefined) return attachment;

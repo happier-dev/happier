@@ -107,7 +107,10 @@ function createRetainedAgent() {
 }
 
 describe('daemon control server: runner-scoped Agent runtime services', () => {
-  it.each(['daemon shutdown', 'Session end', 'owner dispose'] as const)(
+  it.each([
+    'daemon shutdown', 'early control publication after native completion',
+    'early control publication during the native turn', 'Session end', 'owner dispose',
+  ] as const)(
     'follows a retained transcript through %s',
     async ending => {
       const sessionId = `session-follow-${randomUUID()}`;
@@ -125,7 +128,12 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
       // The external provider owns this transcript independently of the daemon.
       const transcript = ['before-shutdown'];
       const opens: Array<{ daemon: string; cursor: string | undefined }> = [];
-      const startDaemon = async (daemon: string, capability: string) => {
+      const publishControl = (httpPort: number, machineControlReady: boolean) => {
+        writeJsonAtomicSync(daemonStateFile, {
+          pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture', machineControlReady,
+        });
+      };
+      const startDaemon = async (daemon: string, capability: string, earlyControl = false) => {
         const acknowledged = createDeferred<void>();
         const pollReturned = createDeferred<number>();
         const followClosed = createDeferred<void>();
@@ -136,9 +144,10 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
           followOperation: {
             async execute({ options, listener }) {
               const cursor = options.cursor ?? '0';
+              let index = Number(cursor);
               controls.resolve({
                 async replay() {
-                  for (let index = Number(cursor); index < transcript.length; index += 1) {
+                  for (; index < transcript.length; index += 1) {
                     const id = transcript[index]!;
                     await listener({
                       kind: 'data',
@@ -195,22 +204,26 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
           if (operation.kind === 'external_session.follow.close' && reply.statusCode === 200) followClosed.resolve();
         });
         const httpPort = Number(new URL(await app.listen({ port: 0, host: '127.0.0.1' })).port);
-        const authority = await publishAgentRuntimeDaemonServiceAuthority({
-          ...place, path: authorityPath, sessionId, runner, retainedAgent, httpPort, capability,
-          readPluginHardRevocationRevision: async () => 0,
-        });
-        children.push({
-          trackingKey, startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid, happySessionId: sessionId,
-          processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
-          agentRuntimeDaemonServiceAuthorityFilePath: authorityPath,
-          agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
-          runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
-          runnerAgentInvocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false },
-        });
-        writeJsonAtomicSync(daemonStateFile, {
-          pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture',
-        });
-        return { app, admissionDrain, service, authority, controls, acknowledged, pollReturned, followClosed };
+        let authority: Awaited<ReturnType<typeof publishAgentRuntimeDaemonServiceAuthority>> | undefined;
+        const attach = async () => {
+          authority = await publishAgentRuntimeDaemonServiceAuthority({
+            ...place, path: authorityPath, sessionId, runner, retainedAgent, httpPort, capability,
+            readPluginHardRevocationRevision: async () => 0,
+          });
+          children.push({
+            trackingKey, startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid, happySessionId: sessionId,
+            processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+            agentRuntimeDaemonServiceAuthorityFilePath: authorityPath,
+            agentRuntimeDaemonServiceCapabilityHash: authority.capabilityDigest,
+            runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+            runnerAgentInvocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false },
+          });
+          publishControl(httpPort, !earlyControl);
+        };
+        if (earlyControl) publishControl(httpPort, false);
+        else await attach();
+        return { app, admissionDrain, service, get authority() { return authority; }, attach,
+          controls, acknowledged, pollReturned, followClosed };
       };
       await writeSessionMarker({
         trackingKey, pid: runner.pid, happySessionId: sessionId, startedBy: 'daemon', cwd: '/workspace',
@@ -236,16 +249,29 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         await incumbent.acknowledged.promise;
         expect(observed).toEqual(['before-shutdown']);
 
-        if (ending === 'daemon shutdown') {
+        if (ending !== 'Session end' && ending !== 'owner dispose') {
+          const earlyControl = ending !== 'daemon shutdown';
+          const nativeTurnStillRunning = ending === 'early control publication during the native turn';
           incumbent.admissionDrain.beginShutdown();
           await incumbent.service.dispose();
           const gracefulReply = await incumbent.pollReturned.promise;
           await incumbent.app.close();
-          transcript.push('during-shutdown');
+          if (!nativeTurnStillRunning) transcript.push('during-shutdown');
           expect(opens).toEqual([{ daemon: 'incumbent', cursor: '0' }]);
-          successor = await startDaemon('successor', capabilityB);
-          await vi.waitFor(() => expect(observed).toEqual(['before-shutdown', 'during-shutdown']));
+          successor = await startDaemon('successor', capabilityB, earlyControl);
+          if (earlyControl) {
+            // Keep the new control publication visible before retained Session custody is installed.
+            await new Promise(resolve => setTimeout(resolve, 150));
+            expect(observed).toEqual(['before-shutdown']);
+            expect(opens).toEqual([{ daemon: 'incumbent', cursor: '0' }]);
+            await successor.attach();
+          }
           await successor.acknowledged.promise;
+          if (nativeTurnStillRunning) {
+            transcript.push('during-shutdown');
+            await (await successor.controls.promise).replay();
+          }
+          await vi.waitFor(() => expect(observed).toEqual(['before-shutdown', 'during-shutdown']));
           expect(opens).toEqual([{ daemon: 'incumbent', cursor: '0' }, { daemon: 'successor', cursor: '1' }]);
           expect(gracefulReply).toBe(503);
         } else {
@@ -271,7 +297,7 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
           Object.assign(configuration, { daemonStateFile: previousStateFile });
           await removeSessionMarker(trackingKey);
           await removeAgentRuntimeDaemonServiceAuthorityIfOwned({
-            ...place, path: authorityPath, capabilityDigest: (successor ?? incumbent).authority.capabilityDigest,
+            ...place, path: authorityPath, capabilityDigest: (successor?.authority ?? incumbent.authority)!.capabilityDigest,
           });
           await rm(root, { force: true, recursive: true });
         }
