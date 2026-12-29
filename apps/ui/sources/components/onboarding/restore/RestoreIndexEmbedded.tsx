@@ -213,7 +213,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                     placeholder={t('connect.terminalUrlPlaceholder')}
                     // A link the terminal did not finish is answered here, in the words of the page a full one opens.
                     refusedLinkMessage={`${t('terminal.invalidConnectionLink')}. ${t('terminal.incompleteLinkBody')}`}
-                    onSubmit={async (link) => classifyPairingLink(link).kind !== 'unknown' && submitPastedPairingLink(link)}
+                    onSubmit={async (link) => classifyPairingLink(link).kind === 'terminal_connect' && submitPastedPairingLink(link)}
                     onBack={backSlot ? undefined : onBack}
                 />
             </View>
