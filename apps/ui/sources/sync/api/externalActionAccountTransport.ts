@@ -78,7 +78,7 @@ import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTrans
 import { projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRunStartRequestV1, WorkflowDefinitionListRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
-import type { RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
+import { readHttpRequestHeaderRevisions, type RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
 import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
@@ -1474,7 +1474,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const pluginWork = pluginData && foreignGuest && binding.target.kind === 'machine'
         && (recipientTransport || params.accountMode === 'plain')
         ? readRequestPluginWorkV1({ ...runs, resource: params.resourceContinuation?.params.resource }) : null;
-    if (params.accountMode === 'plain' && pluginWork) {
+    const httpHeaderRevisions = readHttpRequestHeaderRevisions(pluginWork);
+    if (params.accountMode === 'plain' && pluginWork && !httpHeaderRevisions) {
         const { prepareRequestPluginCollectionWriters } = await import('@/sync/api/plugins/data/requestPluginData');
         await prepareRequestPluginCollectionWriters({ accountLifetime: account.accountOnlyLifetime }, pluginWork, params.signal);
     }
@@ -1503,15 +1504,24 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 && readsProjectRequestRowsV1(runs.actionId, runs.input)
                 ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, { ...runs, workspaceRefId: binding.target.project?.workspaceRefId,
                     agreedWorkflowFiles: params.agreedWorkflowFiles }, params.signal) : undefined;
-            if (pluginData && recipientTransport && pluginWork && custody && binding.target.kind === 'machine') {
+            const presentUserConfirmation = context.presentUserConfirmation ?? params.invocation?.presentUserConfirmation;
+            const confirmedHttpRequestHeaders = httpHeaderRevisions && (params.approvedAction || (presentUserConfirmation
+                && (await import('@happier-dev/protocol/actions/executor/approvalReview')).hasMatchingPresentUserActionConfirmationV1(
+                    ACTION_INVOKE_ACTION_ID_V1, runs.input, { ...context, actionRequestId: binding.requestId,
+                        runtimeAccountId: account.accountId, serverIdentityId: account.serverIdentityId,
+                        externalActionTarget: binding.target, presentUserConfirmation })))
+                ? httpHeaderRevisions : undefined;
+            if (pluginData && pluginWork && custody && binding.target.kind === 'machine'
+                && (httpHeaderRevisions ? confirmedHttpRequestHeaders : recipientTransport)) {
                 const { readRequestPluginData } = await import('@/sync/api/plugins/data/requestPluginData');
                 const data = await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime }, pluginWork,
                     { computer: { machineId: binding.target.machineId, installationId: custody.installationId }, projectRows, signal: params.signal,
                         ...(params.approvedAction ? { approvedAsk: true } : {}),
                         caller: { ...context, ...params.approvedAction?.askedBy, actionsSettings: settings, signal: params.signal,
-                            presentUserConfirmation: context.presentUserConfirmation ?? params.invocation?.presentUserConfirmation },
-                        readSavedSecrets: refs => readSavedSecretValuesInContext(
-                        account, refs, createSavedSecretComputerInContext(account, custody.custodian.accountId, params.signal), params.signal) });
+                            presentUserConfirmation },
+                        confirmedHttpRequestHeaders,
+                        readSavedSecrets: (refs, revisions) => readSavedSecretValuesInContext(account, refs,
+                            createSavedSecretComputerInContext(account, custody.custodian.accountId, params.signal), params.signal, revisions) });
                 if ('ok' in data) return data;
                 pluginData.sent = data;
             }
@@ -1536,7 +1546,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // The Agent of a start on somebody else's computer follows this person's Off and Ask choices, so they go along.
     // Choices that can't be read don't stop the start.
     const startBringsChoices = encryptedRestrictedSpawn && foreignGuest;
-    if (recipientTransport || selectedProviderConnection || encryptedForeignReview || startBringsChoices) {
+    if (!httpHeaderRevisions && (recipientTransport || selectedProviderConnection || encryptedForeignReview || startBringsChoices)) {
         // Also what this device could answer without that computer.
         const settled = await attachRequesterPolicy(recipientTransport !== undefined || startBringsChoices);
         if (settled && (settled.ok || !startBringsChoices || settled.errorCode !== 'requester_account_material_unavailable')) return settled;
@@ -2283,6 +2293,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             try {
                 // The installation sealer refuses a Home-delivered key that this Account's opened Machine content does not pin.
                 if (recipient) {
+                    if (httpHeaderRevisions) {
+                        const settled = await attachRequesterPolicy();
+                        if (settled) return settled;
+                    }
                     // Where nothing takes the sign-in, the Home makes none and the person's device list names none.
                     const refusal = readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
                     if (refusal) return refusal;

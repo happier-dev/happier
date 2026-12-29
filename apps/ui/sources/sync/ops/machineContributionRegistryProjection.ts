@@ -69,7 +69,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
-import { readsRequestPluginData } from '@/sync/api/plugins/data/requestPluginData';
+import { readHttpRequestHeaderRevisions, readsRequestPluginData } from '@/sync/api/plugins/data/requestPluginData';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -1153,11 +1153,13 @@ export async function machinePluginStructuredMessageActionExecute(
         const machineUseAction = !!machineRequest && !!mounted && !!action && !selectedRead
             && readContributedActionMachineAdmissionV1(action) === 'use' && !canManageMachine(resolveServerScopedMachine(storage.getState(),
                 resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId), machineId));
-        // Its computer can't open this person's saved data, and only the sealed request carries it.
-        const carriesPluginData = !!machineRequest && !!mounted && !!action && !selectedRead && !!opts.accountLifetime
+        // Its computer needs this person's selected data in the sealed request.
+        const requestedWork = action && { kind: 'actions' as const, contribution: action, input: actionInput?.input ?? null };
+        const carriesPluginData = !!machineRequest && !!mounted && !!requestedWork && !selectedRead && !!opts.accountLifetime
             && isUiAccountActionForeignMachine(opts.accountLifetime.scope, machineId)
-            && readsRequestPluginData(opts.accountLifetime.scope, { kind: 'actions', contribution: action, input: null })
-            && await isEncryptedAccount(opts.accountLifetime.scope.serverId, opts.signal);
+            && (readHttpRequestHeaderRevisions(requestedWork) !== null
+                || readsRequestPluginData(opts.accountLifetime.scope, requestedWork)
+                    && await isEncryptedAccount(opts.accountLifetime.scope.serverId, opts.signal));
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
         const memberRead = telemetryCarrier?.kind === 'environmentMemberRead';
         if (memberRead && actionInput) {

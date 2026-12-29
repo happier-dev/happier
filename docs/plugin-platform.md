@@ -9240,7 +9240,11 @@ Action for Workflow Action steps and direct agent/MCP/CLI invocation. Its
 `destination` explicitly names the HTTP(S) URL; `method`, optional text `body`
 and optional `headers: [{ name, secret: { ref, resourceRevision } }]` describe
 the request. Header values come from Saved Secrets through existing Account
-custody and host redaction. The result carries `statusCode`, `bodyExcerpt` and
+custody and host redaction. On another person's computer, the signed Action
+still requires **Can manage** and the existing confirmation. The requesting App
+opens the selected Saved Secret revisions and seals permitted values to the
+admitted installation using the same selected-data carrier as Runs.
+The result carries `statusCode`, `bodyExcerpt` and
 `durationMs`. The HTTP service owns response-body limits; the Action adds no
 timeout, truncation cap or retry. Redirects are not followed. Non-2xx responses
 throw `http_response_failed`, retaining those response facts in error details.

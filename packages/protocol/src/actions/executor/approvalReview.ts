@@ -97,6 +97,12 @@ function confirmationMismatch(actionId: ActionId, input: unknown, context: Actio
     ? null : { field: 'fingerprint_source' };
 }
 
+/** Match a completed confirmation before disclosing its selected data. The executor consumes it. */
+export function hasMatchingPresentUserActionConfirmationV1(actionId: ActionId, input: unknown,
+  context: ActionExecutorContext): boolean {
+  return confirmationMismatch(actionId, input, context) === null;
+}
+
 /** Consume the host's completed confirmation for this exact normalized invocation. */
 export function admitPresentUserConfirmationV1(actionId: ActionId, input: unknown,
   invocation: ActionExecutorContext): NonNullable<ActionExecutorContext['presentUserApproval']> | null {

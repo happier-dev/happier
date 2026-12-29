@@ -319,9 +319,12 @@ export async function readSavedSecretValuesInContext(
     references: readonly string[],
     computer: SavedSecretComputerV1 | undefined,
     signal?: AbortSignal,
+    expectedRevisions?: ReadonlyMap<string, number>,
 ): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>> {
     return new Map((await Promise.all(references.map(async ref => {
-        const read = await readSavedSecretContentsInContext(context, [ref], signal);
+        const expectedRevision = expectedRevisions?.get(ref);
+        const read = await readSavedSecretContentsInContext(context, [ref], signal,
+            expectedRevision === undefined ? undefined : { expectedRevision });
         const secret = read.ok ? read.contents.get(ref) : undefined;
         return secret?.content.v === 1 ? [[ref, { value: secret.content.value,
             sendable: await maySendSavedSecretToComputerV1(secret.entry, computer) }] as const] : [];

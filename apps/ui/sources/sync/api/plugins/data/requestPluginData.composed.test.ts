@@ -6,7 +6,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import { DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionContributedActionEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionContributedActionEnvelopeV1, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2, type ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -14,7 +14,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import { openPluginAccountStoragePrivatePayloadV1, PluginAccountStorageMutationRequestV1Schema, sealPluginAccountStoragePrivatePayloadV1,
     type PluginAccountStorageEntryV1 } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { changeRequestPluginKvV1, changeRequestPluginRowV1, readRequestPluginChangesV1, readRequestPluginKvV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
-import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ExternalActionRequesterInvocationV1Schema, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { normalizePluginAccountCollectionContractV1, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
     PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PluginCollectionForgetRequestV1Schema, PluginCollectionMutationRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -69,6 +69,41 @@ describe("an encrypted person's saved Capture choice on another person's compute
     let askedBy: unknown;
     let receivingInstallation: typeof installation;
 
+    function answerComputer(actionId: ExternalActionEncryptionBindingV2['actionId'], accountMode: 'plain' | 'e2ee') {
+        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!envelope.requestId) throw new Error('Expected the request identifier');
+            const contribution = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope });
+            const admittedMachineRole = contribution && formatQualifiedPluginActionId(contribution) === 'happier.machine.services/actions/http/request'
+                ? 'manage' : 'use';
+            return { body: { v: 1, token: 'home-proof', binding: { ...binding(envelope.requestId, actionId), machineId, installationId, admittedMachineRole,
+                accountEncryptionMode: accountMode, custodianAccountId: 'custodian',
+                ...(actionId === ACTION_INVOKE_ACTION_ID_V1 ? {
+                    contributedActionId: formatQualifiedPluginActionId(projectExternalActionContributedActionEnvelopeV1({ actionId, envelope })!) } : {}),
+                ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+                installationRecipient: installationRecipientAnswerFixture(receivingInstallation, installationId) } };
+        } });
+        homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!executionAuthorization) throw new Error('Expected the signed request');
+            const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId, installationXWing: installationXWingFixture(receivingInstallation.secretKey) };
+            const context = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true, purpose: { kind: 'external_action' } });
+            if (context) expect(context.credentials).not.toHaveProperty('encryption');
+            const sent = context?.invocation?.requesterPolicy?.pluginData ?? [];
+            askedBy = context?.invocation?.authority;
+            const execution = onComputer(sent[0]);
+            if (accountMode === 'plain' && envelope.v === 1) return { body: { v: 1, actionId, requestId: envelope.requestId, execution } };
+            if (envelope.v !== 2) throw new Error('Expected the protected request');
+            const material = openExternalActionInvocationTransportKeyV1(recipient)!;
+            const requestBinding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+            expect(openExternalActionRequestV2({ envelope, binding: requestBinding, material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).not.toBeNull();
+            return { body: prepareExternalActionResponseV2({ request: envelope, binding: requestBinding, executedMachineId: machineId, material,
+                randomBytes: getRandomBytes, execution, pluginChanges: readRequestPluginChangesV1(sent) }).response };
+        } });
+    }
+
     let captureStorageUnavailable = false;
     beforeEach(async () => {
         await homes.reset();
@@ -99,34 +134,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
             saved = { revision: saved.revision + 1, values: openPluginAccountStoragePrivatePayloadV1({ material: sealing.material, ciphertext: content.c })!.values };
             return { body: { status: 'updated', revision: saved.revision } };
         } });
-        for (const actionId of [ACTION_INVOKE_ACTION_ID_V1, 'approval.request.decide'] as const) {
-        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
-            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: { v: 1, token: 'home-proof', binding: { ...binding(envelope.requestId, actionId), machineId, installationId, admittedMachineRole: 'use',
-                accountEncryptionMode: 'e2ee', custodianAccountId: 'custodian',
-                ...(actionId === ACTION_INVOKE_ACTION_ID_V1 ? {
-                    contributedActionId: formatQualifiedPluginActionId(projectExternalActionContributedActionEnvelopeV1({ actionId, envelope })!) } : {}),
-                ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
-                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
-                installationRecipient: installationRecipientAnswerFixture(receivingInstallation, installationId) } };
-        } });
-        homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
-            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the sealed request');
-            const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId, installationXWing: installationXWingFixture(receivingInstallation.secretKey) };
-            const context = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true, purpose: { kind: 'external_action' } });
-            expect(context?.credentials.encryption).toBeUndefined();
-            const material = openExternalActionInvocationTransportKeyV1(recipient)!;
-            const requestBinding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
-            expect(openExternalActionRequestV2({ envelope, binding: requestBinding, material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).not.toBeNull();
-            const sent = context?.invocation?.requesterPolicy?.pluginData ?? [];
-            askedBy = context?.invocation?.authority;
-            const execution = onComputer(sent[0]);
-            return { body: prepareExternalActionResponseV2({ request: envelope, binding: requestBinding, executedMachineId: machineId, material,
-                randomBytes: getRandomBytes, execution, pluginChanges: readRequestPluginChangesV1(sent) }).response };
-        } });
-        }
+        for (const actionId of [ACTION_INVOKE_ACTION_ID_V1, 'approval.request.decide'] as const) answerComputer(actionId, 'e2ee');
         account = await captureLazyActionAccountContext(serverId);
         installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST, activate, accountLifetime: account.accountOnlyLifetime, publishProjection: true });
     });
@@ -145,6 +153,72 @@ describe("an encrypted person's saved Capture choice on another person's compute
         changeRequestPluginKvV1(sent!, choice, { version: (before?.version ?? 0) + 1, value: true });
         return { ok: true, result: { ok: true, enabled: true } };
     };
+
+    it.each(['e2ee', 'plain'] as const)("seals only the managing guest's selected HTTP headers in %s mode", async accountMode => {
+        if (accountMode === 'plain') {
+            account.dispose();
+            serverId = await homes.addHome({ name: 'Plain Home', serverUrl: 'https://plain-request.test', serverIdentityId, accountId,
+                currentAccount: true, accountEncryptionMode: 'plain' });
+            await homes.setActionPolicy(serverId, ACTION_INVOKE_ACTION_ID_V1, 'ui', 'allowed');
+            answerComputer(ACTION_INVOKE_ACTION_ID_V1, 'plain');
+            account = await captureLazyActionAccountContext(serverId);
+        }
+        const { bindPresentUserActionConfirmationV1 } = await import('@happier-dev/protocol/actions/executor/approvalReview');
+        const actionId = 'happier.machine.services/actions/http/request';
+        const ref = (id: string) => `happier:shared-secret:v1:${id}`;
+        const materials = (id: string, revision: number) => `/v1/account/saved-secrets/resources/materials?resourceId=${id}&expectedRevision=${revision}`;
+        for (const [id, relationship] of [['own', 'owner'], ['shared', 'recipient'], ['stale', 'owner']] as const) {
+            const row = { resourceId: id, encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: id, kind: 'token', value: `${id}-value` } },
+                entry: { ref: ref(id), source: 'shared_resource', relationship, name: id, kind: 'token',
+                    encryptionMode: 'plain', revision: 3, materialStatus: 'ready',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } };
+            homes.answer(serverId, materials(id, id === 'stale' ? 2 : 3), { body: { resources: [row] } });
+        }
+        const draft = { destination: 'https://receiver.example.test/webhook', method: 'POST',
+            headers: ['own', 'shared', 'stale'].map(id => ({
+                name: `X-${id}`, secret: { ref: ref(id), resourceRevision: id === 'stale' ? 2 : 3 },
+            })) };
+        const target = { kind: 'machine' as const, machineId };
+        const seen: unknown[] = [];
+        onComputer = sent => { seen.push(sent); return { ok: true, result: null }; };
+        const send = async (requestId: string, reviewed: typeof draft | null) => {
+            const input = { action: parseQualifiedPluginActionId(actionId)!, input: draft };
+            const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+                actionRequestId: requestId, runtimeAccountId: accountId, serverIdentityId, externalActionTarget: target };
+            const { presentUserConfirmation } = reviewed
+                ? bindPresentUserActionConfirmationV1(ACTION_INVOKE_ACTION_ID_V1, { ...input, input: reviewed }, context)
+                : { presentUserConfirmation: undefined };
+            return executeOriginalAccountActionTransport({ account, accountMode, binding: binding(requestId), input,
+                authority: 'present_user', invocation: ExternalActionRequesterInvocationV1Schema.parse({
+                    surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
+                    ...(presentUserConfirmation ? { presentUserConfirmation } : {}),
+                }),
+                machineCustody: { accountMode, installationId, installationPublicKey: installation.publicKey,
+                    custodian: { accountId: 'custodian' } } });
+        };
+        expect(await send('before-confirming', null)).toMatchObject({ ok: true });
+        expect(await send('different-destination', { ...draft, destination: 'https://other.example.test/webhook' })).toMatchObject({ ok: true });
+        expect(seen).toEqual([undefined, undefined]);
+        expect(homes.requestsFor(materials('own', 3))).toHaveLength(0);
+        expect(await send('after-confirming', draft)).toMatchObject({ ok: true });
+        expect(seen[2]).toEqual({ pluginId: 'happier.machine.services', kv: [], secrets: [
+            { ref: ref('own'), value: 'own-value' }, { ref: ref('shared'), refused: 'belongs_to_somebody_else' },
+            { ref: ref('stale'), refused: 'unavailable' },
+        ] });
+        expect(homes.requestsFor(materials('own', 3))).toHaveLength(1);
+        expect(JSON.stringify(homes.requestsFor(`/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`))).not.toContain('own-value');
+
+        const failureCause = { phase: 'execution_authorization', errorClass: 'Error',
+            errorCode: 'machine_manage_required', httpStatus: null } as const;
+        const denied = projectExternalActionHttpError('credential_scope_denied', undefined, undefined,
+            undefined, undefined, undefined, failureCause);
+        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+            { status: denied.statusCode, body: denied.payload });
+        expect(await send('without-manage', draft)).toMatchObject({ ok: false, effectAttempted: false, failureCause });
+        expect(homes.requestsFor(materials('own', 3))).toHaveLength(1);
+        expect(seen).toHaveLength(3);
+    });
 
     it('saves the choice they made there and brings it along the next time', async () => {
         onComputer = turnOn;

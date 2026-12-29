@@ -1,4 +1,5 @@
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DatabaseTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
@@ -20,12 +21,37 @@ import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/p
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+import { isMachineServicesHttpRequest } from './requestPluginDataActionIds';
+
 /** What one request sent, and what that computer changed of it. */
 export type RequestPluginDataExchange = { sent: readonly RequestPluginDataV1[]; changes: readonly RequestPluginChangesV1[] };
 type NamingAction = Readonly<{ action: PluginContributionIdentityV1; input: Readonly<Record<string, JsonValue>> }>;
 type Person = Readonly<{ accountLifetime: ServerAccountScopeLifetime }>;
 type Names = Exclude<RequestPluginDataNamesV1, { result: unknown }>;
 type SentRow = NonNullable<RequestPluginDataV1['rows']>[number];
+type SavedSecretValues = ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>;
+
+/** Read the explicit Saved Secret selections from the built-in HTTP Action's header slots. */
+export function readHttpRequestHeaderRevisions(work: RequestPluginWorkV1 | null): ReadonlyMap<string, number | null> | null {
+    if (work?.kind !== 'actions' || !isMachineServicesHttpRequest(work.contribution)) return null;
+    const { headers } = readRecord(work.input);
+    if (!Array.isArray(headers) || !headers.length) return null;
+    const revisions = new Map<string, number | null>();
+    for (const header of headers) {
+        const { name, secret } = readRecord(header);
+        const selection = SharedSavedSecretReferenceSelectionV1Schema.safeParse(secret);
+        if (typeof name !== 'string' || name.length === 0 || !selection.success) return null;
+        const { ref, resourceRevision } = selection.data;
+        const previous = revisions.get(ref);
+        revisions.set(ref, previous === undefined || previous === resourceRevision ? resourceRevision : null);
+    }
+    return revisions;
+}
+
+function projectSentSecret(ref: string, values: SavedSecretValues): NonNullable<RequestPluginDataV1['secrets']>[number] {
+    const secret = values.get(ref);
+    return secret?.sendable ? { ref, value: secret.value } : { ref, refused: secret ? 'belongs_to_somebody_else' : 'unavailable' };
+}
 
 /** The plugins' own App-side Actions that name what this work reads in the person's Account (`requestDataFor`). */
 function listNamingActions(scope: ServerAccountScope, work: RequestPluginWorkV1, rows?: ProjectRequestRowsV1, machineId?: string): NamingAction[] {
@@ -144,8 +170,15 @@ async function finishHere(person: Person, work: RequestPluginWorkV1, result: Jso
 export async function readRequestPluginData(person: Person, work: RequestPluginWorkV1 | null,
     request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string }>; caller: ActionExecutorContext; approvedAsk?: boolean; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
         /** `sendable`: `maySendSavedSecretToComputerV1`. */
-        readSavedSecrets(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>;
+        confirmedHttpRequestHeaders?: ReadonlyMap<string, number | null>;
+        readSavedSecrets(refs: readonly string[], revisions?: ReadonlyMap<string, number>): Promise<SavedSecretValues>;
     }>): Promise<RequestPluginDataV1[] | ActionExecuteResult> {
+    if (work?.kind === 'actions' && request.confirmedHttpRequestHeaders) {
+        const selected = request.confirmedHttpRequestHeaders;
+        const revisions = new Map([...selected].flatMap(([ref, revision]) => revision === null ? [] : [[ref, revision] as const]));
+        const values = await request.readSavedSecrets([...revisions.keys()], revisions);
+        return [{ pluginId: work.contribution.pluginId, kv: [], secrets: [...selected.keys()].map(ref => projectSentSecret(ref, values)) }];
+    }
     const naming = work ? listNamingActions(person.accountLifetime.scope, work, request.projectRows, request.computer.machineId) : [];
     if (!work || !naming.length) return [];
     // Their yes to an Ask is the choice. The computer still decides by its own rules whether the Action may run.
@@ -189,10 +222,7 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
                 })),
                 refs.length ? request.readSavedSecrets(refs) : null,
             ]);
-            return { pluginId, kv: entries, ...(sentRows.length ? { rows: sentRows } : {}), ...(secrets ? { secrets: refs.map(ref => {
-                const secret = secrets.get(ref);
-                return secret?.sendable ? { ref, value: secret.value } : { ref, refused: secret ? 'belongs_to_somebody_else' as const : 'unavailable' as const };
-            }) } : {}) };
+            return { pluginId, kv: entries, ...(sentRows.length ? { rows: sentRows } : {}), ...(secrets ? { secrets: refs.map(ref => projectSentSecret(ref, secrets)) } : {}) };
         }));
     } catch (error) {
         if (request.signal?.aborted || !person.accountLifetime.isCurrent()) throw error;
