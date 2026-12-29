@@ -5,7 +5,7 @@ import {
 } from '@happier-dev/protocol';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
-import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import {
@@ -225,13 +225,25 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
         }
       }
     }
+    const attachedVendorResumeId = readNonBlankOpaqueIdentifier(attachContext.vendorResumeId);
+    if (effectiveAgentTarget
+      && attachContext.backendTarget?.kind === 'configuredAcpBackend'
+      && attachedVendorResumeId
+      && (!effectiveResume || effectiveResume === attachedVendorResumeId)
+      && (!isCustomAcpAgentContributionIdentityV1(effectiveAgentTarget.identity)
+        || effectiveAgentTarget.definitionId !== attachContext.backendTarget.backendId)) {
+      return { ok: false, error: mapExistingSessionAttachFailureToSpawnError({
+        ok: false, reason: 'configuredAcpResumeDefinitionConflict',
+      }) };
+    }
+
     const linkedVendorResumeId = readNonBlankOpaqueIdentifier(attachContext.linkedVendorResumeId) ?? '';
     if (linkedVendorResumeId) {
       effectiveResume = linkedVendorResumeId;
     } else if (!effectiveResume) {
       const observed = params.observedRespawnVendorResumeId;
       const target = effectiveAgentTarget ?? effectiveBackendTargetV2;
-      effectiveResume = readNonBlankOpaqueIdentifier(attachContext.vendorResumeId)
+      effectiveResume = attachedVendorResumeId
         ?? (observed && target && observed.agentTargetKey === buildBackendTargetKeyV2(target)
           ? observed.value : '')
         ?? '';

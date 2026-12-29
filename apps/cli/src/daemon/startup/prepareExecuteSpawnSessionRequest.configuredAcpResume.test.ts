@@ -128,6 +128,51 @@ describe('prepareExecuteSpawnSessionRequest Account-configured ACP resume admiss
         } : { type: 'error', errorDetail: { code: 'ACP_CATALOG_UNAVAILABLE' } });
     });
 
+    it.each([
+        { backendId: CONFIGURED_BACKEND_ID, resume: undefined, matches: true },
+        { backendId: 'other-bot', resume: undefined, matches: false },
+        { backendId: 'other-bot', resume: PROVIDER_SESSION_ID, matches: false },
+    ])('binds the released Session id to its configured ACP definition ($backendId, $resume)', async ({ backendId, resume, matches }) => {
+        const sessionId = 'released-acp-session';
+        const otherBackendId = 'other-bot';
+        const agent = [...runtime.registry.contributes.agentDefinitionsById.values()]
+            .find(value => value.identity?.pluginId === 'happier.agent.custom-acp');
+        if (!agent) throw new Error('Configured ACP contribution unavailable');
+        const catalog = readyCatalog(true);
+        if (catalog.status !== 'ready') throw new Error('Configured ACP catalog unavailable');
+        const otherDefinition = { ...catalog.record.definitions[0]!, id: otherBackendId };
+        vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({
+            id: sessionId, seq: 1, active: false, encryptionMode: 'plain', metadataVersion: 1,
+            agentStateVersion: 0, agentState: null, dataEncryptionKey: null,
+            metadata: JSON.stringify({
+                path: '/tmp', flavor: `acp:${CONFIGURED_BACKEND_ID}`, customAcpSessionId: PROVIDER_SESSION_ID,
+                acpConfiguredBackendV1: { v: 1, backendId: CONFIGURED_BACKEND_ID, title: 'Review Bot', updatedAt: 1 },
+            }),
+        }));
+
+        const result = await prepareExecuteSpawnSessionRequest({
+            request: {
+                options: {
+                    directory: '/tmp',
+                    existingSessionId: sessionId,
+                    backendTarget: { kind: 'backend', backendId,
+                        configuredBackendId: backendId, sourceKind: 'configured' },
+                    runtimeDescriptorV1: { v: 1, agentId: agent.id, agent: { definitionId: backendId } },
+                    ...(resume ? { resume } : {}),
+                },
+                credentials: { token: 'fixture', encryption: null },
+                acpCatalogSnapshot: { ...catalog, record: { ...catalog.record,
+                    definitions: [...catalog.record.definitions, otherDefinition],
+                } },
+            },
+            validateEnvVarRecordStrict,
+        });
+
+        expect(result).toMatchObject(matches
+            ? { effectiveResume: PROVIDER_SESSION_ID, effectiveAgentTarget: { definitionId: CONFIGURED_BACKEND_ID } }
+            : { type: 'error', errorDetail: { code: 'configured_acp_resume_definition_conflict' } });
+    });
+
     it.each([true, false])('automatic stop consumes the same configured load-session decision (%s)', async supportsLoadSession => {
         const agent = [...runtime.registry.contributes.agentDefinitionsById.values()]
             .find(value => value.identity?.pluginId === 'happier.agent.custom-acp');
