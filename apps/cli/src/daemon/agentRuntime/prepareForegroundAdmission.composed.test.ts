@@ -712,6 +712,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       });
       const { type: _type, ...expected } = buildProviderSpawnErrorResult(createProviderErrorV1('provider_secret_missing', {
         sourceProfileId: 'profile-1', savedSecretReason: 'reference_forbidden',
+        missingPresetSecret: { requirementName: 'PROFILE_SECRET' },
       }));
       try {
         if (hasReceipt) {
