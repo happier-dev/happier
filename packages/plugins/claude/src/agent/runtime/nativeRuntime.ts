@@ -899,12 +899,30 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     }
     enqueueOrEmit(input, emittedAtMs);
   }) ?? (() => undefined);
-  // Claude may answer with another listed name of the same model. Keep the catalog's name,
-  // unless the person asked for the other one.
+  const pendingProviderModelUpdates = new Set<{ modelId: string }>();
+  type UpdateConfiguration = NonNullable<AgentSessionRuntime['updateConfiguration']>;
+  const trackPendingProviderModel = (update: UpdateConfiguration): UpdateConfiguration => async (configuration) => {
+    const nextModelId = configuration.providerBinding?.model.id;
+    if (!unifiedPromptAcceptanceOperations || !currentProviderBinding || !nextModelId
+      || nextModelId === currentProviderBinding.model.id) {
+      return update(configuration);
+    }
+    const pending = { modelId: nextModelId };
+    pendingProviderModelUpdates.add(pending);
+    try {
+      return await update(configuration);
+    } finally {
+      pendingProviderModelUpdates.delete(pending);
+    }
+  };
   const nameRunningModel = (observedModelId: string): string => {
     const asked = currentProviderBinding?.model.id ?? appliedConfiguration?.model.value;
-    return asked === observedModelId ? observedModelId
-      : CLAUDE_STATIC_MODELS.find(model => model.aliases?.includes(observedModelId))?.id ?? observedModelId;
+    if (asked === observedModelId) return observedModelId;
+    // The terminal can confirm the requested model before its Provider binding is applied.
+    for (const { modelId } of pendingProviderModelUpdates) {
+      if (modelId === observedModelId) return observedModelId;
+    }
+    return CLAUDE_STATIC_MODELS.find(model => model.aliases?.includes(observedModelId))?.id ?? observedModelId;
   };
   const nameContextModel = <T extends Readonly<{ modelId: string | null }>>(snapshot: T): T => (
     snapshot.modelId ? { ...snapshot, modelId: nameRunningModel(snapshot.modelId) } : snapshot
@@ -1196,7 +1214,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         };
       }
     },
-    async updateConfiguration(configuration) {
+    updateConfiguration: trackPendingProviderModel(async (configuration) => {
       if (configuration.mcpToolPolicy !== undefined && !isDeepStrictEqual(configuration.mcpToolPolicy, request.mcpToolPolicy ?? {})) {
         return { status: 'unsupported', diagnostic: diagnostic('claude_mcp_tool_policy_restart_required',
           'Claude MCP tool filters require a native process restart.') };
@@ -1393,7 +1411,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           result?.failureCause ? result : undefined,
         ),
       };
-    },
+    }),
     watch(listener) {
       listeners.add(listener);
       if (!disposed) operations.startHeldAgentAdoption?.();

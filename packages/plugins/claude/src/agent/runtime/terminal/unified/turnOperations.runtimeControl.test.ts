@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
-import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
+import type {
+  AgentSessionModelsSource,
+  AgentSessionProviderBinding,
+  AgentSessionRuntimeContext,
+} from '@happier-dev/plugin-sdk/agents/runtime';
+
+import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
 
 import {
   createEventsFixture,
@@ -72,6 +78,7 @@ function captureAgentState() {
 function buildRuntime(params: Readonly<{
   featureEnabled: boolean;
   controlPortCaptures?: readonly string[] | null;
+  onSendSpecialKey?: Parameters<typeof createFakeControlPort>[0]['onSendSpecialKey'];
   configDir: string;
   initialModelId?: string;
   providerModel?: AgentSessionProviderBinding['model'];
@@ -81,7 +88,10 @@ function buildRuntime(params: Readonly<{
 }>) {
   const terminalHost = createTerminalHostFixture();
   const fakePort = params.controlPortCaptures
-    ? createFakeControlPort({ captures: params.controlPortCaptures })
+    ? createFakeControlPort({
+      captures: params.controlPortCaptures,
+      onSendSpecialKey: params.onSendSpecialKey,
+    })
     : null;
   (terminalHost.service.controlPort as ReturnType<typeof vi.fn>).mockResolvedValue(fakePort);
   const events = createEventsFixture();
@@ -129,6 +139,86 @@ type ConnectedServiceApplicationNativeRuntime = Readonly<{
 }>;
 
 describe('Claude Unified TUI runtime control integration (updateSessionRuntimeConfig)', () => {
+  it.each([
+    { listedId: 'claude-haiku-4-5-20251001', statuslineId: 'claude-haiku-4-5-20251001' },
+    { listedId: 'claude-haiku-4-5', statuslineId: 'claude-haiku-4-5' },
+    { listedId: 'claude-haiku-4-5', statuslineId: 'claude-haiku-4-5-20251001' },
+  ])('publishes the running Provider model when switching to $listedId with statusline $statuslineId and back', async ({
+    listedId, statuslineId,
+  }) => {
+    const sonnet = { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6' };
+    const haiku = { id: listedId, name: 'Haiku 4.5' };
+    const binding = {
+      connectionId: ProviderConnectionIdSchema.parse('pc_terminal_gateway'),
+      model: sonnet,
+      materialization: { v: 1, kind: 'spawnEnv' },
+    } satisfies AgentSessionProviderBinding;
+    const configuration = {
+      mode: { value: null, updatedAtMs: 1 },
+      model: { value: sonnet.id, updatedAtMs: 1 },
+      permissionIntent: { value: 'default' as const, updatedAtMs: 1 },
+      options: {},
+    };
+    let reportModelSelection: (() => Promise<void>) | undefined;
+    const { envelope, runtime, ctx } = buildRuntime({
+      async onSendSpecialKey(key) {
+        if (key !== 'Enter') return;
+        const report = reportModelSelection;
+        reportModelSelection = undefined;
+        await report?.();
+      },
+      configDir: await makeConfigDir(), featureEnabled: true,
+      initialModelId: sonnet.id, providerModel: sonnet,
+      controlPortCaptures: [
+        IDLE, IDLE, `Set model to Haiku 4.5 and saved as your default for new sessions
+${IDLE}`,
+        IDLE, IDLE, `Set model to Sonnet 4.6 and saved as your default for new sessions
+${IDLE}`,
+      ],
+    });
+    const runningModels: string[] = [];
+    const session = createClaudeNativeSessionRuntimeFromOperations(envelope.nativeRuntime, {
+      kind: 'create', sessionId: 'happy-session-1', cwd: '/tmp/claude-project',
+      configuration, providerBinding: binding,
+    }, {
+      session: {
+        services: {
+          activeInput: { bind: () => ({ dispose() {} }) },
+          models: {
+            bind(source: AgentSessionModelsSource) {
+              return source.subscribe((snapshot) => {
+                if (snapshot.currentModelEvidence !== 'provider_observed' || !snapshot.currentModelId) return;
+                if (runningModels.at(-1) !== snapshot.currentModelId) runningModels.push(snapshot.currentModelId);
+              });
+            },
+          },
+        },
+      },
+    } as unknown as AgentSessionRuntimeContext);
+
+    try {
+      await runtime.startProviderSession();
+      const hookOptions = (ctx.agentRuntime.sessionHooks.startServer as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
+        onStatuslineUpdate(payload: Readonly<Record<string, unknown>>): Promise<void>;
+      };
+      await hookOptions.onStatuslineUpdate({ model: { id: sonnet.id, display_name: sonnet.name } });
+      for (const [index, model] of [haiku, sonnet].entries()) {
+        const observedId = model === haiku ? statuslineId : model.id;
+        reportModelSelection = () => hookOptions.onStatuslineUpdate({
+          model: { id: observedId, display_name: model.name },
+        });
+        await expect(session.updateConfiguration?.({
+          ...configuration,
+          model: { value: model.id, updatedAtMs: index + 2 },
+          providerBinding: { ...binding, model },
+        })).resolves.toMatchObject({ status: 'applied' });
+      }
+      expect(runningModels).toEqual([sonnet.id, haiku.id, sonnet.id]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it.each(['model', 'effort'])('restores the requested %s after an unverified command instead of retaining its pending override', async kind => {
     const captures = [IDLE, IDLE, IDLE];
     const { runtime, ctx, fakePort, terminalHost } = buildRuntime({
