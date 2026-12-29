@@ -420,6 +420,24 @@ const KEY_BODY = /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\n|\n)?\+?[A-Za-z0-9+/=]
 const AI_AUTHOR = /^co-authored-by:.*\b(?:claude|anthropic|codex|openai|gpt|copilot|cursor|gemini)\b|generated with .*claude/imu;
 const MIGRATION = /^(apps\/server\/prisma\/(?:(?:mysql|sqlite)\/)?migrations\/[^/]+)\//u;
 
+const uncommented = text => text.replace(/\/\*[\s\S]*?\*\/|\/\/.*/gu, '');
+
+/** The names a file takes from others: [where from, name]. Not those it expects to be missing, or mocks. */
+export function namedImports(text) {
+  return [...text.matchAll(/(?<!@ts-expect-error.*\n)^(?:import|export)\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*['"]([^'"\n]+)['"]/gmu)].flatMap(([, names, from]) => text.includes(`mock('${from}'`) ? [] :
+    uncommented(names).split(',').map(name => name.trim().replace(/^type\s+(?!as\b)/u, '').split(/\s/u)[0]).filter(name => name && name !== 'default').map(name => [from, name]));
+}
+
+/** The names a file exports. Nothing when only running or following it would tell. */
+export function namedExports(text) {
+  if (/^\s*export\s*(?:(?:type\s*)?\*\s*from|(?:const|let|var)\s*[[{])|\bexports\b/mu.test(text)) return;
+  return new Set([
+    ...[...text.matchAll(/,\s*([\w$]+)\s*=(?![=>])/gu)].map(([, name]) => name), // export const a = 1, b = 2
+    ...[...text.matchAll(/^\s*export\s+(?:(?:declare|default|abstract|async)\s+)*(?:const\s+enum|function\s*\*?|class|const|let|var|type|interface|enum|namespace|import|\*\s*as)\s*([\w$]+)/gmu)].map(([, name]) => name),
+    ...[...text.matchAll(/^\s*export\s+(?:type\s+)?\{([^}]*)\}/gmu)].flatMap(([, names]) => uncommented(names).split(',').map(name => name.trim().split(/\s+/u).at(-1))),
+  ]);
+}
+
 function problems(repo, { base, tree, rows, message }) {
   const { git, root } = repo;
   const found = [];
@@ -446,23 +464,41 @@ function problems(repo, { base, tree, rows, message }) {
   }
   flush();
 
-  // A new file that a landed file imports but that nobody named.
+  // A new file, or a new name in a file, that a landed file imports but that nobody named.
   const sources = rows.filter(row => row.to && /\.[cm]?[jt]sx?$/u.test(row.name));
   if (sources.length) {
     const landed = new Set(list(git(['ls-tree', '-r', '-z', '--name-only', tree])));
     const missing = new Map();
+    const taken = [];
     const text = readBlobs(repo, sources.map(row => blobOf(row.to)));
     sources.forEach(({ name }, i) => {
-      for (const [, specifier] of text[i].matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/gu)) {
-        const target = posix.join(posix.dirname(name), specifier);
+      const paths = specifier => {
+        const app = /^apps\/[^/]+\/(?:sources|src)\//u.exec(name)?.[0];
+        const target = app && specifier.startsWith('@/') ? app + specifier.slice(2) : posix.join(posix.dirname(name), specifier);
         const stem = target.replace(/\.([cm]?)jsx?$/u, '');
-        const candidates = [target, ...[target, stem, `${target}/index`].flatMap(path =>
-          ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'].map(extension => path + extension))];
+        return [target, ...[target, stem, `${target}/index`].flatMap(path =>
+          ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.d.ts', '.d.mts', '.json'].map(extension => path + extension))];
+      };
+      for (const [specifier, wanted] of namedImports(text[i])) {
+        if (!/^(?:\.{1,2}|@)\//u.test(specifier)) continue;
+        const files = paths(specifier).filter(path => landed.has(path));
+        if (files.length && !files.some(madeByScript)) taken.push({ name, wanted, files });
+      }
+      for (const [, specifier] of text[i].matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/gu)) {
+        const candidates = paths(specifier);
         if (candidates.some(path => landed.has(path))) continue;
         const local = candidates.find(path => statOf(join(root, path))?.isFile());
         if (local) missing.set(local, name);
       }
     });
+    const files = [...new Set(taken.flatMap(one => one.files))];
+    const exported = new Map(readBlobs(repo, files.map(path => `${tree}:${path}`)).map((source, i) => [files[i], namedExports(source)]));
+    for (const { name, wanted, files } of taken) {
+      if (files.some(path => !exported.get(path) || exported.get(path).has(wanted))) continue;
+      const open = files.find(path => statOf(join(root, path))?.isFile() && namedExports(readFileSync(join(root, path), 'utf8'))?.has(wanted));
+      found.push(open ? `${open}: ${name} imports ${wanted}, which is only in the open edit of it here. Land it too, or first.`
+        : `${name}: imports ${wanted} from ${files[0]}, which does not export it`);
+    }
     if (missing.size) {
       const ignored = new Set(list(repo.raw(['check-ignore', '-z', '--stdin'],
         { input: inputPaths([...missing.keys()]), exits: [0, 1], literal: false }).stdout));
@@ -493,6 +529,7 @@ function problems(repo, { base, tree, rows, message }) {
 }
 
 function readBlobs({ git }, blobs) {
+  if (!blobs.length) return [];
   const out = git(['cat-file', '--batch'], { input: blobs.join('\n') + '\n', encoding: 'buffer' });
   let at = 0;
   return blobs.map(() => {

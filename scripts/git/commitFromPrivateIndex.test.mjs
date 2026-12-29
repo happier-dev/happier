@@ -478,6 +478,24 @@ test('refuses what must never land', t => {
   assert.equal(existsSync(join(a.root, 'src/key.ts')), true);
 });
 
+test('a name that a landed file imports is exported by what is landed', t => {
+  const { a, landed } = setup(t, {
+    'apps/server/sources/b.ts': 'export const old = 1, second = 2;\n',
+    'apps/server/sources/all.ts': "export type * from './b';\nexport { old as renamed } from './b';\n",
+  });
+  const from = 'apps/server/sources/a.ts';
+  const refuses = (text, reason) => { a.write(from, text); assert.throws(() => a.land([from]), reason); };
+  a.write('apps/server/sources/b.ts', 'export const old = 1, second = 2;\nexport async function fresh() {}\n');
+  refuses("import {\n  type old, // kept\n  fresh as f,\n} from './b.js';\n", /sources\/b\.ts: .*a\.ts imports fresh, which is only in the open edit/u);
+  refuses("import { fresh } from '@/b';\n", /only in the open edit/u);
+  refuses("export { nowhere } from './b';\n", /a\.ts: imports nowhere from .*b\.ts, which does not export it/u);
+  a.write(from, "import { old, second } from './b';\nimport { followed } from './all';\n// @ts-expect-error gone\nimport type { gone } from './b';\n");
+  a.land([from]);
+  a.write(from, "import { fresh } from './b';\n");
+  a.land([from, 'apps/server/sources/b.ts']);
+  assert.match(landed(from), /fresh/u);
+});
+
 test('a new dependency lands only with its lockfile entry', t => {
   const { a } = setup(t, { 'packages/a/package.json': '{"name":"a"}\n', 'pnpm-lock.yaml': 'importers:\n\n  packages/a: {}\n\npackages:\n' });
   a.write('packages/a/package.json', '{"name":"a","dependencies":{"@x/y":"1"}}\n');
