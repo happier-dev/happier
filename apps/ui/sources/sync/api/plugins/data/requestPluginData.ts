@@ -14,7 +14,7 @@ import type { RequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/req
 import type { ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { hasResourceAccessLevelV1, ResourceCallerAccessV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -99,7 +99,7 @@ async function admitDatabaseConnection(person: Person, { contribution, input }: 
             const row = await collection.get(target.connectionId, shared ? target.ownerAccountId : undefined);
             if (!row || row.value.ownerAccountId !== target.ownerAccountId) return await unread();
             const agentAccess = DatabaseAgentLevelV1Schema.parse(row.value.agentAccess);
-            const mayWrite = !('access' in row) || hasResourceAccessLevelV1(row.access, 'edit');
+            const mayWrite = !('access' in row) || hasResourceAccessLevelV1(ResourceCallerAccessV1Schema.safeParse(row.access).data ?? null, 'edit');
             return { agentAccess, access: summarizeDatabaseAccessV1({ person: { mayWrite, editingOff: false }, agentAccess, requester: 'agent' }) };
         } catch {
             return await unread();
