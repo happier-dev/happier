@@ -331,10 +331,11 @@ async function writePnpmArgDumpStub({ binDir, outputPath }) {
   await writeFile(
     pnpmPath,
     [
-      '#!/usr/bin/env bash',
+      // Absolute paths: one test's search path holds nothing but this folder.
+      '#!/bin/bash',
       'set -euo pipefail',
       'echo "$*" >> "${OUTPUT_PATH:?}"',
-      'if [ "${1:-}" = "install" ]; then mkdir -p node_modules; fi',
+      'if [ "${1:-}" = "install" ]; then /bin/mkdir -p node_modules; fi',
     ].join('\n') + '\n',
     'utf-8'
   );
