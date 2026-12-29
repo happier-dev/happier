@@ -101,6 +101,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "boards.apply",
   "browser.automation.answerDialog",
   "browser.automation.cancelActive",
+  "browser.automation.check",
   "browser.automation.click",
   "browser.automation.clipboardWrite",
   "browser.automation.drag",
@@ -1560,6 +1561,7 @@ export type GeneratedActions = Readonly<{
     readonly automation: Readonly<{
       readonly answerDialog: (input: PublicActionInputById["browser.automation.answerDialog"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.answerDialog">>;
       readonly cancelActive: (input: PublicActionInputById["browser.automation.cancelActive"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.cancelActive">>;
+      readonly check: (input: PublicActionInputById["browser.automation.check"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.check">>;
       readonly click: (input: PublicActionInputById["browser.automation.click"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.click">>;
       readonly clipboardRead: (input: PublicActionInputById["browser.automation.clipboardRead"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.clipboardRead">>;
       readonly clipboardWrite: (input: PublicActionInputById["browser.automation.clipboardWrite"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.clipboardWrite">>;
@@ -4524,6 +4526,14 @@ export type GeneratedActions = Readonly<{
       readonly skip: (input: PublicActionInputById["template.updates.skip"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"template.updates.skip">>;
     }> ;
   }> ;
+  readonly testInbox: Readonly<{
+    readonly address: Readonly<{
+      readonly create: (input: PublicActionInputById["testInbox.address.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"testInbox.address.create">>;
+    }> ;
+    readonly code: Readonly<{
+      readonly read: (input: PublicActionInputById["testInbox.code.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"testInbox.code.read">>;
+    }> ;
+  }> ;
   readonly tools: Readonly<{
     readonly call: (input: PublicActionInputById["tools.call"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tools.call">>;
     readonly describe: (input: PublicActionInputById["tools.describe"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tools.describe">>;
@@ -5239,6 +5249,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         automation: {
           answerDialog: (input: PublicActionInputById["browser.automation.answerDialog"], options?: ActionExecutionOptions) => execute("browser.automation.answerDialog", input, options),
           cancelActive: (input: PublicActionInputById["browser.automation.cancelActive"], options?: ActionExecutionOptions) => execute("browser.automation.cancelActive", input, options),
+          check: (input: PublicActionInputById["browser.automation.check"], options?: ActionExecutionOptions) => execute("browser.automation.check", input, options),
           click: (input: PublicActionInputById["browser.automation.click"], options?: ActionExecutionOptions) => execute("browser.automation.click", input, options),
           clipboardRead: (input: PublicActionInputById["browser.automation.clipboardRead"], options?: ActionExecutionOptions) => execute("browser.automation.clipboardRead", input, options),
           clipboardWrite: (input: PublicActionInputById["browser.automation.clipboardWrite"], options?: ActionExecutionOptions) => execute("browser.automation.clipboardWrite", input, options),
@@ -8353,6 +8364,16 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           skip: (input: PublicActionInputById["template.updates.skip"], options?: ActionExecutionOptions) => execute("template.updates.skip", input, options),
         },
       }) as GeneratedActions["template"];
+    },
+    get testInbox() {
+      return (namespaces["testInbox"] ??= {
+        address: {
+          create: (input: PublicActionInputById["testInbox.address.create"], options?: ActionExecutionOptions) => execute("testInbox.address.create", input, options),
+        },
+        code: {
+          read: (input: PublicActionInputById["testInbox.code.read"], options?: ActionExecutionOptions) => execute("testInbox.code.read", input, options),
+        },
+      }) as GeneratedActions["testInbox"];
     },
     get tools() {
       return (namespaces["tools"] ??= {

@@ -49,6 +49,8 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"doc.edit.propose","path":["doc","edit","propose"],"visibility":"canonical","pattern":["doc","edit","propose"]},
   {"actionId":"doc.edit.accept","path":["doc","edit","accept"],"visibility":"canonical","pattern":["doc","edit","accept"]},
   {"actionId":"doc.edit.decline","path":["doc","edit","decline"],"visibility":"canonical","pattern":["doc","edit","decline"]},
+  {"actionId":"testInbox.address.create","path":["project","test-inbox","address"],"visibility":"canonical","pattern":["project","test-inbox","address"]},
+  {"actionId":"testInbox.code.read","path":["project","test-inbox","code"],"visibility":"canonical","pattern":["project","test-inbox","code"]},
   {"actionId":"projects.pages.list","path":["project","pages","list"],"visibility":"canonical","pattern":["project","pages","list"]},
   {"actionId":"projects.trust.list","path":["project","trust","list"],"visibility":"canonical","pattern":["project","trust","list"]},
   {"actionId":"projects.trust.revoke","path":["project","trust","revoke"],"visibility":"canonical","pattern":["project","trust","revoke"]},
