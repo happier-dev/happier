@@ -2195,6 +2195,11 @@ attaches Keep going. A new Keep going attachment is refused when the Agent
 already owns native goal continuation; an existing conflict is shown rather
 than presenting a second continuation control.
 
+**Set goal** saves the goal without starting anything. Choose **Start now** when
+you are ready. When work stops before the goal is reached, the Goal control says
+why and offers **Continue**. An Agent that keeps its own goal, such as Claude,
+takes one only while its Session is open.
+
 Keep going also checks whether the selected Agent can enforce read-only access
 for its Judge and optional Second opinion. A proven refusal prevents arming.
 If the check is unavailable, such as on a stopped Session, you can still arm it.
