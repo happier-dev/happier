@@ -1081,6 +1081,34 @@ describe('createActionExecutor (review.start)', () => {
     const person = { authentication: { kind: 'account', tokenEpoch: 1 } };
     expect(await reviewIdFor(person)).not.toBe(await reviewIdFor(person));
   });
+  it.each(['plain', 'e2ee'] as const)('starts an attached shared-computer Review under the signed id (%s)', async mode => {
+    const records = createInMemoryReviewRecordPortV1();
+    const binding = {
+      accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 7 },
+      serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation',
+      actionId: 'review.start', requestId: 'attached-review', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine-1' }, accountEncryptionMode: mode,
+      ...(mode === 'e2ee' ? { restrictedReviewStartCodec: true } : {}),
+    } as const;
+    const reviewId = deriveAdmittedDetachedReviewIdV1(binding);
+    let launch: { sessionId: string | null; round: unknown } | undefined;
+    const executor = createActionExecutor({
+      reviewRecords: () => records, actionAutomations: createEmptyActionAutomationPortV1(),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async (sessionId, input) => {
+        launch = { sessionId, round: (input.intentInput as Record<string, unknown>).reviewRound };
+        return { runId: 'guest-review-run', callId: 'call', sidechainId: 'call' };
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', {
+      sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
+    }, { surface: 'ui', externalActionExecutionAuthorization:
+      ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed', binding }) });
+    expect(result).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+    expect(launch).toMatchObject({ sessionId: 's1', round: { reviewId, roundOrdinal: 1 } });
+    expect((await records.read(reviewId))?.rounds[0]).toBeDefined();
+  });
   it('admits a durable Review before starting reviewers, including clean results', async () => {
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
     const records = createReviewRecordPortV1({

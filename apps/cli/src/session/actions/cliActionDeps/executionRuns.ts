@@ -24,7 +24,7 @@ import { readReviewRunRequestV1, ReviewRoundBindingV1Schema, takeNamedReviewV1 }
 import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
-import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isFullMachineAttachedReviewStartBindingV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -255,6 +255,26 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       && readRequesterAccountActionTransportContext(authorization)?.credentials.token === params.token;
   };
 
+  const readAdmittedAttachedReview = (sessionId: string, method: string, request: unknown,
+    opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext | undefined => {
+    const authorization = readRetainedVerifiedExternalActionRequester(opts?.externalActionExecutionAuthorization)?.authorization;
+    if (!authorization) return undefined;
+    const { binding, requesterHttpProjection } = authorization;
+    if (!requesterHttpProjection || requesterHttpProjection.admittedSessionId !== sessionId
+      || binding.machineId !== params.machineActionDirectTargetTransport?.machineId
+      || binding.installationId !== params.externalActionMachineInstallationId) return undefined;
+    if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START || readRecord(request).intent !== 'review'
+      || !isFullMachineAttachedReviewStartBindingV1(binding)) return undefined;
+    const { v, token, requesterAccountContext } = authorization;
+    return {
+      ...projectExecutionRunContext(opts), bypassApprovals: true,
+      admittedSessionRunStarter: { sessionId, accountId: binding.accountId },
+      admittedReview: { authorization: { v, token, binding,
+        ...(binding.restrictedReviewStartCodec && requesterAccountContext ? { requesterAccountContext } : {}) },
+        serverId: requesterHttpProjection.serverId, serverHttpBaseUrl: requesterHttpProjection.serverHttpBaseUrl },
+    };
+  };
+
   const admitExecutionRunContext = async (
     opts?: ExecutionRunActionTransportOptions,
     sessionId?: string,
@@ -332,17 +352,19 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
 
   /** An encrypted guest's Session opens only in its own process here, so what the daemon admitted to start in it goes straight there. */
   const readOwnProcessContext = async (code: string, sessionId: string, method: string, request: unknown, opts?: ExecutionRunActionTransportOptions) => {
-    if (code !== 'encryption_material_unavailable' || !isAdmittedForSessionHere(sessionId, opts)) return null;
+    if (code !== 'encryption_material_unavailable') return null;
+    const review = readAdmittedAttachedReview(sessionId, method, request, opts);
+    if (!review && !isAdmittedForSessionHere(sessionId, opts)) return null;
     const binding = opts?.externalActionExecutionAuthorization?.binding;
     const waitsForAdmittedStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT
       && binding?.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
-    const admitted: LocalSessionRpcActionContext | undefined = binding && isKeptRunContinuationActionIdV1(binding.actionId)
+    const admitted: LocalSessionRpcActionContext | undefined = review ?? (binding && isKeptRunContinuationActionIdV1(binding.actionId)
       ? readAdmittedResumeContext(sessionId, opts) : {
         ...projectExecutionRunContext(opts),
         ...((method === SESSION_RPC_METHODS.EXECUTION_RUN_START || waitsForAdmittedStart)
           && binding && isAdmittedGuestRunStart(opts)
           ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId } } : {}),
-      };
+      });
     const route = admitted && resolveLocalSessionRpcRoute({ sessionId, method, request, token: params.token,
       ...executionRunAuthorityCeiling(opts), localActionContext: admitted });
     if (!route) return null;
@@ -906,7 +928,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           opts,
         );
       }
-      const localActionContext = requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts, sessionId) : undefined;
+      const review = readAdmittedAttachedReview(sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_START, request, opts);
+      const localActionContext = review ?? (requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts, sessionId) : undefined);
       const unavailable = (reason: ExecutionRunStartTargetUnavailableReason) => ({
         ok: false as const,
         code: 'execution_run_target_unavailable',
@@ -947,8 +970,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         const ownProcess = await readOwnProcessContext(transport.code, sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_START, request, opts);
         if (ownProcess) {
           const { startExecutionRun } = await import("@/session/services/executionRuns");
-          return await withRequesterRunStartHandover(sessionId, opts, () => startExecutionRun({ ...ownProcess,
-            request: withoutInheritedProfile(withSignInsBroughtAlong(sessionId, request, opts), opts) }), request, undefined, ownProcess.hostPid);
+          const start = () => startExecutionRun({ ...ownProcess,
+            request: withoutInheritedProfile(withSignInsBroughtAlong(sessionId, request, opts), opts) });
+          return review ? await start() : await withRequesterRunStartHandover(sessionId, opts, start, request, undefined, ownProcess.hostPid);
         }
         return {
           ...refuseWithoutTransport(transport.code, sessionId, opts),
@@ -1000,7 +1024,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         };
       }
       if (localActionContext && !resolveLocalSessionRpcRoute({ sessionId, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
-        token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext })) {
+        request, token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext })) {
         return unavailable('local_session_rpc_unavailable');
       }
       // The account goes to the running Session, so a stopped one was started again first.
@@ -1012,7 +1036,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         request = withSignInsBroughtAlong(transport.sessionId, request, opts);
       }
       const { startExecutionRun } = await import("@/session/services/executionRuns");
-      const started = await withRequesterRunStartHandover(transport.sessionId, opts, () => startExecutionRun({
+      const start = () => startExecutionRun({
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
@@ -1021,7 +1045,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         localActionContext: localActionContext && { ...localActionContext, bypassApprovals: true },
         request: localActionContext ? withoutInheritedProfile(request, opts) as typeof request : request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
-      }), request);
+      });
+      const started = review ? await start() : await withRequesterRunStartHandover(transport.sessionId, opts, start, request);
       if (started.ok && machineId) opts?.onStartMachine?.(machineId);
       return started;
     },

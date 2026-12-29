@@ -109,7 +109,7 @@ function createRequesterReviewRunPorts(requester: Readonly<{
   };
 }
 
-export function bindAdmittedDetachedReviewRunPorts(authorization: ExternalActionExecutionAuthorizationV1): RequesterReviewRunPorts {
+export function bindAdmittedReviewRunPorts(authorization: ExternalActionExecutionAuthorizationV1): RequesterReviewRunPorts {
   const { binding, requesterHttpProjection } = authorization;
   const key = readRequesterReviewKey(authorization);
   if (!requesterHttpProjection || !key && binding.accountEncryptionMode !== 'plain') throw createReviewRunCustodyRefusal();

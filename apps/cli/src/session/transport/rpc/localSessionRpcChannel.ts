@@ -3,6 +3,8 @@ import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/
 import { ProtectedSessionLiveSettingsSchema, type SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { FeaturesResponse } from '@happier-dev/protocol';
 import { SessionGuardNoticeRequestV1Schema, type SessionGuardNoticeRequestV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isFullMachineAttachedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isReviewNewRoundRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -93,7 +95,52 @@ export type LocalSessionRpcActionContext = Readonly<Pick<RpcLocalActionContext,
   | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1'
   | 'executionRunWorkflowRunId' | 'executionRunWorkflowScope' | 'requesterWorkAttributionV1' | 'authenticatedLocalRootCustody' | 'bypassApprovals'
   | 'admittedWorkflowRunNativeRequester'
-  | 'admittedSessionRunStarter'>>;
+  | 'admittedSessionRunStarter'>> & Readonly<{
+    admittedReview?: Readonly<{
+      authorization: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding' | 'requesterAccountContext'>;
+      serverId: string;
+      serverHttpBaseUrl: string;
+    }>;
+  }>;
+
+/** Scoped Review calls use the Session of the person Home admitted. */
+function isAdmittedReviewCall(method: string, request: unknown, sessionId: string, accountId: string,
+  context: LocalSessionRpcActionContext | undefined): boolean {
+  const binding = context?.admittedReview?.authorization?.binding;
+  const starter = context?.admittedSessionRunStarter;
+  if (!binding || starter?.sessionId !== sessionId || starter.accountId !== accountId || binding.accountId !== accountId) return false;
+  return method === SESSION_RPC_METHODS.EXECUTION_RUN_START && readRecord(request).intent === 'review'
+    && isFullMachineAttachedReviewStartBindingV1(binding);
+}
+
+async function restoreAdmittedReview(
+  carrier: NonNullable<LocalSessionRpcActionContext['admittedReview']>, sessionId: string,
+): Promise<ExternalActionExecutionAuthorizationV1 | null> {
+  const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(carrier.authorization);
+  if (!parsed.success) return null;
+  const { binding } = parsed.data;
+  const { readInstallationIdentityIfExists } = await import('@/daemon/identity/store');
+  const installation = await readInstallationIdentityIfExists();
+  if (!installation || binding.installationId !== installation.installationId) return null;
+  const { projectExternalActionRequesterHttpAuthorization } = await import('@/api/externalActionExecutionAuthorization');
+  const privateKey = decodeBase64(installation.privateKey, 'base64url');
+  const authorization = await projectExternalActionRequesterHttpAuthorization({
+    authorization: parsed.data, serverId: carrier.serverId, serverIdentityId: binding.serverIdentityId,
+    serverHttpBaseUrl: carrier.serverHttpBaseUrl, target: { kind: 'session', sessionId },
+    installationId: installation.installationId, privateKey, rootAdmitted: true, resolvedTargetAdmitted: true,
+  });
+  if (!authorization || !binding.restrictedReviewStartCodec) return authorization;
+  const { openInstalledControllerCodec } = await import('@/daemon/externalActions/openInstalledControllerCodec');
+  const opened = await openInstalledControllerCodec({
+    authorization, machineId: binding.machineId, installationId: installation.installationId,
+    serverIdentityId: binding.serverIdentityId, installationPrivateKey: privateKey,
+  });
+  if (!opened?.restrictedReviewBirth || !opened.runSignIns) return null;
+  const { projectRequesterReviewKey, retainRequesterReviewKey } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+  retainRequesterReviewKey(authorization, { ...projectRequesterReviewKey(opened.restrictedReviewBirth),
+    runSignIns: opened.runSignIns, reviewRoles: opened.reviewRoles });
+  return authorization;
+}
 const LOCAL_ROUTE_CREDENTIAL_KINDS: ReadonlySet<AuthTokenKind> = new Set(['account', 'account_directory', 'terminal']);
 
 type LocalSessionRpcDescriptorV1 = Readonly<{
@@ -528,8 +575,17 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     reply(response, 403, { error: 'Invalid local Action context', errorCode: 'RPC_FORBIDDEN' });
     return;
   }
+  const carrier = (admittedContext as LocalSessionRpcActionContext | undefined)?.admittedReview;
+  const review = carrier && registered.accountId && isAdmittedReviewCall(unscopedPacketMethod, packet.params,
+    registered.target.sessionId, registered.accountId, admittedContext as LocalSessionRpcActionContext)
+    ? await restoreAdmittedReview(carrier, registered.target.sessionId) : undefined;
+  if (carrier && !review) {
+    reply(response, 403, { error: 'Review admission does not match this Session', errorCode: 'RPC_FORBIDDEN' });
+    return;
+  }
   const localActionContext = admittedContext === undefined ? undefined : {
     ...admittedContext as LocalSessionRpcActionContext,
+    ...(review ? { externalActionExecutionAuthorization: review } : {}),
     authority: minAuthority(packet.callerAuthority === 'present_user' ? 'present_user' : 'account_automation',
       (admittedContext as LocalSessionRpcActionContext).authority === 'present_user' ? 'present_user' : 'account_automation'),
   };
@@ -988,7 +1044,10 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   const credentialKind = readCredentialKind(input.token);
   if (!credentialKind || !LOCAL_ROUTE_CREDENTIAL_KINDS.has(credentialKind)) return null;
   const descriptor = readDescriptor(input.sessionId);
-  if (!descriptor || descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
+  if (!descriptor) return null;
+  const admittedReview = descriptor.accountId && isAdmittedReviewCall(input.method, input.request, input.sessionId,
+    descriptor.accountId, input.localActionContext);
+  if (!admittedReview && descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
   const admittedRunStartWait = isAdmittedRunStartWait(input.method, input.sessionId, descriptor.accountId, input.localActionContext);
   if (descriptor.rpcCalls === false && !(descriptor.admittedStarts && (admittedRunLaunch || admittedRunStartWait))) return null;
   if (input.localActionContext && (descriptor.admittedStartContextVersion !== 1

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
-import { bindAdmittedDetachedReviewRunPorts, bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { bindAdmittedReviewRunPorts, bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { refuseExecutionRunOutsideCallerLimits, type ExecutionRunCallerLimits } from '@/agent/runtime/bridges/executionRun/callerLimits';
 import { narrowWorkAuthority } from '@/agent/runtime/bridges/executionRun/takeExecutionRunInput';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputCausalPermissionAuthorityV1';
@@ -10,6 +10,7 @@ import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executio
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isFullMachineAttachedReviewStartBindingV1, isPlainSharedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import type { ReviewEngineReviewerSelectionV1, ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
@@ -794,10 +795,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         localActionContext: { externalActionExecutionAuthorization: actionOptions?.externalActionExecutionAuthorization },
       });
       const runRequester = readRequesterAccountActionContext(runAuthorization);
-      const callerAuthorization = caller?.callerInputAuthorization;
+      const callerAuthorization = sessionId === null ? caller?.callerInputAuthorization
+        : attachedRequesterAuthorization && isFullMachineAttachedReviewStartBindingV1(attachedRequesterAuthorization.binding)
+          ? attachedRequesterAuthorization : undefined;
       const plainScopedReview = callerAuthorization && callerAuthorization.binding.accountEncryptionMode === 'plain'
-        && isScopedReviewStartBindingV1(callerAuthorization.binding);
-      const reviewAuthorization = sessionId === null && parsed.data.intent === 'review'
+        && (isScopedReviewStartBindingV1(callerAuthorization.binding) || isPlainSharedReviewStartBindingV1(callerAuthorization.binding));
+      const reviewAuthorization = parsed.data.intent === 'review'
         && (plainScopedReview || readRequesterReviewKey(callerAuthorization)?.runSignIns) ? callerAuthorization : undefined;
       const detachedRequesterAuthorization = runRequester?.authorization ?? reviewAuthorization;
       const requesterExecutionAuthorization = attachedRequesterAuthorization ?? reviewAuthorization;
@@ -925,7 +928,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         || !await canUseLocalRuntimeReviewAccount(reviewCaller, reviewAccountId, params.context.serverId)
         && !await canSaveOwnTokenReview(reviewCaller, reviewAccountId, params.context.serverId,
           isRecord(reviewRound) ? reviewRound : undefined));
-      const requesterReviewPorts = reviewAuthorization ? bindAdmittedDetachedReviewRunPorts(reviewAuthorization)
+      const requesterReviewPorts = reviewAuthorization ? bindAdmittedReviewRunPorts(reviewAuthorization)
         : invocation?.heldReviewRunKey ? bindRequesterReviewRunPorts({ held: invocation.heldReviewRunKey }) : undefined;
       const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
       // The admitted Session owner remains the requester when the Run wakes their Agent.
