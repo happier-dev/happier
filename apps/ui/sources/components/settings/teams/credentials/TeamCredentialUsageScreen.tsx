@@ -243,7 +243,10 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         ...target,
         enabled: usageEnabled,
         reading: usage.status === 'loading',
-        refresh: refreshFromUi,
+        refresh: () => {
+            // A continuation reads the range already on screen. Only an explicit refresh should interrupt it.
+            if (!usage.loadingMore) refreshFromUi();
+        },
     });
 
     const refusalLine = view?.refusal ? (
