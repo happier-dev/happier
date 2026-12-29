@@ -901,8 +901,12 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             ? { ...installationRegistration.identity, installationBinding: verifiedInstallationBinding }
             : installationRegistration.identity;
         if (!restricted && accountMode === 'e2ee') {
+            // This Machine already holds the installation, and its own managed row is checked here. Another row of the same
+            // installation needs no question: turning encryption on deletes the Home's own computers first.
+            const holdsInstallation = !!machine?.installationPublicKey && machine.installationId === verifiedInstallationIdentity?.installationId
+                && bytesEqual(machine.installationPublicKey, verifiedInstallationIdentity.installationPublicKey);
             const requiresRestricted = machine?.managedResource && requiresRestrictedHomeComputerEnrollment(machine.managedResource, accountMode)
-                || await inReadSnapshot(async tx => {
+                || (managedEnrollment || verifiedInstallationIdentity && !holdsInstallation) && await inReadSnapshot(async tx => {
                     if (managedEnrollment && 'managedId' in managedEnrollment) {
                         const managed = await tx.managedMachine.findUnique({ where: { id: managedEnrollment.managedId } });
                         if (managed?.homeId === managedEnrollment.homeId && readManagedEnrollmentAccountId(managed) === userId

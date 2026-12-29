@@ -6,6 +6,7 @@ import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
@@ -239,9 +240,20 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         } finally { db.$transaction = originalTransaction; }
     });
 
-    it('returns new and unchanged Machine registrations from their admitting transaction', async () => {
+    it.each([
+        ['without an installation', false, { first: 1, unchanged: 1 }],
+        // A new installation is first compared with this Account's Home-run computers.
+        ['with its installation', true, { first: 2, unchanged: 1 }],
+    ] as const)('returns new and unchanged Machine registrations %s from their admitting transaction', async (_name, installed, expected) => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
         const machineId = randomUUID();
+        const installationKey = tweetnacl.sign.keyPair();
+        const installationId = randomUUID();
+        const installation = installed ? {
+            installationId, installationPublicKey: Buffer.from(installationKey.publicKey).toString('base64url'),
+            installationProof: signMachineInstallationProof({ payload: { version: 1, accountId: account.id, machineId, installationId },
+                privateKey: installationKey.secretKey }),
+        } : {};
         const originalTransaction = db.$transaction;
         const traced = tracedTransport();
         db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
@@ -249,15 +261,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         } });
         try {
             await withAuthenticatedTestApp(machinesRoutes, async app => {
-                for (const attempt of ['first', 'unchanged']) {
+                for (const attempt of ['first', 'unchanged'] as const) {
                     statements.length = 0;
                     const response = await app.inject({ method: 'POST', url: '/v1/machines', headers: headers(account.id),
-                        payload: { id: machineId, metadata: 'retained-machine-metadata', dataEncryptionKey: null } });
+                        payload: { id: machineId, metadata: 'retained-machine-metadata', dataEncryptionKey: null, ...installation } });
                     expect(response.statusCode, response.body).toBe(200);
                     expect(response.json().machine).toMatchObject({ id: machineId, metadata: 'retained-machine-metadata', metadataVersion: 1 });
                     const transactions = statements.filter(event => /^(COMMIT|ROLLBACK)\b/u.test(event.query)).length;
                     console.info('MACHINE_REGISTRATION_SQL', JSON.stringify({ attempt, transactions, statements: statements.length }));
-                    expect.soft(transactions).toBe(1);
+                    expect.soft(transactions).toBe(expected[attempt]);
                 }
             });
         } finally { db.$transaction = originalTransaction; }
