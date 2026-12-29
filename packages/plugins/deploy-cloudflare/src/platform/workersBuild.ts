@@ -32,7 +32,7 @@ if (preview || config.assets?.directory) {
   const dependencies = require('wrangler/package.json').devDependencies;
   run('npm', ['install', '--prefix', tools, '--no-audit', '--no-fund',
     ...['@cloudflare/deploy-helpers', '@cloudflare/workers-utils'].map(name => name + '@' + dependencies[name]),
-    ...(config.assets?.directory ? ['mime@3.0.0'] : [])]);
+    ...(config.assets?.directory ? ['mime@3.0.0'] : [])], 'npm install Wrangler asset and preview helpers');
   helpers = await import(join(tools, 'node_modules/@cloudflare/deploy-helpers/dist/index.mjs'));
   // buildAssetManifest logs through the consumer context. This credential-free
   // build needs neither helper logging nor API fetchers.
@@ -52,7 +52,7 @@ if (preview) {
     durable_objects: config.previews.durable_objects ?? { bindings: [] }, workflows: config.previews.workflows ?? [] }));
 }
 run(process.execPath, [cli, 'deploy', '--dry-run', '--name', ${JSON.stringify(input.scriptName)}, '--keep-vars',
-  '--outfile', '/workspace/worker.bundle', ...(buildConfigPath ? ['--config', buildConfigPath] : [])]);
+  '--outfile', '/workspace/worker.bundle', ...(buildConfigPath ? ['--config', buildConfigPath] : [])], 'wrangler deploy --dry-run');
 const prepared = {};
 if (config.assets?.directory) {
   const mime = require('mime');

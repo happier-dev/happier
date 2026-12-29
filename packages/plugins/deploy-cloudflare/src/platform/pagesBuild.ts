@@ -27,7 +27,7 @@ const mime = require('mime');
 const wranglerRequire = createRequire(require.resolve('wrangler'));
 const { hash } = wranglerRequire('blake3-wasm');
 if (input.buildCommand?.trim()) installProjectDependencies();
-if (input.buildCommand?.trim()) run('/bin/sh', ['-c', input.buildCommand]);
+if (input.buildCommand?.trim()) run('/bin/sh', ['-c', input.buildCommand], 'Pages build command');
 const config = wrangler.unstable_readConfig({}, { useRedirectIfAvailable: true });
 const directory = input.outputDirectory ?? config.pages_build_output_dir;
 if (directory === undefined) throw new Error('Choose a Pages output folder in Setup or set pages_build_output_dir in Wrangler');
@@ -44,7 +44,7 @@ if (functions) {
     '--project-directory', application, '--build-metadata-path', '/workspace/build-metadata.json',
     '--build-output-directory', output, '--output-config-path', '/workspace/functions-filepath-routing-config.json'];
   if (!existsSync(join(output, '_routes.json'))) args.push('--output-routes-path', '/workspace/_routes.json');
-  run(process.execPath, args);
+  run(process.execPath, args, 'wrangler pages functions build');
   const bundle = await readFile('/workspace/_worker.bundle', 'utf8');
   const boundary = bundle.slice(2, bundle.indexOf('\\r\\n'));
   multipartFiles.push({ name: '_worker.bundle', path: '_worker.bundle', contentType: 'multipart/form-data; boundary=' + boundary });
