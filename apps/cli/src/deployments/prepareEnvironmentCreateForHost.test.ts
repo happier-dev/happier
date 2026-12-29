@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { requireLiveDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { createHash, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -194,7 +195,8 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     const host = { credentials, accountArtifacts: createArtifactStore(credentials), serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
         resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
         // Persistent Environment storage is the boundary; preparation and Artifact codecs stay real.
-        async readPreviewTemplate() { return { ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }; } };
+        async readPreviewTemplate() { return { ...template, environment: requireLiveDeploymentEnvironmentForHost(template.environment),
+            targetLinks: template.targetLinks.map(row => row.targetLink) }; } };
     const previewRefusal = { ok: false as const, errorCode: 'action_forbidden', error: 'action_forbidden',
         requestId: 'preview-preparation-refusal', failureCause: { phase: 'deployment.preview.prepare',
             errorClass: 'Error' as const, errorCode: 'action_forbidden', httpStatus: 403 } };
@@ -330,7 +332,10 @@ it.each(['plain', 'e2ee'] as const)('prepares an opted-in %s fork without templa
     const host = {
         credentials, accountArtifacts: createArtifactStore(credentials), serverHttpBaseUrl: 'https://home.test',
         assertCurrent: async () => {}, resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
-        readPreviewTemplate: async () => ({ ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }),
+        readPreviewTemplate: async () => ({
+                ...template, environment: requireLiveDeploymentEnvironmentForHost(template.environment),
+                targetLinks: template.targetLinks.map(row => row.targetLink),
+            }),
     };
     const resolved = await resolveEnvironmentCreatePreviewForHost({ input, context: {} }, host);
     expect(resolved).not.toHaveProperty('errorCode');
