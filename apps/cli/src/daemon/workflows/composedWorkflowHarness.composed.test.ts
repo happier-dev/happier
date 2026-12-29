@@ -5682,6 +5682,56 @@ it.each([
 });
 
 it.each([
+  ['failed', 'selector_not_found', false],
+  ['failed', 'selector_ambiguous', true],
+  ['timed_out', 'timed_out', false],
+  ['stale', 'stale_navigation', false],
+  ['policy_denied', 'blocked_by_policy', false],
+  ['unsupported', 'unsupported_action', false],
+] as const)('settles a Browser click with status %s and reason %s (continue: %s)', async (status, errorCode, continueOnFailure) => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const actionId = 'browser.automation.click';
+  const request = {
+    v: 1, automationRequestId: 'check-request', browserSessionId: 'browser-session', viewId: 'view',
+    navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'workflow', id: runId },
+    actionKind: 'click', timeoutMs: 1000, payload: { locator: 'text=Save filter' },
+  };
+  const browserResult = {
+    v: 1, automationRequestId: request.automationRequestId, status, errorCode, durationMs: 1,
+    adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+    navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+  };
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, ...(continueOnFailure ? {} : { purpose: 'test' as const }), inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'action', id: 'click', actionId,
+      ...(continueOnFailure ? { onFailure: { then: 'continue' as const } } : {}),
+      input: Object.fromEntries(Object.entries(request).map(([key, value]) => [key, { kind: 'literal', value }])) }],
+    alwaysAtEnd: [step('cleanup')],
+  };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+  const sessionInput = sessionInputBoundary();
+  const runtimeActionExecute = vi.fn(async () => browserResult);
+  const coordinate = workflowDaemonProcess({ directory, storage, sessionInput, action: {
+    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+    buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+    observeRun: async () => { throw new Error('A browser click does not launch a Run'); },
+  } });
+  const result = await coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision,
+    accountCurrentness: currentness, acceptedEnvelope });
+
+  expect(runtimeActionExecute).toHaveBeenCalledOnce();
+  expect(sessionInput.enqueue.mock.calls.map(([input]) => leafLabel(input.text))).toEqual(['cleanup']);
+  expect.soft(result).toMatchObject({ state: continueOnFailure ? 'succeeded' : 'failed' });
+  const row = rowFor(storage, 'click')!;
+  expect.soft(row.lifecycle).toBe('failed');
+  const progress = openRowProgress(storage, row);
+  expect.soft(progress.result).toMatchObject({ status, errorCode });
+  expect(progress.reason?.code).toBe(errorCode);
+});
+
+it.each([
   ['mixed tests', 'plain'], ['mixed tests', 'e2ee'],
   ['shared setup', 'plain'], ['shared setup', 'e2ee'],
   ['loop', 'plain'], ['cleanup only', 'plain'], ['inline cleanup only', 'plain'],

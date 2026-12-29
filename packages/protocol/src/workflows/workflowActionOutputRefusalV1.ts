@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
 import { BrowserAutomationActionResultV1Schema } from '../browser/automation/v1.js';
 import { projectReturnedDatabaseFailureV1 } from '../actions/databaseActionMetadata.js';
@@ -93,10 +93,18 @@ export function readWorkflowActionOutputRefusalV1(
   purpose?: WorkflowDefinitionV1['purpose'],
 ): WorkflowActionOutputRefusalV1 | null {
   if (!output || typeof output !== 'object') return null;
-  if (purpose === 'test' && actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1) {
+  if (ACTION_ID_FAMILIES_V1.browser_automation.some(id => id === actionId)) {
     const result = BrowserAutomationActionResultV1Schema.safeParse(output);
-    if (result.success && result.data.status === 'succeeded' && result.data.check?.met === false) {
-      return { code: WORKFLOW_BROWSER_CHECK_NOT_MET };
+    if (result.success) {
+      const { status, errorCode, check } = result.data;
+      if (status === 'failed' || status === 'timed_out' || status === 'stale'
+        || status === 'policy_denied' || status === 'unsupported') {
+        return { code: errorCode ?? status };
+      }
+      if (status === 'succeeded' && purpose === 'test'
+        && actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 && check?.met === false) {
+        return { code: WORKFLOW_BROWSER_CHECK_NOT_MET };
+      }
     }
   }
   if (isWorkflowExecutionRunStartAndWaitV1(actionId, input)) {
