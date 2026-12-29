@@ -7640,6 +7640,7 @@ export type PluginDeclarativeDataNodeV1 = {
     label?: ActionDtoShape_ec3d938d82ac1079;
     incomplete?: boolean | undefined;
     mark?: ActionDtoShape_d174dc5f3843a97d;
+    next?: PluginJsonValueV2 | undefined;
 };
 export type AccountCreationConfiguration = {
     deployment?: ActionDtoShape_8a38464082810d9b;
