@@ -77,10 +77,9 @@ export type MachinePageTabBarAccessoryProps = Readonly<{
 
 /**
  * A tab's params as the route query carries them: `tab` plus the tab's own params (`sort=memory`).
- * Overview is the page itself and names nothing. The one encoder for links and in-place switches.
+ * Explicit tabs, including Overview, take precedence over the remembered tab of a bare Machine link.
  */
 export function machinePageTabQuery(params: MachinePageTabParams): Readonly<Record<string, string>> {
-    if (params.id === 'overview') return {};
     const { id, ...rest } = params;
     const query: Record<string, string> = { tab: id };
     for (const [key, value] of Object.entries(rest)) {
