@@ -246,7 +246,15 @@ export const WorkspaceRouteBody = React.memo(() => {
                 requestId: outcome.requestId, context: readSafeFailureDetails(outcome.details), failureCause: outcome.failureCause, recovery });
             return;
         }
-        if (!outcome.ok) throw new HappyError(outcome.error, false, { code: outcome.errorCode, details: outcome.details });
+        if (!outcome.ok && accountExecution.isCurrent()) {
+            alertActionFailure({
+                reason: presentActionExecutionFailure(outcome).reason,
+                code: outcome.errorCode,
+                requestId: outcome.requestId,
+                context: readSafeFailureDetails(outcome.details),
+                failureCause: outcome.failureCause,
+            });
+        }
     };
     const handleLogout = async () => {
         await executeLeavingAction('account.signOut');

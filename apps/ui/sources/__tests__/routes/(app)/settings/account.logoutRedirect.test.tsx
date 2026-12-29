@@ -84,15 +84,17 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
     signOut?: () => Promise<Response>, signIns: readonly AccountSignIn[] = [],
     legacySignIns: LegacySignInsStatus = 'none', signedInWith: AuthCredentials = credentials,
     password: Readonly<{ enrolled: boolean; signInEnabled: boolean }> | null = null,
-    renderBody?: (scope: Readonly<{ serverId: string; accountId: string }>) => React.ReactNode) {
+    renderBody?: (scope: Readonly<{ serverId: string; accountId: string }>) => React.ReactNode,
+    disabledAction?: 'account.signOut' | 'account.credentials.forgetAll') {
     let remainingSignIns = signIns;
     const other = { key: 'other', serverUrl: 'https://other-home.test', accountId: 'account-other', currentAccount: true };
     const focused = {
         key: 'focused', serverUrl: 'https://studio-home.test', accountId: 'account-a', credentials: signedInWith,
         ...(signedInWith === credentials ? {} : { accountMode: 'e2ee' as const,
             encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret: accountSecret }) }),
-        ...(waiveDeletion ? { settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-            approvalWaivedSurfaces: { 'account.delete': ['ui'] },
+        ...(waiveDeletion || disabledAction ? { settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            ...(waiveDeletion ? { approvalWaivedSurfaces: { 'account.delete': ['ui'] } } : {}),
+            ...(disabledAction ? { actions: { [disabledAction]: { enabled: false } } } : {}),
         }) } } : {}),
     };
     homes = await serveAccountHomes({ homes: renderBody ? [focused, other] : [other, focused], route: request => {
@@ -265,6 +267,21 @@ describe('Settings → Account logout redirect', () => {
         expect(show.mock.calls.filter(([config]) => (config.props as { actionId?: string })?.actionId === 'account.signOut')).toHaveLength(2);
         expect(confirm).not.toHaveBeenCalled();
         expect(replace).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { button: 'settings-account-logout', actionId: 'account.signOut' as const },
+        { button: 'settings-account-forget-all-credentials', actionId: 'account.credentials.forgetAll' as const },
+    ])('presents the disabled $actionId refusal and retains both Accounts', async ({ button, actionId }) => {
+        const { screen } = await mount(false, false, undefined, false, undefined, [], 'none',
+            credentials, null, undefined, actionId);
+        const other = await storedCredential('other');
+
+        await screen.pressByTestIdAsync(button);
+
+        await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledOnce());
+        expect(await storedCredential('focused')).toEqual(credentials);
+        expect(await storedCredential('other')).toEqual(other);
     });
 
     it.each(['settings-account-logout', 'settings-account-device-action:here'])(
