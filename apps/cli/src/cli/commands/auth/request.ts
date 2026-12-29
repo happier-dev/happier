@@ -66,13 +66,13 @@ export async function handleAuthRequest(
     throw new Error('Hosted pairing requires protected managed enrollment input.');
   }
   const managed = remoteEnrollment && args.includes('--managed-enrollment-stdin')
-    ? await readManagedEnrollmentInputFromStdin(input, mode) : undefined;
+    ? await readManagedEnrollmentInputFromStdin(input, mode, signal) : undefined;
   const hosted = managed?.hostedManagedPairing;
   if (mode === 'hosted-pairing' && (!hosted || !managed || !('managedId' in managed.managedEnrollment)
     || hosted.homeId !== managed.managedEnrollment.homeId || hosted.managedId !== managed.managedEnrollment.managedId)) {
     throw new Error('Hosted pairing does not match the admitted allocation.');
   }
-  const homeInput = remoteEnrollment ? managed?.homeTarget ?? await readHomeTargetInputFromStdin(input) : undefined;
+  const homeInput = remoteEnrollment ? managed?.homeTarget ?? await readHomeTargetInputFromStdin(input, signal) : undefined;
   if (managed && (homeInput?.kind !== 'descriptor' || homeInput.descriptor.homeServerIdentityId !== managed.managedEnrollment.homeId)) {
     throw new Error('Managed enrollment does not match the selected Home.');
   }

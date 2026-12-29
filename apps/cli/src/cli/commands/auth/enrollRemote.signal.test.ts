@@ -1,3 +1,5 @@
+import { PassThrough } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/auth/remoteTerminalEnrollment', () => ({ runRemoteTerminalEnrollment: vi.fn() }));
@@ -13,6 +15,28 @@ vi.mock('@/server/serverProfiles', () => ({
 import { handleAuthEnrollRemote } from './enrollRemote';
 
 describe('handleAuthEnrollRemote cancellation ownership', () => {
+  it.each([false, true])('cancels a pending enrollment stdin read (managed: %s)', async managed => {
+    const input = new PassThrough();
+    const caller = new AbortController();
+    const stdin = vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as unknown as typeof process.stdin);
+    input.write('{');
+    const outcome = handleAuthEnrollRemote([
+      '--json-lines', '--home-target-stdin', ...(managed ? ['--managed-enrollment-stdin'] : []),
+    ], caller.signal).then(
+      () => 'completed',
+      (error: unknown) => error,
+    );
+    try {
+      await vi.waitFor(() => expect(input.readableLength).toBe(0));
+      caller.abort();
+      await expect(Promise.race([outcome, setImmediate('still reading stdin')])).resolves.toMatchObject({ name: 'AbortError' });
+    } finally {
+      input.destroy();
+      stdin.mockRestore();
+      await outcome;
+    }
+  });
+
   it('does not read or prepare a Home target when the command is already cancelled', async () => {
     const caller = new AbortController();
     caller.abort();

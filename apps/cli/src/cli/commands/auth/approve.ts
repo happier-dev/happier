@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { addAbortSignal } from 'node:stream';
 
 import {
   approveTerminalAuthRequest,
@@ -59,10 +60,11 @@ async function readRequestPairingEnvelope(path: string): Promise<Record<string, 
   }
 }
 
-async function readRequestPairingEnvelopeFromStdin(): Promise<Record<string, unknown>> {
+async function readRequestPairingEnvelopeFromStdin(signal?: AbortSignal): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
-  for await (const chunk of process.stdin) {
+  const input = signal ? addAbortSignal(signal, process.stdin) : process.stdin;
+  for await (const chunk of input) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += bytes.length;
     if (totalBytes > 64 * 1024) {
@@ -166,7 +168,7 @@ export async function handleAuthApprove(
   let target: ResolvedHomeTarget | undefined;
   if (requestJsonFile || requestJsonStdin) {
     const envelope = requestJsonStdin
-      ? await readRequestPairingEnvelopeFromStdin()
+      ? await readRequestPairingEnvelopeFromStdin(signal)
       : await readRequestPairingEnvelope(String(requestJsonFile));
     if (homeTargetFromRequestJson) {
       const expectedKeys = new Set(['homeTarget', 'pairing', 'publicKey', 'supportsTokenOnly', 'expectedAccountId']);

@@ -1,3 +1,5 @@
+import { PassThrough } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeFile } from 'node:fs/promises';
@@ -79,6 +81,29 @@ describe('auth approve request pairing context', () => {
     if (ttyOutput) Object.defineProperty(process.stderr, 'isTTY', ttyOutput);
     else Reflect.deleteProperty(process.stderr, 'isTTY');
     await removeTempDir(localHomeDir);
+  });
+
+  it('cancels a pending approval stdin read', async () => {
+    const input = new PassThrough();
+    const caller = new AbortController();
+    const { handleAuthApprove } = await import('./approve');
+    const stdin = vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as unknown as typeof process.stdin);
+    input.write('{');
+    const outcome = handleAuthApprove([
+      '--json', '--request-json-stdin', '--home-target-from-request-json', '--check-approval-account',
+    ], caller.signal).then(
+      () => 'completed',
+      (error: unknown) => error,
+    );
+    try {
+      await vi.waitFor(() => expect(input.readableLength).toBe(0));
+      caller.abort();
+      await expect(Promise.race([outcome, setImmediate('still reading stdin')])).resolves.toMatchObject({ name: 'AbortError' });
+    } finally {
+      input.destroy();
+      stdin.mockRestore();
+      await outcome;
+    }
   });
 
   function buildRequestEnvelope() {
