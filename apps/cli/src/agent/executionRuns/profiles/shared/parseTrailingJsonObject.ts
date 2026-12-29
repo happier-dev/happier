@@ -68,6 +68,38 @@ function findObjectEnd(text: string, start: number): number {
   return -1;
 }
 
+/** Read a cut-off object through the last fully emitted object in a named top-level array. */
+export function parseInterruptedObjectArrayPrefix(text: string, arrayKey: string): unknown | null {
+  const start = text.indexOf('{');
+  if (start < 0 || findObjectEnd(text, start) >= 0) return null;
+
+  const key = JSON.stringify(arrayKey);
+  const arrayStart = /\s*:\s*\[\s*/y;
+  const separator = /\s*,\s*/y;
+  let depth = 0;
+  for (const token of text.slice(start).matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]/g)) {
+    const value = token[0];
+    if (value === '{' || value === '[') depth += 1;
+    else if (value === '}' || value === ']') depth -= 1;
+    if (depth !== 1 || value !== key) continue;
+
+    arrayStart.lastIndex = start + token.index + value.length;
+    if (!arrayStart.test(text)) continue;
+    let itemStart = arrayStart.lastIndex;
+    let lastEnd = itemStart;
+    while (text[itemStart] === '{') {
+      const end = findObjectEnd(text, itemStart);
+      if (end < 0) break;
+      lastEnd = end;
+      separator.lastIndex = end;
+      if (!separator.test(text)) break;
+      itemStart = separator.lastIndex;
+    }
+    return lastEnd > arrayStart.lastIndex ? parseObject(text.slice(start, lastEnd) + ']}') : null;
+  }
+  return null;
+}
+
 /**
  * The last JSON object in a model reply, which may surround it with prose or a code fence.
  * It reads forwards because an escaped quote can't be recognised from its right-hand side.

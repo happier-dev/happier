@@ -18,7 +18,7 @@ import type {
 import { ReviewFollowUpIntentInputSchema } from '../followUp/reviewFollowUpIntentInput';
 import { decodeNativeOutputOptionalNulls } from '../../executionRuns/profiles/shared/nativeOutputSchema';
 import { describeUnreadableAnswer } from '../../executionRuns/profiles/shared/invalidResultOutput';
-import { parseTrailingJsonObject } from '../../executionRuns/profiles/shared/parseTrailingJsonObject';
+import { parseInterruptedObjectArrayPrefix, parseTrailingJsonObject } from '../../executionRuns/profiles/shared/parseTrailingJsonObject';
 import { createReviewScopeAttribution } from './scopeAttribution';
 import { redactTranscriptSecrets, redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
 
@@ -79,19 +79,17 @@ function readReviewOutputRecord(value: unknown): Record<string, unknown> | null 
   return envelope.success ? envelope.data.properties : value;
 }
 
-/** An interrupted review may end after a complete finding with the array still open. */
+/** Keep fully emitted findings when the reviewer runs out of output. */
 export function completeInterruptedReviewOutput(rawText: string, summary: string): string {
   const text = rawText.trim();
-  if (!text.startsWith('{"findings":[')) return text;
+  const recovered = parseInterruptedObjectArrayPrefix(text, 'findings');
+  if (!isRecord(recovered)) return text;
 
-  const closed = text + '],"reviewOutcome":"partial","summary":' + JSON.stringify(summary) + '}';
-  try {
-    JSON.parse(closed);
-    return closed;
-  } catch {
-    // A whole document can still be read by the normalizer.
-    return text;
-  }
+  return JSON.stringify({
+    ...recovered,
+    reviewOutcome: recovered.reviewOutcome === 'failed' ? 'failed' : 'partial',
+    summary: typeof recovered.summary === 'string' && recovered.summary.trim() ? recovered.summary : summary,
+  });
 }
 
 /** Normalize actual review content independently of the executing run or Session. */
