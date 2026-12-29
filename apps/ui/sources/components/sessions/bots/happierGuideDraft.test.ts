@@ -32,7 +32,22 @@ vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { confirm: userConfirmation, alertAsync: unavailableNotice } }).module;
+    const { module } = createModalModuleMock({
+        spies: { confirm: userConfirmation, alertAsync: unavailableNotice },
+        settleTransientConfirmations: false,
+    });
+    const show = module.Modal.show;
+    module.Modal.show = vi.fn((config) => {
+        if (config.chrome?.testID === 'app-shell-transient-interaction-dialog') {
+            const props = config.props as { onConfirm(): void; onCancel(): void };
+            queueMicrotask(() => { void userConfirmation().then(confirmed => {
+                if (confirmed) props.onConfirm();
+                else props.onCancel();
+            }); });
+        }
+        return show(config);
+    }) as typeof show;
+    return module;
 });
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 afterEach(async () => {
@@ -226,4 +241,19 @@ describe('Ask Happier ordinary authoring', () => {
         expect(f.boundary.list()).toHaveLength(1);
         expect(navigation.push).toHaveBeenCalledTimes(1);
     });
+});
+
+it('leaves a declined Ask Happier guide confirmation without a write or a second prompt', async () => {
+    const { home: fixture, lifetime, executeAction } = await prepare(async path => path === '/v2/account/settings'
+        ? Response.json({ version: 1, content: { t: 'plain', v: { actionsSettingsV1: { v: 1,
+            actions: { 'prompt_doc.create': { approvalRequiredSurfaces: ['ui'] } } } } } }) : null);
+    userConfirmation.mockResolvedValue(false);
+    const { startAskHappier } = await import('./askHappierEntry');
+    const result = await startAskHappier({ lifetime, executeAction });
+    expect(fixture.boundary.list()).toEqual([]);
+    expect(navigation.push).not.toHaveBeenCalled();
+    const { t } = await import('@/text');
+    expect(userConfirmation).not.toHaveBeenCalledWith(t('bots.guide.offer'), t('bots.guide.unavailable'), expect.anything());
+    expect(unavailableNotice).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ kind: 'refused', errorCode: 'approval_canceled', guideRef: null });
 });

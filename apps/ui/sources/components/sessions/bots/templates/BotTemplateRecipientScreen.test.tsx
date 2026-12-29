@@ -91,8 +91,10 @@ function createCopyPetFixture() {
     return { bytes, pkg, heldPet };
 }
 
+const botFeatures = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } });
+
 const petSyncFeatures = (enabled: boolean) => createRootLayoutFeaturesResponse({
-    features: { pets: { companion: { enabled: true }, sync: { enabled } } },
+    features: { bots: { enabled: true }, pets: { companion: { enabled: true }, sync: { enabled } } },
 });
 
 async function selectOtherPetHome(label: string, selectedSync: boolean,
@@ -171,7 +173,7 @@ describe('recipient template page', () => {
                 resourceMode: 'plain' as const, accessState: 'ready' as const, sessionStart } } : {}) });
         const machines = [named('locked-box', 'scoped'), named('own-box')];
         const rows = machines.map(machine => createPlainMachineRowFixture({ id: machine.id, accountId: 'artifact-account', machine }));
-        home = await createPlainArtifactHomeFixture('https://template-computers.test', { currentAccount: true,
+        home = await createPlainArtifactHomeFixture('https://template-computers.test', { currentAccount: true, serverFeatures: botFeatures,
             handleRequest: async (path, init) => {
                 if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
                 if (path === '/v1/kv/bulk') return Response.json({ values: [] });
@@ -255,7 +257,7 @@ describe('recipient template page', () => {
                         packages: [{ manager: 'apt', name: 'git', present: true, version: '2.47.1' }] }] }] }),
             } });
         const machine = createPlainMachineRowFixture({ id: 'garden-machine', accountId: 'artifact-account', machine: hydratedMachine });
-        home = await createPlainArtifactHomeFixture('https://template-draft-reopen.test', { currentAccount: true,
+        home = await createPlainArtifactHomeFixture('https://template-draft-reopen.test', { currentAccount: true, serverFeatures: botFeatures,
             handleRequest: async (path, init) => {
                 if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
                 if (path === '/v1/kv/bulk') return Response.json({ values: [] });
@@ -534,7 +536,7 @@ describe('recipient template page', () => {
         await screen.unmount();
     });
     it('shows the admitted release owner and sharing in preview and copy controls without creating a copy or reading inventories', async () => {
-        home = await createPlainArtifactHomeFixture('https://template-recipient.test', { currentAccount: true,
+        home = await createPlainArtifactHomeFixture('https://template-recipient.test', { currentAccount: true, serverFeatures: botFeatures,
             handleRequest: async path => path === '/v2/account/session-drafts/read' ? Response.json({ status: 'absent' }) : null });
         // This route opens inside an authenticated app whose empty draft collection is already hydrated.
         storage.setState({ isSessionDraftsReady: true });
@@ -669,7 +671,7 @@ describe('recipient template page', () => {
     // REAL-USER-PASS F13: on a phone the template page had no way back.
     it('draws a phone Back on the template page', async () => {
         vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
-        home = await createPlainArtifactHomeFixture('https://template-recipient-phone.test', { currentAccount: true,
+        home = await createPlainArtifactHomeFixture('https://template-recipient-phone.test', { currentAccount: true, serverFeatures: botFeatures,
             handleRequest: async path => path === '/v2/account/session-drafts/read' ? Response.json({ status: 'absent' }) : null });
         storage.setState({ isSessionDraftsReady: true });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',

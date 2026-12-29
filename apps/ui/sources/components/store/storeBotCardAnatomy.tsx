@@ -4,6 +4,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useBotNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 import { t } from '@/text';
 
 import type { DirectoryRow } from './StoreKindPage';
@@ -19,6 +20,8 @@ export const STORE_TEMPLATE_CARD_MIN_WIDTH = 300;
  * draws these.
  */
 export function useStoreTemplateCardAnatomy(kind: DirectoryRowKind): CollectionAnatomy<DirectoryRow> {
+  const botNewWorkEnabled = useBotNewWorkEnabled(kind === 'bot');
+  const showMakeOwn = kind !== 'bot' || botNewWorkEnabled;
   return React.useMemo(() => {
     const base = buildCapabilityCollectionAnatomy<DirectoryRow>({
       title: (row) => row.title,
@@ -33,7 +36,7 @@ export function useStoreTemplateCardAnatomy(kind: DirectoryRowKind): CollectionA
       card: {
         ...base.card,
         markBesideTitle: true,
-        footer: {
+        ...(showMakeOwn ? { footer: {
           render: (row: DirectoryRow) => {
             const label = row.addLabel ?? t('botTemplateRecipient.makeOwn');
             return (
@@ -48,10 +51,10 @@ export function useStoreTemplateCardAnatomy(kind: DirectoryRowKind): CollectionA
             );
           },
           heightAtNormalText: HAPPIER_PAGE_METRICS.smallControlHeightPx,
-        },
+        } } : {}),
       },
     };
-  }, [kind]);
+  }, [kind, showMakeOwn]);
 }
 
 type DirectoryRowKind = 'bot' | 'workflow' | 'crew';

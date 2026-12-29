@@ -34,6 +34,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useRegistryItems } from '@/registries/useRegistryItems';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useBotNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
@@ -69,6 +70,7 @@ export type NewBotChooserProps = CustomModalInjectedProps;
 export function NewBotChooser(props: NewBotChooserProps) {
   const { theme } = useUnistyles();
   const scope = useAccountSettingsScope();
+  const canCreateBot = useBotNewWorkEnabled();
   const [query, setQuery] = React.useState('');
   const store = useRegistryItems(
     { kind: 'plugin', contributionFamily: 'botTemplates', query },
@@ -78,7 +80,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
   const received = useReceivedBotTemplates(query, true);
   const bundled = useBundledBotTemplates(query);
   const [choice, setChoice] = React.useState<Choice | null>(null);
-  const [firstBundled] = React.useState(() => bundled[0]);
+  const firstBundled = bundled[0];
   const { onClose } = props;
   const backToList = React.useCallback(() => setChoice(null), []);
   // The same owners the roster's New bot and Ask Happier use, mounted here so they outlive the roster that opened
@@ -125,7 +127,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
         placeholder={t('botTemplates.newBotSearch')}
         placement="inline"
       />
-      <ItemGroup surface="none">
+      {canCreateBot ? <ItemGroup surface="none">
         <Item
           testID="new-bot.blank"
           title={t('botTemplates.blankBot')}
@@ -142,7 +144,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
           showChevron={false}
           onPress={ask}
         />
-      </ItemGroup>
+      </ItemGroup> : null}
     </View>
   );
   const bundledRows = React.useMemo<readonly CatalogRow[]>(() => bundled.map(({ source, identity }) => {
@@ -202,9 +204,13 @@ export function NewBotChooser(props: NewBotChooserProps) {
         action={<Text variant="meta" emphasis="medium" style={styles.count}>{bundledRows.length}</Text>}
         surface="none">{null}</ItemGroup> }, ...bundledRows);
     }
-    if (receivedRows.length > 0 || received.hasNextPage) {
+    if (receivedRows.length > 0 || received.hasNextPage || received.error) {
       next.push({ key: 'received', content: <ItemGroup title={t('botTemplates.sharedWithYou')} surface="none">{null}</ItemGroup> },
         ...receivedRows);
+      if (received.error) {
+        next.push({ key: 'received-error', content: <SurfaceStateCard kind="error" size="line" title={t('botTemplates.unavailable')}
+          action={{ testID: 'new-bot.received.retry', label: t('common.retry'), onPress: received.refresh }} /> });
+      }
       if (received.hasNextPage) {
         next.push({ key: 'received-more', content: <RoundButton testID="new-bot.received.more" size="small" display="secondary"
           title={t('capabilities.store.loadMore')} action={received.nextPage} loading={received.loading} /> });
@@ -227,7 +233,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
         }} /> });
     }
     return next;
-  }, [bundledRows, receivedRows, received.hasNextPage, received.nextPage, received.loading,
+  }, [bundledRows, receivedRows, received.hasNextPage, received.nextPage, received.loading, received.error, received.refresh,
     storeRows, store.loading, store.error, store.refresh, store.hasNextPage, store.nextPage,
     standaloneRows, standalone.loading, standalone.error, standalone.refresh, standalone.hasNextPage, standalone.nextPage,
     theme.colors.accent.blue]);

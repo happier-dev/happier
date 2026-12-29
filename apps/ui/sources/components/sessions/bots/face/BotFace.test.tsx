@@ -866,3 +866,24 @@ it('hides a working Lively face playing its loop without rendering it or cancell
     await screen.unmount();
   }
 });
+
+it('stops the mounted Lively loop in Reactions only and still plays a new reaction', async () => {
+  vi.useFakeTimers();
+  let loops = 0;
+  const face = (motionMode: 'lively' | 'reactions', completedAt: number) =>
+    <BotFace identity={identity} style="solid" size={24} mood="working" motion motionMode={motionMode} completedAt={completedAt} />;
+  const screen = await renderScreen(face('lively', 1), {
+    createNodeMock: node => node.type === 'canvas' ? canvas : {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 24, height: 24 }),
+      animate: () => { loops++; return { cancel: () => { loops--; }, currentTime: 0 }; },
+    },
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(loops).toBeGreaterThan(0);
+  await screen.update(face('reactions', 1));
+  expect(loops).toBe(0);
+  expect(driveMotionFrames(4000, 120)).toBe(0);
+  await screen.update(face('reactions', 2));
+  expect(driveMotionFrames(6000, 120)).toBeGreaterThan(0);
+  await screen.unmount();
+});

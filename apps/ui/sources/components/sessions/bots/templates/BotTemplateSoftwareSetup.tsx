@@ -101,7 +101,7 @@ export function BotTemplateSoftwareSetup(props: Props) {
         ...props.value.filter(choice => choice.key !== key), { key, selection },
     ]);
     const automatic = props.needs.flatMap(need => {
-        if (facts.find(fact => fact.key === need.key)?.status !== 'found'
+        if (need.requirement !== 'required' || facts.find(fact => fact.key === need.key)?.status !== 'found'
             || props.value.find(choice => choice.key === need.key)?.selection.action === 'install') return [];
         const recipe = recipeFor(need);
         return [{ key: need.key, selection: { action: 'install' as const, inputs: recipeInputs(recipe) } }];

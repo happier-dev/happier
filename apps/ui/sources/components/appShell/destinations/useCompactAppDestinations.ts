@@ -6,7 +6,7 @@ import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plu
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeploymentAccountHasEnvironments } from '@/components/projects/deployments/useDeploymentProject';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useDeploymentNewWorkEnabled, useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useBotNewWorkEnabled, useDeploymentNewWorkEnabled, useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useInboxAvailable } from '@/hooks/inbox/useInboxAvailable';
 import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useWorkflowsDestinationAccess } from '@/components/workflows/gating/workflowsDestinationAccess';
@@ -23,7 +23,7 @@ function useAppBuiltinDestinationAvailability(owners: AppDestinationActivationOw
     const externalSessions = useFeatureDecision('sessions.direct')?.state === 'enabled';
     const inbox = useInboxAvailable();
     const discussions = useFeatureDecision('sessions.conversations')?.state === 'enabled';
-    const bots = useFeatureDecision('bots')?.state === 'enabled';
+    const bots = useBotNewWorkEnabled();
     const search = useFeatureDecision('search')?.state === 'enabled';
     const deploymentWorkEnabled = useDeploymentNewWorkEnabled(lifetime?.scope.serverId);
     const hasEnvironments = useDeploymentAccountHasEnvironments(deploymentWorkEnabled ? null : lifetime);

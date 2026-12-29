@@ -12,6 +12,7 @@ import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/act
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectedMachineRecipeEntryV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import type { BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { prepareBotTemplateSetupV1 } from '@happier-dev/protocol/bots/templates/templateSetupV1';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -230,4 +231,39 @@ describe('template software setup', () => {
         expect(screen.tree.findAll(node => node.props.testID === 'bot-template-software-git:skip').length).toBeGreaterThan(0);
         await screen.unmount();
     });
+});
+
+it('keeps an optional Skip when switching from a missing tool to a found tool and back', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const machineWithGit = (id: string, present: boolean) => createMachineFixture({
+        id, daemonState: { setup: MachineSetupObservationV1Schema.parse({
+            version: 1, desiredRevision: 0, status: present ? 'satisfied' : 'drifted',
+            recipes: [{ ref: need.recipe, status: present ? 'satisfied' : 'drifted',
+                steps: [{ stepId: 'git', status: present ? 'satisfied' : 'drifted',
+                    packages: [{ manager: 'apt', name: 'git', present }] }] }],
+        }) },
+    });
+    const missing = machineWithGit('template-missing-git', false);
+    const found = machineWithGit('template-found-git', true);
+    storage.getState().applyMachines([missing, found], false, { sourceServerId: serverId });
+    let selected: BotTemplateSetupSelectionsV1['software'] = [];
+    function Form({ machineId }: { machineId: string }) {
+        const execution = useMountedActionExecution(null);
+        const [value, setValue] = React.useState(selected);
+        selected = value;
+        return <BotTemplateSoftwareSetup needs={[need]} value={value} onChange={setValue} machineId={machineId}
+            machineOnline serverId={serverId} execution={execution} />;
+    }
+    const screen = await renderScreen(<Form machineId={missing.id} />);
+    await screen.pressByTestIdAsync('bot-template-software-git:skip');
+    const skip = [{ key: need.key, selection: { action: 'skip' } }];
+    expect(selected).toEqual(skip);
+    await screen.update(<Form machineId={found.id} />);
+    expect(screen.getTextContent()).toContain('botTemplateRecipient.softwareFound');
+    await screen.update(<Form machineId={missing.id} />);
+    expect(selected).toEqual(skip);
+    const setup = prepareBotTemplateSetupV1({ software: [need], connectedAccounts: [], mcpServers: [] },
+        { software: selected, accounts: [], mcpServers: [] });
+    expect(setup).not.toHaveProperty('machineSetup');
+    await screen.unmount();
 });

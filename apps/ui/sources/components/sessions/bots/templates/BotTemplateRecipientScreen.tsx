@@ -23,6 +23,7 @@ import { BotTemplatePreview } from './BotTemplatePreview';
 import { BotTemplatePageLayout, BotTemplateWhatItDoes } from './BotTemplatePageLayout';
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
 import { BotTemplateOpenFailure } from './BotTemplateOpenFailure';
+import { useBotNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -71,6 +72,8 @@ export function BotTemplateRecipientBody({ reader, source, serverId, renderCopyF
     renderCopyForm?: (props: BotTemplateCopyContentProps) => React.ReactNode;
 }>) {
     const { preview, execution } = reader;
+    const rendersSpecimenCopy = renderCopyForm !== undefined;
+    const canCreateBot = useBotNewWorkEnabled(!rendersSpecimenCopy);
     const phone = useDeviceType() === 'phone';
     const [draftParams, setDraftParams] = React.useState<NewSessionHostParams | null>(null);
     const [editing, setEditing] = React.useState(false);
@@ -139,8 +142,10 @@ export function BotTemplateRecipientBody({ reader, source, serverId, renderCopyF
         </React.Suspense>;
     }
     // One primary: beside the identity on wide layouts, pinned full width under the scroll on a phone.
-    const makeOwnButton = <RoundButton testID="bot-template-make-own" title={t('botTemplates.makeOwnEllipsis')}
-        disabled={!execution.ready || refreshing || reader.failed} onPress={makeOwn} />;
+    const makeOwnButton = rendersSpecimenCopy || canCreateBot
+        ? <RoundButton testID="bot-template-make-own" title={t('botTemplates.makeOwnEllipsis')}
+            disabled={!execution.ready || refreshing || reader.failed} onPress={makeOwn} />
+        : undefined;
     const bundled = preview.source.kind === 'plugin' && isBundledBotTemplateSource(preview.source);
     return <BotTemplatePageLayout testID="bot-template-recipient" content={preview.release.content}
         footer={phone ? makeOwnButton : undefined}

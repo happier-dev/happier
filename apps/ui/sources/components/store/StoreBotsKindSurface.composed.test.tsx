@@ -5,6 +5,7 @@ import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks, promptRegistriesRouterPushSpy } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import { projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -42,7 +43,7 @@ it('leaves a vendor plugin with no Happier listing out of Bot template selection
     expect(hook.getCurrent().onlySource).toBeNull();
 });
 
-it.each(['open', 'add', 'bundled', 'picker', 'standalone'] as const)('opens the %s Store entry without installing the plugin', async path => {
+it.each(['open', 'add', 'bundled', 'picker', 'standalone', 'opted-out'] as const)('opens the %s Store entry without installing the plugin', async path => {
     const serverUrl = `https://store-bot-${path}.test`;
     const sourceUrl = `${serverUrl}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
@@ -58,9 +59,12 @@ it.each(['open', 'add', 'bundled', 'picker', 'standalone'] as const)('opens the 
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, { key: 'registry-sources',
         value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Garden catalog', format: 'happier-catalog',
             kinds: [path === 'standalone' ? 'botTemplate' : 'plugin'], url: sourceUrl, enabled: true, addedAt: 1 }] } }, 'updated', {
+        ...(path === 'opted-out' ? { settings: { featureToggles: { bots: false } } } : {}),
+        serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
         handleRequest: async href => href === '/catalog.json' ? Response.json(catalog) : null,
     });
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    if (path === 'opted-out') await fixture.hydrateAccountSettings();
     promptRegistriesRouterPushSpy.mockClear();
     const destinations = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
     const resolved = resolveDestinationRefFromHref(destinations, '/plugins/bots')!;
@@ -122,8 +126,12 @@ it.each(['open', 'add', 'bundled', 'picker', 'standalone'] as const)('opens the 
             node.props.onContentSizeChange?.(900, 4000);
         }
     });
-    if (path === 'standalone') {
+    if (path === 'standalone' || path === 'opted-out') {
         const make = screen.findAllByType(RoundButton).find(button => button.props.testID === `store.kind.bot.row.${row.key}.make`);
+        if (path === 'opted-out') {
+            expect(make).toBeUndefined();
+            return;
+        }
         expect(make?.props.title).toBe('botTemplateRecipient.makeOwn');
         expect(make?.props.accessibilityLabel).toBe('botTemplateRecipient.makeOwn: Garden');
         return;
