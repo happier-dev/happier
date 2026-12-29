@@ -2013,6 +2013,9 @@ export function appendHostComposerAttachment(input: Readonly<{
     const snapshot = target.readSnapshot();
     if (!snapshot.state.editable) return { status: 'notEditable' };
     if (!snapshot.capabilities.attachments) return { status: 'composerUnavailable' };
+    if (snapshot.attachments.some(attachment =>
+        equalContributionIdentity(attachment.attachment, input.attachment.attachment) && attachment.key === input.attachment.key
+    )) return { status: 'applied', revision: snapshot.revision };
     const limit = composerAttachmentLimit(snapshot.attachments.length + 1);
     if (limit) return limit;
     const result = target.commitDocument({ expectedRevision: snapshot.revision, mutation: {

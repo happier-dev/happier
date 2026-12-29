@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { Keyboard, Platform, TextInput, View, useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { HAPPIER_ICON_BUTTON_SIZE, resolveFloatingWindowRect, resolveHappierTitleRowInsetPx, type FrameRect } from '@happier-dev/plugin-ui/presentation';
 
 import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
@@ -14,7 +15,7 @@ import { DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX } from '@/components/navigati
 import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidance';
 import { resolveKeyboardHeightWithinScaffold } from '@/components/sessions/keyboardAvoidance/composerKeyboardGeometry';
 import { ReportComposerBandHeightContext, ReportComposerBottomSheetHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
-import { useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { appendHostComposerAttachment, useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
@@ -297,6 +298,8 @@ function selectSideChatRecordBinding(session: Session | null) {
 }
 
 type SwitcherAnchor = React.RefObject<unknown>;
+type SwitcherRecordDraft = Readonly<{ draftId: string; record: CurrentUiContextRecordRef }>;
+type ToggleSwitcher = (anchor: SwitcherAnchor, origin?: FocusReturnTarget, fromDraft?: boolean) => void;
 type SeededDraft = Parameters<NonNullable<React.ContextType<typeof SideChatContext>>['openDraft']>[1];
 type ActiveSideChatDraft = Readonly<{
     owner: SideChatPresentation;
@@ -331,7 +334,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const registerLauncherControl = React.useCallback((target: FocusReturnTarget) => { launcherControl.current = target; }, []);
     const focusOrigin = React.useRef<FocusReturnTarget>(null);
     const switcherOrigin = React.useRef<{ owner: SideChatPresentation; target: FocusReturnTarget } | null>(null);
-    const [switcher, setSwitcher] = React.useState<{ owner: SideChatPresentation; anchor: SwitcherAnchor } | null>(null);
+    const [switcher, setSwitcher] = React.useState<{ owner: SideChatPresentation; anchor: SwitcherAnchor; recordDraft?: SwitcherRecordDraft } | null>(null);
     const [draft, setDraft] = React.useState<ActiveSideChatDraft | null>(null);
     const uiContext = useOptionalCurrentUiContextReader();
     const draftPresented = React.useRef<typeof draft>(null);
@@ -358,13 +361,17 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         switcherOrigin.current = null;
         setSwitcher(null);
     }, []);
-    const toggleSwitcher = React.useCallback((anchor: SwitcherAnchor = launcher, origin?: FocusReturnTarget) => {
+    const toggleSwitcher = React.useCallback((anchor: SwitcherAnchor = launcher, origin?: FocusReturnTarget, fromDraft = false) => {
         if (!presentation || !lifetime?.isCurrent()) return;
         switcherOrigin.current = { owner: presentation, target: origin
             ?? (typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document))
             ?? launcherControl.current };
+        const seed = fromDraft ? draftPresented.current?.seed : undefined;
+        const draftId = seed?.params.draftId;
+        const record = seed?.recordRef;
+        const recordDraft = typeof draftId === 'string' && record ? { draftId, record } : undefined;
         setSwitcher(current => current?.owner === presentation && current.anchor === anchor
-            ? null : { owner: presentation, anchor });
+            ? null : { owner: presentation, anchor, recordDraft });
     }, [lifetime, presentation]);
     const toggleFromShell = React.useCallback(() => toggleSwitcher(), [toggleSwitcher]);
     useSideChatSwitcherShortcut(presentation ? toggleFromShell : undefined);
@@ -661,7 +668,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 </View>
                 {activeSwitcher ? <OpenSideChatSwitcher anchor={activeSwitcher.anchor} close={closeSwitcher}
                     presentation={presentation} scope={lifetime.scope}
-                    onNew={openNew} /> : null}
+                    recordDraft={activeSwitcher.recordDraft} onNew={openNew} /> : null}
             </> : null}
         </View>
     </SideChatContext.Provider>;
@@ -906,7 +913,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
     dockHost: HTMLElement | null;
     barHost: HTMLElement | null;
     desktop: boolean;
-    toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
+    toggleSwitcher: ToggleSwitcher;
     minimizeChat: (sessionId: string) => void;
     placeChat: SideChatPresentation['place'];
     openChat: (target: SideChatTarget) => Promise<SideChatOpenResult>;
@@ -970,12 +977,33 @@ function OpenSideChatSwitcher(props: Readonly<{
     presentation: SideChatPresentation;
     scope: ServerAccountScope;
     onNew: (recordRef?: CurrentUiContextRecordRef) => void;
+    recordDraft?: SwitcherRecordDraft;
 }>) {
-    const { presentation } = props;
+    const { presentation, scope, recordDraft } = props;
     const openFromUi = React.useCallback(async (target: SideChatTarget, record?: CurrentUiContextRecordRef) => {
         const execute = await loadFrontDoorActionExecute();
-        return openSideChatFromUi(execute, target, { expectedAccountId: props.scope.accountId }, record);
-    }, [props.scope.accountId]);
+        const result = await openSideChatFromUi(execute, target, { expectedAccountId: scope.accountId }, record);
+        if (result.status === 'applied' && recordDraft && !record) {
+            const [{ readNewSessionDraftProjectionFromRepository }, {
+                isCurrentUiContextAttachment, resolveCurrentUiContextAttachmentSeed,
+            }] = await Promise.all([
+                import('../composer/newSessionDraftRepositoryAdapter'),
+                import('../new/attachments/currentUiContextAttachmentSeed'),
+            ]);
+            const draft = readNewSessionDraftProjectionFromRepository({ scope, draftId: recordDraft.draftId })?.draft;
+            const attachment = draft?.composerAttachments?.find(item => isCurrentUiContextAttachment(item.attachment))
+                ?? draft?.composerAttachmentSeeds?.map(resolveCurrentUiContextAttachmentSeed).find(item => item !== null);
+            if (attachment) {
+                // A fresh draft for the same record can have a different attachment instance.
+                const { kind, id } = recordDraft.record;
+                const key = computeCanonicalDomainSeparatedDigest('happier.composer.current-screen.record.v1', [kind, id]);
+                appendHostComposerAttachment({
+                    scope, ref: { kind: 'session', sessionId: target.sessionId }, attachment: { ...attachment, key },
+                });
+            }
+        }
+        return result;
+    }, [recordDraft, scope]);
     const snapshotCache = React.useRef<SwitcherSnapshot>(EMPTY_SWITCHER_SNAPSHOT);
     const readSwitcherSnapshot = React.useCallback((): SwitcherSnapshot => {
         const chats = presentation.read();
@@ -1082,7 +1110,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     docked: boolean;
     dockHost: HTMLElement | null;
     barHost: HTMLElement | null;
-    toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
+    toggleSwitcher: ToggleSwitcher;
     minimizeChat: (sessionId: string) => void;
     placeChat: SideChatPresentation['place'];
     openChat: (target: SideChatTarget) => Promise<SideChatOpenResult>;
@@ -1159,8 +1187,8 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         return current ? reclaimProp(current) : undefined;
     }, [reclaimProp]);
     const openWindowSwitcher = React.useCallback(
-        (event: Parameters<typeof readPressFocusReturnTarget>[0]) => toggleSwitcher(anchor, readPressFocusReturnTarget(event)),
-        [toggleSwitcher],
+        (event: Parameters<typeof readPressFocusReturnTarget>[0]) => toggleSwitcher(anchor, readPressFocusReturnTarget(event), sessionId === null),
+        [sessionId, toggleSwitcher],
     );
     const focusOnDockCapture = React.useCallback(() => {
         focus();

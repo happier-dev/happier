@@ -12,8 +12,6 @@ import type {
     SessionDirectoryIntentV1,
 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { NewSessionDraftAgentIntent, NewSessionDraftModelIntent } from '@happier-dev/protocol/actions/appShellActionFamily';
-import { PortableComposerAttachmentV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
-import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PromptPickerOpenRequest } from '@/components/sessions/agentInput/commandMenu/promptPickerActionPort';
 import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
@@ -31,6 +29,7 @@ import {
     isNewSessionComposerAttachmentSeedAdmitted,
     useNewSessionSeededComposerAttachments,
 } from '@/components/sessions/new/attachments/useNewSessionSeededComposerAttachments';
+import { resolveCurrentUiContextAttachmentSeed } from '@/components/sessions/new/attachments/currentUiContextAttachmentSeed';
 import { projectComposerAttachmentRowItems } from '@/components/sessions/composer/composerAttachmentProjection';
 import { createEphemeralComposerDocumentOwner } from '@/components/sessions/composer/composerDocumentOwner';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
@@ -59,7 +58,6 @@ import {
 } from '@/components/sessions/presentation/useComposerScopePluginPresentation';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { randomUUID } from '@/platform/randomUUID';
-import { t } from '@/text';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -776,16 +774,12 @@ export function useNewSessionComposerDocument(params: Readonly<{
         [documentOwner],
     );
     const admitHostSeed = React.useCallback((seed: NewSessionComposerAttachmentSeedV1): boolean => {
-        if (seed.pluginId !== CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.pluginId
-            || seed.attachmentLocalId !== CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.localId) return false;
-        const { v, instanceId, attachment, key, value, presentation } = projectPendingAttachmentSeed(seed);
-        const page = PortableComposerAttachmentV1Schema.safeParse({ v, instanceId, attachment, key, value,
-            presentation: { ...presentation, typeLabel: t('common.currentPage') } });
-        if (!page.success) return false;
+        const page = resolveCurrentUiContextAttachmentSeed(seed);
+        if (!page) return false;
         const document = documentRef.current;
         updateDocument({
             text: params.promptStore.getPrompt(),
-            state: { ...document, attachments: [...document.attachments, page.data] },
+            state: { ...document, attachments: [...document.attachments, page] },
             notify: true,
             local: true,
         });

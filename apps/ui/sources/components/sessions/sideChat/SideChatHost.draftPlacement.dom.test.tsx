@@ -92,6 +92,8 @@ import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/cu
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { readNewSessionDraftProjectionFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { createPluginOpenSideChatHostApiHandler } from '@/components/plugins/surfaces/pluginOpenNewSessionHostApi';
+import { createExistingSessionComposerDocumentOwner } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
+import { buildComposerSnapshotStructuredInputMetaOverrides } from '@/components/sessions/composer/composerScopeAdapters';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -1014,6 +1016,7 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
     editWithAgent, pressWorkflowEdit,
     async setWorkflowRoute(isWorkflow: boolean) { onWorkflowRoute = isWorkflow; await render(); },
     sideChats: () => context?.presentation?.read() ?? [],
+    closeSideChat: (id: string) => act(async () => { context?.presentation?.close(id); }),
     collapseSession: (id: string) => act(async () => { context?.presentation?.collapse(id); }),
     publishSocialRecord: (record: typeof lifecycleRecord | null) => setSocialRecord(record),
     readCurrentRecord: () => currentUiReader?.readCurrentRecordRef?.(draftScope),
@@ -1338,6 +1341,91 @@ it('uses a pushed record pin in the header and the Workflow Session selector', a
     } finally { release(); }
   });
 });
+
+it.each(['Design', 'Workflow', 'refused', 'viewer', 'plain'] as const)(
+  'carries the record attachment only from an eligible draft when picking a Recent Session (%s)',
+  async scenario => {
+    await withSeedLifecycle(`switcher-draft-context-${scenario.toLowerCase()}`, false, async h => {
+      const session = h.registerSession(createSessionFixture({
+        id: 'existing-chat', serverId: h.scope.serverId,
+        ...(scenario === 'viewer' ? { accessLevel: 'view' as const } : {}),
+        ...(scenario === 'refused' ? { metadata: { path: '/repo', host: 'runner',
+          sideChatUiRouteV1: { rendererId: 'incumbent-window' } } } : {}),
+      }));
+      await act(async () => {
+        expect((await h.openFromSession(session)).status).toBe(scenario === 'refused' ? 'unavailable' : 'applied');
+      });
+      await h.closeSideChat(session.sessionId);
+      const owner = createExistingSessionComposerDocumentOwner({
+        scope: h.scope, ref: { kind: 'session', sessionId: session.sessionId },
+      });
+      const tokenText = '[Issue](happier-ref:vendor:issue-42)';
+      const previousText = `Make this shorter with ${tokenText}`;
+      const previousMention = { kind: 'mention', ref: 'vendor:issue-42', tokenText,
+        start: previousText.indexOf(tokenText), end: previousText.length };
+      const previousAttachment = {
+        v: 1 as const, instanceId: 'earlier-page', attachment: { pluginId: 'happier.app-context', localId: 'current-screen' },
+        key: 'current-screen', value: { navigation: { area: 'hub', screen: 'home' }, commands: [] },
+        presentation: { label: 'Home', typeLabel: 'Current page' },
+      };
+      await act(async () => owner.replaceDocument({ text: previousText,
+        structuredInputMentions: [previousMention], composerAttachments: [previousAttachment] }));
+      const beforeSwitch = owner.read().document;
+      expect(beforeSwitch.structuredInputMentions).toHaveLength(1);
+      const click = async (testId: string) => {
+        const node = await vi.waitFor(() => {
+          const button = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+          expect(button).not.toBeNull();
+          return button!;
+        });
+        await act(async () => { node.click(); await vi.dynamicImportSettled(); });
+      };
+      const chooseRecent = async () => {
+        await click('side-chat-window-switcher');
+        await click('side-chat-switcher-recent-existing-chat');
+        await vi.waitFor(() => expect(h.sideChats().some(chat => chat.address.sessionId === session.sessionId)).toBe(true));
+      };
+      if (scenario === 'Workflow') await h.pressWorkflowEdit();
+      else if (scenario === 'plain') {
+        await click('side-chat-launcher');
+        await click('side-chat-switcher-new');
+      } else await h.open();
+
+      const carriesRecord = scenario === 'Design' || scenario === 'Workflow';
+      await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+      const draftId = h.draftId();
+      const originalDraft = h.draft(draftId);
+      await chooseRecent();
+      const saved = await vi.waitFor(() => {
+        const { document } = owner.read();
+        expect(document.composerAttachments).toHaveLength(carriesRecord ? 2 : 1);
+        return document;
+      });
+      expect(saved.text).toBe(previousText);
+      expect(saved.structuredInputMentions).toEqual(beforeSwitch.structuredInputMentions);
+      expect(saved.composerAttachments[0]).toEqual(previousAttachment);
+
+      if (carriesRecord) {
+        const id = scenario === 'Design' ? lifecycleRecord.id : initialWorkflow.id;
+        const label = scenario === 'Design' ? 'Release' : 'Release checklist';
+        const structuredInput = buildComposerSnapshotStructuredInputMetaOverrides({
+          text: saved.text, references: [], attachments: saved.composerAttachments,
+        });
+        expect(JSON.stringify(structuredInput)).toContain(id);
+        expect(JSON.stringify(structuredInput)).toContain(label);
+        const listedDraft = readNewSessionDraftProjectionFromRepository({ scope: h.scope, draftId, listedOnly: true });
+        expect(listedDraft?.draft.input).toBe(originalDraft?.input);
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[session.sessionId]!)?.sideChatUiRouteV1?.recordPin)
+          .toBeUndefined();
+
+        await h.closeSideChat(session.sessionId);
+        await chooseRecent();
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="side-chat-switcher-recent-existing-chat"]')).toBeNull());
+        expect(owner.read().document.composerAttachments).toEqual(saved.composerAttachments);
+      }
+    }, scenario === 'Workflow');
+  },
+);
 
 it('keeps both drafts after opening New Chat twice from the current Switcher', async () => {
   await withSeedLifecycle('switcher-two-drafts', false, async h => {
