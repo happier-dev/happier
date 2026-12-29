@@ -179,6 +179,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
   resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
   openWorktreeCheckout?: import('../runtime/invocation/services/worktreeCheckout').OpenWorktreeCheckout;
   resolveRequesterWorkspaceReader?: import('@/workspaces/projectSetup/projectSetupReadiness').ResolveRequesterWorkspaceReader;
+  resolveRequesterSessionFile?: import('@/rpc/handlers/fileSystem/readFileExecution').ResolveRequesterSessionFile;
   worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
   /** Fresh server/machine identity; never the daemon feature cache. */
   resolveCurrentMachineExecutionOriginContext?: (
@@ -334,6 +335,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       : {}),
     ...(params.openWorktreeCheckout ? { openWorktreeCheckout: params.openWorktreeCheckout } : {}),
     ...(params.resolveRequesterWorkspaceReader ? { resolveRequesterWorkspaceReader: params.resolveRequesterWorkspaceReader } : {}),
+    ...(params.resolveRequesterSessionFile ? { resolveRequesterSessionFile: params.resolveRequesterSessionFile } : {}),
     ...(params.worktreeReadTransfers ? { worktreeReadTransfers: params.worktreeReadTransfers } : {}),
     ...(params.resolveCurrentMachineExecutionOriginContext
       ? {
@@ -1071,6 +1073,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
               : {}),
             ...(params.openWorktreeCheckout ? { openWorktreeCheckout: params.openWorktreeCheckout } : {}),
             ...(params.resolveRequesterWorkspaceReader ? { resolveRequesterWorkspaceReader: params.resolveRequesterWorkspaceReader } : {}),
+            ...(params.resolveRequesterSessionFile ? { resolveRequesterSessionFile: params.resolveRequesterSessionFile } : {}),
             ...(params.worktreeReadTransfers ? { worktreeReadTransfers: params.worktreeReadTransfers } : {}),
             ...(params.resolveSessionResourceAccess
               ? { resolveSessionResourceAccess: params.resolveSessionResourceAccess }
