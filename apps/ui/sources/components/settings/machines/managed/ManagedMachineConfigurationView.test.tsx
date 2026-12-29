@@ -4293,7 +4293,7 @@ describe('mounted managed configurator', () => {
         { path: 'label', title: 'Label', widget: 'text' },
       ] },
     }));
-    let stored = createPlainManagedMachinePresetFixture({ id: 'required-choices', homeId, revision: 1,
+    let stored: Parameters<typeof applyManagedMachinePresetUpdateFixture>[0] = createPlainManagedMachinePresetFixture({ id: 'required-choices', homeId, revision: 1,
       name: 'Research bot', owner: { kind: 'account', accountId: 'owner' }, controller: defaultController,
       launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Research bot',
         choices: { timeoutMs: 3_600_000, image: 'node24', label: 'custom' } } });
