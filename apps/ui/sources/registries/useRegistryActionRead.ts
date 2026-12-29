@@ -58,11 +58,11 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
     const latest = React.useRef(state);
     latest.current = state;
     const generation = React.useRef(0);
-    const pending = React.useRef<{ controller: AbortController; retry?: (key: string, ids: readonly string[]) => Promise<void> | undefined } | null>(null);
+    const pending = React.useRef<{ controller: AbortController; retry?: (key: string, ids: readonly string[], refresh: boolean) => Promise<void> | undefined } | null>(null);
     const lastSearch = React.useRef<{ scopeKey: string; revision: unknown; query: string; debounce: boolean } | null>(null);
     const load = React.useCallback(async (force: boolean, refreshedSourceIds?: readonly string[]) => {
         const readKey = JSON.stringify([scopeKey, inputKey, revision]);
-        const retry = force && refreshedSourceIds && pending.current?.retry?.(readKey, refreshedSourceIds);
+        const retry = refreshedSourceIds && pending.current?.retry?.(readKey, refreshedSourceIds, force);
         if (retry) return retry;
         pending.current?.controller.abort();
         pending.current = null;
@@ -155,7 +155,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
                 })).catch(fail);
             };
             // Retrying an answered source joins this generation without retiring its siblings.
-            operation.retry = (key, sourceIds) => key === readKey && sourceIds.length && current() ? run(sourceIds, true) : undefined;
+            operation.retry = (key, sourceIds, refresh) => key === readKey && sourceIds.length && current() ? run(sourceIds, refresh) : undefined;
             await run(ids, force);
             return;
         }
@@ -186,7 +186,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
         ? state : { scopeKey, inputKey, revision, searchQuery, value: null, loading: enabled, error: null, status: null };
     const failedSources = recovery?.failures?.(current.value).filter(page => page.status.state === 'needs_machine').map(page => page.sourceId) ?? [];
     useRegistryCarrierRecovery(execution.ready && (current.status?.state === 'needs_machine' || failedSources.length > 0), recover, scope,
-        current.status?.state === 'needs_machine' ? recovery?.sourceIds : failedSources, enabled && !current.loading, externalActionTarget, itemRead);
+        current.status?.state === 'needs_machine' ? recovery?.sourceIds : failedSources, enabled && (!current.loading || failedSources.length > 0), externalActionTarget, itemRead);
     // Credential retirement precedes the Sync store's next Account projection.
     // Never disclose that previous projection through an unbound mounted caller.
     const stale = current.inputKey !== inputKey || !Object.is(current.revision, revision);

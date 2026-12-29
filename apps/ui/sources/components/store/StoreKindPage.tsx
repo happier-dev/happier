@@ -243,13 +243,11 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
     </StoreKindFrame>
     </StoreRegistryIdentityProvider>
   );
-  // Browsing stays held only while its editorial positions first arrive. A failed cold curation hides nothing: the
-  // kind's own catalogs and built-ins list below, with the curated source's outage line above them (J03).
-  // A retry after a settled failure is not a first arrival: the rows already shown stay (never flash back to loading).
+  // Other browse pages keep their initial editorial wait. A settled curation
+  // failure or a retry leaves the directory's own catalogs visible.
   const curationSettled = React.useRef(false);
   if (!props.curationRead.loading) curationSettled.current = true;
-  if (!(props.kind === 'theme' && state.lists.theme?.items.some(item => item.kind === 'pluginTheme'))
-    && kindPageWaitsForCuration({ browsing, kind: props.kind, curationRead: props.curationRead, settled: curationSettled.current })) return frame(
+  if (kindPageWaitsForCuration({ browsing, kind: props.kind, curationRead: props.curationRead, settled: curationSettled.current })) return frame(
     <SkeletonRows testID={`store.kind.${props.kind}.loading`} rows={5} accessibilityLabel={t('common.loading')} />);
   switch (props.kind) {
     case 'browserExtension':
@@ -326,8 +324,9 @@ type KindListParts = Readonly<{ items: readonly unknown[] | undefined; curation:
 /** The one decision on whether a kind page waits for curated positions: only while a cold curation is arriving. */
 export function kindPageWaitsForCuration(input: Readonly<{ browsing: boolean; kind: StoreDirectoryKind;
   curationRead: Readonly<{ hasValue: boolean; loading: boolean }>; settled?: boolean }>): boolean {
-  return input.browsing && input.kind !== 'provider' && !input.curationRead.hasValue && input.curationRead.loading
-    && input.settled !== true;
+  // Themes and Asset packs get their sections from their own list pages.
+  if (input.kind === 'theme' || input.kind === 'asset' || input.kind === 'provider') return false;
+  return input.browsing && !input.curationRead.hasValue && input.curationRead.loading && input.settled !== true;
 }
 
 /** A kind page's frame: header, search with its one condition beside it, the directory, and the listing pane. */
