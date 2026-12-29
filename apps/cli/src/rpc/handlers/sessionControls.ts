@@ -20,6 +20,7 @@ import { SessionPendingInputInterruptAndRunRequestV1Schema, SessionPendingInputI
 import { SessionInputCancelExactTurnRequestV1Schema, SessionInputCancelExactTurnResultV1Schema, buildUnsupportedSessionInputCancelExactTurnResultV1 } from '@happier-dev/protocol/sessions/control/exactTurnCancellationV1';
 import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServiceAuthApplyGenerationRequestV1, SessionConnectedServiceAuthReadRuntimeIdentityRequestV1, ComposerContentHandleV1, SessionPendingMessageComposerAdmissionAcceptedRequestV1 } from '@happier-dev/protocol';
 import { SessionWorkStateV1Schema, readDisplayableSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { NativeSubagentControlRequestV1Schema } from '@happier-dev/protocol/sessions/subagents';
@@ -36,7 +37,7 @@ import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/r
 import { configuration } from '@/configuration';
 import { SkillCatalogItemV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
 import { resolveHappierSkillIdentity } from '@/prompts/skills/runtime/resolveHappierSkillIdentity';
-import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery, type ForwardUsageLimitWaitToDaemon, type ReadCurrentUsageLimitRecoveryIssue } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
+import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, readUsageLimitWaitCancellationAddress, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery, type ForwardUsageLimitWaitToDaemon, type ReadCurrentUsageLimitRecoveryIssue, type UsageLimitWaitCancellationAddress } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
 import { admitNativeUsageLimitResetCreditIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import {
   resolveUsageLimitRecoveryEnabled,
@@ -124,12 +125,7 @@ export type SessionRuntimeControls = {
     issueFingerprint?: string;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   }>) => Promise<unknown> | unknown;
-  cancelUsageLimitWaitResume?: (request: Readonly<{
-    sessionId: string;
-    issueFingerprint: string;
-    armedAtMs: number;
-    runtimeAuthRecoveryAttemptId?: string;
-  }>) => Promise<unknown> | unknown;
+  cancelUsageLimitWaitResume?: (request: UsageLimitWaitCancellationAddress) => Promise<unknown> | unknown;
   checkUsageLimitRecoveryNow?: (request: Readonly<{
     sessionId: string;
     agentId?: string;
@@ -273,24 +269,6 @@ function readUsageLimitWaitResumeEnableRequest(raw: unknown): Readonly<{
     sessionId: parsed.data.sessionId,
     ...(typeof parsed.data.issueFingerprint === 'string' ? { issueFingerprint: parsed.data.issueFingerprint } : {}),
     ...(parsed.data.resumePromptMode ? { resumePromptMode: parsed.data.resumePromptMode } : {}),
-  };
-}
-
-function readUsageLimitWaitResumeCancelRequest(raw: unknown): Readonly<{
-  sessionId: string;
-  issueFingerprint?: string | null;
-  armedAtMs?: number;
-  runtimeAuthRecoveryAttemptId?: string;
-}> | null {
-  const parsed = SessionUsageLimitWaitResumeCancelRequestV1Schema.safeParse(raw);
-  if (!parsed.success) return null;
-  return {
-    sessionId: parsed.data.sessionId,
-    ...(parsed.data.issueFingerprint !== undefined ? { issueFingerprint: parsed.data.issueFingerprint } : {}),
-    ...(typeof parsed.data.armedAtMs === 'number' ? { armedAtMs: parsed.data.armedAtMs } : {}),
-    ...(typeof parsed.data.runtimeAuthRecoveryAttemptId === 'string'
-      ? { runtimeAuthRecoveryAttemptId: parsed.data.runtimeAuthRecoveryAttemptId }
-      : {}),
   };
 }
 
@@ -733,8 +711,8 @@ export function registerSessionControlHandlers(
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, async (raw: unknown) => {
-    const request = readUsageLimitWaitResumeCancelRequest(raw);
-    if (!request) {
+    const parsed = SessionUsageLimitWaitResumeCancelRequestV1Schema.safeParse(raw);
+    if (!parsed.success || (opts.sessionId && parsed.data.sessionId !== opts.sessionId)) {
       return buildUsageLimitRecoveryOperationError({
         errorCode: 'invalid_parameters',
         status: 'malformed_response',
@@ -742,28 +720,25 @@ export function registerSessionControlHandlers(
     }
     if (!await isUsageLimitRecoveryEnabled()) {
       return normalizeUsageLimitRecoveryOperationResult(usageLimitRecoveryDisabledResult(), {
-        sessionId: request.sessionId,
+        sessionId: parsed.data.sessionId,
       });
     }
-    if (typeof request.issueFingerprint !== 'string' || typeof request.armedAtMs !== 'number') {
+    const request = readUsageLimitWaitCancellationAddress(parsed.data);
+    if (!request) {
       return buildUsageLimitRecoveryOperationError({
         errorCode: 'usage_limit_recovery_attempt_identity_required',
         status: 'unsupported',
       });
     }
-    const exactRequest = {
-      sessionId: request.sessionId,
-      issueFingerprint: request.issueFingerprint,
-      armedAtMs: request.armedAtMs,
-      ...(request.runtimeAuthRecoveryAttemptId
-        ? { runtimeAuthRecoveryAttemptId: request.runtimeAuthRecoveryAttemptId }
-        : {}),
-    };
-    if (isTemporaryThrottleRecoveryFingerprint(exactRequest.issueFingerprint) && opts.forwardUsageLimitWaitToDaemon) {
-      if (exactRequest.sessionId !== opts.sessionId) {
+    const currentWait = request.issueFingerprint === undefined
+      ? readSessionUsageLimitWaitFromMetadata(opts.getSessionMetadata?.())
+      : null;
+    if (opts.forwardUsageLimitWaitToDaemon && (currentWait?.runtimeAuthRecoveryAttemptId
+      || isTemporaryThrottleRecoveryFingerprint(request.issueFingerprint ?? currentWait?.issueFingerprint))) {
+      if (request.sessionId !== opts.sessionId) {
         return buildUsageLimitRecoveryOperationError({ errorCode: 'invalid_parameters', status: 'malformed_response' });
       }
-      return normalizeUsageLimitRecoveryOperationResult(await opts.forwardUsageLimitWaitToDaemon('cancel', exactRequest), {
+      return normalizeUsageLimitRecoveryOperationResult(await opts.forwardUsageLimitWaitToDaemon('cancel', request), {
         sessionId: opts.sessionId,
       });
     }
@@ -773,7 +748,7 @@ export function registerSessionControlHandlers(
         { sessionId: request.sessionId },
       );
     }
-    return await settleUsageLimitWait('cancel', await opts.sessionRuntimeControls.cancelUsageLimitWaitResume(exactRequest), exactRequest);
+    return await settleUsageLimitWait('cancel', await opts.sessionRuntimeControls.cancelUsageLimitWaitResume(request), request);
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW, async (raw: unknown) => {

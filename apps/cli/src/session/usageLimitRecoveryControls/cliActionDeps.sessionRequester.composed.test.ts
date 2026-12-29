@@ -22,7 +22,7 @@ const machineId = 'machine';
 const credentials = { token: 'fixture', encryption: null } as const;
 const controls = [
   ['session.usageLimit.waitResume.enable', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, { issueFingerprint: 'issue' }],
-  ['session.usageLimit.waitResume.cancel', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, { issueFingerprint: 'issue', armedAtMs: 1 }],
+  [SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, {}],
   [SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, {}],
   [SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, { operation: 'switch_account_now' }],
 ] as const;
@@ -108,7 +108,7 @@ describe('usage-limit recovery controls requested by a Session Agent', () => {
     const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>(async () => ({ ok: true, status: 'waiting', sessionId }));
     const result = await createExecutor(invoke).execute(actionId as ActionId, { sessionId, ...input }, sessionRequesterContext(actionId));
     expect(result).toMatchObject({ ok: true, result: { ok: true, status: 'waiting', sessionId } });
-    expect(invoke.mock.calls.map(([called]) => called)).toEqual([method]);
+    expect(invoke.mock.calls.map(([called, request]) => [called, request])).toEqual([[method, { sessionId, ...input }]]);
     expect(invoke.mock.calls[0]![2]).toMatchObject({ admissionResult: { ok: true },
       localActionContext: { externalActionExecutionAuthorization: { binding: { actionId, accountId: 'owner' } } } });
   });

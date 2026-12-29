@@ -180,6 +180,11 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     cancelUsageLimitWaitResume: async (request) => {
       if (request.sessionId !== deps.sessionId) return { ok: false, errorCode: 'invalid_input' };
       if (deps.daemonOwner?.keepsWait()) return daemonOwned;
+      if (request.issueFingerprint === undefined) {
+        const intent = await scheduler.cancel(request);
+        return intent ? { ok: true, status: 'cancelled', recovery: intent }
+          : { ok: false, status: 'inactive', errorCode: 'session_usage_limit_recovery_control_inactive' };
+      }
       if (request.runtimeAuthRecoveryAttemptId) return daemonOwned;
       const cancelled = await scheduler.cancelExact(request);
       return cancelled.status === 'cancelled' ? { ok: true, status: 'cancelled', recovery: cancelled.intent }

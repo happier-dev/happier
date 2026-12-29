@@ -609,26 +609,30 @@ async function executeUsageLimitControl(params: Readonly<{
       const request = SessionUsageLimitWaitResumeCancelRequestV1Schema.parse(params.raw);
       result = await routeSessionUsageLimitRecoveryWaitResumeCancel({ ...common, request });
       const normalized = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: resolved.sessionId });
+      const accepted = normalized.ok
+        ? SessionUsageLimitRecoveryV1Schema.safeParse(normalized.metadata?.[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY])
+        : null;
+      const acceptedCancellation = accepted?.success && accepted.data.status === 'cancelled' ? accepted.data : undefined;
+      const identity = acceptedCancellation ?? request;
       if (
         normalized.ok
-        && request.issueFingerprint
-        && !isTemporaryThrottleRecoveryFingerprint(request.issueFingerprint)
-        && typeof request.armedAtMs === 'number'
+        && identity.issueFingerprint
+        && !isTemporaryThrottleRecoveryFingerprint(identity.issueFingerprint)
+        && typeof identity.armedAtMs === 'number'
       ) {
-        const accepted = SessionUsageLimitRecoveryV1Schema.safeParse(normalized.metadata?.[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
         await params.deps?.cancelInactiveSessionUsageLimitRecoveryCheck?.({
           sessionId: resolved.sessionId,
-          issueFingerprint: request.issueFingerprint,
-          armedAtMs: request.armedAtMs,
-          ...(accepted.success && accepted.data.status === 'cancelled' ? { acceptedCancellation: accepted.data } : {}),
-          ...(request.runtimeAuthRecoveryAttemptId
-            ? { runtimeAuthRecoveryAttemptId: request.runtimeAuthRecoveryAttemptId }
+          issueFingerprint: identity.issueFingerprint,
+          armedAtMs: identity.armedAtMs,
+          ...(acceptedCancellation ? { acceptedCancellation } : {}),
+          ...(identity.runtimeAuthRecoveryAttemptId
+            ? { runtimeAuthRecoveryAttemptId: identity.runtimeAuthRecoveryAttemptId }
             : {}),
         });
-        if (request.runtimeAuthRecoveryAttemptId) {
+        if (identity.runtimeAuthRecoveryAttemptId) {
           await params.deps?.cancelConnectedServiceRuntimeAuthRecovery?.({
             sessionId: resolved.sessionId,
-            attemptId: request.runtimeAuthRecoveryAttemptId,
+            attemptId: identity.runtimeAuthRecoveryAttemptId,
           });
         }
       }

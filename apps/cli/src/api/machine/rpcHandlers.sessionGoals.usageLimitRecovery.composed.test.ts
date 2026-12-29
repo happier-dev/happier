@@ -196,7 +196,7 @@ it.each(['deadline', 'no_cancel', 'check_now', 'enable', 'late_cancel', 'later_l
   }
 });
 
-it.each(['freshly armed', 'restored'])('settles %s inactive Machine checks through a public timing update and exact cancellation', async (entry) => {
+it.each(['freshly armed', 'restored'])('settles %s inactive Machine checks through a public timing update and cancellation by Session', async (entry) => {
   const sessionId = 'c123456789012345678901234';
   const machineId = 'machine-1';
   const credentials = { token: 'fixture-token', encryption: null } as const;
@@ -333,7 +333,7 @@ it.each(['freshly armed', 'restored'])('settles %s inactive Machine checks throu
     ])).resolves.toEqual({ status: 'probing' });
     expect(store.readAuthoritative(sessionId)).toMatchObject({ status: 'checking' });
     await expect(machine.invokeLocal(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, {
-      sessionId, issueFingerprint, armedAtMs: armed.armedAtMs,
+      sessionId,
     })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
   } finally {
     nextRead.release.resolve();

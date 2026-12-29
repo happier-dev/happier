@@ -73,11 +73,11 @@ describe('native usage-limit recovery composition', () => {
       expect(metadata.sessionUsageLimitRecoveryV1).toEqual(armed);
       expect(recoveryWrites).toEqual(['checking', 'waiting']);
       await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, {
-        sessionId,
-      })).resolves.toMatchObject({ ok: false, errorCode: 'usage_limit_recovery_attempt_identity_required' });
+        sessionId, issueFingerprint, armedAtMs: 0,
+      })).resolves.toMatchObject({ ok: false, errorCode: 'usage_limit_recovery_attempt_superseded' });
       expect(metadata.sessionUsageLimitRecoveryV1).toEqual(armed);
       await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, {
-        sessionId, issueFingerprint, armedAtMs: armed?.armedAtMs,
+        sessionId,
       })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
       expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'cancelled', nextCheckAtMs: null });
     } finally { recovery.dispose(); rpc.clearHandlers(); vi.useRealTimers(); }

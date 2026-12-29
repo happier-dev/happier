@@ -828,6 +828,7 @@ describe('registerSessionHandlers session controls', () => {
     const checkUsageLimitRecoveryNow = vi.fn(async () => ({ ok: true, status: 'waiting' }));
 
     registerSessionHandlers(registrar, process.cwd(), {
+      sessionId: 'sess_1',
       isUsageLimitRecoveryEnabled: async () => true,
       sessionRuntimeControls: {
         enableUsageLimitWaitResume,
@@ -913,6 +914,7 @@ describe('registerSessionHandlers session controls', () => {
     const checkUsageLimitRecoveryNow = vi.fn(async () => ({ ok: true }));
 
     registerSessionHandlers(registrar, process.cwd(), {
+      sessionId: 'sess_1',
       isUsageLimitRecoveryEnabled: async () => false,
       sessionRuntimeControls: {
         enableUsageLimitWaitResume,
@@ -1021,6 +1023,7 @@ describe('registerSessionHandlers session controls', () => {
     const enqueueRegisteredSessionStateFieldMutationAndWaitForDelivery = vi.fn();
 
     registerSessionHandlers(registrar, process.cwd(), {
+      sessionId: 'sess_1',
       isUsageLimitRecoveryEnabled: async () => true,
       getSessionMetadata: () => ({
         path: process.cwd(),

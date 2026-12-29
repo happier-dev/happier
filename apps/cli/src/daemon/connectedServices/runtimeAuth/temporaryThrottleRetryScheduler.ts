@@ -703,8 +703,9 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     const cancelled = await this.#scheduler.cancel({
       sessionId: input.sessionId,
       matches: (intent) => {
-        if (projectTemporaryThrottleRecoveryFingerprint(intent.issueFingerprint) !== input.issueFingerprint
-          || intent.armedAtMs !== input.armedAtMs) {
+        if (input.issueFingerprint !== undefined
+          && (projectTemporaryThrottleRecoveryFingerprint(intent.issueFingerprint) !== input.issueFingerprint
+            || intent.armedAtMs !== input.armedAtMs)) {
           rejection = 'issue_mismatch';
           return false;
         }

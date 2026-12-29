@@ -713,7 +713,7 @@ it.each(['owner', 'guest'] as const)('cancels the connected temporary throttle w
   const access = projectSessionAccessCapabilitiesV1({ owner, grants: owner ? [] : [{ accessLevel: 'edit', canApprovePermissions: false }] });
   expect(resolveSocketRpcSessionWriteAuthorization(`${h.sessionId}:${method}`)?.authority).toBe('submitAgentInput');
   expect(access.submitAgentInput).toBe(true);
-  const cancel = { sessionId: h.sessionId, issueFingerprint, armedAtMs };
+  const cancel = owner ? { sessionId: h.sessionId, issueFingerprint, armedAtMs } : { sessionId: h.sessionId };
   if (caller === 'guest') {
     await expect(runner.rpcHandlerManager.invokeLocal(method, { ...cancel, sessionId: 'another-session' }))
       .resolves.toMatchObject({ ok: false });

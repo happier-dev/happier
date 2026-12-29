@@ -16,11 +16,30 @@ export type ForwardUsageLimitWaitToDaemon = (operation: 'enable' | 'cancel', req
 
 export { isTemporaryThrottleRecoveryFingerprint, projectTemporaryThrottleRecoveryFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
-export type CancelTemporaryThrottleRecovery = (request: Readonly<{
+export type UsageLimitWaitCancellationAddress = Readonly<{
   sessionId: string;
-  issueFingerprint: string;
-  armedAtMs: number;
-}>) => Promise<'cancelled' | 'issue_mismatch' | 'inactive'>;
+}> & (Readonly<{ issueFingerprint?: never; armedAtMs?: never; runtimeAuthRecoveryAttemptId?: never }>
+  | Readonly<{ issueFingerprint: string; armedAtMs: number; runtimeAuthRecoveryAttemptId?: string }>);
+
+export function readUsageLimitWaitCancellationAddress(request: Readonly<{
+  sessionId: string;
+  issueFingerprint?: string | null;
+  armedAtMs?: number;
+  runtimeAuthRecoveryAttemptId?: string;
+}>): UsageLimitWaitCancellationAddress | null {
+  const { sessionId, issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId } = request;
+  if (issueFingerprint === undefined && armedAtMs === undefined && runtimeAuthRecoveryAttemptId === undefined) {
+    return { sessionId };
+  }
+  if (!issueFingerprint?.trim() || typeof armedAtMs !== 'number') return null;
+  return {
+    sessionId, issueFingerprint: issueFingerprint.trim(), armedAtMs: Math.trunc(armedAtMs),
+    ...(runtimeAuthRecoveryAttemptId?.trim() ? { runtimeAuthRecoveryAttemptId: runtimeAuthRecoveryAttemptId.trim() } : {}),
+  };
+}
+
+export type CancelTemporaryThrottleRecovery = (request: UsageLimitWaitCancellationAddress) =>
+  Promise<'cancelled' | 'issue_mismatch' | 'inactive'>;
 
 export type ReadCurrentUsageLimitRecoveryIssue = (sessionId: string) => Promise<SessionRuntimeIssueV1 | null>;
 
