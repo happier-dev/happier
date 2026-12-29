@@ -263,8 +263,8 @@ function createTelegramPluginDefinition() {
             path: 'transport',
             title: { key: 'channels.telegram.setup.transport', fallback: 'Receive messages' },
             description: {
-              key: 'channels.telegram.setup.transport.description',
-              fallback: 'If Telegram sends them, a message can wake a computer that is asleep. This works for one private chat, which you link with a code later. Regular checks also work for groups, but messages don’t wake the computer.',
+              key: 'channels.telegram.setup.transport.wakeDescription',
+              fallback: 'If Telegram sends them, a message can wake a computer that is asleep. Regular checks also work for groups, but messages don’t wake the computer.',
             },
             widget: 'select',
             defaultValue: 'checkpointedPull',

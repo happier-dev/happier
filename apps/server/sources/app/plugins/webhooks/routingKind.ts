@@ -32,7 +32,7 @@ export function isPluginWebhookRoutingPolicyCompatibleV1(params: Readonly<{
     // Keep existing bindings readable so they can be managed and reconfigured.
     if (policy === undefined && params.verifierKind !== TELEGRAM_UPDATES_WEBHOOK_VERIFIER
         && params.verifierKind !== 'linear_hmac_sha256_v1') return true;
-    // Telegram's chat is typed at setup or chosen by the pairing message; both rules end in the same allow-list.
+    // Pairing selects the place for the same Telegram sender allow-list.
     if (policy === "telegramSenderPairingV1") return params.verifierKind === TELEGRAM_UPDATES_WEBHOOK_VERIFIER;
     return policy === readPluginWebhookSenderPolicyKindV1(params.verifierKind);
 }
@@ -53,6 +53,13 @@ export function decidePluginWebhookSenderV1(
         if (sender?.kind !== "telegramSenderAllowListV1" || !sender.pairingCodeDigest || !policy.code
             || now.getTime() >= policy.code.expiresAtMs
             || !timingSafeEqual(Buffer.from(sender.pairingCodeDigest), Buffer.from(policy.code.digest))) return { kind: "refused" };
+        if (sender.pairingBotUsername !== undefined) {
+            if (sender.pairingBotUsername !== policy.code.botUsername) return { kind: "refused" };
+            return { kind: "pairs", policy: {
+                kind: policy.kind, pairedChatId: sender.chatId,
+                pairedMessageThreadId: sender.messageThreadId, pairedSenderId: sender.senderId,
+            } };
+        }
         return { kind: "pairs", policy: { kind: policy.kind, pairedChatId: sender.chatId } };
     }
     return { kind: isSenderListed(verifierKind, policy, sender) ? "allowed" : "refused" };

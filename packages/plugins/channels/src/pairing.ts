@@ -14,7 +14,7 @@ import { arePluginMachineExecutionRoutingsEqual, type PluginActionResultById, ty
 import { computePluginWebhookPairingCodeDigestV1 } from '@happier-dev/plugin-sdk/webhooks';
 
 import type { ConversationCommandClassification } from './commands.js';
-import { renderConversationPairingDeepLink } from './pairingLink.js';
+import { readTelegramPairingLink, renderConversationPairingDeepLink } from './pairingLink.js';
 
 export const CONVERSATION_PAIRING_EXPIRY_MS = 10 * 60 * 1_000;
 export const MAX_CONVERSATION_PAIRING_FAILED_ATTEMPTS_PER_REQUESTER = 5;
@@ -106,6 +106,7 @@ type Challenge = Readonly<{
   deepLinkUrl: string | null;
   /** The Home endpoint whose sender rule waits for this code. */
   webhookEndpointId?: string;
+  allowsTelegramWebhookGroupProof?: true;
 }>;
 
 type Proposal = Readonly<{
@@ -120,6 +121,7 @@ type Proposal = Readonly<{
   /** The provider-authenticated conversation the `/pair` proof actually arrived on. */
   proofEndpoint: ConversationResolvedEndpointV1;
   principalId: string;
+  principalLabel?: string;
   target: ConversationBindingTargetV1;
   expectedConnectionAuthorityEpoch: number;
   expiresAt: number;
@@ -149,6 +151,8 @@ type ConversationPreBindingPairingReservation =
     executionOrigin: PluginMachineExecutionRoutingV1;
     endpoint: ConversationResolvedEndpointV1;
     principalId: string;
+    principalLabel?: string;
+    fromWebhook: boolean;
   }>;
 
 type ConversationPreBindingPairingPreparation =
@@ -193,9 +197,9 @@ export type ConversationPairingCancelResult =
 
 const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
-function isEligibleProofEndpoint(challenge: Challenge, endpoint: ConversationResolvedEndpointV1): boolean {
+function isEligibleProofEndpoint(challenge: Challenge, endpoint: ConversationResolvedEndpointV1, fromWebhook: boolean): boolean {
   return challenge.proofEndpoint === undefined
-    ? endpoint.audience === 'direct'
+    ? endpoint.audience === 'direct' || (fromWebhook && challenge.allowsTelegramWebhookGroupProof === true)
     : areConversationEndpointIdentitiesEqual(challenge.proofEndpoint, endpoint);
 }
 
@@ -445,6 +449,15 @@ export function createConversationPairingManager(dependencies: Readonly<{
       const token = createUniqueToken();
       const challengeId = dependencies.createId('challenge');
       if (challengesById.has(challengeId)) throw new Error('Pairing challenge IDs must be unique.');
+      const deepLinkUrl = input.proofEndpoint !== undefined || input.pairingDeepLinkTemplate === undefined
+          ? null
+          : renderConversationPairingDeepLink({
+            template: input.pairingDeepLinkTemplate,
+            normalizedToken: token,
+          });
+      const telegramPairing = input.webhookEndpointId !== undefined && input.endpoint === undefined
+        ? readTelegramPairingLink(deepLinkUrl)
+        : null;
       const challenge: Challenge = {
         challengeId,
         token,
@@ -459,12 +472,8 @@ export function createConversationPairingManager(dependencies: Readonly<{
         ...(input.endpoint === undefined ? {} : { endpoint: input.endpoint }),
         ...(input.proofEndpoint === undefined ? {} : { proofEndpoint: Object.freeze({ ...input.proofEndpoint }) }),
         target: input.target,
-        deepLinkUrl: input.proofEndpoint !== undefined || input.pairingDeepLinkTemplate === undefined
-          ? null
-          : renderConversationPairingDeepLink({
-            template: input.pairingDeepLinkTemplate,
-            normalizedToken: token,
-          }),
+        deepLinkUrl,
+        ...(telegramPairing === null ? {} : { allowsTelegramWebhookGroupProof: true }),
       };
       challengesById.set(challengeId, challenge);
       challengeIdsByToken.set(token, challengeId);
@@ -511,10 +520,12 @@ export function createConversationPairingManager(dependencies: Readonly<{
       endpoint: ConversationResolvedEndpointV1;
       actor: Readonly<{
         principalId: string | null;
+        label?: string;
         kind: 'human' | 'integration' | 'bot' | 'unknown';
         isIntegrationSelf: boolean;
       }>;
       contentProvenance: 'original' | 'forwarded' | 'viaBot';
+      fromWebhook?: boolean;
       command: ConversationCommandClassification;
     }>): ConversationPreBindingPairingPreparation {
       if (input.actor.kind !== 'human'
@@ -533,6 +544,7 @@ export function createConversationPairingManager(dependencies: Readonly<{
       const existingProposal = existingProposalId === undefined ? undefined : proposals.get(existingProposalId);
       if (existingProposal !== undefined) {
         if (existingProposal.connectionId !== input.connectionId
+          || existingProposal.principalId !== input.actor.principalId
           || !arePluginMachineExecutionRoutingsEqual(existingProposal.executionOrigin, input.executionOrigin)
           || !areConversationEndpointIdentitiesEqual(existingProposal.proofEndpoint, input.endpoint)) {
           return { kind: 'silent', ownerReason: 'ineligibleCaller' } as const;
@@ -552,7 +564,7 @@ export function createConversationPairingManager(dependencies: Readonly<{
       const connectionChallenge = connectionChallengeId === undefined ? undefined : challengesById.get(connectionChallengeId);
       if (connectionChallenge === undefined
         ? input.endpoint.audience !== 'direct'
-        : !isEligibleProofEndpoint(connectionChallenge, input.endpoint)) {
+        : !isEligibleProofEndpoint(connectionChallenge, input.endpoint, input.fromWebhook === true)) {
         return { kind: 'silent', ownerReason: 'ineligibleCaller' } as const;
       }
 
@@ -615,6 +627,9 @@ export function createConversationPairingManager(dependencies: Readonly<{
         executionOrigin: challenge.executionOrigin,
         endpoint: input.endpoint,
         principalId: input.actor.principalId,
+        ...(input.endpoint.audience === 'shared' && input.actor.label !== undefined
+          ? { principalLabel: input.actor.label } : {}),
+        fromWebhook: input.fromWebhook === true,
       } as const satisfies ConversationPreBindingPairingReservation;
     },
 
@@ -640,7 +655,7 @@ export function createConversationPairingManager(dependencies: Readonly<{
         || challenge.token !== reservation.challengeToken
         || challenge.connectionId !== reservation.connectionId
         || !arePluginMachineExecutionRoutingsEqual(challenge.executionOrigin, reservation.executionOrigin)
-        || !isEligibleProofEndpoint(challenge, reservation.endpoint)
+        || !isEligibleProofEndpoint(challenge, reservation.endpoint, reservation.fromWebhook)
       ) {
         return { kind: 'silent', ownerReason: 'reservationUnavailable' } as const;
       }
@@ -673,6 +688,7 @@ export function createConversationPairingManager(dependencies: Readonly<{
         endpoint,
         proofEndpoint: reservation.endpoint,
         principalId: reservation.principalId,
+        ...(reservation.principalLabel === undefined ? {} : { principalLabel: reservation.principalLabel }),
         target: challenge.target,
 
         expectedConnectionAuthorityEpoch: challenge.expectedConnectionAuthorityEpoch,
@@ -865,6 +881,7 @@ export function createConversationPairingManager(dependencies: Readonly<{
           endpointLabel: proposal.proofEndpoint.label ?? null,
           proofEndpoint: proposal.proofEndpoint,
           principalId: proposal.principalId,
+          ...(proposal.principalLabel === undefined ? {} : { principalLabel: proposal.principalLabel }),
           state: proposal.state,
         })),
       };

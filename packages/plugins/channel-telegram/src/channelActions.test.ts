@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PLUGIN_MANIFEST, activate } from './plugin.js';
 import { deliverLeasedTelegramMessage } from './hosted.js';
+import { readTelegramUpdate } from './telegramBotApi.js';
 
 /** The exact published request input, so recorded calls keep their real shape. */
 type TelegramHttpRequestInput =
@@ -18,6 +19,7 @@ import {
   deliverTelegramMessage,
   fetchTelegramAttachments,
   pollTelegramObservations,
+  readTelegramWebhookObservation,
   releaseTelegramWebhook,
   remediateTelegramWebhook,
   resolveTelegramEndpoint,
@@ -133,6 +135,59 @@ describe('Telegram Channel provider actions', () => {
     });
     await expect(testTelegramConnection({ ...connection, selectedTransport: 'durablePush' }, context))
       .resolves.toMatchObject({ kind: 'ready', providerConnectionKey: connection.providerConnectionKey });
+  });
+
+  it('sends a reply to the exact Telegram topic and message observed over webhook', async () => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      if (input.url.endsWith('/sendMessage')) return response({ ok: true, result: { message_id: 88 } });
+      throw new Error('Unexpected Telegram request');
+    }) };
+    const update = readTelegramUpdate({ update_id: 43, message: {
+      message_id: 9, date: 1796320000, text: 'hello', from: { id: 77, is_bot: false },
+      chat: { id: -100200, type: 'supergroup', is_forum: true }, message_thread_id: 31, is_topic_message: true,
+    } });
+    if (!update) throw new Error('Expected the Telegram update.');
+    const entry = readTelegramWebhookObservation(update, connection);
+    if (entry?.observation.kind !== 'fullText') throw new Error('Expected the topic message.');
+    const { endpoint, message } = entry.observation.observation;
+    await expect(deliverTelegramMessage({ ...connection, endpoint, content: { text: 'answer' },
+      deliveryKey: 'webhook-reply', replyContext: { replyToMessageId: message.id }, linkPreviewPolicy: 'suppress',
+    }, coreContext(http))).resolves.toMatchObject({ kind: 'delivered' });
+    const sent = http.request.mock.calls.find(([input]) => input.url.endsWith('/sendMessage'))?.[0];
+    expect(JSON.parse(new TextDecoder().decode(sent?.body))).toEqual({
+      chat_id: '-100200', message_thread_id: 31, reply_parameters: { message_id: 9 },
+      text: 'answer', link_preview_options: { is_disabled: true },
+    });
+  });
+
+  it.each([
+    { chatId: -456, threadId: null, username: undefined, senderLabel: 'Ada Example' },
+    { chatId: -100200, threadId: 31, username: 'ada_example', senderLabel: 'Ada Example (@ada_example)' },
+  ])('projects the sender and place from a Telegram webhook proof in chat $chatId', ({
+    chatId, threadId, username, senderLabel,
+  }) => {
+    const chat = { id: chatId, type: threadId === null ? 'group' : 'supergroup', title: 'Release group' };
+    const update = readTelegramUpdate({ update_id: 43, message: {
+      message_id: 35, date: 1796320000, chat, text: '/start@HappierBot ABCD2345',
+      entities: [{ type: 'bot_command', offset: 0, length: '/start@HappierBot'.length }],
+      from: { id: 77, is_bot: false, first_name: 'Ada', last_name: 'Example', username },
+      ...(threadId === null ? {} : {
+        message_thread_id: threadId, is_topic_message: true,
+        reply_to_message: { message_id: threadId, chat, forum_topic_created: { name: 'Release planning' } },
+      }),
+    } });
+    if (!update) throw new Error('Expected the Telegram update.');
+    expect(readTelegramWebhookObservation(update, connection)?.observation).toMatchObject({
+      kind: 'fullText',
+      observation: {
+        actor: { principalId: '77', label: senderLabel },
+        endpoint: threadId === null
+          ? { kind: 'shared', id: String(chatId), label: 'Release group' }
+          : { kind: 'thread', id: `${chatId}:${threadId}`, label: 'Release planning', parentLabel: 'Release group' },
+        message: { text: '/start ABCD2345' },
+      },
+    });
   });
 
   it('pins an explicitly selected hosted status notice secret to the authenticated bot in durable-push setup', async () => {

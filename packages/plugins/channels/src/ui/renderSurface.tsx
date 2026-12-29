@@ -1,3 +1,4 @@
+import { readTelegramPairingLink } from '../pairingLink.js';
 import { buildConversationConnectionWebhookEndpointEnsureInput } from '../connectionWebhookEndpoint.js';
 import * as React from 'react';
 import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
@@ -3865,12 +3866,13 @@ function ResolverQueryField(props: Readonly<{
   query: string;
   onChange: (query: string) => void;
   onSearch: () => unknown;
+  description?: string;
   busy: boolean;
   disabled: boolean;
   t: Translate;
 }>): React.ReactElement {
   const empty = props.query.trim() === '';
-  return (
+  const field = (
     <Stack gap="small">
       <Row gap="small" align="flex-end" wrap>
         <Stack grow style={{ minWidth: RESOLVER_QUERY_FIELD_MIN_WIDTH_PX }}>
@@ -3897,6 +3899,9 @@ function ResolverQueryField(props: Readonly<{
       </Row>
       <Text tone="secondary" value={resolverQueryHint(props.kind, props.t)} />
     </Stack>
+  );
+  return props.description === undefined ? field : (
+    <ItemGroup description={props.description} surface="none">{field}</ItemGroup>
   );
 }
 
@@ -5155,11 +5160,16 @@ function isBindingEditorPrincipalCandidate(
  * immutable id is the fallback when nothing better exists.
  */
 function pairingPlaceLabel(endpoint: ConversationResolvedEndpointV1, t: Translate): string {
-  if (endpoint.label !== undefined) return endpoint.label;
   if (endpoint.kind === 'thread' && endpoint.parentLabel !== undefined) {
+    if (endpoint.label !== undefined) {
+      return t('plugins.channels.surface.pairingNamedThreadInParent', '{topic} in {parent}', {
+        topic: endpoint.label,
+        parent: endpoint.parentLabel,
+      });
+    }
     return t('plugins.channels.surface.pairingThreadInParent', 'A topic in {parent}', { parent: endpoint.parentLabel });
   }
-  return endpoint.id;
+  return endpoint.label ?? endpoint.id;
 }
 
 function bindingCreateEndpointSelection(
@@ -5427,7 +5437,7 @@ function createPairingRequestId(): string | null {
 function BindingCreatePairingRecovery(props: Readonly<{
   connectionId: string;
   pairingRequestId: string;
-  onRecovered: (pairing: BindingCreatePairingContext) => void;
+  onRecovered: (pairing: BindingCreatePairingContext, deepLinkUrl: string | null) => void;
   onNotFound: () => void;
   t: Translate;
 }>): React.ReactElement {
@@ -5449,7 +5459,7 @@ function BindingCreatePairingRecovery(props: Readonly<{
         challengeId: matchingChallenge.challengeId,
         expiresAt: matchingChallenge.expiresAt,
         ...(matchingChallenge.webhookPairing === undefined ? {} : { webhookPairing: matchingChallenge.webhookPairing }),
-      });
+      }, matchingChallenge.deepLinkUrl);
       return;
     }
     props.onNotFound();
@@ -5641,7 +5651,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
     setFeedback(undefined);
     // The Home stops waiting for another sender before the link can exist.
     setConfirming(true);
-    const confirmed = await props.webhookOffer.confirm(props.pairing.webhookPairing, proposal.proofEndpoint.id);
+    const confirmed = await props.webhookOffer.confirm(props.pairing.webhookPairing, proposal.proofEndpoint, proposal.principalId);
     if (!mountedRef.current || props.signal.aborted) return;
     setConfirming(false);
     if (!confirmed) {
@@ -5918,10 +5928,11 @@ function BindingCreatePairingHandoff(props: Readonly<{
         <ItemGroup title={props.t('plugins.channels.surface.bindingCreateSummary', 'Summary')}>
           <Item
             title={props.t('plugins.channels.surface.bindingCreatePairingSender', 'Sent by')}
-            subtitle={proposal.proofEndpoint.audience === 'direct' && proposal.endpointLabel !== null
+            subtitle={proposal.principalLabel ?? (proposal.proofEndpoint.audience === 'direct' && proposal.endpointLabel !== null
               ? `${proposal.endpointLabel} (${proposal.principalId})`
-              : proposal.principalId}
-            {...(proposal.proofEndpoint.audience === 'shared' ? {} : {
+              : proposal.principalId)}
+            detail={proposal.principalLabel === undefined ? undefined : proposal.principalId}
+            {...(proposal.proofEndpoint.audience === 'shared' && props.pairing.webhookPairing === undefined ? {} : {
               accessoryWraps: true,
               accessoryOutsidePressable: true,
               accessory: (
@@ -5971,6 +5982,9 @@ function BindingCreatePairingHandoff(props: Readonly<{
   );
   // The bot takes the code only behind this command, so the person copies both together.
   const command = challenge === undefined ? '' : `/pair ${challenge.manualToken}`;
+  const telegramGroup = props.pairing.webhookPairing === undefined
+    ? null : readTelegramPairingLink(challenge?.deepLinkUrl ?? null);
+  const groupLabel = props.t('plugins.channels.surface.bindingCreateGroup', 'Group');
   const copyRow = (label: string, value: string, copyTitle: string, testID?: string) => (
     <Item
       title={label}
@@ -5998,7 +6012,9 @@ function BindingCreatePairingHandoff(props: Readonly<{
             <Button
               variant="secondary"
               title={props.t('plugins.channels.surface.tryAgain', 'Try again')}
-              onPress={() => { void props.webhookOffer.offer({ pairing: props.pairing.webhookPairing, expiresAt: challenge.expiresAt }); }}
+              onPress={() => { void props.webhookOffer.offer({
+                pairing: props.pairing.webhookPairing, deepLinkUrl: challenge.deepLinkUrl, expiresAt: challenge.expiresAt,
+              }); }}
             />
           )}
         />
@@ -6074,7 +6090,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
             tone="secondary"
             title={props.t('plugins.channels.surface.bindingCreatePairingChatKnownTitle', 'Only chat {chat} can use this code', { chat: offer.chatId })}
             description={offer.confirmed
-              ? props.t(
+              ? telegramGroup !== null && offer.chatId.startsWith('-') ? undefined : props.t(
                 'plugins.channels.surface.bindingCreatePairingChatConfirmedDescription',
                 'This bot already belongs to that private chat. For another chat, delete the bot here and connect it again.',
               )
@@ -6110,14 +6126,33 @@ function BindingCreatePairingHandoff(props: Readonly<{
             props.t('plugins.channels.surface.bindingCreatePairingCopyToken', 'Copy code'),
           )}
           {challenge.deepLinkUrl === null ? null : copyRow(
-            props.t('plugins.channels.surface.bindingCreatePairingLink', 'Link'),
+            telegramGroup === null ? props.t('plugins.channels.surface.bindingCreatePairingLink', 'Link')
+              : props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat'),
             challenge.deepLinkUrl,
             props.t('plugins.channels.surface.bindingCreatePairingCopyLink', 'Copy link'),
+          )}
+          {telegramGroup === null ? null : copyRow(
+            groupLabel,
+            telegramGroup.groupLinkUrl,
+            props.t('plugins.channels.surface.bindingCreatePairingCopyLink', 'Copy link'),
+            'channels-binding-create-pairing-group-link',
+          )}
+          {telegramGroup === null ? null : copyRow(
+            props.t('plugins.channels.surface.bindingCreateProofThreadQuery', 'Topic or thread'),
+            telegramGroup.groupCommand,
+            props.t('plugins.channels.surface.bindingCreatePairingCopyCommand', 'Copy command'),
           )}
           <Item title={props.target.label} subtitle={props.target.value} />
         </ItemGroup>
         {waiting}
         {checkAgain}
+        {telegramGroup === null ? null : (
+          <Action.OpenExternal
+            variant="secondary"
+            title={`${props.t('plugins.channels.surface.bindingCreatePairingOpenLink', 'Open link')} · ${groupLabel}`}
+            url={telegramGroup.groupLinkUrl}
+          />
+        )}
         {cancelActions(challenge.deepLinkUrl === null ? undefined : (
           <Action.OpenExternal
             variant="primary"
@@ -6276,6 +6311,10 @@ function BindingCreateJourney(props: Readonly<{
     [props.connections],
   );
   const currentConnection = availableConnections.find((connection) => connection.connectionId === connectionId);
+  const localTransportHelp = currentConnection?.selectedTransport === 'socket'
+    || currentConnection?.selectedTransport === 'checkpointedPull'
+    ? props.t('plugins.channels.surface.bindingCreateLocalTransportWake', 'Messages don’t wake the computer.')
+    : undefined;
   // The chosen bot's health is the settings list's own status fact; a bot that needs the reader says so
   // before anything is searched through it, and leads to its own repair.
   const currentConnectionStatus = currentConnection === undefined ? undefined : connectionStatus(currentConnection, props.t);
@@ -6470,11 +6509,11 @@ function BindingCreateJourney(props: Readonly<{
     onRefresh: props.onRefresh,
     onReconciled: onBindingCreateOutcomeReconciled,
   });
-  const onPairingCreateRecovered = React.useCallback((pairing: BindingCreatePairingContext) => {
+  const onPairingCreateRecovered = React.useCallback((pairing: BindingCreatePairingContext, deepLinkUrl: string | null) => {
     pairingAction.reset();
     setPairingCreateRequest(undefined);
     setPairingContext(pairing);
-    void offerWebhookPairing({ pairing: pairing.webhookPairing, expiresAt: pairing.expiresAt });
+    void offerWebhookPairing({ pairing: pairing.webhookPairing, deepLinkUrl, expiresAt: pairing.expiresAt });
     setFeedback(undefined);
   }, [offerWebhookPairing, pairingAction.reset]);
   const onPairingCreateNotFound = React.useCallback(() => {
@@ -6898,6 +6937,7 @@ function BindingCreateJourney(props: Readonly<{
     });
     void offerWebhookPairing({
       pairing: result.data.webhookPairing,
+      deepLinkUrl: result.data.deepLinkUrl,
       expiresAt: result.data.expiresAt,
       ...(replacePairedSender === undefined ? {} : { replacePairedSender }),
     });
@@ -7147,20 +7187,14 @@ function BindingCreateJourney(props: Readonly<{
               {currentConnection?.privateChatPairing === undefined ? null : (
                 <ItemGroup
                   testID="channels-binding-create-private-chat-group"
-                  description={currentConnection.privateChatPairing === 'required'
-                    ? props.t(
-                      'plugins.channels.surface.bindingCreatePrivateChatOnly',
-                      'With webhooks, this bot reads one private chat and no groups.',
-                    )
-                    : props.t(
-                      'plugins.channels.surface.bindingCreatePollingNoWake',
-                      'Messages to this bot, from groups too, don’t wake a sleeping cloud computer. Webhooks do, for one private chat.',
-                    )}
+                  description={localTransportHelp}
                 >
                   <Item
                     testID="channels-binding-create-private-chat"
                     icon={<Icon name="conversations" />}
-                    title={props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat')}
+                    title={currentConnection.privateChatPairing === 'required'
+                      ? props.t('plugins.channels.surface.bindingCreateConversation', 'Conversation')
+                      : props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat')}
                     subtitle={props.t(
                       'plugins.channels.surface.bindingCreatePrivateChatSubtitle',
                       'You send the bot a code, then confirm that it was you',
@@ -7168,7 +7202,9 @@ function BindingCreateJourney(props: Readonly<{
                     disabled={actionLocked}
                     onPress={() => {
                       setEndpointSelection(undefined);
-                      setEndpointLabel(props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat'));
+                      setEndpointLabel(currentConnection.privateChatPairing === 'required'
+                        ? props.t('plugins.channels.surface.bindingCreateConversation', 'Conversation')
+                        : props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat'));
                       setPrincipalSelection(undefined);
                       setInputModeOverride(undefined);
                       setPrivateChatPairing(true);
@@ -7183,6 +7219,8 @@ function BindingCreateJourney(props: Readonly<{
                 <ResolverQueryField
                   kind="endpoint"
                   testID="channels-binding-create-endpoint-query"
+                  {...(currentConnection?.privateChatPairing === undefined && localTransportHelp !== undefined
+                    ? { description: localTransportHelp } : {})}
                   query={endpointQuery}
                   onChange={setEndpointQuery}
                   onSearch={searchEndpoints}

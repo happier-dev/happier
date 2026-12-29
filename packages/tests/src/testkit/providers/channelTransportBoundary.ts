@@ -9,13 +9,13 @@ import { createEphemeralTlsServerFixture } from '../tls/ephemeralTlsServerFixtur
 
 export type ChannelBoundaryRequest = Readonly<{ host: string; path: string; method: string; body: string }>;
 
-/** Replaces only the external Slack/Discord network peers; native TLS and ws remain real. */
+/** Replaces only the external channel network peers; native TLS and ws remain real. */
 export async function startChannelTransportBoundary(input: Readonly<{
   testDir: string;
   respond(request: ChannelBoundaryRequest): unknown;
   connected(socket: WebSocket, request: IncomingMessage): void;
 }>) {
-  const hosts = ['slack.com', 'socket.slack.com', 'discord.com', 'gateway.discord.gg'];
+  const hosts = ['slack.com', 'socket.slack.com', 'discord.com', 'gateway.discord.gg', 'api.telegram.org'];
   const tls = await createEphemeralTlsServerFixture({ additionalDnsNames: hosts });
   const requests: ChannelBoundaryRequest[] = [];
   const sockets = new Set<import('node:stream').Duplex>();

@@ -4256,7 +4256,7 @@ describe('Channels mounted binding creation', () => {
     const webhookEndpointId = 'whe_channels_pairing';
     const challenge = (index: number) => ({
       expiresAt: Date.now() + 600_000, destinationLabel: 'Project bot', manualToken: codes[index]!,
-      deepLinkUrl: `https://example.test/pair?token=${codes[index]}`,
+      deepLinkUrl: `https://t.me/ExampleBot?start=${codes[index]}`,
       webhookPairing: { webhookEndpointId, codeDigest: digests[index]! },
     });
     let created = 0;
@@ -4369,14 +4369,19 @@ describe('Channels mounted binding creation', () => {
       homeReachable = true;
       await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
       await expect(fixture.getByText('/pair ABCDEFGH')).resolves.toBeDefined();
-      expect(steps).toEqual([{ kind: 'offerCode', codeDigest: 'digest-one', expiresAtMs: expect.any(Number) }]);
+      await expect(fixture.getByText('https://t.me/ExampleBot?start=ABCDEFGH')).resolves.toBeDefined();
+      await expect(fixture.getByText('https://t.me/ExampleBot?startgroup=ABCDEFGH')).resolves.toBeDefined();
+      await expect(fixture.getByText('/start@ExampleBot ABCDEFGH')).resolves.toBeDefined();
+      expect(steps).toEqual([{
+        kind: 'offerCode', codeDigest: 'digest-one', expiresAtMs: expect.any(Number), botUsername: 'ExampleBot',
+      }]);
 
       await receiveFrom('666');
       await fixture.press(await fixture.getByRole('button', { name: 'Not this person, new code' }));
       await expect(fixture.getByText('/pair JKMNPQRS')).resolves.toBeDefined();
       expect(steps.slice(1)).toEqual([
         { generationId: 'pairing-generation', proposalId: 'proposal-1' },
-        { kind: 'offerCode', codeDigest: 'digest-two', expiresAtMs: expect.any(Number), replacePairedSender: true },
+        { kind: 'offerCode', codeDigest: 'digest-two', expiresAtMs: expect.any(Number), botUsername: 'ExampleBot', replacePairedSender: true },
       ]);
 
       await receiveFrom('77');
@@ -4597,6 +4602,7 @@ describe('Channels mounted binding creation', () => {
     for (const fixtureCase of [
       {
         name: 'challenge',
+        place: undefined,
         resource: jsonResource({
           generationId: 'pairing-generation',
           observedAt: 1,
@@ -4616,8 +4622,9 @@ describe('Channels mounted binding creation', () => {
         }, '5'),
         expectedInput: { generationId: 'pairing-generation', challengeId: 'pairing-challenge' },
       },
-      {
+      ...['North group', 'South group'].map((group, index) => ({
         name: 'proposal',
+        place: `Release planning in ${group}`,
         resource: jsonResource({
           generationId: 'pairing-generation',
           observedAt: 1,
@@ -4628,14 +4635,18 @@ describe('Channels mounted binding creation', () => {
             connectionId: 'connection-1',
 
             expiresAt: 601_000,
-            endpointLabel: 'Project room',
-            proofEndpoint: bindingSharedProofEndpoint,
-            principalId: 'principal-ada',
+            endpointLabel: 'Release planning',
+            proofEndpoint: {
+              kind: 'thread', audience: 'shared', id: `-100${index + 1}:31`, parentId: `-100${index + 1}`,
+              label: 'Release planning', parentLabel: group,
+            },
+            principalId: '77',
+            principalLabel: 'Ada Example (@ada_example)',
             state: 'proposed',
           }],
         }, '6'),
         expectedInput: { generationId: 'pairing-generation', proposalId: 'pairing-proposal' },
-      },
+      })),
     ] as const) {
       const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
         if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve) {
@@ -4689,6 +4700,11 @@ describe('Channels mounted binding creation', () => {
         await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
         await fixture.press(await fixture.getByRole('button', { name: 'Review conversation' }));
         await fixture.press(await fixture.getByRole('button', { name: 'Create code' }));
+        if (fixtureCase.place !== undefined) {
+          await expect(fixture.getByText(fixtureCase.place)).resolves.toBeDefined();
+          await expect(fixture.getByText('Ada Example (@ada_example)')).resolves.toBeDefined();
+          await expect(fixture.getByText('77')).resolves.toBeDefined();
+        }
         await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
 
         await vi.waitFor(() => {

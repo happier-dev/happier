@@ -877,6 +877,137 @@ describe("plugin webhook durable delivery admission", () => {
         }
     });
 
+    it.each([
+        { chatId: -101, chatType: "group", topic: null, ordinaryReply: false },
+        { chatId: -100200, chatType: "supergroup", topic: null, ordinaryReply: true },
+        { chatId: -100200, chatType: "supergroup", topic: 31, ordinaryReply: false },
+    ] as const)("admits one Telegram wake for the approved $chatType place and sender (topic $topic)", async ({ chatId, chatType, topic, ordinaryReply }) => {
+        const { account, route, endpoint } = await seedCurrentTarget("telegram_secret_token_v1");
+        const { controller, managed } = await seedStoppedWakeTarget(account.id);
+        await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: {
+            routingPolicy: {
+                kind: "telegramSenderAllowListV1", chatId: String(chatId),
+                messageThreadId: topic === null ? null : String(topic), allowedSenderIds: ["77"],
+            },
+        } });
+        await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
+        const secret = "telegram-group-test";
+        process.env.HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX = "20";
+        await createInitialPluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: "telegram-credential", secret });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerPluginWebhookIngressRoute(app, {
+            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+            distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        const message = {
+            message_id: 9, date: 1796320000, text: "hello", from: { id: 77, is_bot: false, first_name: "Sender" },
+            chat: { id: chatId, type: chatType },
+            ...(topic === null ? {} : { message_thread_id: topic, is_topic_message: true }),
+            ...(ordinaryReply ? { message_thread_id: 11, reply_to_message: { message_id: 11 } } : {}),
+        };
+        const post = (updateId: number, overrides: Record<string, unknown> = {}) => app.inject({
+            method: "POST", url: `/v1/plugins/webhooks/${route.opaqueRouteId}`,
+            headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": secret },
+            payload: { update_id: updateId, message: { ...message, ...overrides } },
+        });
+        try {
+            expect((await post(1000, { from: { id: 88, is_bot: false, first_name: "Other" } })).statusCode).toBe(202);
+            expect((await post(1001, { chat: { id: -100999, type: "supergroup" } })).statusCode).toBe(202);
+            if (topic === null) {
+                expect((await post(1002, { text: undefined, migrate_to_chat_id: -100999 })).statusCode).toBe(202);
+            } else {
+                expect((await post(1002, { message_thread_id: topic + 1 })).statusCode).toBe(202);
+            }
+            await expectHostedDeliveryEffects(account.id, managed.id, 0);
+            expect((await post(1003)).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 1);
+            const firstWake = await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
+                accountId: account.id, kind: "account", entityId: managed.id,
+            } }, select: { cursor: true } });
+            expect((await post(1003)).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 1);
+            const delivery = await db.pluginWebhookDelivery.findFirstOrThrow({ where: { endpointId: endpoint.id } });
+            await expect(readManagedWakeTargets({ actorAccountId: account.id, request: {
+                homeId: SERVER_IDENTITY_ID, controller,
+            } })).resolves.toMatchObject({ targets: [{
+                managedId: managed.id, origin: { kind: "webhook-delivery", deliveryId: delivery.id, endpointId: endpoint.id },
+            }] });
+            await expect(db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
+                accountId: account.id, kind: "account", entityId: managed.id,
+            } }, select: { cursor: true } })).resolves.toEqual(firstWake);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each([null, 31] as const)("lets an addressed pairing command choose its Telegram group place (topic %s)", async (topic) => {
+        const { account, route, endpoint } = await seedCurrentTarget("telegram_secret_token_v1");
+        const { managed } = await seedStoppedWakeTarget(account.id);
+        await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
+        const secret = "telegram-shared-pairing-token";
+        await createInitialPluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: "telegram-credential", secret });
+        await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: { routingPolicy: { kind: "telegramSenderPairingV1" } } });
+        const app = createAuthenticatedTestApp();
+        Object.assign(process.env, { HAPPIER_PUBLIC_SERVER_URL: "https://happier.example", HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "20" });
+        registerPluginWebhookEndpointRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
+        registerPluginWebhookIngressRoute(app, {
+            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+            distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        const update = (payload: object) => app.inject({
+            method: "POST", url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.routingPolicy.update"],
+            headers: { "x-test-user-id": account.id }, payload: { webhookEndpointId: endpoint.id, ...payload },
+        });
+        const state = () => db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.id } });
+        const post = (id: number, extra: object = {}, text = "/start@HappierBot ABCD1234") => app.inject({
+            method: "POST", url: `/v1/plugins/webhooks/${route.opaqueRouteId}`,
+            headers: { "x-telegram-bot-api-secret-token": secret }, payload: {
+                update_id: id, message: {
+                    message_id: id, date: 1796320000, text,
+                    ...(text.startsWith('/start@') ? { entities: [{ type: 'bot_command', offset: 0, length: text.indexOf(' ') }] } : {}),
+                    from: { id: 77, is_bot: false, first_name: "Sender" },
+                    chat: { id: -100200, type: "supergroup", title: "Group" },
+                    ...(topic === null ? {} : { message_thread_id: topic, is_topic_message: true }), ...extra,
+                },
+            },
+        });
+        const sender = (id: number) => ({ from: { id, is_bot: false, first_name: "Sender" } });
+        try {
+            expect((await update({ pairing: {
+                kind: "offerCode", codeDigest: computeCanonicalDomainSeparatedDigest("happier.webhook.pairingCode.v1", ["ABCD1234"]),
+                expiresAtMs: Date.now() + 600_000, botUsername: "HappierBot",
+            } })).statusCode).toBe(200);
+            expect((await post(6100, { forward_date: 1796319999 })).statusCode).toBe(202);
+            expect((await post(6101, { sender_chat: { id: -100300, type: "supergroup" } })).statusCode).toBe(202);
+            expect((await post(6107, {}, "/start@SomeOtherBot ABCD1234")).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 0);
+            expect((await post(6102)).statusCode).toBe(202);
+            const endpointId = topic === null ? "-100200" : `-100200:${topic}`;
+            expect((await state()).routingPolicy).toEqual({ kind: "telegramSenderPairingV1", pairedChatId: "-100200",
+                pairedMessageThreadId: topic === null ? null : String(topic), pairedSenderId: "77" });
+            expect((await post(6102)).statusCode).toBe(202);
+            expect((await post(6103, sender(88))).statusCode).toBe(202);
+            expect((await post(6104, {}, "before approval")).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 1);
+            const confirm = (place: string, senderId: string) => update({ pairing: { kind: "confirm", endpointId: place, senderId } });
+            expect((await confirm("-100200:99", "77")).statusCode).toBe(409);
+            expect((await confirm(endpointId, "88")).statusCode).toBe(409);
+            expect((await confirm(endpointId, "77")).statusCode).toBe(200);
+            const confirmed = await state();
+            const policy = { kind: "telegramSenderAllowListV1", allowedSenderIds: ["88"] };
+            expect((await update({ expectedRevision: confirmed.revision, routingPolicy: policy })).statusCode).toBe(200);
+            expect((await state()).routingPolicy).toEqual({ ...policy, chatId: "-100200",
+                messageThreadId: topic === null ? null : String(topic) });
+            expect((await post(6108, { ...sender(88), is_topic_message: true, message_thread_id: 99 }, "wrong topic")).statusCode).toBe(202);
+            expect((await post(6105, sender(77), "removed")).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 1);
+            expect((await post(6106, sender(88), "added")).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 2);
+        } finally { await app.close(); }
+    });
+
     it("lets only the private message with the offered code choose a waiting Telegram endpoint's chat", async () => {
         const { account, route, endpoint } = await seedCurrentTarget("telegram_secret_token_v1");
         const { managed } = await seedStoppedWakeTarget(account.id);

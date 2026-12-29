@@ -14581,6 +14581,12 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed Channels pairing Resource can carry an optional
+`principalLabel` on a shared proof proposal. The existing proof endpoint carries
+the group and topic labels. Proposals without a sender label still show the
+sender ID. Earlier strict development surfaces need the matching Channels
+Resource reader. The pairing admission and stored formats keep their shapes.
+
 In unreleased 0.3, `approval.request.decide` accepts `cancelIfOpen: true`
 with `decision: 'cancel'`. Voice uses it at call end so recorded approvals
 keep their existing execution path. Explicit Stop still uses ordinary cancel.

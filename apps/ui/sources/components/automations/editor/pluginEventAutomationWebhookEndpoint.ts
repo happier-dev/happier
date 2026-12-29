@@ -144,7 +144,8 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
         if (policy?.kind === 'telegramSenderPairingV1' || policy?.kind === 'telegramSenderAllowListV1') {
             const admittedChat = readTelegramAdmittedChatV1(policy);
             const config = params.sourceConfig;
-            if (!admittedChat || !config || typeof config !== 'object' || !('chatId' in config)
+            if (!admittedChat || admittedChat.messageThreadId !== null
+                || !config || typeof config !== 'object' || !('chatId' in config)
                 || config.chatId !== admittedChat.chatId) {
                 return { kind: 'unavailable', reason: 'telegram_webhook_chat_unavailable' };
             }

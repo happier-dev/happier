@@ -1058,6 +1058,10 @@ describe('Plugin Event Automation setup orchestration', () => {
         { selectedChatId: '42', policy: { kind: 'telegramSenderPairingV1', pairedChatId: '42' }, outcome: 'configured' },
         { selectedChatId: '42', policy: { kind: 'telegramSenderAllowListV1', chatId: '42',
             messageThreadId: null, allowedSenderIds: ['42'] }, outcome: 'configured' },
+        { selectedChatId: '-100456', policy: { kind: 'telegramSenderAllowListV1', chatId: '-100456',
+            messageThreadId: null, allowedSenderIds: ['42'] }, outcome: 'configured' },
+        { selectedChatId: '-100456', policy: { kind: 'telegramSenderAllowListV1', chatId: '-100456',
+            messageThreadId: '31', allowedSenderIds: ['42'] }, outcome: 'unavailable' },
     ])('settles Telegram Workflow setup as $outcome for chat $selectedChatId under $policy', async ({ selectedChatId, policy, outcome }) => {
         const base = durablePushEligibleEvent();
         const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({

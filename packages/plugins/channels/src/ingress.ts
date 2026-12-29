@@ -5146,6 +5146,7 @@ async function ingestConversationObservationForInvocation(
           endpoint: fullText.endpoint,
           actor: fullText.actor,
           contentProvenance: fullText.message.contentProvenance,
+          fromWebhook: fullText.transport.kind === 'webhook',
           command,
         });
         if (command.kind === 'pair' || (command.kind === 'malformedCommand' && command.command === 'pair')

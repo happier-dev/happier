@@ -59,7 +59,7 @@ export async function publishHostedTelegramWakeFailure(input: Readonly<{
         const binding = PluginWebhookTelegramStatusNoticeBindingV1Schema.safeParse(delivery.endpoint.telegramStatusNoticeBinding);
         const policy = PluginWebhookRoutingPolicyV1Schema.safeParse(delivery.endpoint.routingPolicy);
         const chat = policy.success ? readTelegramAdmittedChatV1(policy.data) : null;
-        if (!binding.success || !chat) return;
+        if (!binding.success || !chat || chat.chatId.startsWith('-')) return;
         await sendAndRecordHostedNotice({
             deliveryId: input.deliveryId, accountId: delivery.accountId, pluginId: delivery.targetPluginId,
             bindingId: input.endpointId, binding: binding.data,

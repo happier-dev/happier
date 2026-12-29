@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1, type PluginMachineExecutionRoutingV1 } from '@happier-dev/plugin-sdk/actions';
 import {
+  ConversationPairingResourceV1Schema,
   type ConversationBindingTargetV1,
   type ConversationResolvedEndpointV1,
 } from '@happier-dev/channels-protocol/v1';
@@ -161,6 +162,40 @@ describe('Channels pre-binding pairing', () => {
       if ('parentLabel' in endpoint) expect(result.binding.endpoint.parentLabel).toBe('Forum');
     },
   );
+
+  it('pairs a Telegram topic from the Home webhook and replays its original sender and topic', () => {
+    const manager = createManager({ value: 1_000 });
+    const challenge = manager.createChallenge({
+      connectionId: 'connection-1', expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'webhook-request',
+      executionOrigin, destinationLabel: 'Forum', webhookEndpointId: 'whe_telegram',
+      pairingDeepLinkTemplate: 'https://t.me/ExampleBot?start={{token}}', target: sessionTarget,
+    });
+    expect(challenge).toMatchObject({
+      deepLinkUrl: `https://t.me/ExampleBot?start=${challenge.manualToken}`,
+      webhookPairing: { webhookEndpointId: 'whe_telegram', codeDigest: expect.any(String) },
+    });
+    const proof = {
+      censusId: 'telegram-topic-proof', connectionId: 'connection-1', executionOrigin, endpoint: sharedProof,
+      actor: { principalId: 'person-1', label: 'Ada Example (@ada_example)', kind: 'human' as const, isIntegrationSelf: false },
+      contentProvenance: 'original' as const,
+      command: classifyConversationCommand(`/start ${challenge.manualToken}`),
+    };
+    expect(manager.preparePreBindingMessage(proof)).toMatchObject({ kind: 'silent' });
+    const reservation = manager.preparePreBindingMessage({ ...proof, fromWebhook: true });
+    if (reservation.kind !== 'reserved') throw new Error('Expected the Home webhook proof.');
+    const result = manager.commitPreBindingMessage(reservation);
+    expect(result.kind).toBe('matched');
+    expect(ConversationPairingResourceV1Schema.parse(manager.readManagementProjection()).proposals).toEqual([expect.objectContaining({
+      principalId: 'person-1', principalLabel: 'Ada Example (@ada_example)', proofEndpoint: sharedProof,
+    })]);
+    const replay = manager.preparePreBindingMessage({ ...proof, actor: { ...proof.actor, label: 'Changed name' }, fromWebhook: true });
+    if (replay.kind !== 'reserved') throw new Error('Expected the original proposal.');
+    expect(manager.commitPreBindingMessage(replay)).toEqual(result);
+    expect(manager.readManagementProjection().proposals[0]?.principalLabel).toBe('Ada Example (@ada_example)');
+    expect(manager.preparePreBindingMessage({
+      ...proof, fromWebhook: true, actor: { ...proof.actor, principalId: 'person-2' },
+    })).toMatchObject({ kind: 'silent' });
+  });
 
   it('confines explicitly shared proof to its exact endpoint and admits only one actual sender', () => {
     const manager = createManager({ value: 1_000 });

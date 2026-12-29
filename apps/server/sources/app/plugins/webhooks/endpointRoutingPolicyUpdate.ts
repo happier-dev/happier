@@ -27,6 +27,10 @@ function readEditedSenderList(requested: Extract<PluginWebhookEndpointRoutingPol
     return routingPolicy;
 }
 
+function telegramPlaceId(chatId: string, messageThreadId: string | null): string {
+    return messageThreadId === null ? chatId : `${chatId}:${messageThreadId}`;
+}
+
 /**
  * What the person's pairing step makes of the stored rule. A new code may replace an older one, and a chat that the
  * message chose only when they say so; without that, offering a code leaves the chat and answers with it. Once they
@@ -34,11 +38,29 @@ function readEditedSenderList(requested: Extract<PluginWebhookEndpointRoutingPol
  */
 function resolvePairingStep(stored: PluginWebhookRoutingPolicyV1 | null, step: PluginWebhookPairingUpdateV1): PluginWebhookRoutingPolicyV1 {
     if (step.kind === 'confirm') {
-        const confirmed = { kind: 'telegramSenderAllowListV1' as const, chatId: step.chatId, messageThreadId: null, allowedSenderIds: [step.chatId] };
-        if (stored?.kind === confirmed.kind && stored.chatId === step.chatId && stored.allowedSenderIds.includes(step.chatId)) return stored;
-        if (stored?.kind === 'telegramSenderPairingV1' && 'pairedChatId' in stored && stored.pairedChatId === step.chatId) return confirmed;
+        if ('endpointId' in step) {
+            if (stored?.kind === 'telegramSenderAllowListV1'
+                && telegramPlaceId(stored.chatId, stored.messageThreadId) === step.endpointId
+                && stored.allowedSenderIds.includes(step.senderId)) return stored;
+            if (stored?.kind === 'telegramSenderPairingV1' && 'pairedSenderId' in stored
+                && stored.pairedSenderId === step.senderId
+                && telegramPlaceId(stored.pairedChatId, stored.pairedMessageThreadId) === step.endpointId) {
+                return { kind: 'telegramSenderAllowListV1', chatId: stored.pairedChatId,
+                    messageThreadId: stored.pairedMessageThreadId, allowedSenderIds: [stored.pairedSenderId] };
+            }
+        } else {
+            if (stored?.kind === 'telegramSenderAllowListV1' && stored.chatId === step.chatId
+                && stored.messageThreadId === null && stored.allowedSenderIds.includes(step.chatId)) return stored;
+            if (stored?.kind === 'telegramSenderPairingV1' && 'pairedChatId' in stored
+                && !('pairedSenderId' in stored) && stored.pairedChatId === step.chatId) {
+                return { kind: 'telegramSenderAllowListV1', chatId: step.chatId, messageThreadId: null, allowedSenderIds: [step.chatId] };
+            }
+        }
     } else if (stored?.kind === 'telegramSenderPairingV1' && (!('pairedChatId' in stored) || step.replacePairedSender)) {
-        return { kind: stored.kind, code: { digest: step.codeDigest, expiresAtMs: step.expiresAtMs } };
+        return { kind: stored.kind, code: {
+            digest: step.codeDigest, expiresAtMs: step.expiresAtMs,
+            ...(step.botUsername === undefined ? {} : { botUsername: step.botUsername.toLowerCase() }),
+        } };
     } else if (!step.replacePairedSender && (stored?.kind === 'telegramSenderPairingV1' || stored?.kind === 'telegramSenderAllowListV1')) {
         return stored;
     }
@@ -72,7 +94,18 @@ export async function updatePluginWebhookEndpointRoutingPolicyV1(params: Readonl
         }
         const stored = endpoint.routingPolicy === null ? null : PluginWebhookRoutingPolicyV1Schema.safeParse(endpoint.routingPolicy);
         if (stored && !stored.success) throw new PluginWebhookEndpointStoreError('endpoint_unavailable');
-        const routingPolicy = 'pairing' in input ? resolvePairingStep(stored?.data ?? null, input.pairing) : edited!;
+        const previous = stored?.data ?? null;
+        let routingPolicy: PluginWebhookRoutingPolicyV1;
+        if ('pairing' in input) {
+            routingPolicy = resolvePairingStep(previous, input.pairing);
+        } else if (edited?.kind === 'telegramSenderAllowListV1') {
+            if (previous?.kind !== edited.kind || !previous.chatId.startsWith('-')) {
+                throw new PluginWebhookEndpointStoreError('resource_changed');
+            }
+            routingPolicy = { ...previous, allowedSenderIds: edited.allowedSenderIds };
+        } else {
+            routingPolicy = edited!;
+        }
         if (!isPluginWebhookRoutingPolicyCompatibleV1({ verifierKind: endpoint.route.verifierKind, routingPolicy })) {
             throw new PluginWebhookEndpointStoreError('endpoint_unavailable');
         }

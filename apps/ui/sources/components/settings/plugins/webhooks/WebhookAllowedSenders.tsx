@@ -43,7 +43,10 @@ export function projectWebhookAllowedSenders(
     kind: policyKind,
     allowedSenderIds: [],
   });
-  if (!editable.success) return { kind: 'managed', revision: read.revision };
+  if (!editable.success || (policyKind === 'telegramSenderAllowListV1'
+    && (read.routingPolicy?.kind !== policyKind || !read.routingPolicy.chatId.startsWith('-')))) {
+    return { kind: 'managed', revision: read.revision };
+  }
   const stored =
     read.routingPolicy?.kind === editable.data.kind
       ? read.routingPolicy.allowedSenderIds
@@ -84,8 +87,10 @@ export function checkWebhookSenderDraft(
   return { ok: true, sender };
 }
 
-function placeholderFor(kind: EditableKind): string {
+function placeholderFor(kind: EditableKind): string | undefined {
   switch (kind) {
+    case 'telegramSenderAllowListV1':
+      return undefined;
     case 'emailSenderAllowListV1':
       return t(
         'settingsPlugins.webhookAdministration.allowedSenders.emailPlaceholder',
@@ -114,6 +119,8 @@ function problemText(
   if (problem === 'duplicate')
     return t('settingsPlugins.webhookAdministration.allowedSenders.duplicate');
   switch (kind) {
+    case 'telegramSenderAllowListV1':
+      return t('common.error');
     case 'emailSenderAllowListV1':
       return t(
         'settingsPlugins.webhookAdministration.allowedSenders.emailInvalid',
@@ -219,9 +226,8 @@ export const WebhookAllowedSenders = React.memo(function WebhookAllowedSenders(
               },
             ),
           );
-        const saved = PluginWebhookEditableRoutingPolicyV1Schema.parse(
-          result.routingPolicy,
-        );
+        const { routingPolicy: saved } = result;
+        if (saved.kind !== current.policyKind) throw new Error('Unexpected webhook sender policy');
         if (!mounted.current) return true;
         setState({
           kind: 'ready',
