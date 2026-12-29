@@ -293,6 +293,7 @@ describe('Bots roster', () => {
       expect(commits).toBe(0);
       await act(async () => {
         storage.getState().applyServerScopedSessionListRows(serverId, [{ ...raw, seq: raw.seq + 1,
+          hasPendingPermissionRequests: true, pendingRequestObservedAt: Date.now(),
           viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }),
         }], { source: 'ordinary', mode: 'replace' });
       });
