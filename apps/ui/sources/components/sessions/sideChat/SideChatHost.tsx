@@ -397,7 +397,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         if (!lifetime) return { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
         const session = storage.getState().sessions[target.sessionId];
         // Recipients may read the Session but cannot write its owner's private routing metadata.
-        if (session && !isSessionAccessOwner(session.access, session.accessLevel)) return { status: 'applied' as const };
+        if (session && !isSessionAccessOwner(session.access, session.accessLevel)) return null;
         return claimSideChatCurrentUiRoute({
             ...target, accountId: lifetime.scope.accountId, recordPin: pin, preserveExistingRecordPin, isCallerCurrent: isCurrent,
         });
@@ -987,7 +987,8 @@ function OpenSideChatSwitcher(props: Readonly<{
     const openFromUi = React.useCallback(async (target: SideChatTarget, record?: CurrentUiContextRecordRef) => {
         const execute = await loadFrontDoorActionExecute();
         const result = await openSideChatFromUi(execute, target, { expectedAccountId: scope.accountId }, record);
-        if (isSideChatOpenPresented(result) && recordDraft && !record) {
+        if (isSideChatOpenPresented(result) && recordDraft
+            && (!record || (record.kind === recordDraft.record.kind && record.id === recordDraft.record.id))) {
             const [{ readNewSessionDraftProjectionFromRepository }, {
                 isCurrentUiContextAttachment, resolveCurrentUiContextAttachmentSeed,
             }] = await Promise.all([

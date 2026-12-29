@@ -281,7 +281,8 @@ export function createSideChatPresentation(
         async openExisting(target: SessionAddress, recordRef: CurrentUiContextRecordRef | undefined, request: Readonly<{
             isCurrent: () => boolean;
             resolve: (target: SessionAddress) => Promise<string | null>;
-            claim: (target: SessionAddress, recordRef: CurrentUiContextRecordRef | undefined) => Promise<SideChatRouteClaimResult>;
+            /** A null claim opens the transcript without claiming its private route. */
+            claim: (target: SessionAddress, recordRef: CurrentUiContextRecordRef | undefined) => Promise<SideChatRouteClaimResult | null>;
             /** The record the resolved Session was saved with, for a window that opens without one named. */
             readSavedRecord?: (target: SessionAddress) => CurrentUiContextRecordRef | undefined;
             readCurrentRouteClaim?: (target: SessionAddress) => SideChatRouteClaimResult | undefined;
@@ -295,13 +296,14 @@ export function createSideChatPresentation(
                 if (refusal !== null) return { status: 'unavailable', reason: refusal };
             }
             if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
-            const result = !existing || recordRef
+            const claim = !existing || recordRef
                 ? await request.claim(target, recordRef)
-                : request.readCurrentRouteClaim?.(target) ?? existing.routeClaim ?? { status: 'applied' };
+                : request.readCurrentRouteClaim?.(target) ?? existing.routeClaim ?? { status: 'applied' as const };
+            const result = claim ?? { status: 'applied' as const };
             if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
             // A resolved transcript with an occupied route still offers explicit reclaim in its window.
             if (isSideChatOpenPresented(result)) {
-                const acceptedPin = result.status === 'applied' ? recordRef : undefined;
+                const acceptedPin = claim?.status === 'applied' ? recordRef : undefined;
                 const savedPin = request.readSavedRecord ? request.readSavedRecord(target) ?? null : undefined;
                 presentation.open(target, acceptedPin ?? savedPin, undefined, result);
             }
