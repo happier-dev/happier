@@ -50,6 +50,7 @@ model Account {
     managedMachines ManagedMachine[]
     managedMachinePresets ManagedMachinePreset[]
     projectSources ProjectSource[]
+    setProjectSourceRepositories ProjectSource[] @relation("ProjectSourceRepositorySetter")
     machineGrants MachineGrant[] @relation("MachineGrantRecipient")
     createdMachineGrants MachineGrant[] @relation("MachineGrantCreator")
     machineKeyEnvelopes MachineKeyEnvelope[] @relation("MachineKeyEnvelopeRecipient")
@@ -4451,6 +4452,8 @@ model ProjectSource {
     revision Int @default(1)
     name String
     repository Json?
+    repositorySetByAccountId String?
+    repositorySetByAccount Account? @relation("ProjectSourceRepositorySetter", fields: [repositorySetByAccountId], references: [id], onDelete: SetNull)
     owner Json
     defaultRef String?
     subdir String?

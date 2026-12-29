@@ -359,12 +359,14 @@ device-local alias or transport endpoint. This is intentional security behavior,
 
 ## Limits worth knowing before you plan a rollout
 
-- **Managed GitHub Apps do not widen repository access.** When a clone uses the App, Happier
-  asks GitHub whether the person's own linked GitHub account can read that repository; the
-  App's access never stands in for theirs. Public repositories are open to everyone who may
-  use the App. Whoever manages the App sees the names of all repositories it covers. Everyone
-  else sees the public ones, and finds a private one by typing its full name. Without a linked
-  GitHub account that can read it, the person connects one that can.
+- **Repository access through managed GitHub Apps.** Public repositories are open to everyone
+  who may use the App. App managers see the names of all repositories the App covers. Everyone
+  else sees the public ones and finds a private one by typing its full name. GitHub must confirm
+  access to private code through your linked GitHub account or through the linked account of the
+  person who selected that repository on a Project you can access. The Project stops granting
+  this access when you leave it, the repository is replaced or removed, or the person who selected
+  it unlinks GitHub or loses access to the repository. That person leaving the Project doesn't end it.
+  With neither, connect a GitHub account that can read the repository.
 - **External PAT-driven autonomous Action propagation still needs loaded integration.** The
   generated identity test and Admin Portal Actions, exact-invocation authorization and trusted
   daemon Machine proof exist in development source. Focused tests do not replace the open

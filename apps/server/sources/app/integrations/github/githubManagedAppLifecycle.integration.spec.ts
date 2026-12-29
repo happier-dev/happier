@@ -37,6 +37,9 @@ import { registerGitHubAppCloneCredentialRoute } from './githubAppCloneCredentia
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from '@/testkit/pluginInstallationPublisherTestkit';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { registerGitHubAppCloneSourcesRoute, registerManagedGitHubAppRoutes } from "./githubManagedAppRoutes";
@@ -172,6 +175,127 @@ async function createVerifiedInstallation(input: Readonly<{ ownerTeamId: string 
 
 const PRIVATE_REPOSITORY = { id: 99, full_name: 'Acme/secret', default_branch: 'main', private: true };
 const PUBLIC_REPOSITORY = { id: 98, full_name: 'Acme/open', default_branch: 'main', private: false };
+
+it('opens an exact private repository through a current Project share and its linked setter', async () => {
+    const setter = await createAccount('owner');
+    const { accountId: requester } = await createRotatedE2eeAccount();
+    const installation = await createVerifiedInstallation({ ownerTeamId: null, createdByAccountId: setter });
+    const setterGitHub = await linkedGitHubUserId(setter);
+    const serverId = await getOrCreateServerIdentityId();
+    await makeShareEligibleForTest(setter, requester);
+    const audience = [{ principal: { kind: 'account', accountId: requester }, level: 'view' }];
+    const repository = (baseUrl: string) => ({
+        provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl },
+        repository: { nameWithOwner: 'acme/SECRET' }, protocol: 'https',
+    });
+    const share = (baseUrl: string) => inTx(tx => createProjectSourceInTx(tx, setter, {
+        name: 'Shared code', serverId, requestKey: randomUUID(), audience, repository: repository(baseUrl),
+    }, PRESENT_USER));
+    const setReaders = (readers: readonly number[]) => serveGitHubRepositories({
+        repositories: [PRIVATE_REPOSITORY], readers: { 'Acme/secret': readers },
+    });
+    const signal = new AbortController().signal;
+    const directory = (search = 'Acme/secret') => listGitHubAppCloneSources({
+        requesterAccountId: requester, authentication: PRESENT_USER, signal,
+        input: { kind: 'repositories', installationId: installation.id, search },
+    });
+    const token = () => issueGitHubAppCloneCredential({
+        requesterAccountId: requester, machineId: 'controller', installationId: installation.id,
+        repositoryId: PRIVATE_REPOSITORY.id, signal,
+    });
+    const expectRefused = async () => {
+        await expect(directory()).resolves.toMatchObject({ kind: 'repositories', repositories: [] });
+        await expect(token()).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+    };
+
+    setReaders([setterGitHub]);
+    const guest = await createAccount('member');
+    const session = await db.session.create({ data: {
+        accountId: setter, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+    } });
+    await db.sessionGrant.create({ data: {
+        sessionId: session.id, principalKind: 'account', accountId: guest, createdByAccountId: setter, accessLevel: 'view',
+    } });
+    expect(await share('https://github.enterprise.example')).toMatchObject({ ok: true });
+    await expectRefused();
+    const shared = await share('https://github.com/');
+    if (!shared.ok) throw new Error(shared.error);
+    await expect(directory('Acme/sec')).resolves.toMatchObject({ kind: 'repositories', repositories: [] });
+    await expect(directory()).resolves.toMatchObject({ kind: 'repositories', repositories: [{ nameWithOwner: 'Acme/secret' }] });
+    await expect(token()).resolves.toMatchObject({ ok: true, credential: { token: 'covers:99' } });
+
+    await expect(listGitHubAppCloneSources({
+        requesterAccountId: guest, authentication: PRESENT_USER, signal,
+        input: { kind: 'repositories', installationId: installation.id, search: 'Acme/secret' },
+    })).resolves.toMatchObject({ kind: 'repositories', repositories: [] });
+    await expect(issueGitHubAppCloneCredential({
+        requesterAccountId: guest, machineId: 'controller', installationId: installation.id,
+        repositoryId: PRIVATE_REPOSITORY.id, signal,
+    })).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+
+    setReaders([]);
+    await expectRefused();
+    setReaders([setterGitHub]);
+    await db.accountIdentity.deleteMany({ where: { accountId: setter, provider: 'github' } });
+    await expectRefused();
+
+    await db.accountIdentity.create({ data: { accountId: setter, provider: 'github', providerUserId: String(setterGitHub),
+        providerLogin: 'relinked-setter', profile: { id: setterGitHub, login: 'relinked-setter' } } });
+    expect(await inTx(tx => updateProjectSourceInTx(tx, setter, {
+        sourceId: shared.source.id, serverId, expectedRevision: shared.source.revision, patch: { audience: [] },
+    }, PRESENT_USER))).toMatchObject({ ok: true });
+    await expectRefused();
+});
+
+it('uses the manager who selected the current repository and clears attribution when it is removed', async () => {
+    const creator = await createAccount('owner');
+    const manager = await createAccount('member');
+    const requester = await createAccount('member');
+    const installation = await createVerifiedInstallation({ ownerTeamId: null, createdByAccountId: creator });
+    const team = await db.team.create({ data: { name: 'Repository selection',
+        memberships: { create: [{ accountId: creator, role: 'owner' }, { accountId: manager, role: 'admin' },
+            { accountId: requester, role: 'member' }] } } });
+    const repository = (nameWithOwner: string) => ({
+        provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner }, protocol: 'https',
+    });
+    const serverId = await getOrCreateServerIdentityId();
+    const created = await inTx(tx => createProjectSourceInTx(tx, creator, {
+        serverId, requestKey: randomUUID(), name: 'Replaced code',
+        owner: { kind: 'team', teamId: team.id }, repository: repository('Acme/previous'),
+    }, PRESENT_USER));
+    if (!created.ok) throw new Error(created.error);
+    const update = (expectedRevision: number, patch: unknown) => inTx(tx => updateProjectSourceInTx(tx, manager, {
+        serverId, sourceId: created.source.id, expectedRevision, patch,
+    }, PRESENT_USER));
+    const replaced = await update(created.source.revision, { repository: repository('Acme/secret') });
+    if (!replaced.ok) throw new Error(replaced.error);
+    const token = () => issueGitHubAppCloneCredential({
+        requesterAccountId: requester, machineId: 'controller', installationId: installation.id,
+        repositoryId: PRIVATE_REPOSITORY.id, signal: new AbortController().signal,
+    });
+    const setReaders = async (accountId: string) => serveGitHubRepositories({
+        repositories: [PRIVATE_REPOSITORY], readers: { 'Acme/secret': [await linkedGitHubUserId(accountId)] },
+    });
+    await setReaders(creator);
+    await expect(token()).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+    await setReaders(manager);
+    await expect(token()).resolves.toMatchObject({ ok: true, credential: { token: 'covers:99' } });
+
+    const renamed = await update(replaced.source.revision, { name: 'Renamed' });
+    if (!renamed.ok) throw new Error(renamed.error);
+    await expect(token()).resolves.toMatchObject({ ok: true, credential: { token: 'covers:99' } });
+    const cleared = await update(renamed.source.revision, { repository: null });
+    if (!cleared.ok) throw new Error(cleared.error);
+    await expect(token()).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+
+    expect(await update(cleared.source.revision, { repository: repository('Acme/secret') })).toMatchObject({ ok: true });
+    await expect(token()).resolves.toMatchObject({ ok: true });
+    await db.account.delete({ where: { id: manager } });
+    await expect(db.projectSource.findUniqueOrThrow({ where: { id: created.source.id } }))
+        .resolves.toMatchObject({ repositorySetByAccountId: null, deletedAt: null });
+    await expect(token()).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+});
 
 it.each(['home', 'team'] as const)('opens a private repository of a %s App only to people whose own GitHub account reads it', async owner => {
     const administrator = await createAccount(owner === 'home' ? 'owner' : 'member');
@@ -528,7 +652,8 @@ it('lists a verified Home installation from public metadata without opening its 
 
 it('hands a Team repository credential only to the proved daemon for the admitted requester', async () => {
     const installer = await createAccount('member');
-    const requester = (await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } })).id;
+    const publicKey = Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('hex');
+    const requester = (await db.account.create({ data: { publicKey, encryptionMode: 'plain' } })).id;
     const foreign = (await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } })).id;
     const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     const team = await db.team.create({ data: { name: 'Channels App broker Team' } });
@@ -572,7 +697,8 @@ it('hands a Team repository credential only to the proved daemon for the admitte
             machineId, pluginId, materializationId, version: '1.0.0', sourceClass: 'bundledFirstParty',
             portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: Date.now() }] },
     } });
-    const admittedOperation = async (accountId: string, operation: 'channel' | 'worktree' | 'clone' = 'channel') => {
+    const admittedOperation = async (accountId: string, operation: 'channel' | 'worktree' | 'clone' = 'channel',
+        operationHomeId = serverIdentityId) => {
         const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
             machineId, principal: { kind: 'account', accountId }, level: 'admin' }));
         expect(grant.kind).toBe('saved');
@@ -583,14 +709,15 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         const target = { kind: 'machine' as const, machineId };
         const action = { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate };
         const input: JsonValue = operation === 'channel' ? { action, input: {} } : operation === 'clone' ? {
-            serverId: serverIdentityId, machineId,
+            serverId: operationHomeId, machineId,
             source: { kind: 'repository', selector: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                 repository: { nameWithOwner: 'Acme/repository' }, protocol: 'https' } },
             materialization: { kind: 'clone', destinationParentPath: '/workspaces', destinationDirectoryName: 'repository',
                 authentication: 'connected_account', gitHubApp: { installationId: installation.id, repositoryId: 99 } },
         } : {};
         const authorization = await auth.mintExternalActionExecutionAuthorization({
-            serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+            serverIdentityId: operationHomeId, accountId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch,
+                ...(operation === 'clone' ? { evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] } : {}) },
             machineId, admittedMachineRole: admission.role, requestId, target,
             actionId: operation === 'channel' ? ACTION_INVOKE_ACTION_ID_V1 : operation === 'clone' ? 'projects.open' : 'scm.worktree.remove',
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
@@ -667,7 +794,25 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         const withoutAccess = await requestClone();
         expect(withoutAccess.statusCode).toBe(403);
         expect(withoutAccess.json()).toEqual({ ok: false, code: 'github_account_access_required' });
-        await db.accountIdentity.updateMany({ where: { accountId: requester, provider: 'github' }, data: { providerUserId: '8802' } });
+        await db.accountIdentity.updateMany({ where: { accountId: installer, provider: 'github' }, data: { providerUserId: '8802' } });
+        const sharedProject = await inTx(tx => createProjectSourceInTx(tx, installer, {
+            serverId: serverIdentityId, requestKey: randomUUID(), name: 'Team repository for clone',
+            owner: { kind: 'team', teamId: team.id },
+            repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'Acme/repository' }, protocol: 'https' },
+        }, PRESENT_USER));
+        expect(sharedProject).toMatchObject({ ok: true });
+        vi.stubEnv('HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED', '1');
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }],
+        } } });
+        const otherHomeBody = { ...cloneBody, requesterOperation: await admittedOperation(requester, 'clone', 'srv_otherCloneFixture') };
+        const otherHomeClone = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
+            payload: otherHomeBody, headers: { authorization: `Bearer ${token}`,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair, machineId, installationId, path: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, body: otherHomeBody,
+                }) } });
+        expect(otherHomeClone.json()).toMatchObject({ ok: false, code: 'requester_unavailable' });
         const clone = await requestClone();
         expect(clone.statusCode, clone.body).toBe(200);
         const substitutedBody = { ...cloneBody, selection: { installationId: installation.id, repositoryId: 100 } };
@@ -698,6 +843,7 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         ]);
         expect(JSON.stringify(events)).not.toContain('covers:99');
     } finally {
+        vi.unstubAllEnvs();
         await app.close();
         await db.machine.delete({ where: { id: machineId } });
     }
@@ -846,6 +992,8 @@ afterEach(async () => {
     await db.identityProviderInstance.deleteMany({});
     await db.gitHubAppInstallation.deleteMany({});
     await db.gitHubAppRegistration.deleteMany({});
+    await db.session.deleteMany({});
+    await db.projectSource.deleteMany({});
     await db.teamMembership.deleteMany({});
     await db.team.deleteMany({});
     await db.accountIdentity.deleteMany({});

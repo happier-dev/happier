@@ -4,6 +4,8 @@ import type { HomeAdministrationEventDetailV1 } from '@happier-dev/protocol/home
 import type { GitHubAppCloneCredentialRefusalV1, GitHubChannelRepositoryCredentialRefusalV1, GitHubChannelRepositoryCredentialV1, ManagedGitHubAppTeamConsumerV1, ManagedGitHubAppCloneSourcesInputV1 } from '@happier-dev/protocol/identity/githubApps';
 import { randomUUID } from "node:crypto";
 import type { Octokit } from "octokit";
+import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm';
+import { readAdmittedProjectRepositorySetterAccountIdsInTx } from '@/app/projects/sources/projectSourceService';
 
 import {
     readHomeGovernanceAccountInTx,
@@ -759,14 +761,25 @@ async function admitGitHubAppInstallationInTx(tx: Tx, params: Readonly<{
 }
 
 /** The github.com users this Account proved to be when it linked them; another GitHub host has its own ids. */
-async function readLinkedGitHubUserIdsInTx(tx: Tx, accountId: string): Promise<readonly number[]> {
-    const identities = await tx.accountIdentity.findMany({ where: { accountId }, select: { provider: true, providerUserId: true } });
-    const managed = await tx.identityProviderInstance.findMany({
-        where: { id: { in: identities.map(identity => identity.provider) }, kind: 'github_app_identity',
-            githubAppInstallation: { registration: { githubHost: 'https://github.com' } } },
-        select: { id: true },
-    });
-    const providers = new Set(managed.map(provider => provider.id));
+async function readLinkedGitHubUserIdsInTx(tx: Tx, accountIds: readonly string[]): Promise<readonly number[]> {
+    const identities: Array<{ provider: string; providerUserId: string }> = [];
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        identities.push(...await tx.accountIdentity.findMany({
+            where: { accountId: { in: [...ids] }, account: { status: 'active' } },
+            select: { provider: true, providerUserId: true },
+        }));
+    }
+    const providers = new Set<string>();
+    for (const ids of portableQueryChunks({
+        values: [...new Set(identities.map(identity => identity.provider))], bindingsPerValue: 1, fixedBindings: 2,
+    })) {
+        const managed = await tx.identityProviderInstance.findMany({
+            where: { id: { in: [...ids] }, kind: 'github_app_identity',
+                githubAppInstallation: { registration: { githubHost: 'https://github.com' } } },
+            select: { id: true },
+        });
+        for (const provider of managed) providers.add(provider.id);
+    }
     if (!resolveGitHubApiUserEndpoint(process.env).operatorConfigured) providers.add('github');
     return [...new Set(identities.filter(identity => providers.has(identity.provider))
         .map(identity => Number(identity.providerUserId)).filter(id => Number.isSafeInteger(id) && id > 0))];
@@ -774,16 +787,30 @@ async function readLinkedGitHubUserIdsInTx(tx: Tx, accountId: string): Promise<r
 
 /**
  * The one answer to whether a person may have a repository the App covers, for its name and for its
- * token alike: it is public, or a GitHub account they linked can read it. The App's own access never
- * stands in for theirs. Throws when GitHub gives no answer.
+ * token alike. Private code needs current GitHub access from the requester or from the person
+ * who selected the repository on a Project the requester can currently access.
  */
 async function mayRequesterReadGitHubRepository(params: Readonly<{
     octokit: Octokit; githubUserIds: readonly number[];
+    projectRequester?: Readonly<{ accountId: string; authentication: Partial<TeamOperationAuthenticationContext> }>;
     repository: Readonly<{ full_name: string; private: boolean }>; signal: AbortSignal;
 }>): Promise<boolean> {
-    return !params.repository.private || await canGitHubUserReadRepository({
-        octokit: params.octokit, githubUserIds: params.githubUserIds,
-        nameWithOwner: params.repository.full_name, signal: params.signal });
+    if (!params.repository.private) return true;
+    const { octokit, repository, signal, projectRequester } = params;
+    const lookup = { octokit, nameWithOwner: repository.full_name, signal };
+    if (await canGitHubUserReadRepository({ ...lookup, githubUserIds: params.githubUserIds })) return true;
+    if (!projectRequester) return false;
+    const identity = normalizeScmHostingRepositoryIdentity({ kind: 'github', deployment: 'https://github.com',
+        repository: repository.full_name });
+    if (!identity) return false;
+    const setterUserIds = await inReadSnapshot(async tx => {
+        const setters = await readAdmittedProjectRepositorySetterAccountIdsInTx(tx, projectRequester.accountId,
+            identity, projectRequester.authentication);
+        return readLinkedGitHubUserIdsInTx(tx, setters);
+    });
+    const previouslyChecked = new Set(params.githubUserIds);
+    return await canGitHubUserReadRepository({ ...lookup,
+        githubUserIds: setterUserIds.filter(userId => !previouslyChecked.has(userId)) });
 }
 
 /**
@@ -851,7 +878,7 @@ export async function listGitHubAppCloneSources(params: Readonly<{
             actorAccountId: params.requesterAccountId,
             owner: admitted.teamId ? { kind: 'team', teamId: admitted.teamId } : { kind: 'home' } }, 'view');
         return { ...admitted, managesApp: management.status === 'authorized',
-            githubUserIds: await readLinkedGitHubUserIdsInTx(tx, params.requesterAccountId) };
+            githubUserIds: await readLinkedGitHubUserIdsInTx(tx, [params.requesterAccountId]) };
     });
     if (!admission.ok) return admission;
     let client;
@@ -891,7 +918,9 @@ export async function listGitHubAppCloneSources(params: Readonly<{
                 if (search && !name.includes(search)) continue;
                 if (!admission.managesApp && repository.private && (name !== search
                     || !await mayRequesterReadGitHubRepository({ octokit: client.octokit,
-                        githubUserIds: admission.githubUserIds, repository, signal: params.signal }))) continue;
+                        githubUserIds: admission.githubUserIds, repository, signal: params.signal,
+                        projectRequester: { accountId: params.requesterAccountId, authentication: params.authentication },
+                    }))) continue;
                 repositories.push({ id: repository.id, nameWithOwner: repository.full_name,
                     defaultBranch: typeof repository.default_branch === 'string' ? repository.default_branch : null,
                     private: repository.private });
@@ -926,13 +955,14 @@ async function issueGitHubRepositoryCredential(params: Readonly<{
     installationId: string;
     repositoryId: bigint | number;
     purpose: 'channels' | 'clone';
+    authentication?: Partial<TeamOperationAuthenticationContext>;
     signal: AbortSignal;
 }>): Promise<GitHubRepositoryCredentialResult> {
     params.signal.throwIfAborted();
     const admission = await inReadSnapshot(async tx => {
         const admitted = await admitGitHubAppInstallationInTx(tx, params);
         return admitted.ok ? { ...admitted,
-            githubUserIds: await readLinkedGitHubUserIdsInTx(tx, params.requesterAccountId) } : admitted;
+            githubUserIds: await readLinkedGitHubUserIdsInTx(tx, [params.requesterAccountId]) } : admitted;
     });
     if (!admission.ok) return admission;
     const { installation, registration, teamId, teamAdministrator, privateKey, policy, botLogin, githubUserIds } = admission;
@@ -958,7 +988,11 @@ async function issueGitHubRepositoryCredential(params: Readonly<{
                     per_page: 1, page: 1, headers: { accept: 'application/vnd.github+json' }, request: { signal: params.signal } });
                 const repository = data.repositories.find(row => row.id === Number(params.repositoryId));
                 if (!repository) return { ok: false, code: 'github_repository_unavailable' };
-                if (!await mayRequesterReadGitHubRepository({ octokit: client.octokit, githubUserIds, repository, signal: params.signal })) {
+                if (!await mayRequesterReadGitHubRepository({ octokit: client.octokit, githubUserIds, repository,
+                    signal: params.signal, ...(params.purpose === 'clone' ? { projectRequester: {
+                        accountId: params.requesterAccountId, authentication: params.authentication ?? {},
+                    } } : {}),
+                })) {
                     return { ok: false, code: 'github_account_access_required' };
                 }
             } catch {
@@ -995,6 +1029,7 @@ export function issueGitHubChannelRepositoryCredential(params: Readonly<{
 export function issueGitHubAppCloneCredential(params: Readonly<{
     requesterAccountId: string; machineId: string; installationId: string;
     repositoryId: bigint | number; signal: AbortSignal;
+    authentication?: Partial<TeamOperationAuthenticationContext>;
 }>) {
     return issueGitHubRepositoryCredential({ ...params, purpose: 'clone' });
 }

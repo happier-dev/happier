@@ -9,12 +9,13 @@ import {
     ProjectSourceGrantV1Schema, ProjectSourceOwnerV1Schema, ProjectSourceV1StoredSchema, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
     ProjectSourcesCreateInputV1Schema, ProjectSourcesReadInputV1Schema,
     ProjectSourcesUpdateInputV1Schema, ProjectSourcesDeleteInputV1Schema, ProjectSourcesListInputV1Schema, ProjectDesignBreakpointsV1Schema,
-    projectProjectSourceSelectionSemanticInputV1,
+    projectProjectSourceSelectionSemanticInputV1, readProjectSourceRepositoryIdentityV1,
     type ProjectSourceV1, type ProjectSourceListItemV1, type ProjectSourceOwnerV1, type ProjectSourceGrantV1, type SourceAttachmentV1,
     type ProjectSourceAttachmentIntentV1, type ProjectSourcesFailureV1,
     type ProjectSourcesReadOutputV1, type ProjectSourcesListOutputV1, type ProjectSourcesDeleteOutputV1, type ProjectSourcesUpdateOutputV1,
     type ProjectSourcePublicationPatchV1, type ProjectSourceRowChangeHintV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm';
 import { isProjectSourceAttachmentKindV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import { SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentArtifactContentReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
@@ -47,7 +48,7 @@ import {
 import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, type ProjectSourceAccessCapture } from './projectSourceReadCapture';
 import { lockProjectSourceForDefaultsInTx } from './projectSourceWriteLock';
 import { readProjectSourceSessionDefaultsInTx, readProjectSourcesSessionDefaultsInTx, prepareProjectSourceSessionDefaultsInTx } from './projectSourceSessionDefaults';
-import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, readScopedTeamProjectSourceCountsInTx, readTeamOwnedProjectSourceIdsInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
+import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, readProjectSourceRepositorySetterCandidatesInTx, readScopedTeamProjectSourceCountsInTx, readTeamOwnedProjectSourceIdsInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
 import { mayPublishProjectSourceDirectArtifact } from './projectSourceContentReferences';
 
 const storedAudience = createStoredReadSchema(z.array(ProjectSourceGrantV1Schema));
@@ -551,6 +552,21 @@ export async function resolveProjectSourcesAccessInTx(tx: Tx, actorAccountId: st
     return admitSourceRowsInTx(tx, actorAccountId, rows, authentication, options);
 }
 
+/** Resolve current Project access before using any repository selection's setter. */
+export async function readAdmittedProjectRepositorySetterAccountIdsInTx(tx: Tx, actorAccountId: string,
+    repository: ScmHostingRepositoryIdentityV1<'github'>, authentication: Authentication): Promise<readonly string[]> {
+    const candidates = await readProjectSourceRepositorySetterCandidatesInTx(tx, repository.repository);
+    const admitted = await resolveProjectSourcesAccessInTx(tx, actorAccountId, candidates.map(candidate => candidate.id), authentication);
+    const setterIds = new Set<string>();
+    for (const candidate of candidates) {
+        const access = admitted.get(candidate.id);
+        if (access?.ok && sameScmHostingRepositoryIdentity(readProjectSourceRepositoryIdentityV1(access.source.repository), repository)) {
+            setterIds.add(candidate.repositorySetByAccountId);
+        }
+    }
+    return [...setterIds];
+}
+
 /** Internal Source facts only; installed consumers separately prove the owner's Machine grant. */
 export async function readProjectSourceCustodyInTx(tx: Tx, sourceId: string) {
     return (await readProjectSourcesCustodyInTx(tx, [sourceId], { includeDeleted: true })).get(sourceId) ?? null;
@@ -713,6 +729,7 @@ export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, in
     if (!admission.canManageOwner(owner) || !await validateAudienceInTx(tx, actorAccountId, audience, admission)) return denied();
     const row = await tx.projectSource.create({ data: { ...(preparedId === undefined ? {} : { id: preparedId }), createdByAccountId: actorAccountId,
         name: parsed.data.name, repository: parsed.data.repository === undefined ? prismaRuntime.DbNull : json(parsed.data.repository),
+        repositorySetByAccountId: parsed.data.repository === undefined ? null : actorAccountId,
         owner: json(owner), defaultRef: parsed.data.defaultRef,
         subdir: parsed.data.subdir, audience: json(audience), attachments: [] } });
     const source = sourceFromRow(row);
@@ -857,7 +874,13 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     const ownerChanged = !isDeepStrictEqual(loaded.owner, nextOwner);
     const continuity = ownerChanged ? await readProjectSourceOwnerContinuityInTx(tx, actorAccountId, { source: next, owner: nextOwner }) : null;
     if (typeof continuity === 'string') return { ok: false, error: continuity, current: source };
+    const previousRepository = readProjectSourceRepositoryIdentityV1(source.repository);
+    const nextRepository = readProjectSourceRepositoryIdentityV1(next.repository);
+    const repositoryReplaced = previousRepository && nextRepository
+        ? !sameScmHostingRepositoryIdentity(previousRepository, nextRepository)
+        : !sameProjectSourceRepositorySelection(source.repository, next.repository);
     const result = await tx.projectSource.updateMany({ where: { id: source.id, revision: source.revision }, data: {
+        ...(repositoryReplaced ? { repositorySetByAccountId: next.repository === undefined ? null : actorAccountId } : {}),
         name: next.name, repository: next.repository === undefined ? prismaRuntime.DbNull : json(next.repository),
         owner: json(nextOwner), defaultRef: next.defaultRef ?? null,
         subdir: next.subdir ?? null, audience: json(next.audience),

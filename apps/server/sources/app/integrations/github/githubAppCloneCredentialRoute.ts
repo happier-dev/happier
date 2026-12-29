@@ -14,6 +14,7 @@ import { issueGitHubAppCloneCredential } from './githubManagedAppLifecycle';
 import { resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
+import { teamOperationAuthenticationFromSessionAccess, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from '@/app/plugins/installations/publisherProof';
 
 /** A proved controller opens one admitted requester's exact repository clone token. */
@@ -39,11 +40,13 @@ export function registerGitHubAppCloneCredentialRoute(app: Fastify): void {
         reply.raw.once('close', cancel);
         try {
             let recipientPublicKey: Uint8Array | undefined;
+            let requesterAuthentication: SessionAccessAuthentication | undefined;
             const publisher = await verifyPluginInstallationPublisherHeader({
                 accountId: request.userId, expectedMachineId: controllerMachineId,
                 path, request, required: true, requesterOperation,
                 allowsRequesterAdmittedAction: actionId => isProjectWorkspaceSyncOpenActionV1(actionId)
                     || isSessionSpawnNewActionIdV1(actionId),
+                onVerifiedRequesterAuthentication: authentication => { requesterAuthentication = authentication; },
                 onVerifiedInstallationPublicKey: key => {
                     recipientPublicKey = deriveBoxPublicKeyFromEd25519PublicKey(key);
                 },
@@ -71,7 +74,8 @@ export function registerGitHubAppCloneCredentialRoute(app: Fastify): void {
                 return reply.code(403).send({ ok: false, code: 'target_unavailable' });
             }
             const issued = await issueGitHubAppCloneCredential({ ...selection, requesterAccountId,
-                machineId: targetMachineId, signal: abort.signal });
+                machineId: targetMachineId, signal: abort.signal,
+                authentication: teamOperationAuthenticationFromSessionAccess(requesterAuthentication) });
             if (!issued.ok) {
                 return reply.code(issued.code === 'github_credential_unavailable' ? 503 : 403).send(issued);
             }

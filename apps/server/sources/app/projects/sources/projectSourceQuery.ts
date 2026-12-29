@@ -287,6 +287,25 @@ async function readScopedTeamProjectSourceMatchesInTx(tx: Tx, input: ScopedTeamP
     return counts;
 }
 
+function projectSourceRepositoryNameSql(): Prisma.Sql {
+    const provider = dialect();
+    if (provider === 'postgres') return prismaRuntime.sql`${column('repository')} #>> '{repository,nameWithOwner}'`;
+    const name = prismaRuntime.sql`json_extract(${column('repository')}, '$.repository.nameWithOwner')`;
+    return provider === 'mysql' ? prismaRuntime.sql`JSON_UNQUOTE(${name})` : name;
+}
+
+export function readProjectSourceRepositorySetterCandidatesInTx(tx: Tx, normalizedName: string):
+    Promise<Array<{ id: string; repositorySetByAccountId: string }>> {
+    const name = projectSourceRepositoryNameSql();
+    const provider = dialect();
+    const trimmed = provider === 'sqlite' ? prismaRuntime.sql`trim(trim(${name}), '/')`
+        : prismaRuntime.sql`trim(BOTH '/' FROM trim(${name}))`;
+    return tx.$queryRaw`SELECT ${column('id')}, ${column('repositorySetByAccountId')}
+        FROM ${sourceTable()} s
+        WHERE ${column('deletedAt')} IS NULL AND ${column('repositorySetByAccountId')} IS NOT NULL
+            AND lower(${trimmed}) = ${normalizedName}`;
+}
+
 export function projectSourceListFiltersSql(input: ProjectSourcesListInputV1): Prisma.Sql {
     const filters: Prisma.Sql[] = [];
     if (input.cursor) filters.push(prismaRuntime.sql`${column('id')} > ${input.cursor}`);
@@ -294,9 +313,7 @@ export function projectSourceListFiltersSql(input: ProjectSourcesListInputV1): P
     const query = input.query?.trim();
     if (query) {
         const provider = dialect();
-        const repositoryName = provider === 'postgres' ? prismaRuntime.sql`${column('repository')} #>> '{repository,nameWithOwner}'`
-            : prismaRuntime.sql`json_extract(${column('repository')}, '$.repository.nameWithOwner')`;
-        const text = provider === 'mysql' ? prismaRuntime.sql`JSON_UNQUOTE(${repositoryName})` : repositoryName;
+        const text = projectSourceRepositoryNameSql();
         const lower = prismaRuntime.raw(provider === 'sqlite' ? SQLITE_UNICODE_LOWER_FUNCTION : 'LOWER');
         const term = provider === 'sqlite' ? query.toLowerCase() : query.toLocaleLowerCase();
         const needle = `%${term.replace(/[!%_]/g, value => `!${value}`)}%`;
