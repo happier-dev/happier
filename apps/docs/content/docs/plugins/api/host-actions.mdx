@@ -7842,6 +7842,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `controllerMachineId` (text): Controller Machine
 - `credentialRef` (json): Connected account
 - `hostedCredential` (json): Hosted credential
+- `branch` (json): Branch
 - `brokerReview` (json): Broker review
 - `brokerInspection` (json): Broker inspection
 
@@ -10220,6 +10221,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `access.who` (text, required): Who can use them
 - `access.machinesAtOncePerPerson` (integer): Computers at once per person
 - `access.standardHoursPerPersonPerMonth` (integer): Hours per person each month
+- `includeProviderPolicy` (boolean): Include provider policy
 
 ## `home.compute.get`
 
@@ -10233,7 +10235,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-No field hints are published. Use the typed input accepted by `execute`.
+- `includeProviderPolicy` (boolean): Include provider policy
 
 ## `home.compute.machines.list`
 
@@ -10284,6 +10286,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `provider.localId` (text, required): Provider
 - `key` (secret, required): Key
 - `configuration` (json): Provider settings
+- `includeProviderPolicy` (boolean): Include provider policy
 
 ## `home.compute.providers.key.replace`
 
@@ -10301,6 +10304,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `providerId` (text, required): Provider ID
 - `key` (secret, required): Key
 - `configuration` (json): Provider settings
+- `includeProviderPolicy` (boolean): Include provider policy
 
 ## `home.compute.providers.remove`
 
@@ -10316,6 +10320,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `expectedRevision` (integer, required): Expected revision
 - `providerId` (text, required): Provider ID
+- `includeProviderPolicy` (boolean): Include provider policy
 
 ## `home.compute.providers.set`
 
@@ -10331,6 +10336,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `expectedRevision` (integer, required): Expected revision
 - `providers` (json, required): Providers
+- `includeProviderPolicy` (boolean): Include provider policy
 - `dailySpendUsd` (json): Daily spend usd
 
 ## `home.economics.analysis.read`
@@ -28023,6 +28029,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `teamId` (text, required): Team ID
+- `includeProviderPolicy` (boolean): Include provider policy
 
 ## `teams.compute.machines.delete`
 
@@ -28092,6 +28099,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `provider.localId` (text, required): Provider
 - `key` (secret, required): Key
 - `configuration` (json): Provider settings
+- `includeProviderPolicy` (boolean): Include provider policy
 
 ## `teams.compute.providers.key.replace`
 
@@ -28110,6 +28118,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `providerId` (text, required): Provider ID
 - `key` (secret, required): Key
 - `configuration` (json): Provider settings
+- `includeProviderPolicy` (boolean): Include provider policy
 
 ## `teams.compute.providers.remove`
 
@@ -28126,6 +28135,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamId` (text, required): Team ID
 - `expectedRevision` (integer, required): Expected revision
 - `providerId` (text, required): Provider ID
+- `includeProviderPolicy` (boolean): Include provider policy
 
 ## `teams.compute.providers.set`
 
@@ -28143,6 +28153,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (integer, required): Expected revision
 - `providers` (json): Providers
 - `memberLimit` (json): Standard hours per member and month
+- `includeProviderPolicy` (boolean): Include provider policy
 
 ## `teams.create`
 
