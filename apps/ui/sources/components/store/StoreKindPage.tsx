@@ -499,10 +499,12 @@ export function previewSourceSections<Row extends Readonly<{ group: string }>>(i
   });
   if (preview.length === rows.length) return { rows, capped: false };
   const groupAction = (groupKey: string): CollectionGroupAction | null => {
-    const count = counts.get(groupKey) ?? 0;
-    if (count <= STORE_SECTION_PREVIEW_ROWS || !groupKey.startsWith(SOURCE_GROUP_PREFIX)) return null;
+    if (!groupKey.startsWith(SOURCE_GROUP_PREFIX)) return null;
     const sourceId = groupKey.slice(SOURCE_GROUP_PREFIX.length);
-    const known = pages.find(page => page.sourceId === sourceId)?.nextCursor == null && pages.some(page => page.sourceId === sourceId);
+    const count = counts.get(groupKey) ?? 0;
+    const page = pages.find(candidate => candidate.sourceId === sourceId);
+    if (count <= STORE_SECTION_PREVIEW_ROWS && page?.nextCursor == null) return null;
+    const known = page?.nextCursor === null;
     return { label: known ? t('capabilities.store.search.allOf', { count }) : t('capabilities.store.search.all'),
       onPress: () => onSeeSource(sourceId), kind: 'link' };
   };
