@@ -117,11 +117,9 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
     const resolvedSimplePanelProps = React.useMemo(
         () => {
             if (!simpleProps) return null;
-            if (isEmbeddedPresentation) {
-                const panelProps = inputPlaceholder ? { ...simpleProps, inputPlaceholder } : simpleProps;
-                return withDraftIntroPresentation(withBotDraftPresentation(panelProps, botCreation), intro);
-            }
-            return withBotDraftPresentation(simpleProps, botCreation);
+            const panelProps = inputPlaceholder ? { ...simpleProps, inputPlaceholder } : simpleProps;
+            const presentedProps = withBotDraftPresentation(panelProps, botCreation);
+            return isEmbeddedPresentation ? withDraftIntroPresentation(presentedProps, intro) : presentedProps;
         },
         [botCreation, inputPlaceholder, intro, isEmbeddedPresentation, simpleProps],
     );
@@ -167,7 +165,10 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
                         profiles={profiles}
                         agent={agent}
                         machine={machine}
-                        footer={footer}
+                        footer={withDraftIntroPresentation(
+                            inputPlaceholder ? { ...footer, inputPlaceholder } : footer,
+                            intro,
+                        )}
                     />,
                 )}
             </React.Suspense>

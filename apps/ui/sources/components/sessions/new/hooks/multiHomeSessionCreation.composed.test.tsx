@@ -3442,6 +3442,63 @@ describe('multi-Home Session creation composition', () => {
         }
     }
 
+    it.each([false, true])('uses the exact item draft placeholder on the full New Session screen (Wizard: %s)', async (useEnhancedSessionWizard) => {
+        const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
+        accountHttpSettings = { useEnhancedSessionWizard };
+        const arranged = await arrangeFocusedHomeA('item-draft-placeholder', { applyConnectionManager: true });
+        const scope = { serverId: arranged.homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        expect(seedAndOpenNewSession({
+            scope,
+            seed: { currentUiContext: { navigation: { area: 'sessions', screen: 'tab.sessions', title: 'Maple Studio' }, commands: [] } },
+            createDraftId: () => draftId,
+            isCurrent: () => true,
+            navigateToNewSession: () => {},
+        }).kind).toBe('opened');
+        routeBoundary.params = { draftId };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: arranged.homeAToken }}>
+            <NewSessionScreen presentation="screen" />
+        </InjectedAuthProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByType(AgentInput).props.placeholder).toBe('newSession.seededInputPlaceholder'));
+        } finally { await screen.unmount(); }
+    });
+
+    it('fills the same Wizard draft when a person chooses a seeded intro suggestion', async () => {
+        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { NewSessionWizard } = await import('../components/NewSessionWizard');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
+        accountHttpSettings = { useEnhancedSessionWizard: true };
+        const arranged = await arrangeFocusedHomeA('pet-draft-intro', { applyConnectionManager: true });
+        const scope = { serverId: arranged.homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const suggestion = 'Make a sleepy fox';
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: '', selectedMachineId: null, selectedPath: null, selectedProfileId: null, selectedSecretId: null,
+            agentType: 'codex', permissionMode: 'default', acpSessionModeId: null, updatedAt: 123,
+            intro: { title: 'Create a pet', body: 'Describe a pet', scene: 'ideas', suggestions: [suggestion] },
+        } });
+        routeBoundary.params = { draftId };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: arranged.homeAToken }}>
+            <NewSessionScreen presentation="screen" />
+        </InjectedAuthProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByType(NewSessionWizard)).toBeTruthy());
+            const suggestionId = `new-session.intro.suggestion:${suggestion}`;
+            expect(screen.findByTestId(suggestionId)).not.toBeNull();
+            await screen.pressByTestIdAsync(suggestionId);
+            expect(composerText(screen.findByType(AgentInput))).toBe(suggestion);
+            expect(sessionSpawnCalls()).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('restores and persists an exact Gemini Provider model through the New Session screen', async () => {
         const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
         const { packAssetKey } = await import('@/components/store/catalog/resolveAssetPackPickerData');

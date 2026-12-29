@@ -298,6 +298,7 @@ export interface NewSessionWizardFooterProps {
     connectionStatus?: React.ComponentProps<typeof AgentInput>['connectionStatus'];
     statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
     composerTopContent?: React.ReactNode;
+    inputPlaceholder?: string;
     /** The one-off machine this draft is creating, drawn directly above the composer. */
     managedRun?: import('@/components/sessions/pending/ManagedRunTranscriptSurface').ManagedRunPresentation | null;
     composerPickerRequest?: NewSessionSimplePanelProps['composerPickerRequest'];
@@ -851,7 +852,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         })}
                                         isSending={isCreating || props.footer.automationSubmit?.pending === true}
                                         submitAccessibilityLabel={props.footer.submitAccessibilityLabel}
-                                        placeholder={t('session.inputPlaceholder')}
+                                        placeholder={props.footer.inputPlaceholder ?? t('session.inputPlaceholder')}
                                         autocompleteKinds={emptyAutocompleteKinds}
                                         autocompleteSuggestions={emptyAutocompleteSuggestions}
                                         extraActionChips={actionChips}
