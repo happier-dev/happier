@@ -1013,11 +1013,11 @@ describe('plugin app page host route (EU-5b)', () => {
         let visible = true;
         const navigation = { push() {}, replace() {}, back() {} };
         const ref = { kind: `plugin:${NOTES_PLUGIN_ID}:notes`, params: {} };
-        let refreshOnReturn: (() => void) | undefined;
+        let notifiedVisible = false;
         const ReturnProbe = () => {
             const visibility = useDestinationVisibilitySignal();
             React.useEffect(() => visibility.subscribe(() => {
-                if (visibility.get()) refreshOnReturn?.();
+                if (visibility.get()) notifiedVisible = true;
             }), [visibility]);
             return null;
         };
@@ -1046,14 +1046,17 @@ describe('plugin app page host route (EU-5b)', () => {
         expect(originalContext.signal.aborted).toBe(false);
         let refresh: Promise<unknown> | undefined;
         if (!coldActions) {
-            await expect(originalContext.hostApi.readResource('connection', { input: { operation: 'describe' } })).rejects.toThrow();
+            let settled = false;
+            refresh = originalContext.hostApi.readResource('connection', { input: { operation: 'describe' } })
+                .catch(error => error)
+                .finally(() => { settled = true; });
+            await screen.update(render(model));
+            expect(settled).toBe(false);
             expect(resourceMachines).toEqual([addressed.id]);
-            refreshOnReturn = () => {
-                refresh = originalContext.hostApi.readResource('connection', { input: { operation: 'describe' } }).catch(error => error);
-            };
         }
         visible = true;
         await screen.update(render(model));
+        expect(notifiedVisible).toBe(true);
         await vi.waitFor(() => expect(readRenderContext().surface.machineExecutionReady).toBe(true));
         expect(reactNativeSurfaceInstanceRefs.at(-1)).toBe(originalRenderer);
         expect(readRenderContext().hostApi).toBe(originalContext.hostApi);
