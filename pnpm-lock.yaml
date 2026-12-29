@@ -459,6 +459,9 @@ importers:
       '@happier-dev/plugins-app-context':
         specifier: 0.0.0
         version: link:../../packages/plugins/app-context
+      '@happier-dev/plugins-asciinema':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/asciinema
       '@happier-dev/plugins-auggie':
         specifier: 0.0.0
         version: link:../../packages/plugins/auggie
@@ -507,6 +510,12 @@ importers:
       '@happier-dev/plugins-custom-acp':
         specifier: 0.0.0
         version: link:../../packages/plugins/custom-acp
+      '@happier-dev/plugins-database-bigquery':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/database-bigquery
+      '@happier-dev/plugins-database-clickhouse':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/database-clickhouse
       '@happier-dev/plugins-database-workbench':
         specifier: 0.0.0
         version: link:../../packages/plugins/database-workbench
@@ -1693,6 +1702,9 @@ importers:
       '@happier-dev/plugins-app-context':
         specifier: 0.0.0
         version: link:../../packages/plugins/app-context
+      '@happier-dev/plugins-asciinema':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/asciinema
       '@happier-dev/plugins-auggie':
         specifier: 0.0.0
         version: link:../../packages/plugins/auggie

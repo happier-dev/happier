@@ -64,8 +64,8 @@ Workbench uses the MySQL connection type and detects MariaDB when it connects.
 
 ### Read from ClickHouse
 
-In 0.3 development, enable the optional ClickHouse engine plugin on the Machine
-that will run the query. Enter a read login using
+In 0.3 development, the ClickHouse engine is included and enabled by default.
+You can turn it off in **Settings → Plugins**. Enter a read login using
 `clickhouse://USERNAME:PASSWORD@HOST:PORT/DATABASE`. Workbench uses HTTPS with
 port 8443 by default. For a server using plain HTTP, add `?transport=http`
 and use its HTTP port, which defaults to 8123.
@@ -76,8 +76,8 @@ connection.
 
 ### Run a BigQuery read
 
-In 0.3 development, enable the optional BigQuery engine plugin on the Machine
-that will run the query. Use a confidential connection address in the form
+In 0.3 development, the BigQuery engine is included and enabled by default.
+You can turn it off in **Settings → Plugins**. Use a confidential connection address in the form
 `bigquery://ACCESS_TOKEN@PROJECT_ID?location=LOCATION`. Run GoogleSQL reads in
 **Console**. Use **Estimate** to preview query cost. Google can return an
 upper-bound estimate for clustered tables. A successful run shows billed bytes
