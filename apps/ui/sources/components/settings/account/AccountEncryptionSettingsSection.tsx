@@ -397,16 +397,17 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                             input: { kind: 'account_encryption_mode_convert', toMode: nextMode },
                                         } as const;
                                         const context = { surface: 'ui', serverId: settingsScope.serverId, expectedAccountId: settingsScope.accountId } as const;
-                                        let confirmedRetainedCount: number | undefined;
+                                        let confirmedReview: string | undefined;
                                         const execute = createFrontDoorActionExecute(undefined, {
-                                            confirmEncryptionModeConversion: async ({ retained, reason, optOutUnavailable, signal }) => {
+                                            confirmEncryptionModeConversion: async ({ retained, reason, audience, optOutUnavailable, signal }) => {
                                                 if (!isCurrent()) return false;
-                                                if (reason === 'initial' && confirmedRetainedCount === retained) return true;
+                                                const review = JSON.stringify([retained, audience]);
+                                                if (reason === 'initial' && confirmedReview === review) return true;
                                                 const question = { actionId: 'settings.invoke', input, context: { ...context, signal },
                                                     ...(optOutUnavailable ? { preview: { accountEncryptionNotice: ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } } : {}) } as const;
-                                                const agreed = enabled ? await cloudComputers.confirmSwitch(question, retained)
+                                                const agreed = enabled ? await cloudComputers.confirmSwitch(question, retained, audience)
                                                     : await confirmEncryptionSwitch(question, [], false, [], retained);
-                                                if (agreed) confirmedRetainedCount = retained;
+                                                if (agreed) confirmedReview = review;
                                                 return agreed && isCurrent();
                                             },
                                         });

@@ -10,6 +10,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowRead
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { buildItemSharesKvKeyV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectVerifiedOtherResourceRecipientV1, readResourceBirthRecipientStateV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -49,7 +50,7 @@ import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphe
 import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1,
     serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { createActionExecutor, RPC_METHODS } from '@happier-dev/protocol';
 import * as cryptoRandom from '@/platform/cryptoRandom';
@@ -100,6 +101,7 @@ import { runAutomationScheduleWorkerPass } from '../../../../../server/sources/a
 import { issueHostedPresetControllerJobCapabilityInTx } from '../../../../../server/sources/app/machines/managed/hostedPresetController';
 import { runAutomationNow } from '../../../../../server/sources/app/automations/automationCrudService';
 import { encodeStoredText } from '../../../../../server/sources/storage/storedContent';
+import { artifactBlobConversionUploadPrefix } from '../../../../../server/sources/storage/privateFiles/accountPrivateFileCustody';
 import { encryptLegacy } from '../../../../../cli/src/api/encryption';
 import { db } from '../../../../../server/sources/storage/db';
 import { readDatabaseTransactionTimeoutsFromEnv } from '../../../../../server/sources/config/databaseTransactions';
@@ -257,8 +259,9 @@ async function homeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
         return new Response(JSON.stringify({ code: 'credential_unavailable' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
     }
     const start = observeHome ? performance.now() : 0;
+    const payload = init?.body instanceof Blob ? Buffer.from(await init.body.arrayBuffer()) : init?.body?.toString();
     const send = () => app.inject({ method, url: url.pathname + url.search, headers: Object.fromEntries(new Headers(init?.headers)),
-        ...(init?.body ? { payload: String(init.body) } : {}) });
+        ...(payload === undefined ? {} : { payload }) });
     const measured = observeHome && method === 'POST' && url.pathname === '/v1/account/encryption/migrate'
         ? await captureSqlTelemetry(send)
         : undefined;
@@ -1924,6 +1927,156 @@ it('turns encryption on from Settings for an Account created Plain on a Home tha
     }, 'plain-created');
 });
 
+it.each([
+    { finishedRuns: false, changeWhileReviewing: false, scenario: 'without a first share record' },
+    { finishedRuns: false, changeWhileReviewing: true, scenario: 'when a Session is created during review' },
+    { finishedRuns: true, changeWhileReviewing: false, scenario: 'with a finished Run and no first share record' },
+])('converts a shared Document with one approval $scenario', async ({ finishedRuns, changeWhileReviewing }) => {
+    await withCurrentAccount(async fixture => {
+        const { accountId } = fixture.scope;
+        const artifactId = randomUUID();
+        const created = await fixture.request('/v1/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: artifactId, header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Field guide' }),
+                body: encodePlainArtifactStoredContent({ body: 'Field notes' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+        expect(created.status, await created.clone().text()).toBe(200);
+        const reader = await createRotatedE2eeAccount();
+        await db.account.update({ where: { id: reader.accountId }, data: { name: 'Anna' } });
+        await db.team.create({ data: { name: 'Colleagues', memberships: { create: [
+            { accountId, role: 'owner' }, { accountId: reader.accountId, role: 'member' },
+        ] } } });
+        await db.artifactGrant.create({ data: {
+            artifactId, principalKind: 'account', accountId: reader.accountId, accessLevel: 'view', createdByAccountId: accountId,
+        } });
+        expect(await db.userKVStore.findUnique({ where: { accountId_key: {
+            accountId, key: buildItemSharesKvKeyV1('artifact'),
+        } } })).toBeNull();
+
+        if (finishedRuns) await createReleasedSessionSchedule(fixture, 'plain', ['manual']);
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(true, { inspectReview: async summary => {
+                expect(summary).toContain('Anna');
+                if (changeWhileReviewing) {
+                    const before = await fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request });
+                    await createPlainSession(fixture, 'created-during-review');
+                    const after = await fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request });
+                    expect(after.version).not.toBe(before.version);
+                }
+            } });
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+        });
+    }, 'plain-created');
+});
+
+it('names the Document audience before preparation, cancels cleanly, and asks again with the changed audience on retry', async () => {
+    await withCurrentAccount(async fixture => {
+        const { accountId } = fixture.scope;
+        const artifactId = randomUUID();
+        const blobId = randomUUID();
+        const bytes = Buffer.from('Field notes');
+        const { uploadArtifactContent } = await import('@/sync/api/artifacts/apiArtifacts');
+        const created = await uploadArtifactContent(fixture.credentials, {
+            kind: 'create', artifactId, blobId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Field guide' }),
+            body: encodePlainArtifactStoredContent({ body: { blobId, mime: 'text/plain', sizeBytes: bytes.length,
+                sha256: createHash('sha256').update(bytes).digest('hex') } }),
+        }, { t: 'plain', v: bytes.toString('base64') }, { request: fixture.request });
+        expect(created.status, await created.clone().text()).toBe(200);
+
+        const createNamedReader = async (name: string) => {
+            const reader = await createRotatedE2eeAccount();
+            await db.account.update({ where: { id: reader.accountId }, data: { name } });
+            return reader.accountId;
+        };
+        const laterArtifactId = randomUUID();
+        const laterArtifact = await fixture.request('/v1/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: laterArtifactId,
+                header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Field guide appendix' }),
+                body: encodePlainArtifactStoredContent({ body: 'More field notes' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+        expect(laterArtifact.status, await laterArtifact.clone().text()).toBe(200);
+        const pending = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), name: 'Gail', encryptionMode: 'e2ee',
+        } });
+        const anna = await createNamedReader('Anna');
+        const ben = await createNamedReader('Ben');
+        const member = await createNamedReader('Cam');
+        await db.team.create({ data: { name: 'Colleagues', memberships: { create: [
+            { accountId, role: 'owner' }, { accountId: anna, role: 'member' }, { accountId: ben, role: 'member' },
+            { accountId: pending.id, role: 'member' },
+        ] } } });
+        const design = await db.team.create({ data: { name: 'Design', memberships: { create: [
+            { accountId, role: 'owner' }, { accountId: member, role: 'member' },
+        ] } } });
+        const shareWith = (reader: string) => db.artifactGrant.create({ data: {
+            artifactId, principalKind: 'account', accountId: reader, accessLevel: 'view', createdByAccountId: accountId,
+        } });
+        await shareWith(anna);
+        await db.artifactGrant.create({ data: {
+            artifactId: laterArtifactId, principalKind: 'account', accountId: pending.id, accessLevel: 'view', createdByAccountId: accountId,
+        } });
+        await db.artifactGrant.create({ data: {
+            artifactId, principalKind: 'team', teamId: design.id, accessLevel: 'view', createdByAccountId: accountId,
+        } });
+        const readShareRecord = () => db.userKVStore.findUnique({ where: {
+            accountId_key: { accountId, key: buildItemSharesKvKeyV1('artifact') },
+        } });
+        const recipients = () => db.artifactKeyEnvelope.findMany({ where: { artifactId }, select: { recipientAccountId: true } });
+        const inspectAudience = (summary: string | undefined) => {
+            expect(summary).toContain('Anna');
+            expect(summary).toContain('Design');
+            expect(summary).toContain('Cam');
+            expect(summary).toContain('Gail');
+        };
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const countStagedUploads = () => db.uploadedFile.count({ where: {
+                accountId, reuseKey: { startsWith: artifactBlobConversionUploadPrefix },
+            } });
+            await toggle(true, { approve: false, inspectReview: async summary => {
+                inspectAudience(summary);
+                expect(await countStagedUploads()).toBe(0);
+            } });
+            expect(migrations).toEqual([]);
+            expect(await countStagedUploads()).toBe(0);
+            expect(await readShareRecord()).toBeNull();
+            expect(await recipients()).toEqual([]);
+
+            await toggle(true, { inspectReview: async summary => {
+                inspectAudience(summary);
+                expect(summary).not.toContain('Ben');
+                await shareWith(ben);
+            } });
+            expect(migrations).toEqual([400]);
+            expect(alert).toHaveBeenCalledWith('common.error', expect.stringContaining('settingsAccount.encryptionInventoryChanged'));
+            expect(await recipients()).toEqual([]);
+            const { decodeAccountStoredJsonContent } = await import('@/sync/encryption/accountStoredJsonContent');
+            const placeholder = await readShareRecord();
+            expect(placeholder?.value && await decodeAccountStoredJsonContent({
+                encoded: encodeBase64(placeholder.value, 'base64'), expectedMode: 'plain', encryption: null,
+            })).toEqual(emptyItemSharesV1('artifact'));
+
+            const more = ['Devi', 'Eli', 'Fran'];
+            const moreReaderIds = await Promise.all(more.map(createNamedReader));
+            await db.teamMembership.createMany({ data: moreReaderIds.map(accountId => ({ teamId: design.id, accountId, role: 'member' })) });
+            for (const id of moreReaderIds) await shareWith(id);
+
+            await toggle(true, { inspectReview: async summary => {
+                expect(summary).toContain('encryptionKeepAccessPeople(count=7)');
+                expect(summary).toContain('encryptionKeepAccessTeams(count=1)');
+                const card = await openQuestion();
+                try {
+                    expect(card.getTextContent()).not.toContain('Ben');
+                    await card.pressByTestIdAsync('settings-account-encryption-keep-access-names');
+                    const names = card.getTextContent();
+                    for (const name of ['Anna', 'Ben', 'Cam', 'Design', 'Gail', ...more]) expect(names).toContain(name);
+                } finally { await card.unmount(); }
+            } });
+            expect(migrations).toEqual([400, 200]);
+            expect((await recipients()).map(({ recipientAccountId }) => recipientAccountId).sort())
+                .toEqual([anna, ben, member, ...moreReaderIds].sort());
+            expect(await db.artifactKeyEnvelope.count({ where: { artifactId: laterArtifactId, recipientAccountId: pending.id } })).toBe(0);
+        });
+    }, 'plain-created');
+});
+
 it('turns encryption on, off and on again for an unencrypted Account with a saved Workflow of its own', async () => {
     await withCurrentAccount(async fixture => {
         const artifactId = randomUUID();
@@ -2333,7 +2486,7 @@ it('says nothing about cloud runs when no preset allows them now', async () => {
     await withCurrentAccount(async fixture => {
         await addCloudPreset(fixture.scope.accountId, 'Forgotten box', randomUUID());
         await withEncryptionSettings(fixture, async (toggle, alert) => {
-            await toggle(true, { inspectReview: summary => { expect(summary).not.toContain('encryptionCloudRunsStop'); } });
+            await toggle(true, { inspectReview: summary => { expect(summary).toBe('settingsAccount.enableEncryptionConfirmSummary'); } });
             expect(migrations).toEqual([200]);
             expect(alert).not.toHaveBeenCalled();
         });

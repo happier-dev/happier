@@ -818,6 +818,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         artifacts: readonly AccountEncryptionMigrationArtifactRow[];
         /** The first records use the audiences the Plain Account currently shares with. */
         artifactShares?: ItemSharesV1;
+        reportPreparedShares?: (shares: readonly ItemSharesV1[]) => void;
         machinePresetShares?: ItemSharesV1;
         discussionsInventory?: DiscussionAccountEncryptionInventoryV1;
         readDiscussionAttachment?: DiscussionMigrationAttachmentTransport['readAttachment'];
@@ -912,12 +913,13 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         scope: params.scope,
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    const shares = [artifactShares, taskShares, startsRecords ? readDiscussionSharesOfInventory(params.discussionsInventory) : undefined,
+        startsRecords ? params.machinePresetShares : undefined].filter(record => record !== undefined);
     const workspace = params.workspace === undefined ? undefined : await buildWorkspaceDirective({
         fromMode: params.fromMode, toMode: params.toMode, rows: params.workspace,
-        sourceEncryption: sourceRawEncryption, targetEncryption: targetRawEncryption,
-        shares: [artifactShares, taskShares, startsRecords ? readDiscussionSharesOfInventory(params.discussionsInventory) : undefined,
-            startsRecords ? params.machinePresetShares : undefined].filter(record => record !== undefined),
+        sourceEncryption: sourceRawEncryption, targetEncryption: targetRawEncryption, shares,
     });
+    if (workspace) params.reportPreparedShares?.(shares);
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const sessions = await buildSessionDirective({
         fromMode: params.fromMode,

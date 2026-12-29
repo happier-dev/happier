@@ -17237,7 +17237,7 @@ settingsSession: {
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 无法打开 ${name} 的加密密钥。请重新配对此机器，或将它从机器列表中移除，然后重试。`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `请在能够读取会话“${name}”的设备上打开该会话，然后重试更改加密设置。`,
     encryptionRequestTooLarge: "请求过大，此 Home 无法一次切换加密模式。如果保留了大量运行历史，请打开已结束的运行，在菜单中选择“删除运行历史”，然后重试。也可以在“工作流 → 运行设置”中关闭“永久保留运行历史”，等较早的运行过期后再重试。",
-    encryptionConfirmInApp: "请在应用中确认切换加密模式。",
+    encryptionConfirmInApp: "请在应用中打开账户设置，并在那里切换加密。",
     encryptionRetainedFinishedRunsPlain: ({ count }: { count: number }) => `较早完成的 ${count} 次运行将保持未加密，此 Home 仍可读取。`,
     encryptionRetainedFinishedRunsEncrypted: ({ count }: { count: number }) => `较早完成的 ${count} 次运行将保持加密，只有持有密钥的设备才能打开。`,
     encryptionPetBlocks: "此账户中有已保存的宠物。宠物库暂不支持切换加密模式。请先删除宠物，然后再切换模式。",

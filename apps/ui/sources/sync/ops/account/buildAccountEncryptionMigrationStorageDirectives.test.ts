@@ -1086,12 +1086,14 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 resource: { ownerAccountId: 'account-a', access: 'owner' as const, encryptionMode: 'plain' as const, dataEncryptionKey: null, callerDataEncryptionKey: null,
                     recipients: [{ recipientAccountId: 'peer', contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const }, ...peer.projection,
                         contentPublicKeyFingerprint: peer.verified.bindingFingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] } }] };
-        const converted = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [{ key, version: 2,
+        const reportPreparedShares = vi.fn();
+        const converted = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, reportPreparedShares, workspace: [{ key, version: 2,
             value: await encodeAccountStoredJsonContent({ mode: 'plain', value: emptyItemSharesV1('task'), encryption: null }) }] });
         if (converted.workspace?.action !== 'migrate' || converted.todos.action !== 'migrate') throw new Error('Missing migration');
         const record = ItemSharesV1Schema.parse(await decodeAccountStoredJsonContent({ encoded: converted.workspace.items[0]!.value, expectedMode: 'e2ee', encryption }));
         const admits = (taskId: string) => admitItemRecipientsV1(record, buildTaskAddressKeyV1({ ownerAccountId: 'account-a', taskId }))('later');
         expect([admits('shared'), admits('private')]).toEqual([true, false]);
+        expect(reportPreparedShares).toHaveBeenCalledExactlyOnceWith([record]);
         expect(converted.todos.items.find(item => item.key === 'todo.shared')?.recipientKeyEnvelopes?.map(envelope => envelope.recipientAccountId)).toEqual(['account-a', 'peer']);
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs, workspace: [] })).rejects.toThrow('record of shared items');
     });
