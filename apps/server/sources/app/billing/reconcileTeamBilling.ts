@@ -265,7 +265,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     const desired = resolveTeamSubscriptionUnits(seated + 1);
     const current = { ...subscription, units: subscription.units };
     const buysSeat = current.units < desired;
-    const purchaseShown = input.approval ? input.approval.purchaseShown : request.purchaseShown;
+    const purchaseShown = input.approval ? input.approval.purchaseShown ?? null : request.purchaseShown;
     const automaticSubscriptionId = readAutomaticTeamSeatPurchaseSubscriptionId(purchaseShown);
     const automatic = !input.approval && request.purchaseAgreed && automaticSubscriptionId !== null;
     const price = (buysSeat || waitsForPrior) && !automatic ? selectTeamSeatPrice(offer) : null;
