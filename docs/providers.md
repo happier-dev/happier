@@ -268,8 +268,13 @@ proxy vendor tokens. Paste, callback and recovery remain addressed to the origin
 attempt's Machine, retaining that owner's state and PKCE; transport failures
 surface through the existing typed results without automatic retries.
 
-OpenAI stages its API key locally. OpenRouter verifies its inference key from
-the browser or the native HTTP host. Anthropic verifies the API key with
+OpenAI stages its API key locally. OpenRouter can exchange a browser sign-in
+code for an inference key using PKCE and the Home callback. The exchange issues
+an API key and, when available, the OpenRouter account ID. The existing Reconnect
+owner compares account IDs when both browser sign-ins supply them. A pasted key
+is verified at `/api/v1/key`. Both methods use the same direct credential
+delivery policy, and Reconnect uses the saved account's sign-in method.
+Anthropic verifies the API key with
 `GET /v1/models`. The request requires the native HTTP host or a supported Machine
 because the Anthropic endpoint rejects the browser preflight for the required
 headers. These verification callbacks also serve the daemon.
@@ -896,8 +901,8 @@ bound OpenRouter API key Connected Account. The existing Provider catalog
 observation supplies eligible model IDs from `/api/v1/models/user` for that
 binding. The wrapper translates its Messages and Responses endpoints to OpenAI
 Chat Completions upstream and uses the existing per-request credential lease
-for OpenRouter. Connected Accounts verifies the inference key at `/api/v1/key`
-and only materializes its Authorization header for `https://openrouter.ai`.
+for OpenRouter. Connected Accounts only materializes the inference key's
+Authorization header for `https://openrouter.ai`.
 Team sharing uses the existing brokered and direct delivery policies.
 
 OpenRouter's Chat Completions, Responses and Messages endpoints declare optional

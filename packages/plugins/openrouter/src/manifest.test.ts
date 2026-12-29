@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountPortableReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import {
+  projectConnectedAccountLendableMaterialV1,
+  resolveConnectedAccountExportDeclarationV1,
+} from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { ProviderUsageParseResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 
 import {
@@ -99,13 +103,16 @@ describe('OpenRouter plugin manifest', () => {
         cost_details: { upstream_inference_cost: 9 } })).toBe(0.12);
     } finally { await kit.dispose(); }
   });
-  it('registers the shareable inference key with only the OpenRouter probe network permission', async () => {
+  it('registers the shareable inference key with network access limited to OpenRouter', async () => {
     await expect(import('./manifest.js').then((module) => PluginManifestV2Schema.parse(module.PLUGIN_MANIFEST))).resolves.toMatchObject({
       id: 'happier.provider.openrouter',
-      hostAccess: { required: [{ capability: 'network', scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://openrouter.ai' }], methods: ['GET'] } }], optional: [] },
+      hostAccess: { required: [{ capability: 'network', scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://openrouter.ai' }], methods: ['GET', 'POST'] } }], optional: [] },
       contributes: {
         providers: [{ id: 'openrouter' }],
-        connectedAccountDescriptors: [{ id: 'openrouter-api-key', authentication: { modes: [{ id: 'token', credentialFieldKeys: { token: 'token' }, directExport: expect.any(Object) }] } }],
+        connectedAccountDescriptors: [{ id: 'openrouter-api-key', authentication: { defaultModeId: 'oauth', modes: [
+          { id: 'oauth', kind: 'oauthAuthorizationCode', credentialKind: 'token' },
+          { id: 'token', credentialFieldKeys: { token: 'token' }, directExport: expect.any(Object) },
+        ] } }],
       },
     });
   });
@@ -172,6 +179,76 @@ describe('OpenRouter plugin manifest', () => {
         limits: [{ id: 'openrouter_key_limit', unit: 'usd', limit: null, remaining: null, isExhausted: false }],
       });
       expect(requests).toEqual(Array.from({ length: 5 }, () => 'https://openrouter.ai/api/v1/key'));
+    } finally { await kit.dispose(); }
+  });
+
+  it.each(['fixture-openrouter-user', null])('stages the issued API key with provider user ID %s using only the exchange', async (userId) => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    const service = { pluginId: PLUGIN_MANIFEST.id, localId: 'openrouter-api-key' };
+    const credentials = new Map<string, string>();
+    const token = 'fixture-oauth-inference-key';
+    const callbackUrl = 'https://home.example/connected-accounts/callback';
+    const http = createPluginHttpFixture({ async request(input) {
+      if (input.method === 'POST') {
+        expect(input).toMatchObject({
+          url: 'https://openrouter.ai/api/v1/auth/keys',
+          redirect: 'error',
+        });
+        expect(JSON.parse(new TextDecoder().decode(input.body))).toEqual({
+          code: 'code-from-approval', code_verifier: 'fixture-verifier', code_challenge_method: 'S256',
+        });
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ key: token, user_id: userId })) };
+      }
+      return { status: 429, headers: {}, body: new Uint8Array() };
+    } });
+    const services = new Proxy({} as ConnectedAccountAuthenticationContext['services'], {
+      get(_target, key) { if (key === 'http') return http; throw new Error('Unexpected service'); },
+    });
+    const context = {
+      plugin: { id: service.pluginId, version: PLUGIN_MANIFEST.version },
+      contribution: { id: service.localId, qualifiedId: `${service.pluginId}/${service.localId}` },
+      surface: 'ui', invokedAtMs: 1, signal: new AbortController().signal, service, services,
+      attempt: { kind: 'connect', attemptId: 'attempt' },
+      configuration: { target: { kind: 'attempt', service, attemptId: 'attempt', modeId: 'oauth' },
+        revision: '1', values: {}, async getSecret() { return null; } },
+      attemptCredentials: {
+        async get(key: string) { return credentials.get(key) ?? null; },
+        async set(key: string, value: string) { credentials.set(key, value); },
+        async delete(key: string) { credentials.delete(key); },
+      },
+    } satisfies ConnectedAccountAuthenticationContext;
+    try {
+      const mode = kit.registration('connectedAccountDescriptors', service.localId)?.authentication.modes.oauth;
+      expect(mode?.kind).toBe('oauthAuthorizationCode');
+      if (mode?.kind !== 'oauthAuthorizationCode') throw new Error('Missing registered OpenRouter sign-in');
+      const started = await mode.begin({ callbackUrl, state: 'fixture-state',
+        pkce: { challenge: 'fixture-challenge', method: 'S256' } }, context);
+      expect(started.status).toBe('awaitingOAuthRedirect');
+      if (started.status !== 'awaitingOAuthRedirect') throw new Error('Missing authorization redirect');
+      const authorization = new URL(started.authorizationUrl);
+      expect(authorization.origin + authorization.pathname).toBe('https://openrouter.ai/auth');
+      expect(Object.fromEntries(authorization.searchParams)).toEqual({ callback_url: callbackUrl,
+        state: 'fixture-state', code_challenge: 'fixture-challenge', code_challenge_method: 'S256' });
+      const callback = new URL(authorization.searchParams.get('callback_url')!);
+      callback.searchParams.set('state', authorization.searchParams.get('state')!);
+      callback.searchParams.set('code', 'code-from-approval');
+      expect(credentials.size).toBe(0);
+      const result = await mode.complete({
+        code: callback.searchParams.get('code')!, callbackUrl, state: callback.searchParams.get('state')!,
+        pkceVerifier: 'fixture-verifier',
+      }, context);
+      expect(result).toEqual({ status: 'connected', credentialKind: 'token', accessMode: 'apiKey',
+        displayName: 'OpenRouter API key', scopes: [],
+        ...(userId === null ? {} : { providerIdentity: { accountId: userId } }) });
+      if (result.status !== 'connected') throw new Error('OpenRouter did not issue an inference key');
+      const declaration = PluginManifestV2Schema.parse(PLUGIN_MANIFEST).contributes.connectedAccountDescriptors
+        .find(row => row.id === service.localId)?.authentication.modes.find(row => row.id === 'oauth');
+      if (!declaration) throw new Error('Missing OpenRouter sign-in declaration');
+      const credential = { v: 1 as const, values: Object.fromEntries(credentials) };
+      expect(projectConnectedAccountLendableMaterialV1({
+        ...resolveConnectedAccountExportDeclarationV1(declaration, result.credentialKind), credential, nowMs: 1,
+      })).toEqual({ ok: true, credential: { v: 1, values: { token } } });
+      expect(resolveConnectedAccountExportDeclarationV1(declaration, 'oauth')).toEqual({});
     } finally { await kit.dispose(); }
   });
 

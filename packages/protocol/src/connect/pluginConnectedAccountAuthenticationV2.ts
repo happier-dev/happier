@@ -366,10 +366,16 @@ export const PluginConnectedAccountAuthenticationModeV2Schema =
       outcomeReconciliation: PluginConnectedAccountOutcomeReconciliationV2Schema,
       configuration: z.optional(PluginConnectedAccountConfigurationV2Schema),
       clientConfiguration: z.optional(PluginConnectedAccountClientConfigurationV2Schema),
+      /** Only for an authorization code exchanged for a fixed token. */
+      directExport: z.optional(PluginConnectedAccountDirectExportV2Schema),
       accessOnlyExport: z.optional(PluginConnectedAccountAccessOnlyExportV1Schema),
       /** Credential keys this mode's runtime stores secret material under; the canonical token keys need no entry. */
       secretCredentialKeys: z.optional(z.array(QualifiedConnectedAccountCredentialKeyV1Schema)),
     }).check(z.superRefine((mode, context) => {
+      if (mode.directExport !== undefined && mode.credentialKind !== 'token') {
+        context.addIssue({ code: 'custom', path: ['directExport'],
+          message: 'Authorization-code direct export requires a fixed token.' });
+      }
       if (mode.postAuthenticationFieldIds !== undefined
         && (mode.configuration?.scope !== 'account'
           || new Set(mode.postAuthenticationFieldIds).size !== mode.postAuthenticationFieldIds.length
@@ -419,8 +425,8 @@ export function resolveConnectedAccountDirectExportContractV1(
   mode: PluginConnectedAccountAuthenticationModeV2,
   credentialKind?: ConnectedServiceCredentialKind,
 ): ConnectedAccountDirectExportContractV1 | null {
-  if (mode.accessOnlyExport && credentialKind !== 'token') return mode.accessOnlyExport.contractVersion;
-  return mode.kind === 'manual' && credentialKind !== 'oauth' ? mode.directExport?.contractVersion ?? null : null;
+  const { accessOnlyExport, directExport } = resolveConnectedAccountExportDeclarationV1(mode, credentialKind);
+  return accessOnlyExport?.contractVersion ?? directExport?.contractVersion ?? null;
 }
 
 /** The declaration behind that contract, for the material owner below. */
@@ -445,10 +451,10 @@ export function resolveConnectedAccountExportDeclarationV1(
   mode: PluginConnectedAccountAuthenticationModeV2,
   credentialKind?: ConnectedServiceCredentialKind,
 ): ConnectedAccountExportDeclarationV1 {
-  const contract = resolveConnectedAccountDirectExportContractV1(mode, credentialKind);
-  if (contract !== null && contract === mode.accessOnlyExport?.contractVersion) return { accessOnlyExport: mode.accessOnlyExport };
-  if (contract !== null && mode.kind === 'manual' && contract === mode.directExport?.contractVersion) return { directExport: mode.directExport };
-  return {};
+  if (mode.accessOnlyExport && credentialKind !== 'token') return { accessOnlyExport: mode.accessOnlyExport };
+  const exportsFixedToken = mode.kind === 'manual' && credentialKind !== 'oauth'
+    || mode.kind === 'oauthAuthorizationCode' && mode.credentialKind === 'token' && credentialKind === 'token';
+  return exportsFixedToken && mode.directExport ? { directExport: mode.directExport } : {};
 }
 
 /** When the access token ends: `Infinity` for one that doesn't run out, `null` when that isn't known. */

@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import type { NavigationProp } from 'expo-router/build/react-navigation/native/index';
 
+import { CONNECTED_SERVICE_ERROR_CODES } from '@happier-dev/protocol';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useAuth } from '@/auth/context/AuthContext';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -174,7 +175,7 @@ export function ConnectedAccountOAuthCallbackPage({
   const execution = useMountedActionExecution(scope);
   const homeUnavailable = useActiveHomeUnavailable();
   const [view, setView] = React.useState<ConnectedAccountOAuthCallbackView>({ kind: 'working' });
-  const writeClipboard = useClipboardWrite(scope, { enabled: view.kind === 'paste' || view.kind === 'unfinished' });
+  const writeClipboard = useClipboardWrite(scope, { enabled: view.kind === 'paste' });
   const [copied, setCopied] = React.useState(false);
   const [retrying, setRetrying] = React.useState(false);
   const started = React.useRef(false);
@@ -234,7 +235,7 @@ export function ConnectedAccountOAuthCallbackPage({
       } catch {
         // The settled view still works when the router cannot update.
       }
-    }, () => setView(continuationAttemptId ? { kind: 'invalid' } : { kind: 'paste', answer: callbackUrl }));
+    }, () => setView({ kind: 'invalid' }));
   }, [auth.isAuthenticated, homeUnavailable, callbackUrl, execution, navigation, protocol.callbackUrl, router, scope]);
 
   const openConnections = React.useCallback(
@@ -254,7 +255,7 @@ export function ConnectedAccountOAuthCallbackPage({
     [router, openConnectionsPath, scope, view],
   );
   const copyAnswer = React.useCallback(async () => {
-    if (view.kind !== 'paste' && view.kind !== 'unfinished') return;
+    if (view.kind !== 'paste') return;
     setCopied(await writeClipboard(view.answer));
   }, [view, writeClipboard]);
   const retry = React.useCallback(async () => {
@@ -371,10 +372,12 @@ export function ConnectedAccountOAuthCallbackStateView(props: Readonly<{
           title={cancelled ? resolveConnectedAccountOAuthDenialReason(view.denial)
             : view.providerName ? t('capabilities.connectedAccountCallback.providerDeniedTitle', { providerName: view.providerName })
             : t('capabilities.connectedAccountCallback.deniedTitle')}
-          reason={cancelled ? undefined : resolveConnectedAccountOAuthDenialReason(view.denial)}
+          reason={cancelled
+            ? view.retry ? undefined : t('capabilities.connectedAccountCallback.returnToCancel')
+            : resolveConnectedAccountOAuthDenialReason(view.denial)}
           action={{
             testID: testIdPrefix + ':retry',
-            label: t('capabilities.connectedAccountCallback.tryAgain'),
+            label: view.retry ? t('capabilities.connectedAccountCallback.tryAgain') : copy.openConnections,
             busy: props.retrying,
             disabled: props.retrying,
             onPress: props.onRetry ?? props.onOpenConnections,
@@ -417,6 +420,22 @@ export function ConnectedAccountOAuthCallbackStateView(props: Readonly<{
       );
       break;
     case 'unfinished': {
+      if ((view.response.status === 'rejected' && view.response.code === CONNECTED_SERVICE_ERROR_CODES.oauthInvalidGrant)
+        || (view.response.status === 'unavailable' && view.response.code === 'connected_account_attempt_expired')) {
+        content = (
+          <SurfaceStateCard
+            testID={testIdPrefix + ':code-refused'}
+            kind="warning"
+            title={t('capabilities.connectedAccountCallback.codeRefusedTitle')}
+            action={{
+              testID: testIdPrefix + ':open-connections',
+              label: t('capabilities.connectedAccountCallback.startAgain'),
+              onPress: props.onOpenConnections,
+            }}
+          />
+        );
+        break;
+      }
       const invalidClient = Boolean(invalidClientCopy) && view.response.status === 'rejected' && view.response.code === 'invalid_client';
       content = (
         <SurfaceStateCard
@@ -424,15 +443,9 @@ export function ConnectedAccountOAuthCallbackStateView(props: Readonly<{
           kind="warning"
           title={invalidClient ? invalidClientCopy!.title : copy.unfinishedTitle}
           reason={invalidClient ? invalidClientCopy!.body : copy.unfinishedBody}
-          body={<CallbackAnswer testID={testIdPrefix + ':answer'} answer={view.answer} />}
           action={{
             label: copy.openConnections,
             onPress: props.onOpenConnections,
-          }}
-          secondaryAction={{
-            testID: testIdPrefix + ':copy',
-            label: copyLabel,
-            onPress: props.onCopy,
           }}
         />
       );

@@ -166,7 +166,9 @@ function resolveManualReconnectMethods(
     const savedManualMode = authentication?.modes.find(mode => mode.id === savedModeId);
     if (savedManualMode?.kind !== 'manual') return null;
     const defaultReconnectMode = authentication?.modes.find(mode => mode.id === authentication.defaultModeId);
-    return defaultReconnectMode?.kind === 'oauthAuthorizationCode' ? { savedManualMode, defaultReconnectMode } : null;
+    // Browser-issued fixed keys belong under Add when the saved method is a pasted key.
+    return defaultReconnectMode?.kind === 'oauthAuthorizationCode' && defaultReconnectMode.credentialKind !== 'token'
+        ? { savedManualMode, defaultReconnectMode } : null;
 }
 
 function asStringParam(value: unknown): string {
@@ -1104,8 +1106,11 @@ const ConnectedAccountServiceController = React.memo(
             setAttempt(null);
             setConfiguration(null);
             completeSetup(response.account, response.includesApiKey ? { includesApiKey: response.includesApiKey } : undefined);
-            // The new account joins the Collection; the setup flow closes.
-            await refreshDescription();
+            // Closing the completed setup can cancel this follow-up read.
+            const signal = getLifecycleSignal();
+            await refreshDescription(signal).catch(error => {
+                if (isControllerCurrent() && !signal.aborted) onDescriptionError(error);
+            });
             return;
         }
         if (
@@ -1123,7 +1128,7 @@ const ConnectedAccountServiceController = React.memo(
         } else if (!options?.retainUnresolvedError) {
             setErrorCode(null);
         }
-    }, [cancelDiscardedAttempt, completeSetup, isControllerCurrent, readConfiguration, refreshDescription, renameAccount, setSubmittedManualDraft]);
+    }, [cancelDiscardedAttempt, completeSetup, getLifecycleSignal, isControllerCurrent, onDescriptionError, readConfiguration, refreshDescription, renameAccount, setSubmittedManualDraft]);
 
     React.useEffect(() => {
         if (attempt?.status !== 'awaitingOAuth' || !attempt.authorizationUrl || !('scope' in accountLifetime)) return;
@@ -2298,7 +2303,9 @@ const ConnectedAccountServiceController = React.memo(
             onPress: () => {
                 panelStartedRef.current = true;
                 panelRef.current?.onModeChange?.(startableMode.id);
-                void beginIntent({ kind: 'connect', service, modeId: startableMode.id });
+                void beginIntent(panelIntent.kind === 'reconnect' && !offersFreshOAuth
+                    ? { kind: 'reconnect', account: { service, accountId: panelIntent.accountId } }
+                    : { kind: 'connect', service, modeId: startableMode.id });
             },
         } : null;
         // A browser sign-in leads with where it goes (lab journey-deploy A2b): the service's mark and name, then what

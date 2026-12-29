@@ -25,6 +25,63 @@ const manualAccount = createManualTokenConnectedAccount({
   },
 });
 
+const keyExchangeUrl = OPENROUTER_ORIGIN + '/api/v1/auth/keys';
+
+const authentication: ConnectedAccountRuntime['authentication'] = {
+  modes: {
+    ...manualAccount.runtime.authentication.modes,
+    oauth: {
+      kind: 'oauthAuthorizationCode',
+      async begin(input) {
+        const authorization = new URL('/auth', OPENROUTER_ORIGIN);
+        if (input.callbackUrl) authorization.searchParams.set('callback_url', input.callbackUrl);
+        authorization.searchParams.set('state', input.state);
+        authorization.searchParams.set('code_challenge', input.pkce.challenge);
+        authorization.searchParams.set('code_challenge_method', input.pkce.method);
+        return { status: 'awaitingOAuthRedirect', authorizationUrl: authorization.href };
+      },
+      async complete(input, context, options) {
+        const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
+        let payload: unknown;
+        try {
+          const response = await context.services.http.request({
+            url: keyExchangeUrl, method: 'POST', redirect: 'error',
+            headers: { 'content-type': 'application/json' },
+            body: new TextEncoder().encode(JSON.stringify({
+              code: input.code, code_verifier: input.pkceVerifier, code_challenge_method: 'S256',
+            })),
+          }, { signal });
+          signal.throwIfAborted();
+          if (response.status === 400 || response.status === 403) return {
+            status: 'rejected', diagnostic: { code: 'connect_oauth_invalid_grant', severity: 'error',
+              message: 'OpenRouter refused the sign-in code. Start sign-in again.' },
+          };
+          if (response.status === 200) payload = JSON.parse(new TextDecoder().decode(response.body));
+        } catch { signal.throwIfAborted(); }
+        if (!isRecord(payload) || typeof payload.key !== 'string' || !payload.key.trim() || /[\r\n]/u.test(payload.key)) return {
+          status: 'outcomeUnknown', diagnostic: { code: 'openrouter_exchange_unconfirmed', severity: 'error',
+            message: 'OpenRouter sign-in could not be confirmed. Start sign-in again.' },
+        };
+        try {
+          await context.attemptCredentials.set('token', payload.key.trim(), { signal });
+        } catch {
+          signal.throwIfAborted();
+          return { status: 'unavailable', diagnostic: { code: 'credential_storage_unavailable', severity: 'error',
+            message: 'The OpenRouter key could not be saved. Try connecting again.' } };
+        }
+        signal.throwIfAborted();
+        const accountId = typeof payload.user_id === 'string' ? payload.user_id.trim() : '';
+        return {
+          status: 'connected', credentialKind: 'token', accessMode: 'apiKey',
+          displayName: 'OpenRouter API key', scopes: [],
+          ...(accountId ? { providerIdentity: { accountId } } : {}),
+        };
+      },
+      async cancel() {},
+    },
+  },
+};
+
 const quota: NonNullable<ConnectedAccountPortableRuntime['quota']> = async (context, options) => {
   const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
   const credential = await manualAccount.portableRuntime.materialize?.({
@@ -67,4 +124,7 @@ const quota: NonNullable<ConnectedAccountPortableRuntime['quota']> = async (cont
 export const connectedApiKey: Readonly<{
   runtime: ConnectedAccountRuntime & Readonly<{ quota: typeof quota }>;
   portableRuntime: ConnectedAccountPortableRuntime;
-}> = { ...manualAccount, runtime: { ...manualAccount.runtime, quota } };
+}> = {
+  runtime: { ...manualAccount.runtime, authentication, quota },
+  portableRuntime: { ...manualAccount.portableRuntime, authentication },
+};

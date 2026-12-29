@@ -52,7 +52,7 @@ export type ConnectedAccountOAuthCallbackOutcome =
     | Readonly<{ kind: 'paste'; answer: string }>
     | Readonly<{ kind: 'connected'; returnTo: string }>
     | Readonly<{ kind: 'configurationRequired'; attemptId: string; target: OAuthConfiguration['target'] }>
-    | Readonly<{ kind: 'unfinished'; answer: string; response: ConnectedAccountAttemptResponse }>;
+    | Readonly<{ kind: 'unfinished'; response: ConnectedAccountAttemptResponse }>;
 
 export type ConnectedAccountOAuthCallbackController = Readonly<{
     complete(account?: ConnectedAccountOAuthCallbackInput['account']): Promise<ConnectedAccountOAuthCallbackOutcome>;
@@ -204,8 +204,9 @@ async function completeCapturedCallback(
     response: ReturnType<typeof parseOauthAuthorizationResponse>,
     account: ConnectedAccountOAuthCallbackInput['account'],
 ): Promise<ConnectedAccountOAuthCallbackOutcome> {
-    if (response.kind !== 'callback' || !response.state || (!response.code && !response.error)
+    if (response.kind !== 'callback' || (!response.code && !response.error)
         || (response.code && response.error) || (response.error && !protocol.relayDenial)) return { kind: 'invalid' };
+    if (!response.state) return response.error ? { kind: 'denied', denial: { error: response.error } } : { kind: 'invalid' };
     // Only a routing hint. The attempt owner validates the complete nonce, issuer, PKCE and authority.
     const separator = response.state.lastIndexOf('.');
     if (separator <= 0 || separator === response.state.length - 1) return { kind: 'invalid' };
@@ -219,28 +220,31 @@ async function completeCapturedCallback(
             },
         });
     }
-    const answer = readPasteableAnswer(input.callbackUrl, response);
-    const paste = { kind: 'paste' as const, answer };
+    const paste = () => ({ kind: 'paste' as const, answer: readPasteableAnswer(input.callbackUrl, response) });
     const origin = new URL(protocol.callbackUrl).origin;
     if (input.browser?.opener) {
-        if (input.browser.opener.origin !== origin) return paste;
+        if (input.browser.opener.origin !== origin) return paste();
         input.browser.opener.postMessage({ type: protocol.openerMessageType,
             ...(response.code ? { code: response.code } : {}), state: response.state,
             ...(response.iss === undefined ? {} : { iss: response.iss }) }, origin);
         input.browser.close();
         return { kind: 'opener' };
     }
-    if (!response.code || !account) return paste;
+    if (!response.code || !account) return paste();
     const assertCurrent = () => { account.signal?.throwIfAborted(); account.assertCurrent(); };
-    assertCurrent();
     const { runConnectedAccountAuthenticationAction } = await import('./connectedAccountDaemon');
-    assertCurrent();
     const target = { serverId: account.serverId, expectedAccountId: account.expectedAccountId,
         assertCurrent, executeAction: account.executeAction, signal: account.signal };
-    const restored = await runConnectedAccountAuthenticationAction({ ...target, command: { operation: 'read', attemptId } });
-    assertCurrent();
+    let restored;
+    try {
+        restored = await runConnectedAccountAuthenticationAction({ ...target, command: { operation: 'read', attemptId } });
+        assertCurrent();
+    } catch {
+        // This client could not read the attempt. The starting client can still complete it.
+        return paste();
+    }
     // The callback may belong to an attempt on another signed-in client; retain its answer for Paste.
-    if (restored.status === 'unavailable' && restored.code === 'connected_account_attempt_not_found') return paste;
+    if (restored.status === 'unavailable' && restored.code === 'connected_account_attempt_not_found') return paste();
     const settled = restored.attemptId === attemptId && restored.status === 'awaitingOAuth' && restored.callbackUrl === protocol.callbackUrl
         ? await runConnectedAccountAuthenticationAction({ ...target, command: { operation: 'completeOAuth', attemptId,
             completion: { code: response.code, state: response.state, callbackUrl: protocol.callbackUrl,
@@ -254,7 +258,7 @@ async function completeCapturedCallback(
     }
     if (settled.status !== 'connected' || settled.attemptId !== attemptId || (protocol.service
         && (settled.account.service.pluginId !== protocol.service.pluginId || settled.account.service.localId !== protocol.service.localId))) {
-        return { kind: 'unfinished', answer, response: settled };
+        return { kind: 'unfinished', response: settled };
     }
     const { requestId: _requestId, ...receipt } = settled;
     publishOAuthSettlement(account, response.state, receipt);

@@ -290,7 +290,7 @@ it('admits provider-declared raw authorization codes only in the required-PKCE O
   }
 });
 
-it('makes direct export an explicit manual-mode contract that OAuth modes cannot claim', () => {
+it('admits direct export for manual and fixed-token browser modes only', () => {
   const descriptor = {
     id: 'work', title: 'Work',
     authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }] }] },
@@ -308,20 +308,21 @@ it('makes direct export an explicit manual-mode contract that OAuth modes cannot
       }],
     },
   }).success).toBe(true);
-  expect(PluginConnectedAccountDescriptorContributionV2Schema.safeParse({
-    ...descriptor,
-    authentication: {
-      defaultModeId: 'oauth',
-      modes: [{
-        id: 'oauth',
-        kind: 'oauthAuthorizationCode',
-        callbackUrl: 'https://work.example/callback',
-        pkce: 'required',
-        outcomeReconciliation: 'providerCheck',
-        directExport: contract,
-      }],
-    },
-  }).success).toBe(false);
+  const browserMode = {
+    id: 'oauth',
+    kind: 'oauthAuthorizationCode',
+    callbackUrl: 'https://work.example/callback',
+    pkce: 'required',
+    outcomeReconciliation: 'providerCheck',
+    directExport: contract,
+  } as const;
+  const parseBrowserMode = (mode: typeof browserMode & { credentialKind?: 'token' | 'oauth' }) =>
+    PluginConnectedAccountDescriptorContributionV2Schema.safeParse({
+      ...descriptor, authentication: { defaultModeId: 'oauth', modes: [mode] },
+    }).success;
+  expect(parseBrowserMode(browserMode)).toBe(false);
+  expect(parseBrowserMode({ ...browserMode, credentialKind: 'oauth' })).toBe(false);
+  expect(parseBrowserMode({ ...browserMode, credentialKind: 'token' })).toBe(true);
 });
 
 /**
