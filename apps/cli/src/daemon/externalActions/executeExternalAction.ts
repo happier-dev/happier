@@ -1552,7 +1552,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   else if (admittedAuthorization) {
     const scopedRunStart = scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1;
     if (scopedRunStart && reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
-    else if (rootBinding.accountEncryptionMode === 'plain' && envelope.data.v === 1) {
+    else if (rootBinding?.accountEncryptionMode === 'plain' && envelope.data.v === 1) {
       const providerSignIns = scopedRunStart || isScopedReviewStartBindingV1(admittedAuthorization.binding)
         ? envelope.data.workflowRunProviderSignIns : undefined;
       const managedDefaults = scopedRunStart ? envelope.data.runManagedDefaults : undefined;
