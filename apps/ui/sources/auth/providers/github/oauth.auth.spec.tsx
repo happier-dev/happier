@@ -502,7 +502,8 @@ describe('/oauth/[provider] (auth flow)', () => {
         await runWithOAuthScreen(async () => {
             await vi.waitFor(() => expect(confirmations).toEqual(confirmed ? ['preview', count] : ['preview']));
             const body = t('connect.lostAccessConfirmBody');
-            expect(modal.confirm.mock.calls[0]?.[1]).toMatch(/including items you shared[\s\S]*their key/i);
+            expect(modal.confirm).toHaveBeenNthCalledWith(1, expect.anything(),
+                expect.stringMatching(/including items you shared[\s\S]*their key/i), expect.anything());
             expect(modal.confirm.mock.calls).toEqual((revisedCount === undefined ? [count] : [count, revisedCount]).map(items => [
                 t('connect.lostAccessConfirmTitle'),
                 items > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count: items })].join('\n\n') : body,
