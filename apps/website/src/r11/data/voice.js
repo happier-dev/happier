@@ -498,7 +498,7 @@ export default {
         ],
         [
           'Does Happier support Whisper or my own self-hosted speech server?',
-          'Yes. Point Local voice\'s OpenAI-compatible speech-to-text and text-to-speech endpoints at Whisper.cpp, Faster-Whisper, Piper, Speaches, or any compatible server. Google Gemini transcription and Google Cloud voices work with your own key. In 0.3 development builds, Google and OpenAI-compatible speech can connect directly from the app when no execution machine is reachable. Built-in neural packs are Kokoro TTS, streaming Sherpa Zipformer STT, and 25-language batch Parakeet v3.',
+          'Yes. Point Local voice\'s OpenAI-compatible speech-to-text and text-to-speech endpoints at Whisper.cpp, Faster-Whisper, Piper, Speaches, or any compatible server. Google Gemini transcription and Google Cloud voices work with your own key. Google and OpenAI-compatible speech can connect directly from the app when no execution machine is reachable. Built-in neural packs are Kokoro TTS, streaming Sherpa Zipformer STT, and 25-language batch Parakeet v3.',
         ],
         [
           'Can I show a coding agent what I’m talking about?',

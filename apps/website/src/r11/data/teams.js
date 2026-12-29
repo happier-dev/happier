@@ -483,7 +483,7 @@ export default {
         ],
         [
           'Can I share a connected account with a friend?',
-          'In unreleased 0.3 development, open Share on a connected account you own and pick an accepted friend alongside Teams. Choose Let them use it or, when supported, Give them the value. The account appears in their catalog with Shared by and your name. The share stays active after unfriending. Remove the person in the same Share sheet to stop new requests and delivery through Happier. They can still read a copy they already received.',
+          'Open Share on a connected account you own and pick an accepted friend alongside Teams. Choose Let them use it or, when supported, Give them the value. The account appears in their catalog with Shared by and your name. The share stays active after unfriending. Remove the person in the same Share sheet to stop new requests and delivery through Happier. They can still read a copy they already received.',
         ],
         [
           'What does a new Team member see from before they joined?',

@@ -145,8 +145,8 @@ export default {
     {
       type: 'custom',
       id: 'reviews',
-      title: 'Pin a note.<br>Agents propose, you decide.',
-      lede: 'Reviews with your team and your clients happen on the design itself. An agent shows its change before and after, and a person says yes or no.',
+      title: 'Pin a note.<br>An agent takes it from there.',
+      lede: 'Reviews with your team and your clients happen on the design itself. An agent shows its change before and after, and you say yes, say no, or let it go ahead.',
       html: `${tailor.html}${facts([
         ['Clients need no account', 'When link comments are enabled, they pin comments and react on a frozen public link such as <code>happier.dev/p/spring-pricing</code>. Their note lands in your Inbox. Reply on the same link, or ask an agent to draft the fix.'],
         ['Everybody at their own level', 'Share with Teams, groups and friends. Everyone who can open a shared Design can read its comments. A signed-in, read-only view can be duplicated into their own Works.'],
@@ -243,7 +243,7 @@ export default {
         ],
         [
           'Can an agent overwrite our team’s shared design?',
-          'No. On shared team designs, agents create visual edit proposals with a before-and-after diff. A person with edit access decides whether to accept or reject each proposal.',
+          'Only as far as you let it. An agent working for you can save what you may edit yourself, once you allow it. Or have it propose the change with a before and after, and someone with edit access decides. History brings back an earlier version.',
         ],
         [
           'How do public preview links protect unfinished drafts?',

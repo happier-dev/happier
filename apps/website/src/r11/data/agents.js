@@ -771,7 +771,7 @@ export default {
         ['What happens when my Claude or Codex account hits its usage limit?', 'New pools switch accounts automatically before the active account hits its limit, at 15% remaining by default, as long as another account in the pool still has quota. The request in flight finishes, and the next request continues the same turn on that account without a restart. A plain rate limit waits for its reset instead of switching, and if every account runs out, the session can wait for a reset.'],
         ['Will I get notified when an agent needs me?', 'Yes. Happier sends a notification when an agent finishes, asks a question or needs approval, and collects open questions in Needs you. Answer from the iOS, Android, web or desktop app, or inline from the desktop notch.'],
         ['Can an agent run on a teammate’s computer?', 'Yes. Your teammate can join with their own session or crew, share a machine with you, or approve a temporary Runner for one session of yours. When that session ends, the Runner stops with it.'],
-        ['Is it safe to let agents spawn subagents?', 'Subagents never exceed their lead’s permission ceiling, agent-started work is depth-capped, and anything set to ask first waits for your approval. Agents run on your own machines and transcripts are end-to-end encrypted.'],
+        ['Is it safe to let agents spawn subagents?', 'Subagents never exceed their lead’s permission ceiling, anything set to ask first waits for your approval, and you can set how deep they may hand work on. Agents run on your own machines and transcripts are end-to-end encrypted.'],
       ],
     },
   ],

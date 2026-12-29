@@ -397,7 +397,7 @@ export default {
         ],
         [
           'Can Claude Code and Codex use the same OpenRouter connection?',
-          'Both agents can use compatible OpenRouter models with the same saved connection key. In 0.3 development builds, you can sign in to OpenRouter from Connected Accounts or paste a key there to use with a managed gateway. Pick your agent, then choose its OpenRouter model in the session picker.',
+          'Both agents can use compatible OpenRouter models with the same saved connection key. You can sign in to OpenRouter from Connected Accounts or paste a key there to use with a managed gateway. Pick your agent, then choose its OpenRouter model in the session picker.',
         ],
         [
           'What happens if a provider, local server, or team broker goes offline mid-session?',

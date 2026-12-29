@@ -126,7 +126,7 @@ export default {
           station: 'Follow',
           icon: 'pointer',
           title: 'See every step as it happens',
-          text: 'Happier’s pointer carries its name, and the steps tick off below. Go at a pace you can follow, or let it run.',
+          text: 'Happier’s pointer carries its name, and the steps tick off below. Watch each step, or carry on with your own work.',
           pic: { ...pic('steps', [620, 90, 2240, 1690], undefined, STEPS_ALT), narrow: { ...onPhone('steps', [16, 410, 748, 910]), alt: STEPS_ALT } },
         },
         {
@@ -190,7 +190,7 @@ export default {
       lede: 'Draw a box around a release, a queue or a price, or name a session. Then look away. Happier tells you out loud when it moves.',
       html: `<article id="watch">${fishing.html}</article>${facts([
         ['A box, a page or a session', 'Draw a box on your screen. Or share a Browser tab and ask Happier to read out a new value when text on the page changes.'],
-        ['Only when you ask', 'Nothing starts watching by itself, and it ends with the call.'],
+        ['Only when you ask', 'Nothing starts watching by itself. Watching a page or a screen ends with the call; for a session that finishes, you can hang up and your phone tells you.'],
         ['Once, or until you stop it', 'Happier reports once and stops watching by default. Say “keep telling me” to hear about every change.'],
       ])}`,
       mount: fishing.mount,

@@ -16,7 +16,7 @@ const STEPS = {
   wrong: ['Send back', () => '<b>22 of 24 match.</b> Two are a cent off.'],
   again: ['Hold', (n) => `<b>${n} of 24 match.</b> The same worker does them again.`],
   done: ['Accept', () => '<b>24 of 24 match.</b> The proof is in the box.'],
-  yours: ['Accepted', () => '<b>Accepted.</b> Merging it is your next decision.'],
+  yours: ['Accepted', () => '<b>Accepted.</b> Merge it when you like.'],
 };
 const LINES = Object.values(STEPS).map(([, f]) => f(22));
 export const html = `<div class="fy-x"><canvas aria-hidden="true"></canvas><button type="button" class="fy-go"><span class="ed-reserve"><span>${STEPS.wrong[0]}</span>${reserveHTML(Object.values(STEPS).map(([b]) => b))}</span></button><p class="fy-say ed-reserve"><span aria-live="polite">${STEPS.wrong[1]()}</span>${reserveHTML(LINES)}</p></div>`;

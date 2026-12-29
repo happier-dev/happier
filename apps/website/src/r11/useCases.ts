@@ -1695,7 +1695,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Check the crawl after the release',
-                detail: 'Growth crawls the linked site after the release and compares it with the last healthy one: status codes, noindex tags, canonicals, titles and social cards. Submit the changed URLs, or open a session on a finding to draft the fix. In 0.3 development builds, a site on Happier Cloud can also run PageSpeed Insights while its history Machine is offline.',
+                detail: 'Growth crawls the linked site after the release and compares it with the last healthy one: status codes, noindex tags, canonicals, titles and social cards. Submit the changed URLs, or open a session on a finding to draft the fix. A site on Happier Cloud can also run PageSpeed Insights while its history Machine is offline.',
                 featureSlug: '/features/growth',
                 featureLabel: 'Growth',
                 shot: {
@@ -1721,7 +1721,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Compare the funnel and search with the release',
-                detail: 'Use the live release marker in Insights to compare signup funnel conversion in equal windows before and after launch. In Search Console history, look for pages with many impressions and few clicks. In the 0.3 development version, a drop in finalized search clicks can also trigger a notice.',
+                detail: 'Use the live release marker in Insights to compare signup funnel conversion in equal windows before and after launch. In Search Console history, look for pages with many impressions and few clicks. A drop in finalized search clicks can also trigger a notice.',
                 featureSlug: '/features/insights',
                 featureLabel: 'Insights',
                 shot: {
@@ -2486,7 +2486,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Choose the responsive layout',
-                detail: 'Compare layout directions at desktop and phone width using your brand rules. In 0.3 development builds, use Import assets to add a supplied logo as editable SVG layers or preserve its original artwork as an image.',
+                detail: 'Compare layout directions at desktop and phone width using your brand rules. Use Import assets to add a supplied logo as editable SVG layers or preserve its original artwork as an image.',
                 featureSlug: '/features/design',
                 featureLabel: 'Design',
                 shot: {
@@ -2526,7 +2526,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Review the diff and publish the preview',
-                detail: 'Read the changes in reading order with the agent’s findings beside them. Accept or reject each one, then publish the approved preview for the people who signed off on the design. In 0.3 development builds, save a copy of the Design Work in your connected Project checkout to review its frame changes in Git alongside the code.',
+                detail: 'Read the changes in reading order with the agent’s findings beside them. Accept or reject each one, then publish the approved preview for the people who signed off on the design. Save a copy of the Design Work in your connected Project checkout to review its frame changes in Git alongside the code.',
                 featureSlug: '/features/reviews',
                 featureLabel: 'Code reviews',
                 shot: {
@@ -2653,7 +2653,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Publish a frozen link and choose its access',
-                detail: 'Publish that revision. The link sheet sets who can open it, whether link comments are on, and when the link expires. Later edits stay private until you publish again. In 0.3 development builds, use What guests see to check the published revision from the link sheet.',
+                detail: 'Publish that revision. The link sheet sets who can open it, whether link comments are on, and when the link expires. Later edits stay private until you publish again. Use What guests see to check the published revision from the link sheet.',
                 featureSlug: '/features/artifacts',
                 featureLabel: 'Artifacts',
                 shot: {
