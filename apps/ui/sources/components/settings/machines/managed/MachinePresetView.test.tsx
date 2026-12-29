@@ -3115,7 +3115,7 @@ describe('reachable preset detail', () => {
     },
   );
 
-  it('preserves an edited launch after rejection and revision conflict, then saves through normal approval', async () => {
+  it('keeps an edited launch through rejection and conflict, then refreshes and saves through normal approval', async () => {
     const serverId = await seed();
     const scopeId = await seedConfiguration(serverId);
     await harness.requireUiApproval(serverId, 'machines.presets.update');
@@ -3162,7 +3162,8 @@ describe('reachable preset detail', () => {
     await waitForHomeGovernance(() => expect(modalHost.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
       expect(harness.artifacts(serverId).list()).toEqual([]);
     harness.answer(serverId, '/v1/machines/presets/get', {
-      body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({ ...preset, revision: 4 }) },
+      body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({ ...preset, revision: 4,
+        launch: { ...preset.launch, choices: { cpu: 3 } } }) },
     });
     await act(async () =>
       publishHomeAccountChange(scopeId, [preset.id], {
@@ -3185,13 +3186,11 @@ describe('reachable preset detail', () => {
     );
     expect(screen.findByTestId('managed-config.field:cpu')?.props.value).toBe('4');
     expect(route.replace).not.toHaveBeenCalled();
-    harness.answer(serverId, '/v1/machines/presets/get', {
-      body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({ ...preset, revision: 4 }) },
-    });
-    const readsBeforeReview = harness.requestsFor('/v1/machines/presets/get').length;
-    await act(async () => screen.pressByTestId('managed-config.error-action'));
-    await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/get')).toHaveLength(readsBeforeReview + 1));
-    expect(screen.findByTestId('managed-config.field:cpu')?.props.value).toBe('4');
+    const readsBeforeRefresh = harness.requestsFor('/v1/machines/presets/get').length;
+    await screen.pressByTestIdAsync('managed-config.preset-changed-action');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.field:cpu')?.props.value).toBe('3'));
+    expect(harness.requestsFor('/v1/machines/presets/get')).toHaveLength(readsBeforeRefresh);
+    await editPresetCpu(screen);
     harness.answer(serverId, '/v1/machines/presets/update', {
       body: {
         kind: 'saved',

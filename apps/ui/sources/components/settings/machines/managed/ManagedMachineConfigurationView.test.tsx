@@ -4352,11 +4352,11 @@ describe('mounted managed configurator', () => {
   });
 
   it.each([
-    { mode: 'setup-only', peerEdit: true },
-    { mode: 'creation-backed', peerEdit: true },
-    { mode: 'setup-only', peerEdit: false },
-    { mode: 'creation-backed', peerEdit: false },
-  ])('keeps the correct Save revision in a $mode editor (peer edit: $peerEdit)', async ({ mode, peerEdit }) => {
+    { mode: 'setup-only', edited: false },
+    { mode: 'creation-backed', edited: false },
+    { mode: 'setup-only', edited: true },
+    { mode: 'creation-backed', edited: true },
+  ])('keeps the open preset coherent in the $mode editor (edited: $edited)', async ({ mode, edited }) => {
     const homeId = 'srv_add_server';
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://preset-save-${mode}.example.test`,
       serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
@@ -4373,12 +4373,7 @@ describe('mounted managed configurator', () => {
     } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
     let stored: ManagedMachinePresetV1 = createPlainManagedMachinePresetFixture(base);
     const { ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
-    let holdRead: ReturnType<typeof createDeferred<void>> | undefined;
-    harness.answer(serverId, '/v1/machines/presets/get', { select: async () => {
-      const preset = stored;
-      await holdRead?.promise;
-      return { body: { kind: 'found', preset } };
-    } });
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
     harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
       const request = ManagedMachinePresetUpdateInputV1Schema.parse(value);
       if (request.expectedRevision !== stored.revision) {
@@ -4412,67 +4407,43 @@ describe('mounted managed configurator', () => {
       const accountChange = () => publishHomeAccountChange(serverId, undefined, { source: 'socket', machineResourcesAffect: true });
 
       await waitForHomeGovernance(() => expect(section()?.setup, screen.getTextContent()).toEqual(initialSetup));
-      const edited = script('echo local edit');
-      await edit(edited);
-      if (peerEdit) {
-        const peerControllerName = 'Peer controller';
-        const peerFiles = { kind: 'sync', mode: 'keep_both_in_sync' } as const;
-        const peer = createPlainManagedMachinePresetFixture({ ...base, revision: 5, setup: script('echo peer edit'),
-          ...(creation ? { controllerDisplayName: peerControllerName } : {}) });
-        if (peer.content.t !== 'plain') throw new Error('Expected a plain preset fixture');
-        const peerContent = ManagedMachinePresetContentV1Schema.parse(peer.content.v);
-        const newerPeer: ManagedMachinePresetV1 = { ...peer, revision: 6,
-          content: { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({ ...peerContent,
-            projectFiles: peerFiles, credentialBroker: true }) } };
-        const review = () => refresh(() => screen.pressByTestId('managed-config.error-action'));
-        const expectConflict = async (row: ManagedMachinePresetV1) => {
-          await save();
-          expect(stored).toEqual(row);
-          expect(onPresetSaved).not.toHaveBeenCalled();
-          expect(screen.getTextContent()).toContain(t('machinePresets.conflict'));
-          expect(section()?.setup).toEqual(edited);
-        };
-        stored = peer;
-        await refresh(accountChange);
-        if (creation) await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(peerControllerName));
-
-        await expectConflict(peer);
-        await expectConflict(peer);
-        await review();
-
-        stored = newerPeer;
-        await refresh(accountChange);
-        await expectConflict(newerPeer);
-        const pendingReview = createDeferred<void>();
-        holdRead = pendingReview;
-        try {
-          await review();
-          holdRead = undefined;
-          await refresh(accountChange);
-        } finally {
-          holdRead = undefined;
-          await act(async () => pendingReview.resolve());
-        }
-        await expectConflict(newerPeer);
-        await review();
-        expect(section()?.setup).toEqual(edited);
+      const localSetup = script('echo local edit');
+      if (edited) await edit(localSetup);
+      const peerSetup = script('echo peer edit');
+      const peerFiles = { kind: 'sync', mode: 'keep_both_in_sync' } as const;
+      const peer = createPlainManagedMachinePresetFixture({ ...base, revision: 5, name: 'Peer preset', setup: peerSetup });
+      if (peer.content.t !== 'plain') throw new Error('Expected a plain preset fixture');
+      stored = { ...peer, content: { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({
+        ...peer.content.v, projectFiles: peerFiles, credentialBroker: true,
+      }) } };
+      await refresh(accountChange);
+      const changed = () => screen.findByTestId('managed-config.preset-changed-action');
+      if (edited) {
+        await waitForHomeGovernance(() => expect(changed()).toBeTruthy());
+        expect(section()?.setup).toEqual(localSetup);
+        expect(section()?.name).toBe(base.name);
+        const beforeSave = reads();
         await save();
-        expect(stored).toMatchObject({ revision: 7, content: { t: 'plain', v: {
-          setup: edited, projectFiles: peerFiles, credentialBroker: true,
-        } } });
-        expect(onPresetSaved).toHaveBeenCalledTimes(1);
-      } else {
-        await refresh(accountChange);
-        await save();
-        expect(stored).toMatchObject({ revision: 5, content: { t: 'plain', v: { setup: edited } } });
-        expect(onPresetSaved).toHaveBeenCalledTimes(1);
-
-        const editedAgain = script('echo second local edit');
-        await edit(editedAgain);
-        await save();
-        expect(stored).toMatchObject({ revision: 6, content: { t: 'plain', v: { setup: editedAgain } } });
-        expect(onPresetSaved).toHaveBeenCalledTimes(2);
+        expect(reads()).toBeGreaterThan(beforeSave);
+        expect(harness.requestsFor('/v1/machines/presets/update')).toEqual([]);
+        expect(onPresetSaved).not.toHaveBeenCalled();
+        expect(section()?.setup).toEqual(localSetup);
+        await screen.pressByTestIdAsync('managed-config.preset-changed-action');
       }
+      await waitForHomeGovernance(() => expect(section()?.setup).toEqual(peerSetup));
+      expect(section()?.name).toBe('Peer preset');
+      expect(changed()).toBeNull();
+
+      // The next two writes use the adopted revision, then the result of the first write.
+      for (const [revision, newSetup] of [[6, localSetup], [7, script('echo next edit')]] as const) {
+        await edit(newSetup);
+        await save();
+        expect(stored).toMatchObject({ revision, content: { t: 'plain', v: {
+          name: 'Peer preset', setup: newSetup, projectFiles: peerFiles, credentialBroker: true,
+        } } });
+      }
+      expect(onPresetSaved).toHaveBeenCalledTimes(2);
+
     } finally {
       await screen.unmount();
     }
@@ -4550,13 +4521,12 @@ describe('mounted managed configurator', () => {
         const expected = { ...base.setup, items: [softwareItem] };
         await waitForHomeGovernance(() => expect(setup(), screen.getTextContent()).toEqual(expected));
         if (creation) {
-          // The creation draft is mounted when Home reports the peer's edit. Its controller label
-          // can only appear after the editor has applied the newer selected row.
           const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
           stored = peer;
           await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'socket', machineResourcesAffect: true }));
-          await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(peerControllerName));
         }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.preset-changed-action')).toBeTruthy());
+        expect(screen.getTextContent()).not.toContain(peerControllerName);
         const presetReads = () => harness.requestsFor('/v1/machines/presets/get');
         const selectedPreset = expect.objectContaining({ serverId, input: { homeId, id: base.id } });
         expect(presetReads()).toContainEqual(selectedPreset);
@@ -4566,14 +4536,11 @@ describe('mounted managed configurator', () => {
         const readsBeforeSave = presetReads().length;
         await act(async () => screen.pressByTestId('managed-config.create'));
         // A stale Save selects the incumbent at admission and settles before any write.
-        await waitForHomeGovernance(() => expect(
-          screen.findByTestId('managed-config.error') !== null || presetWrites().length > 0,
-          screen.getTextContent(),
-        ).toBe(true));
-        expect(presetReads().slice(readsBeforeSave)).toContainEqual(selectedPreset);
+        await waitForHomeGovernance(() => expect(presetReads().slice(readsBeforeSave)).toContainEqual(selectedPreset));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
         expect(presetWrites()).toHaveLength(0);
         expect(screen.getTextContent()).toContain(t('machinePresets.conflict'));
-        expect(screen.findByTestId('managed-config.error-action')).toBeTruthy();
+        expect(screen.findByTestId('managed-config.preset-changed-action')).toBeTruthy();
         expect(setup()).toEqual(expected);
         expect(stored).toEqual(peer);
         expect(onReturn).not.toHaveBeenCalled();
@@ -5286,6 +5253,84 @@ describe('mounted managed configurator', () => {
     expect(show).not.toHaveBeenCalled();
     await screen.unmount();
   });
+  it.each([
+    { door: 'Repeat Start', edited: false },
+    { door: 'Session Start', edited: false },
+    { door: 'Session Start', edited: true },
+  ])('keeps the open preset coherent in $door (edited: $edited)', async ({ door, edited }) => {
+    const session = door === 'Session Start';
+    const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({
+      width: session ? 390 : 1440, height: 844, scale: 1, fontScale: 1,
+    });
+    restoreViewport = () => viewport.mockRestore();
+    const base = {
+      id: 'repeat', homeId: 'srv_add_server', revision: 3, name: 'Original preset',
+      owner: { kind: 'account' as const, accountId: 'owner' }, controller: defaultController,
+      launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Original preset', choices: { cpu: 2 } },
+      setup: MachineSetupV1Schema.parse({ scripts: [{ body: 'echo old', affects: 'none' }] }),
+    };
+    const presets = [base];
+    const mounted = await mountAddRoute('open-preset', 'server', 'linux', undefined, false, false, presets);
+    await mounted.unmount();
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const heading = vi.fn();
+    const onUse = vi.fn();
+    const serverId = route.params.serverId!;
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={route.params.provisioner!} initialController={defaultController} presetId={base.id}
+      {...(session ? { onUse, startsSession: true, flowHeading: heading } : {})} />);
+    try {
+      const primary = session ? 'managed-config.use' : 'managed-config.create';
+      const expectReady = () => waitForHomeGovernance(() => expect(screen.findByTestId(primary)?.props.disabled).toBe(false));
+      const setupLines = (count: number) => t('machinePresets.setup.setupLines', { count });
+      await expectReady();
+      if (session) expect(heading.mock.lastCall?.[0]).toBe(base.name);
+      else expect(screen.getTextContent()).toContain(base.name);
+      expect(screen.getTextContent()).toContain(setupLines(1));
+      if (edited) {
+        await screen.pressByTestIdAsync('managed-config.flow.more');
+        await act(async () => screen.changeTextByTestId('managed-config.flow.name', 'Local machine name'));
+        expect(screen.findByTestId('managed-config.flow.name')?.props.value).toBe('Local machine name');
+      }
+      const updated = { ...base, revision: 4, name: 'Updated preset',
+        setup: MachineSetupV1Schema.parse({ scripts: [{ body: 'echo new\necho more', affects: 'none' }] }) };
+      presets.unshift(updated);
+      await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'socket', machineResourcesAffect: true }));
+      if (edited) {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.preset-changed-action')).toBeTruthy());
+        expect(screen.findByTestId('managed-config.flow.name')?.props.value).toBe('Local machine name');
+        expect(screen.getTextContent()).toContain(setupLines(1));
+        expect(heading.mock.lastCall?.[0]).toBe(base.name);
+        await screen.pressByTestIdAsync(primary);
+        expect(onUse).toHaveBeenLastCalledWith(expect.objectContaining({
+          selection: expect.objectContaining({ kind: 'preset', revision: 3 }),
+          presetContentOverride: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+            launch: expect.objectContaining({ name: 'Local machine name' }),
+          }) } }),
+        }), { send: true });
+        await screen.pressByTestIdAsync('managed-config.preset-changed-action');
+      }
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(setupLines(2)));
+      if (session) expect(heading.mock.lastCall?.[0]).toBe(updated.name);
+      else expect(screen.getTextContent()).toContain(updated.name);
+      if (edited) expect(screen.findByTestId('managed-config.flow.name')?.props.value).toBe(updated.name);
+      await expectReady();
+      await screen.pressByTestIdAsync(primary);
+      const review = {
+        selection: expect.objectContaining({ kind: 'preset', id: base.id, revision: 4 }),
+        presetContentOverride: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+          launch: expect.objectContaining({ name: updated.name }),
+        }) } }),
+      };
+      if (session) expect(onUse).toHaveBeenLastCalledWith(expect.objectContaining(review), { send: true });
+      else {
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1));
+        expect(acquiredIdentity()).toMatchObject(review);
+      }
+    } finally { await screen.unmount(); }
+  });
+
   it('uses the person\'s own preset at once on a phone, with what it sets up on the page', async () => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();
