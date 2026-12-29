@@ -6,6 +6,17 @@ import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowSnapshot
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import type { RunStorageSnapshot } from './production';
+
+export type PlainRestrictedWorkflowFirstStart = Readonly<{
+  mode: 'plain';
+  grant?: never;
+  runId: string;
+  automationRunId: string;
+  automationId: string;
+  accountId: string;
+  accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+}> & Pick<RestrictedWorkflowFirstStart, 'definition' | 'workflowCopy' | 'launchFacts' | 'launchProfiles'>;
 
 /** A step works, no step works and one waits for a person's answer, or neither. */
 export type WorkflowStepActivity = 'working' | 'waits_for_person' | 'idle';
@@ -30,13 +41,13 @@ export type WorkflowClaimForCoordination = Readonly<{
   /** Recorded boundary Resume, consumed atomically by this successful claim. */
   workflowResumeRequestedRevision?: number;
   accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-  restrictedFirstStart?: RestrictedWorkflowFirstStart & (Readonly<{
+  restrictedFirstStart?: PlainRestrictedWorkflowFirstStart | (RestrictedWorkflowFirstStart & { mode?: 'e2ee' } & (Readonly<{
     grant: NonNullable<AutomationV3WorkerClaimRequest['restrictedRunGrant']>;
   }> | Readonly<{
     grant?: never;
     /** The person's own schedule on somebody else's computer. Their own sign-in starts it, so it needs no grant. */
     retainedTriggerId: string;
-  }>);
+  }> | Readonly<{ grant?: never; keptStart: true }>));
   /**
    * This computer was made for the Run and its setup didn't finish: it failed, or the computer stopped during it. The
    * Run ends with this code, unless a step had begun, which proves that an earlier attempt did finish it.
@@ -62,6 +73,8 @@ export type WorkflowClaimForCoordination = Readonly<{
   causeWorkDepth?: number;
   acceptedEnvelope?: string;
   workflowSnapshot?: AutomationV3WorkerWorkflowSnapshot;
+  /** Accepted snapshot read while binding the saved start to the original owner key envelope. */
+  loadedSnapshot?: RunStorageSnapshot;
   /** Automation origin only: separately frozen occurrence evidence. */
   automationEvidenceEnvelope?: string | null;
   /** Automation origin only: trigger definition envelope carrying per-source defaults. */

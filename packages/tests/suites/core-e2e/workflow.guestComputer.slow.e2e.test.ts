@@ -9,7 +9,7 @@ import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswer
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
@@ -35,6 +35,7 @@ import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
@@ -152,7 +153,8 @@ it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflo
   const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `guest-exit-${mode}`),
     captureEnvironmentKeys: [], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
-  const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath,
+    ...(accessClass === 'restricted' ? { HAPPIER_LOG_LEVEL: 'debug' } : {}) } });
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
   if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
@@ -280,7 +282,8 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
     captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
   // The sign-ins of whoever runs this test must not reach the fake Agent.
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
-  const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath,
+    ...(accessClass === 'restricted' ? { HAPPIER_LOG_LEVEL: 'debug' } : {}) } });
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
   if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
@@ -517,16 +520,21 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
 });
 
 /** An encrypted guest with two AI accounts, one of them their default, and a computer of somebody else who has an account at the same service. */
-async function encryptedGuestSchedules(label: string) {
-  const { owner, guest } = people.encrypted;
+async function guestSchedules(label: string, mode: Mode = 'encrypted', accessClass: 'full' | 'restricted' = 'full') {
+  const { owner, guest } = people[mode];
   const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `agent-${label}`),
     captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
   // The sign-ins of whoever runs this test must not reach the fake Agent.
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
-  const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+  // The custodian's recovery device signs the installation used for scoped encrypted Session births.
+  const pairingOwner = mode === 'encrypted' && accessClass === 'restricted'
+    ? { ...owner, uiCredentials: buildTestAccountCliAuthCredentials({ auth: owner.auth, mode: 'legacy' }) }
+    : owner;
+  const machine = await fixture.enrollDaemon(pairingOwner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath,
+    ...(accessClass === 'restricted' ? { HAPPIER_LOG_LEVEL: 'debug' } : {}) } });
+  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
-  expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
   const { machineId } = machine.target;
   const onMachine = { executionRunTargetMachineId: machineId,
     externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
@@ -578,6 +586,135 @@ async function encryptedGuestSchedules(label: string) {
   const keys = [namedAccount, defaultAccount, ownerAccount].map(({ key }) => key);
   return { guest, agent, machine, act, namedAccount, defaultAccount, keys, step, askedFor, keysOf, signedInWith, schedule, database, makeDue, stillDue };
 }
+
+it.each(modes)('runs a kept guest schedule on a Restricted computer and reopens its accepted Run (%s)', async mode => {
+  const { owner } = people[mode];
+  const { guest, machine, act, namedAccount, keys, step, keysOf, signedInWith, schedule, database, makeDue } =
+    await guestSchedules(`restricted-schedule-${mode}`, mode, 'restricted');
+  const prompt = `restricted-schedule-session-${randomUUID()}`;
+  const title = `restricted-schedule-action-${randomUUID()}`;
+  const expectSavedSignIn = async () => {
+    const attestations = await keysOf(prompt);
+    expect(attestations.length).toBe(1);
+    expect(signedInWith(namedAccount)[0]!.asymmetricMatch(attestations[0])).toBe(true);
+  };
+  try {
+    const saved = await guest.withPersonActionClient(execute => schedule(execute, [
+      step('ask', prompt, namedAccount.choice),
+      { kind: 'wait', id: 'pause', document: document('Continue after the installed computer restarts') },
+      { kind: 'action', id: 'start', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {
+        title: { kind: 'literal', value: title },
+        executionTarget: { kind: 'literal', value: machine.target },
+        agentTarget: { kind: 'literal', value: agentTarget },
+        directory: { kind: 'literal', value: { kind: 'path', path: machine.workspaceDir } },
+        connectedServices: { kind: 'literal', value: namedAccount.choice },
+      } },
+    ]));
+    await machine.restart();
+    await makeDue(saved.triggerId);
+
+    const runId = await guest.withPersonActionClient(async execute => {
+      const runs = async () => WorkflowRunListResultV1Schema.parse(await act(execute, 'workflow.run.list', {
+        automationId: saved.automationId,
+      })).runs;
+      // The Project list can place a Run only after the computer opens and accepts its snapshot.
+      const accountAction = async (actionId: ActionId, input: unknown) => {
+        const settled = await execute(actionId, input);
+        if (!settled.ok) throw new Error(`${actionId} refused: ${settled.errorCode}`);
+        return settled.result;
+      };
+      let runId: string | undefined;
+      await waitFor(async () => {
+        const page = await accountAction('workflow.run.list', { automationId: saved.automationId });
+        runId = WorkflowRunListResultV1Schema.parse(page).runs[0]?.id;
+        return runId !== undefined;
+      }, { timeoutMs: 60_000, intervalMs: 1_000, failFast: true, context: 'the kept schedule starts' });
+      if (!runId) throw new Error('The kept schedule did not start');
+      const wait = (conditions: readonly string[]) => accountAction('workflow.run.wait', { runId, conditions, timeoutSeconds: 180 });
+      const details = async () => WorkflowInvocationListResultV1Schema.parse(
+        await act(execute, 'workflow.run.invocations.list', { runId, includeContent: true })).invocationDetails ?? [];
+      const paused = await wait(['attention', 'terminal']);
+      const invocations = await details();
+      const gate = invocations.find(row => row.progress.invocationPath.blockId === 'pause');
+      const failures = invocations.flatMap(({ progress }) => progress.reason
+        ? [{ blockId: progress.invocationPath.blockId, code: progress.reason.code,
+          phase: progress.reason.failureCause?.phase, errorCode: progress.reason.failureCause?.errorCode }] : []);
+      expect(paused, JSON.stringify(failures)).toMatchObject({ observation: 'needs_attention' });
+      if (!gate) throw new Error(`The kept schedule did not reach its wait step: ${JSON.stringify(failures)}`);
+      await expectSavedSignIn();
+
+      const keyRows = database.prepare('SELECT recipientAccountId, hex(encryptedDataKey) AS envelope FROM WorkflowRunDataKeyEnvelope WHERE runId = ?');
+      const keysBefore = keyRows.all(runId);
+      expect(keysBefore.map(row => ({ recipientAccountId: row.recipientAccountId, hasEnvelope: typeof row.envelope === 'string' })))
+        .toEqual(mode === 'plain' ? [] : [{ recipientAccountId: accountIdOf(guest), hasEnvelope: true }]);
+      await machine.restart();
+      await act(execute, 'workflow.run.invocations.complete_review', { runId, invocation: { recordId: gate.index.id },
+        expectedContentRevision: gate.index.contentRevision, mode: 'use_result' });
+      const finished = await wait(['terminal', 'attention']);
+      const action = (await details()).find(row => row.progress.invocationPath.blockId === 'start');
+      const reason = action?.progress.reason;
+      expect(finished, JSON.stringify({ code: reason?.code, phase: reason?.failureCause?.phase,
+        errorCode: reason?.failureCause?.errorCode })).toMatchObject({
+        observation: 'terminal', run: { id: runId, state: 'succeeded' },
+      });
+      expect(action?.index).toMatchObject({ lifecycle: 'completed' });
+      expect((await runs()).map(row => row.id)).toEqual([runId]);
+      expect(JSON.stringify(keyRows.all(runId)) === JSON.stringify(keysBefore)).toBe(true);
+      await expectSavedSignIn();
+      return runId;
+    }).catch(async error => {
+      const automation = database.prepare(`SELECT a.enabled, a.deletedAt, a.lastRunAt, a.templateVersion,
+        t.kind AS triggerKind, t.enabled AS triggerEnabled, t.nextRunAt, t.scheduledAt,
+        json_extract(a.armedWorkflowGrant, '$.issuerMode') AS grantKind,
+        (SELECT r.errorCode FROM AutomationRun r WHERE r.automationId = a.id ORDER BY r.createdAt DESC LIMIT 1) AS lastErrorCode
+        FROM Automation a LEFT JOIN AutomationTrigger t ON t.id = ? WHERE a.id = ?`).get(saved.triggerId, saved.automationId);
+      const assignments = database.prepare(`SELECT machineId, enabled, priority FROM AutomationAssignment
+        WHERE automationId = ?`).all(saved.automationId);
+      const runs = database.prepare(`SELECT id, state, workflowCustodyState, dueAt, claimedAt, claimedByMachineId,
+        (claimedByWorkerId IS NOT NULL) AS hasWorker, attempt, errorCode FROM AutomationRun
+        WHERE automationId = ? ORDER BY createdAt`).all(saved.automationId);
+      const refusals = database.prepare(`SELECT disposition, reasonCode FROM AutomationTriggerDisposition
+        WHERE automationId = ? ORDER BY observedAt`).all(saved.automationId);
+      console.info('5B HOME', JSON.stringify({ mode, now: Date.now(), automation, assignments, runs, refusals }));
+      try {
+        await guest.withPersonActionClient(async execute => {
+          const input = { automationId: saved.automationId };
+          const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
+          const account = await execute('workflow.run.list', input);
+          const scoped = await execute('workflow.run.list', input, { executionRunTargetMachineId: project.machineId,
+            externalActionTarget: { kind: 'machine', machineId: project.machineId, project } });
+          for (const [view, outcome] of [['account', account], ['project', scoped]] as const) {
+            const status = outcome.ok ? WorkflowRunListResultV1Schema.safeParse(outcome.result).data?.runs.map(
+              ({ id, state, attempt, errorCode }) => ({ id, state, attempt, errorCode })) : { errorCode: outcome.errorCode };
+            console.info('5B LIST', JSON.stringify({ mode, view, status }));
+          }
+        });
+      } catch { console.info('5B LIST', JSON.stringify({ mode, error: 'diagnostic_unavailable' })); }
+      const logPaths = [machine.daemon.state.daemonLogPath, machine.daemon.proc.stdoutPath, machine.daemon.proc.stderrPath];
+      const topics = /automation|claim|kept|grant|workflow|Scoped Session launch refused/giu;
+      const lines = (await Promise.all(logPaths.map(path => path ? readFile(path, 'utf8').catch(() => '') : '')))
+        .flatMap((log, source) => log.split(/\r?\n/u).filter(line => /automation|claim|kept|grant|workflow|Scoped Session launch refused/iu.test(line)).map(line => ({ line, source })))
+        .slice(-60);
+      for (const { line, source } of lines) {
+        const labels = [...new Set((line.match(topics) ?? []).map(topic => topic.toLowerCase()))];
+        const marker = /\[(?:AUTOMATION(?: WORKER)?|WORKFLOW|DAEMON RUN)\]/iu.exec(line)?.[0];
+        const event = /workflow_run_phase|workflow_conversation_refused|target_unavailable|automation_rearm_required|automation_start_unavailable|automation_claim_failed|machine_access_unavailable|content_unavailable|connected_account_missing|requesting_claim|claiming|claimed|paused|settled|Failed to claim|Failed to start|The Home kept the Run|The Run's start failed on this computer|This computer refused the Run's start|The Run's start broke off on this computer|Trigger admission refused before initialization|A Run could not start|Automation Run execution failed before a proven terminal outcome|invalid_input|credential_scope_denied|permission_denied|run_access_denied|server_unreachable|workflow_storage_response_invalid/giu;
+        const signals = [...new Set(line.match(event) ?? [])];
+        const http = /\b(?:HTTP|status[=:])\s*(400|401|403|404|409|429|500|502|503)\b/u.exec(line)?.[1];
+        const stage = /["']?(?:stage|phase)["']?\s*:\s*["'](claim|definition_payload|source|materialization_host|materialization|run_key|home_admission|coordinator_dispatch|session_spawn_start|machine_start_capacity|start_authorization|home_authorization|secret_selection|connected_service_selection|team_selection|birth|grants(?:\.(?:read|installation|connected_account_missing))?|attach\.(?:snapshot|socket_proof|detail_proof))["']/u.exec(line)?.[1];
+        const operation = /["']?operation["']?\s*:\s*["'](accepted-snapshot\.resolve|invocations\.record_admission|invocations\.read_admission|run-key\.census|initialize|get)["']/u.exec(line)?.[1];
+        const fault = /["']?errorName["']?\s*:\s*["'](AxiosError|TypeError|ZodError|ReferenceError|SyntaxError|WorkflowInputResolutionError)["']/u.exec(line)?.[1];
+        const status = /["']?httpStatus["']?\s*:\s*(400|401|403|404|409|429|500|502|503)\b/u.exec(line)?.[1];
+        const grantRefusal = /["']?grantRefusal["']?\s*:\s*["'](target_unavailable|credential_scope_denied|permission_denied|session_not_found|invalid_token|stale_request|not_found)["']/u.exec(line)?.[1];
+        console.info('5B DAEMON', JSON.stringify({ mode, source, marker, labels, signals, http: http ?? status, stage, operation, fault, grantRefusal }));
+      }
+      throw error;
+    });
+    // Each App client owns the active sync connection; sign in as the other Account after the guest disconnects.
+    expect(await owner.executeAsPerson('workflow.run.get', { runId })).toMatchObject({ ok: false });
+    expect((await filesContaining(machine.homeDir, keys)).filter(path => path.endsWith('.log'))).toEqual([]);
+  } finally { database.close(); }
+}, 600_000);
 
 it("runs an encrypted guest's schedule with their own Agent and its saved key on somebody else's computer, also after both changed", async () => {
   const { owner, guest } = people.encrypted;
@@ -726,7 +863,7 @@ async function inspectDaemonAdmission(homeDir: string, runId: string | undefined
 
 it("runs an encrypted guest's schedule on a computer shared with them, also after a restart, until they switch it off", async () => {
   const { guest, machine, act, namedAccount, defaultAccount, keys, step, askedFor, keysOf, signedInWith, schedule, database, makeDue, stillDue } =
-    await encryptedGuestSchedules('schedule');
+    await guestSchedules('schedule');
   const words = `guest-scheduled-${randomUUID()}`;
   const tasks = { named: `guest-named-${randomUUID()}`, byDefault: `guest-default-${randomUUID()}` };
   const pause = { kind: 'wait', id: 'pause', document: document(words) };
@@ -966,7 +1103,7 @@ it('starts and reopens encrypted Reviews on a computer shared with Full access f
 }, 600_000);
 
 it.each(['delete', 'move'] as const)("runs the schedule of a bundled Bot template in an encrypted guest's own Session on a computer shared with them, until they %s it", async end => {
-  const { guest, agent, machine, namedAccount, keys, askedFor, signedInWith, database, makeDue, stillDue } = await encryptedGuestSchedules(`template-${end}`);
+  const { guest, agent, machine, namedAccount, keys, askedFor, signedInWith, database, makeDue, stillDue } = await guestSchedules(`template-${end}`);
   // As the pages send it: only the input says which computer is meant.
   const act = async (execute: Execute, actionId: ActionId, input: unknown) => {
     const settled = await execute(actionId, input);

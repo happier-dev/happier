@@ -77,6 +77,7 @@ import { failAutomationRunWithoutContentInTx } from './automationRunSucceeded';
 import { automationTriggerHasPrivateDefinition, readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from './automationStoredContentRead';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { AutomationValidationError } from './automationValidation';
+import { isAutomationKeptStartGrant, prepareAutomationKeptStartGrantInTx } from './automationKeptStart';
 
 async function readGrantAccountBindingInTx(
     tx: Tx,
@@ -605,7 +606,8 @@ export async function readAutomationTriggerRecipientContextInTx(tx: Tx, input: R
     });
     if (!trigger?.definitionEnvelope) return null;
     const arm = AccountArmedWorkflowGrantV1Schema.safeParse(trigger.automation.armedWorkflowGrant);
-    if (!arm.success || arm.data.issuerMode === 'hosted_escrow' || arm.data.issuerMode === 'private_provision_broker') return null;
+    if (!arm.success || arm.data.issuerMode === 'hosted_escrow' || arm.data.issuerMode === 'private_provision_broker'
+        || arm.data.issuerMode === 'kept_start') return null;
     const grant = arm.data;
     const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(trigger.automation.templateCiphertext);
     const preset = recipe.kind === 'available' ? recipe.recipe.presetTarget : undefined;
@@ -653,8 +655,10 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     grant: AutomationArmingGrantV1;
     termsAcceptance?: HostedTermsAcceptance;
     retainedGrant?: unknown;
+    assignments?: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
 }>): Promise<AccountArmedWorkflowGrantV1> {
     const { accountId, automationId, grant } = input;
+    if (grant.issuerMode === 'kept_start') return prepareAutomationKeptStartGrantInTx(tx, { ...input, grant });
     // A Home without a storage sealing keyring holds nothing; it publishes the same fact as `workflows.hostedEscrow`.
     if (grant.issuerMode === 'hosted_escrow') {
         const refusal = readHostedWorkflowArmRefusal(grant);
@@ -769,11 +773,12 @@ export function queuedArmedWorkflowRunsWhere(accountId: string, automationId: st
 }
 
 async function withdrawQueuedArmedWorkflowStartsForAutomationsInTx(
-    tx: Tx, input: Readonly<{ accountId: string; automationIds: readonly string[]; now: Date }>,
+    tx: Tx, input: Readonly<{ accountId: string; automationIds: readonly string[]; now: Date; triggerIds?: readonly string[] }>,
 ): Promise<void> {
     const { accountId, now } = input;
     const uniqueAutomationIds = [...new Set(input.automationIds)].sort();
-    if (uniqueAutomationIds.length === 0) return;
+    if (uniqueAutomationIds.length === 0 || input.triggerIds?.length === 0) return;
+    const source = input.triggerIds ? { triggerId: { in: [...input.triggerIds] } } : {};
     const runs: Array<{ id: string; automationId: string | null; revision: number }> = [];
     for (const chunk of portableQueryChunks({ values: uniqueAutomationIds, bindingsPerValue: 1, fixedBindings: 6 })) {
         const where: Prisma.AutomationRunWhereInput = chunk.length === 1
@@ -784,7 +789,7 @@ async function withdrawQueuedArmedWorkflowStartsForAutomationsInTx(
                 automation: { is: { armedWorkflowGrant: { not: prismaRuntime.DbNull } } },
             };
         runs.push(...await tx.automationRun.findMany({
-            where,
+            where: { ...where, ...source },
             select: { id: true, automationId: true, revision: true },
             orderBy: [{ automationId: 'asc' }, { id: 'asc' }],
         }));
@@ -793,7 +798,7 @@ async function withdrawQueuedArmedWorkflowStartsForAutomationsInTx(
         if (run.automationId === null) continue;
         await failAutomationRunWithoutContentInTx({
             tx, accountId, runId: run.id, previousState: 'queued', now,
-            where: { ...queuedArmedWorkflowRunsWhere(accountId, run.automationId), revision: run.revision },
+            where: { ...queuedArmedWorkflowRunsWhere(accountId, run.automationId), ...source, revision: run.revision },
             errorCode: rearmRequired.status, settleWorkflowCustody: true,
         });
     }
@@ -801,12 +806,13 @@ async function withdrawQueuedArmedWorkflowStartsForAutomationsInTx(
 
 /** Retire pending work while the previous arm is still identifiable in its locked definition. */
 export async function withdrawQueuedArmedWorkflowStartsInTx(
-    tx: Tx, input: Readonly<{ accountId: string; automationId: string; now: Date }>,
+    tx: Tx, input: Readonly<{ accountId: string; automationId: string; now: Date; triggerIds?: readonly string[] }>,
 ): Promise<void> {
     await withdrawQueuedArmedWorkflowStartsForAutomationsInTx(tx, {
         accountId: input.accountId,
         automationIds: [input.automationId],
         now: input.now,
+        triggerIds: input.triggerIds,
     });
 }
 
@@ -850,7 +856,8 @@ export async function loadAutomationArmingReadbacks(
 ): Promise<ReadonlyMap<string, AutomationArmingReadbackV1> | undefined> {
     if (rows.length === 0) return undefined;
     const armed = await db.automation.findMany({
-        where: { accountId, id: { in: rows.map(row => row.id) }, armedWorkflowGrant: { not: prismaRuntime.DbNull } },
+        where: { accountId, id: { in: rows.map(row => row.id) }, armedWorkflowGrant: { not: prismaRuntime.DbNull },
+            NOT: { armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'kept_start') } },
         select: { id: true },
     });
     if (armed.length === 0) return undefined;
@@ -984,7 +991,7 @@ export async function readArmedWorkflowStartForRunInTx(
     if (!run) return { status: 'no_run' };
     if (run.state === 'failed' && run.attempt === 0 && run.errorCode === rearmRequired.status) return rearmRequired;
     const row = run.automation;
-    if (!row || row.armedWorkflowGrant === null) return { status: 'unarmed' };
+    if (!row || row.armedWorkflowGrant === null || isAutomationKeptStartGrant(row.armedWorkflowGrant)) return { status: 'unarmed' };
     // Sent to one computer, not to the Preset: the sealed start is for the Preset's computers, so this Run starts without it.
     if (!placedTarget && hasExplicitAutomationRunTarget(run.admittedPresetPlacement)) return { status: 'unarmed' };
     const approvedOccurrence = hasApprovedArmedOccurrence(run);
@@ -1003,6 +1010,7 @@ export async function readArmedWorkflowStartForRunInTx(
     const parsed = AccountArmedWorkflowGrantV1Schema.safeParse(row.armedWorkflowGrant);
     if (!parsed.success) return rearmRequired;
     const grant = parsed.data;
+    if (grant.issuerMode === 'kept_start') return { status: 'unarmed' };
     if (grant.issuerMode === 'private_provision_broker') {
         const arm = grant.brokerArm;
         if (!arm) {

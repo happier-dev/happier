@@ -4,7 +4,9 @@ import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationKeptStartClaimV1Schema, AutomationRunCauseSchema, automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { prepareAutomationKeptStartGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -174,6 +176,86 @@ it('reclaims a pressed plain Workflow on the same Restricted installation after 
 });
 
 const otherRunId = 'c0d3bd85-e8e2-498d-a12a-a01448807e48';
+
+it.each(['plain', 'e2ee'] as const)('opens a kept %s Automation for its requester and reclaims the accepted Run after restart', async mode => {
+  const homeId = `srv_${'r'.repeat(32)}`;
+  const automationId = 'saved-automation';
+  const machineId = 'shared-machine';
+  const installationId = '11c4d65c-d3b7-4868-a416-b18d9ee29c1c';
+  const armingGrantId = 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7';
+  const accountId = 'workflow-requester';
+  const custodianAccountId = 'installed-account';
+  const accountCurrentness = { mode, version: 1, contentKeyFingerprint: mode === 'plain' ? null : 'requester-root' };
+  const machineAdmission = { actorAccountId: accountId, custodianAccountId, machineId, installationId, role: 'use' as const, encryptionMode: mode };
+  const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-1',
+    triggerRevision: 1, occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } });
+  if (cause.kind !== 'trigger' || cause.triggerKind !== 'schedule') throw new Error('Expected schedule');
+  const acceptedEnvelope = JSON.stringify(mode === 'plain' ? { t: 'plain', v: { title: task } } : { t: 'encrypted', c: 'accepted' });
+  const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({ inlineDefinition: { version: 1, inputs: [], defaults: {}, blocks: [
+    { kind: 'wait', id: 'approval', execution: {}, document: { text: task, references: [], attachments: [] } },
+  ] }, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } });
+  const seed = random(32);
+  const installationRecipient = await createXWingDraft11Recipient(seed);
+  const ownerRecipient = await createXWingDraft11Recipient(random(32));
+  const computer = { homeId, accountId, automationId, machineId, installationId,
+    installationXWingPublicKey: encodeBase64(installationRecipient.publicKey, 'base64url') };
+  const grantInput = { armingGrantId, settings: AccountSettingsSchema.parse({}), keepStartContent: false, computer,
+    start: { automationId, templateVersion: 4, content: definition, workflowCopy: { children: {} } } };
+  const grant = await prepareAutomationKeptStartGrantV1(mode === 'plain' ? { ...grantInput, mode } : {
+    ...grantInput, mode, contentRoot: random(32), randomBytes: random, runKeyCensus: { ownerAccountId: accountId,
+      ownerAccountCurrentness: accountCurrentness, ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(ownerRecipient.publicKey),
+        bindingFingerprint: computeContentPublicKeyFingerprint(ownerRecipient.publicKey) } },
+  });
+  const { keptMaterial, stepActionIds } = grant;
+  if (keptMaterial.partB === 'keep_saved') throw new Error('An explicit Save brings Part B');
+  const keptStart = AutomationKeptStartClaimV1Schema.parse({ v: 1, runId, homeId, automationId, templateVersion: 4, armingGrantId,
+    ...machineAdmission, tokenEpoch: 0, stepActionIds, keptMaterial });
+  const automation = { id: automationId, name: 'Evening', enabled: true };
+  const runKeys: string[] = [];
+  const coordinate = vi.fn(async (_claim: WorkflowClaimForCoordination, start: PressedRestrictedWorkflowStart) => {
+    if (start.kept?.mode === 'e2ee') runKeys.push(encodeBase64(start.kept.start.runDataKey));
+    return { state: 'paused' as const };
+  });
+  const loadInstallationXWingSeed = vi.fn(async () => {
+    if (mode === 'plain') throw new Error('A plain Automation has no sealed Run key');
+    return seed.slice();
+  });
+  const run = async (attempt: number, record = keptStart, admission = machineAdmission) => {
+    const claimed = { protocol: 'v3' as const, automation, keptStart: record, accountCurrentness,
+      run: { id: runId, automationId, recipeKind: 'workflow-v2' as const, leaseExpiresAt: Date.now() + lease, attempt, revision: attempt,
+        triggerId: cause.triggerId, cause, executionInputEnvelope: JSON.stringify(mode === 'plain'
+          ? { t: 'plain', v: definition } : { t: 'encrypted', c: 'sealed-template' }),
+        resultDelivery: { kind: 'none' as const }, causeWorkDepth: 0, machineAdmission: admission,
+        ...(attempt === 1 ? {} : { workflowAcceptedSnapshotEnvelope: acceptedEnvelope }) } };
+    const failRun = vi.fn<AutomationClaimClient['failRun']>();
+    const worker = createInstalledRestrictedWorkflowFirstStartWorker({ serverId: 'server-1', homeId, accountId: custodianAccountId,
+      machineId, installationId, leaseDurationMs: lease, loadInstallationXWingSeed, coordinate,
+      claimRun: vi.fn<AutomationClaimClient['claimRun']>().mockResolvedValueOnce(claimed).mockResolvedValue({ protocol: 'v3', run: null, automation: null }),
+      heartbeatRun: async () => Date.now() + lease, failRun, canStart: () => true, reportResult: vi.fn(), reportError: vi.fn() });
+    try { await worker.catchUp(); await vi.advanceTimersByTimeAsync(0); } finally { await worker.stop(); }
+    return failRun.mock.calls;
+  };
+  expect(await run(1)).toEqual([]);
+  expect(await run(2)).toEqual([]);
+  const anotherRequester = { ...machineAdmission, actorAccountId: 'different-requester' };
+  for (const [record, admission] of [
+    [{ ...keptStart, automationId: 'different-automation' }, machineAdmission],
+    [{ ...keptStart, templateVersion: 5 }, machineAdmission],
+    [{ ...keptStart, installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1d' }, machineAdmission],
+    [{ ...keptStart, ...anotherRequester }, anotherRequester],
+  ] as const) {
+    expect(await run(1, record, admission)).toEqual([[expect.objectContaining({ runId, errorCode: 'content_unavailable',
+      errorDetailEnvelope: null, pressedWorkflowRun: true })]]);
+  }
+  expect(coordinate.mock.calls).toEqual([
+    [expect.objectContaining({ runId, automationId, attempt: 1, automationCause: cause, restrictedFirstStart: expect.objectContaining({ definition }) }),
+      expect.objectContaining({ machineAdmission, birth: null })],
+    [expect.objectContaining({ runId, automationId, attempt: 2, acceptedEnvelope }),
+      expect.objectContaining({ machineAdmission, birth: null })],
+  ]);
+  expect(runKeys).toEqual(mode === 'plain' ? [] : [expect.any(String), runKeys[0]]);
+  if (mode === 'plain') expect(loadInstallationXWingSeed).not.toHaveBeenCalled();
+});
 
 it('drains two pressed Workflows from one wake and settles when the queue is empty', async () => {
   const queued = [{ runId, attempt: 1 }, { runId: otherRunId, attempt: 1 }];

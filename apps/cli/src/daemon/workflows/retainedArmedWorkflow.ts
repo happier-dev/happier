@@ -1,8 +1,6 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { openRetainedArmedWorkflowV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -12,7 +10,7 @@ import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttri
 import type { WorkflowClaimCoordinationResult } from './production';
 import { openKeptWorkflowSession } from './keptWorkflowSession';
 import { readHeldWorkflowRun } from './requesterCustody';
-import { bindHeldRunKey, bindRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
+import { bindHeldRunKey, bindRestrictedStartToCredentials, sealKeptRunStartEnvironments } from './restrictedWorkflowRunClaimPlaintext';
 import type { WorkflowClaimForCoordination } from './worker';
 
 /** The schedule a kept Workflow belongs to: a due start names it, "Run now" doesn't. */
@@ -61,13 +59,7 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
       const keptEnvironment = kept?.birth.signIns?.startEnvironments;
       if (signIns && typeof keptEnvironment === 'string') {
         signIns = { ...signIns, startEnvironments: keptEnvironment };
-      } else if (signIns && Array.isArray(signIns.startEnvironments)) {
-        const recipient = await createXWingDraft11Recipient(installationXWingSeed);
-        try {
-          signIns = { ...signIns, startEnvironments: await sealWorkflowStartEnvironmentsV1({ environments: signIns.startEnvironments,
-            scope: { homeId, accountId, runId, installationId }, recipientXWingPublicKey: recipient.publicKey, randomBytes }) };
-        } finally { recipient.secretKey.fill(0); }
-      }
+      } else signIns = await sealKeptRunStartEnvironments(signIns, installationXWingSeed, { homeId, accountId, runId, installationId }, randomBytes);
       const start = { ...opened, signIns, ...(kept ? { recipientKeyEnvelopes: opened.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
         encryptedDataKey: kept.birth.dataEncryptionKey })) } : {}) };
       return await input.run(claim.acceptedEnvelope === undefined

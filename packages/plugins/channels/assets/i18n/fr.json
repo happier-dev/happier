@@ -348,6 +348,8 @@
   "plugins.channels.surface.bindingCreateCreated": "Conversation liée.",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "Ce workflow ne peut pas renvoyer de résultat final",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "Choisissez « Ne pas répondre » pour enregistrer. Le workflow s’exécute quand même, mais ne peut pas répondre dans la conversation.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Les réponses sont indisponibles",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Les Workflows exécutés sur des ordinateurs à accès restreint ne peuvent pas encore répondre aux messages de comptes chiffrés.",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "Le bot n’a pas pu faire cette recherche",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "Vérifie le bot dans ses réglages, puis réessaie.",
   "plugins.channels.surface.bindingCreateFailedTitle": "Impossible d’associer cette conversation",

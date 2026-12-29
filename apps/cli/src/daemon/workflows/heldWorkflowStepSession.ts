@@ -78,13 +78,14 @@ export function isHeldWorkflowStepSession(heldRun: NonNullable<StoredCredentials
  */
 export function readHeldWorkflowStepAccounts(credentials: StoredCredentials | undefined,
   selection: Parameters<typeof readWorkflowStepAccountsV1>[0]): ReturnType<typeof readWorkflowStepAccountsV1> {
-  return readWorkflowStepAccountsV1(selection, credentials?.heldWorkflowRun?.birth.signIns);
+  return readWorkflowStepAccountsV1(selection, credentials?.heldWorkflowRun?.birth.signIns ?? credentials?.pressedWorkflowRun?.signIns);
 }
 
 /** The Provider connection a step's model names, as the Run brought it. Only a computer made for the Run is the person's own. */
 export function selectHeldWorkflowStepProvider(credentials: StoredCredentials, modelSelection: SessionModelSelection | null | undefined,
   machineId: string): ReturnType<typeof selectWorkflowStepProviderV1> {
-  return selectWorkflowStepProviderV1(credentials.heldWorkflowRun?.birth.signIns ?? credentials.pressedWorkflowRun?.providerSignIns, modelSelection,
+  return selectWorkflowStepProviderV1(credentials.heldWorkflowRun?.birth.signIns ?? credentials.pressedWorkflowRun?.signIns
+    ?? credentials.pressedWorkflowRun?.providerSignIns, modelSelection,
     { machineId, own: Boolean(readRestrictedMachineCredentialScope(credentials.token)?.managedEnrollment) });
 }
 

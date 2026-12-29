@@ -27,7 +27,7 @@ import { dirname } from 'node:path';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
@@ -92,6 +92,10 @@ describe('CLI workflow trigger Account codec', () => {
       return { mode, updatedAt };
     });
     home.get('/v1/account/encryption/currentness', async () => network.currentness());
+    home.get('/v2/account/settings', async (_request, reply) => (await network.currentness()).mode === 'plain'
+      ? { version: 1, content: { t: 'plain', v: {} } } : reply.code(404).send());
+    home.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async () => ({ status: 'absent' }));
+    home.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [] }));
     home.get('/v1/artifacts/:artifactId/access/grants', async () => network.grants());
     home.get('/v2/sessions/:sessionId', async () => ({ session: await network.session() }));
     registerOtherComputerSignInRoute(home);
@@ -201,6 +205,26 @@ describe('CLI workflow trigger Account codec', () => {
       project: { machineId: 'missing-machine', directory: '/work' }, trigger })).rejects.toMatchObject({ code: 'requester_custody_unavailable', failureCause: { errorCode: 'admission_unavailable' } });
     expect(network.machineRpc).not.toHaveBeenCalled();
     expect(network.create).not.toHaveBeenCalled();
+  });
+  it('saves a keyless Account schedule on an offline Restricted Machine with a kept arm', async () => {
+    network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const machineId = 'shared-machine';
+    const installationId = 'installation';
+    network.publishedMachine.mockResolvedValue({ row: { id: machineId, kind: 'persistent', installationId, active: false, accessClass: 'restricted',
+      ...machineRowKeysFixture(installation), access: { sessionStart: 'scoped',
+        custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+    }, legacyOwnerOnly: false });
+    const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+    const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
+    const actions = createCliWorkflowTriggerActions({ credentials: { token, encryption: null }, resolveWorkflow: async () => ({ definition }),
+      requesterCustody: { serverId: 'requester-profile', serverIdentityId: 'srv_shared_home' } });
+    await actions.add({ target: { kind: 'inline', definition }, project: { machineId, directory: '/work' }, trigger });
+    expect(network.machineRpc).not.toHaveBeenCalled();
+    expect(network.create).toHaveBeenCalledOnce();
+    expect(network.create.mock.calls[0]?.[0].input.restrictedArmingGrant).toMatchObject({
+      issuerMode: 'kept_start', machineId, installationId, keptMaterial: { mode: 'plain' },
+    });
   });
   it.each(['restricted', undefined] as const)('M7-1 refuses foreign custody with access class %s before sealing or delivery', async effectiveAccessClass => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });

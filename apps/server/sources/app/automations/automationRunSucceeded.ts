@@ -27,6 +27,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import { projectAutomationRunState } from './automationTypes';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { workflowTriggerAdmissionSlotWhere } from '@/app/workflows/workflowTriggerAdmission';
+import { discardSettledWorkflowRunStartMaterialInTx } from '@/app/workflows/pressedWorkflowRunAdmission';
 
 type AutomationTerminalState = "succeeded" | "failed" | "cancelled" | "outcome_uncertain" | "skipped";
 
@@ -83,6 +84,10 @@ export async function failAutomationRunWithoutContentInTx(params: Readonly<{
     const run = await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
         runId: params.runId, previousState: params.previousState, state, now: params.now,
         eventPayload: { errorCode: params.errorCode } });
+    // Direct Workflow Runs have no Automation terminal effects.
+    if (run === null && params.settleWorkflowCustody) {
+        await discardSettledWorkflowRunStartMaterialInTx(params.tx, [params.runId]);
+    }
     // Only a Workflow has the page this news opens.
     if (params.tellPerson && run && run.workflowCustodyState !== null) {
         afterTx(params.tx, () => { void submitRunAlert({ accountId: params.accountId, runId: params.runId, updateKind: 'failed' }); });
@@ -141,6 +146,9 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         || run.state !== params.state
     ) return null;
 
+    if (run.workflowCustodyState === 'settled') {
+        await discardSettledWorkflowRunStartMaterialInTx(params.tx, [run.id]);
+    }
     await discardUnstartedWorkflowAdmissionsTx(params.tx, [run]);
 
     if (run.cloudJobKind === 'gsc_sync' || run.cloudJobKind === 'social_publish' || run.cloudJobKind === 'seo_crawl') {

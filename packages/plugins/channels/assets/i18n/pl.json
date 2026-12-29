@@ -348,6 +348,8 @@
   "plugins.channels.surface.bindingCreateCreated": "Powiązano rozmowę.",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "Ten przepływ pracy nie może zwrócić wyniku końcowego",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "Wybierz „Nie odpowiadaj”, aby zapisać. Przepływ pracy i tak działa, ale nie może odpowiedzieć w rozmowie.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Odpowiedzi są niedostępne",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Przepływy pracy na komputerach z ograniczonym dostępem nie mogą jeszcze odpowiadać na wiadomości z zaszyfrowanych kont.",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "Bot nie mógł tego wyszukać",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "Sprawdź bota w jego ustawieniach, a potem spróbuj ponownie.",
   "plugins.channels.surface.bindingCreateFailedTitle": "Nie udało się połączyć tej rozmowy",

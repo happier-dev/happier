@@ -6,10 +6,12 @@ import { ExternalActionExecutionAuthorizationV1Schema, isRestrictedWorkflowStart
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
+import { AutomationKeptStartStoredClaimV1Schema, type AutomationKeptStartStoredClaimV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { workflowRunHeldByMachineWhere } from './workflowRunHeldByMachine';
 import type { Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 type PressedWorkflowRunIdentity = Readonly<{
     runId: string;
@@ -43,40 +45,121 @@ export function storePressedWorkflowRunAssignment(
 }
 
 export function isPressedWorkflowRunAssignment(raw: unknown): boolean {
-    return readRecord(readRecord(raw).binding).restrictedWorkflowStart === true;
+    return readRecord(readRecord(raw).binding).restrictedWorkflowStart === true
+        || readRecord(readRecord(raw).keptStart).v === 1;
 }
 
-/** The existing assignment is the custody record for this accepted direct Run. */
-export function pressedWorkflowRunAssignmentWhere(placement: Readonly<{ machineId: string; installationId: string }>) {
+type KeptStartFrozen = Pick<AutomationKeptStartStoredClaimV1, 'templateVersion' | 'armingGrantId' | 'stepActionIds' | 'keptMaterial'>;
+type KeptStartAssignment = Omit<AutomationKeptStartStoredClaimV1, keyof KeptStartFrozen | 'runId'> & {
+    frozen?: KeptStartFrozen;
+};
+
+export function storeKeptWorkflowRunAssignment(keptStart: KeptStartAssignment) {
+    return { keptStart };
+}
+
+export function freezeKeptWorkflowRunAssignment(claim: AutomationKeptStartStoredClaimV1) {
+    const { runId: _runId, templateVersion, armingGrantId, stepActionIds, keptMaterial, ...placement } = claim;
+    return storeKeptWorkflowRunAssignment({ ...placement, frozen: { templateVersion, armingGrantId, stepActionIds, keptMaterial } });
+}
+
+export function readKeptWorkflowRunAssignment(raw: unknown, identity: Omit<PressedWorkflowRunIdentity, 'runId'>) {
+    const kept = readRecord(readRecord(raw).keptStart);
+    return kept.v === 1 && kept.actorAccountId === identity.accountId
+        && kept.custodianAccountId === identity.custodianAccountId
+        && kept.machineId === identity.machineId && kept.installationId === identity.installationId
+        ? kept : null;
+}
+
+export function readFrozenKeptWorkflowRunAssignment(raw: unknown, identity: PressedWorkflowRunIdentity & { automationId: string | null }) {
+    const kept = readKeptWorkflowRunAssignment(raw, identity);
+    if (!kept || kept.automationId !== identity.automationId || !kept.frozen) return null;
+    const { frozen, ...placement } = kept;
+    const parsed = AutomationKeptStartStoredClaimV1Schema.safeParse({ ...readRecord(frozen), ...placement, runId: identity.runId });
+    return parsed.success ? parsed.data : null;
+}
+
+export function keptWorkflowRunAssignmentWhere() {
+    return { restrictedRunGrant: jsonPathEquals(['keptStart', 'v'], 1) } satisfies Prisma.AutomationRunAssignmentWhereInput;
+}
+
+/** The existing assignment is the custody record for this accepted Run. */
+export function pressedWorkflowRunAssignmentWhere(placement: Readonly<{ machineId: string; installationId: string }>, keptOnly?: boolean) {
     return {
         machineId: placement.machineId,
         admittedMachineInstallationId: placement.installationId,
-        restrictedRunGrant: jsonPathEquals(['binding', 'restrictedWorkflowStart'], true),
+        ...(keptOnly ? keptWorkflowRunAssignmentWhere() : { OR: [
+            { restrictedRunGrant: jsonPathEquals(['binding', 'restrictedWorkflowStart'], true) },
+            keptWorkflowRunAssignmentWhere(),
+        ] }),
     } satisfies Prisma.AutomationRunAssignmentWhereInput;
+}
+
+/** Call in the transaction that settles custody. History retains only the placement binding. */
+export async function discardSettledWorkflowRunStartMaterialInTx(tx: Tx, runIds: readonly string[]): Promise<void> {
+    for (const ids of portableQueryChunks({ values: runIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const assignments = await tx.automationRunAssignment.findMany({
+            where: { runId: { in: [...ids] }, OR: [
+                { restrictedRunGrant: jsonPathEquals(['binding', 'restrictedWorkflowStart'], true) },
+                keptWorkflowRunAssignmentWhere(),
+            ] },
+            select: { runId: true, machineId: true, restrictedRunGrant: true },
+        });
+        for (const { runId, machineId, restrictedRunGrant: raw } of assignments) {
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+            const { binding, keptStart } = raw;
+            let retained: Prisma.InputJsonObject;
+            if (binding && readRecord(binding).restrictedWorkflowStart === true && typeof raw.token === 'string') {
+                retained = { binding };
+            } else if (keptStart && typeof keptStart === 'object' && !Array.isArray(keptStart) && keptStart.frozen) {
+                const { frozen: _start, ...placement } = keptStart;
+                retained = { keptStart: placement };
+            } else continue;
+            await tx.automationRunAssignment.update({
+                where: { runId_machineId: { runId, machineId } },
+                data: { restrictedRunGrant: retained },
+            });
+        }
+    }
 }
 
 export { readPressedWorkflowStepRecordId } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 export async function readActivePressedWorkflowRunInTx(reader: Pick<Tx, 'automationRun'>, input: Readonly<{
     runId: string; accountId?: string; custodianAccountId: string; machineId: string; installationId: string;
-    beforeBegin?: boolean; stepRecordId?: string; stepActionId?: string;
+    beforeBegin?: boolean; keptStartOnly?: boolean; stepRecordId?: string; stepActionId?: string;
 }>) {
-    const assignment = pressedWorkflowRunAssignmentWhere(input);
+    const assignment = pressedWorkflowRunAssignmentWhere(input, input.keptStartOnly);
     const active = await reader.automationRun.findFirst({
         where: { id: input.runId, accountId: input.accountId, workflowCustodyState: 'pending',
-            OR: [{ originKind: 'direct' }, { originKind: 'automation', causeKind: 'manual', managedCreationId: { not: null } }],
+            OR: [{ originKind: 'direct' }, { originKind: 'automation', causeKind: 'manual', managedCreationId: { not: null } },
+                { originKind: 'automation', assignments: { some: { ...assignment, ...keptWorkflowRunAssignmentWhere() } } }],
             ...workflowRunHeldByMachineWhere(input.machineId),
             ...(!input.beforeBegin ? { workflowCheckpointEnvelope: { not: null } } : {}),
             ...(input.stepRecordId ? { workflowInvocations: { some: { id: input.stepRecordId, lifecycle: { in: [...WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1] } } } } : {}),
             assignments: { some: assignment } },
-        select: { accountId: true, assignments: { where: assignment, take: 1, select: { restrictedRunGrant: true } } },
+        select: { accountId: true, automationId: true, originKind: true,
+            assignments: { where: assignment, take: 1, select: { restrictedRunGrant: true } } },
     });
     if (!active) return null;
-    const start = readPressedWorkflowRunAssignment(active.assignments[0]?.restrictedRunGrant,
-        { ...input, accountId: active.accountId })?.pressedWorkflowStart;
+    const raw = active.assignments[0]?.restrictedRunGrant;
+    const identity = { ...input, accountId: active.accountId };
+    if (active.originKind === 'automation') {
+        const kept = readFrozenKeptWorkflowRunAssignment(raw, { ...identity, automationId: active.automationId });
+        if (kept) {
+            if (input.stepActionId !== undefined && !kept.stepActionIds.includes(input.stepActionId)) return null;
+            return { kind: 'kept_start' as const, stepActionIds: kept.stepActionIds, binding: {
+                serverIdentityId: kept.homeId, accountId: kept.actorAccountId, custodianAccountId: kept.custodianAccountId,
+                machineId: kept.machineId, installationId: kept.installationId, admittedMachineRole: kept.role,
+                accountEncryptionMode: kept.encryptionMode, tokenEpoch: kept.tokenEpoch,
+            } };
+        }
+    }
+    if (input.keptStartOnly) return null;
+    const start = readPressedWorkflowRunAssignment(raw, identity)?.pressedWorkflowStart;
     if (!start || input.stepActionId !== undefined
         && !start.binding.workflowRequesterConfirmation?.stepActionIds?.includes(input.stepActionId)) return null;
-    return start;
+    return { kind: 'pressed' as const, binding: start.binding };
 }
 
 function readPressedWorkflowRunAssignment(raw: unknown, identity: PressedWorkflowRunIdentity) {

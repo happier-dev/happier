@@ -2104,4 +2104,32 @@ describe('saving an unattended trigger held by Happier', () => {
             home.encryption.retireAccountMaterial();
         }
     });
+
+    it.each(['plain', 'e2ee'] as const)('saves a %s Account schedule on an offline Restricted Machine with a kept arm', async mode => {
+        const home = await createArmingHome('e2ee', undefined, mode);
+        const machineId = 'restricted-computer';
+        const installationId = 'restricted-installation';
+        const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'machine-owner', machine: createMachineFixture({
+            id: machineId, active: false, accessClass: 'restricted', installationId, installationPublicKey: encodeBase64(signer.publicKey),
+            access: { custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
+        }) });
+        harness.answer(home.serverId, 'POST /v1/machines/read-batch', { body: MachineReadBatchResponseV1Schema.parse({
+            results: [{ machineId, status: 'found', machine }],
+        }) });
+        if (mode === 'plain') harness.answer(home.serverId, 'POST /v3/automations/runs/workflow-storage', { status: 500, body: {} });
+
+        try {
+            await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project: { machineId, directory: '/repo' }, trigger: schedule });
+            expect(home.writes).toEqual([{ method: 'POST', input: expect.objectContaining({ restrictedArmingGrant: expect.objectContaining({
+                issuerMode: 'kept_start', machineId, installationId, keptMaterial: expect.objectContaining({ mode }),
+            }) }) }]);
+            expect(home.writes[0]?.input.restrictedArmingGrant).not.toHaveProperty('triggerId');
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
 });

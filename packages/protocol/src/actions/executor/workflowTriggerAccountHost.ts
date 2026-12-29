@@ -1,3 +1,4 @@
+import type { AutomationKeptStartGrantRequestV1 } from '../../automations/automationApiV3.js';
 import type { AutomationTriggerId } from '../../automations/automationTriggerIdentity.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { automationCreateHeaderMatches, AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '../../automations/automationApiV3.js';
@@ -1171,12 +1172,22 @@ if (trigger.kind === 'sessionLifecycle') {
     }
   };
   type KeptDefinition = Pick<AutomationDefinitionListItem, 'workflowDefinitionId' | 'scopeSessionId' | 'templateVersion'>
-    & Readonly<{ recipe: AutomationDefinitionCreateRequest['executionRecipe'] | AutomationDefinitionDetail['executionRecipe']; triggers: readonly RequesterScopeTrigger[] }>;
-  /** Another person's computer can't open this Account's Library, so a schedule there gets the Workflow as this save reads it. */
-  const keptWorkflowReader = (kept: KeptDefinition | undefined, scope: WorkflowRequesterScopeTarget, left: (versions: ArmedWorkflowVersionsV1) => void, signal?: AbortSignal) => {
+    & Readonly<{
+      recipe: AutomationDefinitionCreateRequest['executionRecipe'] | AutomationDefinitionDetail['executionRecipe'];
+      triggers: readonly RequesterScopeTrigger[];
+      fixedMachineId?: string;
+      plainMessageScope?: WorkflowRequesterScopeTarget;
+    }>;
+  const fixedMachine = (assignments: readonly Readonly<{ machineId: string; enabled?: boolean }>[]) => {
+    const enabled = assignments.filter(assignment => assignment.enabled !== false);
+    return enabled.length === 1 ? enabled[0]!.machineId : undefined;
+  };
+  /** Another person's computer needs the Workflow this Save reads from the requester's Library. */
+  const keptWorkflowReader = (kept: KeptDefinition | undefined, scope: WorkflowRequesterScopeTarget,
+    left: (versions: ArmedWorkflowVersionsV1) => void, signal?: AbortSignal) => {
     const recipe = kept?.recipe;
     if (!kept || recipe?.v !== 2 || recipe.visibleTeamId || recipe.placement || recipe.presetTarget || recipe.poolTarget
-      || kept.triggers.find(({ id }) => id === scope.scopeId)?.definition.kind !== 'schedule') return undefined;
+      || (scope !== kept.plainMessageScope && kept.triggers.find(({ id }) => id === scope.scopeId)?.definition.kind !== 'schedule')) return undefined;
     return async (computer: Parameters<NonNullable<ReadKeptWorkflow>>[0], readSignIns: ReadKeptWorkflowSignInsV1,
       readSessionKey: Parameters<NonNullable<ReadKeptWorkflow>>[2]): Promise<KeptWorkflowStartV1> => {
       const { context } = sealedWorkflowRecipes.get(recipe) ?? await openWorkflowDefinition(recipe);
@@ -1239,30 +1250,41 @@ if (trigger.kind === 'sessionLifecycle') {
   };
   const commitRequesterScopes = async (
     previous: ReturnType<typeof requesterScopes>, next: ReturnType<typeof requesterScopes>,
-    write: (armedWorkflow?: ArmedWorkflowVersionsV1) => Promise<AutomationDefinitionDetail>, beforeWrite?: () => Promise<void>, signal?: AbortSignal,
+    write: (armedWorkflow?: ArmedWorkflowVersionsV1, keptGrant?: AutomationKeptStartGrantRequestV1) => Promise<AutomationDefinitionDetail>, beforeWrite?: () => Promise<void>, signal?: AbortSignal,
     kept?: KeptDefinition, preserveExistingCustody = false,
   ) => {
     let armedWorkflow: ArmedWorkflowVersionsV1 | undefined;
+    let keptGrant: AutomationKeptStartGrantRequestV1 | undefined;
     // A scope with an earlier kept version gets the new one after the commit; a new scope still refuses before it.
     const keptBefore = new Set(previous.map(requesterScopeKey));
     const publications: Array<(templateVersion: number) => Promise<void>> = [];
     const rollback = new Map<string, () => Promise<void>>();
     try {
-      for (const scope of next) {
+      const messageScope = kept?.plainMessageScope;
+      for (const scope of messageScope ? [...next, messageScope] : next) {
         const existing = keptBefore.has(requesterScopeKey(scope));
         if (existing && preserveExistingCustody) continue;
         const readKeptWorkflow = keptWorkflowReader(kept, scope, versions => { armedWorkflow = versions; }, signal);
-        const undo = await params.workflowRequesterCustody?.retain(scope, { signal,
+        if (scope === messageScope && !readKeptWorkflow) continue;
+        const keptStartKind = readKeptWorkflow && !kept?.scopeSessionId && kept?.fixedMachineId === scope.machineId
+          ? scope === messageScope ? 'plain_message' : 'schedule' : undefined;
+        if (keptGrant?.machineId === scope.machineId && keptStartKind) continue;
+        const retained = await params.workflowRequesterCustody?.retain(scope, { signal,
           ...(isRepositoryWorkflowBindingV1(kept?.workflowDefinitionId)
-            ? { keptStartRefusal: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } : {}),
-          ...(readKeptWorkflow ? { readKeptWorkflow,
-            ...(existing ? { publishKeptWorkflowAfterCommit: publish => { publications.push(publish); } } : {}) } : {}) });
-        if (undo) rollback.set(requesterScopeKey(scope), undo);
+            ? { keptStartRefusal: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } : {}), ...(readKeptWorkflow ? { readKeptWorkflow,
+          keptStartKind,
+          ...(existing ? { publishKeptWorkflowAfterCommit: publish => { publications.push(publish); } } : {}) } : {}) });
+        if (typeof retained === 'function') rollback.set(requesterScopeKey(scope), retained);
+        else if (retained) {
+          if (keptGrant || !keptStartKind || retained.automationId !== scope.automationId || retained.machineId !== scope.machineId
+            || retained.templateVersion !== kept?.templateVersion) unavailable('automation_rearm_required');
+          keptGrant = retained;
+        }
       }
       await beforeWrite?.();
     } catch (error) { await retireRequesterScopes(next, previous, signal, rollback); throw error; }
     let committed: AutomationDefinitionDetail;
-    try { committed = await write(armedWorkflow); }
+    try { committed = await write(armedWorkflow, keptGrant); }
     catch (error) {
       if (isConfirmedActionWriteRefusal(error)) await retireRequesterScopes(next, previous, signal, rollback);
       throw error;
@@ -1349,10 +1371,11 @@ if (trigger.kind === 'sessionLifecycle') {
         }
         if (existing) {
           const nextScopes = requesterScopes({ ...existing, enabled: true });
-          return commitRequesterScopes(requesterScopes(existing), nextScopes, async armedWorkflow => materializePrivateDetail(
+          return commitRequesterScopes(requesterScopes(existing), nextScopes, async (armedWorkflow, keptGrant) => materializePrivateDetail(
             await params.automations.reconcile(existing.id, await sealReconcilePrivateDisplay({
               expectedTemplateVersion: existing.templateVersion, name: existing.name, description: existing.description,
-              enabled: true, assignments: [], removedTriggers: [], triggers: existing.triggers.map(trigger => ({
+              enabled: true, assignments: [], removedTriggers: [], ...(keptGrant ? { restrictedArmingGrant: keptGrant } : {}),
+              triggers: existing.triggers.map(trigger => ({
                 kind: 'existing' as const, triggerId: trigger.id, expectedRevision: trigger.revision,
               })),
             }, existing, false, armedWorkflow), existing, undefined, signal, caller)), beforeWrite, signal, { ...existing, recipe: existing.executionRecipe,
@@ -1364,8 +1387,9 @@ if (trigger.kind === 'sessionLifecycle') {
         const privateTriggers = await Promise.all(triggers.map(async item => current ? { ...item,
           trigger: await preparePrivateTrigger(input.automationId, item.triggerId, 0, item.trigger, current, undefined,
             input.workflowDefinitionId, deploymentPreview) } : item));
-        return commitRequesterScopes([], nextScopes, async armedWorkflow => {
-          const written = bindArmedPresetController(await sealCreatePrivateDisplay({ ...input, triggers: privateTriggers }, armedWorkflow));
+        return commitRequesterScopes([], nextScopes, async (armedWorkflow, keptGrant) => {
+          const written = bindArmedPresetController(await sealCreatePrivateDisplay({ ...input, triggers: privateTriggers,
+            ...(keptGrant ? { restrictedArmingGrant: keptGrant } : {}) }, armedWorkflow));
           let committed: AutomationDefinitionDetail;
           try {
             committed = await params.automations.create(written, beforeWrite, signal, caller);
@@ -1390,7 +1414,8 @@ if (trigger.kind === 'sessionLifecycle') {
           }
           return materializePrivateDetail(committed);
         }, beforeWrite, signal, { recipe: input.executionRecipe, triggers: nextTriggers, templateVersion: input.executionRecipe?.templateVersion ?? 1,
-          workflowDefinitionId: input.workflowDefinitionId ?? null, scopeSessionId: input.scopeSessionId ?? null });
+          workflowDefinitionId: input.workflowDefinitionId ?? null, scopeSessionId: input.scopeSessionId ?? null,
+          fixedMachineId: fixedMachine(input.assignments ?? []) });
       },
       reconcile: async (automationId, request, row, beforeWrite, signal, caller, preserveExistingCustody) => {
         if (!row || row.id !== automationId || row.templateVersion !== request.expectedTemplateVersion) unavailable('currentness_conflict');
@@ -1527,14 +1552,20 @@ if (trigger.kind === 'sessionLifecycle') {
           return { id: item.triggerId, enabled, definition: item.trigger === undefined ? previous : { ...item.trigger, enabled } };
         });
         const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: automationId, observationOnly: row.observationOnly, triggers: nextTriggers });
+        const fixedMachineId = fixedMachine(input.assignments);
+        const scopeSessionId = input.scopeSessionId === undefined ? row.scopeSessionId : input.scopeSessionId;
+        // A conversation invokes an active Workflow directly. Deleting its last schedule still withdraws the schedule's grant.
+        const plainMessageScope = fixedMachineId && !scopeSessionId && input.enabled && row.triggers.length === 0 && nextTriggers.length === 0
+          ? { scopeId: automationId, machineId: fixedMachineId, automationId } : undefined;
         const reconciled: AutomationDefinitionReconcileRequest = { ...input, triggers };
-        return commitRequesterScopes(requesterScopes(row), nextScopes, async armedWorkflow => materializePrivateDetail(
+        return commitRequesterScopes(requesterScopes(row), nextScopes, async (armedWorkflow, keptGrant) => materializePrivateDetail(
           await params.automations.reconcile(automationId,
-            bindArmedPresetController(await sealReconcilePrivateDisplay(reconciled, row, observationDisplayStored, armedWorkflow), row), row, undefined, signal, caller),
+            bindArmedPresetController(await sealReconcilePrivateDisplay({ ...reconciled,
+              ...(keptGrant ? { restrictedArmingGrant: keptGrant } : {}) }, row, observationDisplayStored, armedWorkflow), row), row, undefined, signal, caller),
         ), beforeWrite, signal, { recipe: input.executionRecipe ?? row.executionRecipe, triggers: nextTriggers,
           templateVersion: input.executionRecipe?.templateVersion ?? row.templateVersion + 1,
           workflowDefinitionId: input.workflowDefinitionId === undefined ? row.workflowDefinitionId : input.workflowDefinitionId,
-          scopeSessionId: input.scopeSessionId === undefined ? row.scopeSessionId : input.scopeSessionId }, preserveExistingCustody);
+          scopeSessionId, fixedMachineId, plainMessageScope }, preserveExistingCustody);
       },
       delete: async (automationId, current, signal) => {
         if (!params.workflowRequesterCustody) return params.automations.delete(automationId);

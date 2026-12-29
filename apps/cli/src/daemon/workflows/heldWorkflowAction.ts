@@ -62,7 +62,7 @@ review?: WorkflowActionStepReview): Promise<ActionPrepareResult | null> {
   const actionId = ActionIdSchema.safeParse(rawActionId).data;
   const pressed = deps.admission?.pressed;
   if ((!scope && !pressed) || !actionId) return null;
-  const { actionKeySeed, actionChoices } = deps.credentials.heldWorkflowRun?.birth.launchFacts ?? {};
+  const { actionKeySeed, actionChoices } = deps.credentials.heldWorkflowRun?.birth.launchFacts ?? deps.credentials.pressedWorkflowRun?.launchFacts ?? {};
   if (pressed && doesRestrictedWorkflowStepNeedRequesterAccountV1({ actionId, input, machineId: deps.machineId,
     machineRole: deps.admission?.machineAdmission.role, target: context.externalActionTarget })) {
     return { kind: 'settled', result: failed('requester_account_material_unavailable') };

@@ -22,7 +22,7 @@ export type RequesterDisclosureModel = Readonly<{
   /** The Machine this is about, where the first-use notice may be about it too. */
   machineKey?: RequesterMachineKey;
   /** From `readRequesterSignIn`. */
-  signIn: 'scoped' | 'full' | 'none';
+  signIn: 'scoped' | 'full' | 'keptSchedule' | 'none';
   retention?: 'run' | 'trigger';
   /** Safe names from the resolved launch purpose projection, never credentials or Account ids. */
   signInPurposes?: readonly string[];
@@ -31,8 +31,8 @@ export type RequesterDisclosureModel = Readonly<{
 /**
  * What another person's Machine receives for the selected work, from the access the Home gives them there.
  */
-export function readRequesterSignIn(accessClass: unknown, work: 'session' | 'run' | 'trigger'): RequesterDisclosureModel['signIn'] {
-  return accessClass !== 'restricted' ? 'full' : work === 'trigger' ? 'none' : 'scoped';
+export function readRequesterSignIn(accessClass: unknown, work: 'session' | 'run' | 'trigger' | 'keptSchedule'): RequesterDisclosureModel['signIn'] {
+  return accessClass !== 'restricted' ? 'full' : work === 'trigger' ? 'none' : work === 'keptSchedule' ? 'keptSchedule' : 'scoped';
 }
 
 /** "Runs on Alice's devbox", or "someone else's devbox" when the owner has no display name: the badge, card and notice. */
@@ -61,6 +61,7 @@ export function formatRequesterDisclosureCopy(
       ? t(model.retention === 'run' ? 'machineRequester.scopedRunSignIn' : 'machineRequester.scopedSignIn', {
           machine: model.machine,
         })
+      : model.signIn === 'keptSchedule' ? t('machineRequester.keptScheduleSignIn', { machine: model.machine })
       : t('machineRequester.fullSignIn', {
           machine: model.machine,
           ...(model.retention ? { retention: model.retention } : {}),

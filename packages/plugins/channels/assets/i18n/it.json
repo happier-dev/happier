@@ -348,6 +348,8 @@
   "plugins.channels.surface.bindingCreateCreated": "Conversazione collegata.",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "Questo flusso di lavoro non può restituire un risultato finale",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "Scegli «Non rispondere» per salvare. Il flusso di lavoro viene comunque eseguito, ma non può rispondere nella conversazione.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Le risposte non sono disponibili",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "I flussi di lavoro eseguiti su computer con accesso limitato non possono ancora rispondere ai messaggi di account crittografati.",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "Il bot non è riuscito a cercarlo",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "Controlla il bot nelle sue impostazioni, poi riprova.",
   "plugins.channels.surface.bindingCreateFailedTitle": "Impossibile collegare questa conversazione",

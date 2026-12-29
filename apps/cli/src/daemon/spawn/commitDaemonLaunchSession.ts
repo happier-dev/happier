@@ -44,7 +44,7 @@ import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHapp
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
 import { listRestrictedStartProviderSessionGrantsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { readPlainWorkflowStepProviderEnvironment, readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
+import { readPlainWorkflowStepGrants, readPlainWorkflowStepProviderEnvironment, readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
 import type { HostAgentIsolationLaunchContext } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { guestAgentRunsAsAnotherUser } from '../agentIsolation/sessionPreparation';
 import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
@@ -301,6 +301,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const grants = await readRestrictedDaemonSessionEnvironment({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
       suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [], chosenSkills: requester?.startValues?.skills ?? [],
+      admitted: readPlainWorkflowStepGrants(authorization),
       bringsProject: requester?.startValues?.project === true,
       projectRead: scopedSessionReopen ? 'reopen' : 'birth',
       ...(scopedSessionReopen && requester?.startValues?.mcp

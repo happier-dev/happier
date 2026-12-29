@@ -229,7 +229,7 @@ type OpenWorkflowRunSandbox = (request: OpenWorkflowRunSandboxRequest) => Promis
   source: import('@/workspaces/source/workspaceSource').WorkspaceSource;
 }>>;
 
-type RunStorageSnapshot = Readonly<{
+export type RunStorageSnapshot = Readonly<{
   managedCreationId?: string;
   run: WorkflowRunSummaryV1;
   acceptedEnvelope: string;
@@ -264,7 +264,7 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> {
   return value as Readonly<Record<string, unknown>>;
 }
 
-function parseRunSnapshot(value: unknown): RunStorageSnapshot {
+export function parseRunSnapshot(value: unknown): RunStorageSnapshot {
   const record = asRecord(value);
   const run = WorkflowRunSummaryV1Schema.parse(record.run);
   if (typeof record.acceptedEnvelope !== 'string'
@@ -2434,7 +2434,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       || restricted.accountId !== params.accountId || !sameAutomationAccountContentIdentityV1(restricted.accountCurrentness, claim.accountCurrentness)
       || (claim.scopeSessionId != null && !isSessionNamedByHeldWorkflowStart(params.execution.credentials, claim.scopeSessionId))
       || claim.definitionEnvelope === undefined || claim.workflowResumeRequestedRevision !== undefined
-      || claim.acceptedEnvelope !== undefined || claim.workflowSnapshot !== undefined)) {
+      || claim.acceptedEnvelope !== undefined || claim.workflowSnapshot !== undefined || claim.loadedSnapshot !== undefined)) {
       return refuseWorkflowTriggerAdmission('content_unavailable');
     }
     const startAuthorization = restricted?.grant ? { restrictedRunGrant: restricted.grant }
@@ -2566,9 +2566,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return refuse('definition_payload', 'content_unavailable');
       }
       const openedContent = await (async () => {
-        if (restricted) return { definition: restricted.definition, legacyTemplate: null,
+        if (restricted && restricted.mode !== 'plain') return { definition: restricted.definition, legacyTemplate: null,
           triggerEvidence: restricted.triggerEvidence, triggerDefinition: restricted.triggerDefinition };
-        if (!accountEncryption) return null;
+        const contentEncryption = restricted?.mode === 'plain' && accountWitness.mode === 'plain' && accountWitness.contentKeyFingerprint === null
+          ? { kind: 'available' as const, witness: { ...accountWitness, mode: 'plain' as const, contentKeyFingerprint: null } }
+          : accountEncryption;
+        if (!contentEncryption) return null;
         const inlineAction = claim.inlineAutomationAction;
         if (inlineAction) return {
           definition: {
@@ -2584,11 +2587,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           triggerEvidence: inlineAction.triggerEvidence,
           triggerDefinition: null,
         };
-        const reader = createAutomationStoredContentReader(accountEncryption, claim.signal);
+        const reader = createAutomationStoredContentReader(contentEncryption, claim.signal);
         try {
           return {
-            definition: frozen.success ? null : await reader.open(definitionEnvelope, 'automation_template_payload'),
-            legacyTemplate: frozen.success ? await reader.openLegacyTemplate(frozen.data.templateCiphertext) : null,
+            definition: restricted?.definition ?? (frozen.success ? null : await reader.open(definitionEnvelope, 'automation_template_payload')),
+            legacyTemplate: !restricted && frozen.success ? await reader.openLegacyTemplate(frozen.data.templateCiphertext) : null,
             triggerEvidence: claim.automationEvidenceEnvelope == null ? null
               : await reader.open(claim.automationEvidenceEnvelope, 'automation_trigger_evidence'),
             triggerDefinition: claim.triggerDefinitionEnvelope == null ? null
@@ -2780,7 +2783,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           const invocationId = workflowAdmissionReviewIdV1(claim.runId);
           const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId: params.accountId,
             runId: claim.runId, recordId: invocationId, ...WORKFLOW_ADMISSION_REVIEW_SLOT_V1 };
-          const privateKey = restricted ? { mode: 'e2ee' as const, runDataKey: restricted.runDataKey } : undefined;
+          const privateKey = restricted && restricted.mode !== 'plain' ? { mode: 'e2ee' as const, runDataKey: restricted.runDataKey } : undefined;
           const recorded = restricted
             ? asRecord(await storage.execute({ operation: 'invocations.read_admission', ...claimIdentity, ...startAuthorization }, options))
             : await storage.execute({ operation: 'invocations.get', runId: claim.runId, invocationId }, options)
@@ -2861,7 +2864,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               : undefined;
             let prepared;
             try {
-              prepared = restricted && privateKey ? { runCrypto: privateKey, recipientKeyEnvelopes: restricted.recipientKeyEnvelopes }
+              prepared = restricted && restricted.mode !== 'plain' && privateKey ? { runCrypto: privateKey, recipientKeyEnvelopes: restricted.recipientKeyEnvelopes }
                 : accountEncryption ? await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
                   ...(census ? { census } : {}), ...await confirmTeam(census, claim.workflowDefinitionId ?? null),
                   homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes }) : null;
@@ -3567,7 +3570,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       created = { ...created, snapshot: { ...created.snapshot, ...confirmedTeam } };
       let prepared;
       try {
-        prepared = restricted ? {
+        prepared = restricted?.mode === 'plain' ? { runCrypto: { mode: 'plain' as const }, recipientKeyEnvelopes: [] }
+          : restricted ? {
           runCrypto: { mode: 'e2ee' as const, runDataKey: restricted.runDataKey },
           recipientKeyEnvelopes: restricted.recipientKeyEnvelopes,
         } : accountEncryption ? await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
@@ -3643,11 +3647,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     // The key the person sealed when saving opens this one Run, exactly as for a guest's Run.
     const runEncryption = claimEncryption ?? await params.resolveAccountEncryption(claim.signal);
-    if (restricted && !('heldRun' in runEncryption)) return refuseWorkflowTriggerAdmission('content_unavailable');
+    if (restricted && restricted.mode !== 'plain' && !('heldRun' in runEncryption)) return refuseWorkflowTriggerAdmission('content_unavailable');
     const claimedSnapshot = claim.workflowSnapshot && claim.acceptedEnvelope
       ? { ...claim.workflowSnapshot, acceptedEnvelope: claim.acceptedEnvelope }
       : undefined;
-    const initial: RunStorageSnapshot = cancellation?.snapshot ?? resolvedSnapshot ?? claimedSnapshot
+    const initial: RunStorageSnapshot = cancellation?.snapshot ?? resolvedSnapshot ?? claim.loadedSnapshot ?? claimedSnapshot
       ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
     // Every claim meets here, before any step. Home can hand over a Run, but can't make one for this Account.
     const resolved = await resolveWorkflowRunDataKeyV1({ encryption: runEncryption, census: initial.keyCensus, accountMadeOnly: true });
@@ -4272,7 +4276,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ...(params.execution.enrolledRunAdmission ? { admission: params.execution.enrolledRunAdmission } : {}),
             isAcceptedStep: (creationKey, stepActionId) => isAcceptedWorkflowStep({ runId: claim.runId, creationKey, actionId: stepActionId,
               materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow }),
-            prepare: (signed, reviewOptions) => params.execution.action!.executor.prepare(actionId, input, signed, reviewOptions ?? options),
+            prepare: (signed, reviewOptions) => params.execution.action!.executor.prepare(actionId, input, signed,
+              pressed && session ? { ...(reviewOptions ?? options), retainSessionBirth: true } : reviewOptions ?? options),
             ...(pressed && session ? { prepareScopedSessionStart: session } : {}),
           }, actionId, input, context, review) : null)
           ?? (pressed ? { kind: 'settled' as const,

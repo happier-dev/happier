@@ -363,7 +363,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     ...(params.machineOwnRuntime ? {} : { operationContext: requester ?? null }),
   });
   // This computer can't open the person's Settings, so what they chose for these Actions came with their saved start.
-  const armedActionChoices = params.credentials.heldWorkflowRun?.birth.launchFacts.actionChoices;
+  const savedLaunchFacts = params.credentials.heldWorkflowRun?.birth.launchFacts ?? params.credentials.pressedWorkflowRun?.launchFacts;
+  const armedActionChoices = savedLaunchFacts?.actionChoices;
   const armedActionSettings = armedActionChoices ? { actionsSettingsProvider: { getActionsSettings: () => armedActionChoices } } : {};
   return {
     isAcceptedAuthorizationCurrent,
@@ -534,7 +535,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       };
       const resolveActionPolicyMaterializer: typeof resolveMaterializer = pressed && !params.credentials.heldWorkflowRun
         ? async target => ({ ...await resolveRestrictedMaterializer(target),
-          agentStartPolicySnapshot: projectWorkflowMaterializationLaunchFacts(accountSettingsParse({})) })
+          agentStartPolicySnapshot: savedLaunchFacts ?? projectWorkflowMaterializationLaunchFacts(accountSettingsParse({})) })
         : resolveMaterializer;
       const resolveWorkflowActionContext = createWorkflowActionContextResolver(resolveActionPolicyMaterializer, requesterWorkAttributionV1,
         input.resolveActionRequesterContext, input.installationIdentity && input.serverIdentityId
@@ -569,7 +570,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           ...context,
           ...(policy?.actionsSettings ? { actionsSettings: policy.actionsSettings } : {}),
           ...(pressed && context.approvalProfileId ? { approvalProfile: bindApprovalProfileV1(
-            (policy?.pressedWorkflowApprovalProfiles ?? params.credentials.heldWorkflowRun?.birth.approvalProfiles ?? [])
+            (policy?.pressedWorkflowApprovalProfiles ?? params.credentials.heldWorkflowRun?.birth.approvalProfiles
+              ?? params.credentials.pressedWorkflowRun?.approvalProfiles ?? [])
               .map(profile => ({ id: profile.id, profile })), context.approvalProfileId,
           ) } : {}),
           workflowActionMachineTransport: input.machineActionDirectTargetTransport,

@@ -1745,6 +1745,77 @@ it('gives another person’s computer only a Provider connection that is on ther
   }
 });
 
+it('writes one Restricted kept start with each Automation save, even with two enabled schedules', async () => {
+  const f = fixture();
+  const create = vi.fn(f.deps.automations.create);
+  const reconcile = vi.fn(f.deps.automations.reconcile);
+  const retain = vi.fn<NonNullable<Parameters<typeof createAccountWorkflowTriggerActions>[0]['workflowRequesterCustody']>['retain']>(
+    async ({ machineId }, options) => {
+      const start = await options!.readKeptWorkflow!({ accountId: 'friend', installationId: 'installed', installationXWingPublicKey: 'key' },
+        async () => ({ accounts: [] }), async () => null);
+      return {
+        v: 1, issuerMode: 'kept_start', homeId: 'home-one', machineId, installationId: 'installed',
+        automationId: start.automationId, templateVersion: start.templateVersion, armingGrantId: crypto.randomUUID(), resources: [],
+        stepActionIds: [], keptMaterial: { mode: 'e2ee', partA: 'sealed-start', partB: null },
+      };
+    });
+  const host = createAccountWorkflowTriggerActions({
+    automations: { ...f.deps.automations, create, reconcile }, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
+    resolveSession: async () => ({ project, nativeGoalOwner: false }),
+    newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) } }),
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) }),
+    // The target Machine and the Home transport are external to this Account action.
+    workflowRequesterCustody: { retain, retire: async () => {} },
+  });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const first = await host.add({ workflow, project, trigger }, caller);
+  expect(create.mock.calls[0]?.[0]).toMatchObject({ restrictedArmingGrant: {
+    issuerMode: 'kept_start', automationId: first.set.automationId, machineId: project.machineId, templateVersion: 1,
+  } });
+  retain.mockClear();
+  const second = await host.add({ workflow, project, trigger }, caller);
+  expect(second.set.triggers).toHaveLength(2);
+  expect(reconcile.mock.calls.at(-1)?.[1]).toMatchObject({ restrictedArmingGrant: {
+    issuerMode: 'kept_start', automationId: first.set.automationId, machineId: project.machineId, templateVersion: 2,
+  } });
+  expect(retain).toHaveBeenCalledTimes(1);
+});
+
+it('arms an explicitly activated Plain Workflow for a conversation without writing a schedule', async () => {
+  const f = fixture();
+  const reconcile = vi.fn(f.deps.automations.reconcile);
+  const retain = vi.fn<NonNullable<Parameters<typeof createAccountWorkflowTriggerActions>[0]['workflowRequesterCustody']>['retain']>(
+    async ({ machineId }, options) => {
+      expect(options?.keptStartKind).toBe('plain_message');
+      const start = await options!.readKeptWorkflow!({ accountId: 'friend', installationId: 'installed', installationXWingPublicKey: 'key' },
+        async () => ({ accounts: [] }), async () => null);
+      return {
+        v: 1, issuerMode: 'kept_start', homeId: 'home-one', machineId, installationId: 'installed',
+        automationId: start.automationId, templateVersion: start.templateVersion, armingGrantId: crypto.randomUUID(), resources: [],
+        stepActionIds: [], keptMaterial: { mode: 'plain', partA: '{}', partB: null },
+      };
+    });
+  const host = createAccountWorkflowTriggerActions({
+    automations: { ...f.deps.automations, reconcile }, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
+    resolveSession: async () => ({ project, nativeGoalOwner: false }),
+    newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+    workflowRequesterCustody: { retain, retire: async () => {} },
+  });
+  const caller = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner', actionCaller: { kind: 'host' } } as const;
+  const automationId = workflow;
+  await host.saveWorkflowSchedule({ definitionId: automationId, definition, metadata: { title: 'Help desk' }, project, triggers: [] }, caller);
+  expect(f.rows.get(automationId)).toMatchObject({ enabled: false, triggers: [] });
+  expect(retain).not.toHaveBeenCalled();
+  await host.update({ automationId, expectedRevision: 1, patch: { enabled: true } }, caller);
+  expect(reconcile.mock.calls.at(-1)?.[1]).toMatchObject({ enabled: true, triggers: [], restrictedArmingGrant: {
+    issuerMode: 'kept_start', automationId, machineId: project.machineId, templateVersion: 2, keptMaterial: { mode: 'plain' },
+  } });
+});
+
 it('finishes every schedule delivery and retires the old scopes before it reports the first failure', async () => {
   const f = fixture();
   const custody = new Map<string, number>();

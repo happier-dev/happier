@@ -19,6 +19,7 @@ export { PluginSubjectKindListInputV1Schema, PluginSubjectKindListResultV1Schema
 export { AutomationIdV1Schema } from '../automations.js';
 export type { AutomationConversationTargetsListInputV1, AutomationConversationTargetsListResultV1, AutomationConversationTargetsListItemV1, AutomationConversationTargetExecutionV1 } from '../automations.js';
 export { AutomationConversationTargetsListInputV1Schema, AutomationConversationTargetsListResultV1Schema } from '../automations.js';
+export { AutomationConversationTargetNotVerifiedV1Schema } from '../automations.js';
 export type { AutomationConversationAdmitInputV1 } from '../automations.js';
 export { AutomationConversationAdmitInputV1Schema } from '../automations.js';
 export { AutomationConversationEventActorsV1Schema } from '../automations.js';

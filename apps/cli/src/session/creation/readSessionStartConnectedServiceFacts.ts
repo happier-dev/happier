@@ -68,7 +68,8 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
   const signal = input.context.signal;
   // A start from a Session carries its person's own Account transport. The accounts are read as
   // that person, never as the Machine's Account; a start that carries nobody's custody reads nothing.
-  const held = input.credentials.heldWorkflowRun;
+  const pressed = input.credentials.pressedWorkflowRun;
+  const held = input.credentials.heldWorkflowRun?.birth ?? (pressed?.launchFacts ? pressed : undefined);
   const requester = held || canReadPrivateSessionDefaults(input.credentials, input.context) ? undefined
     : readRequesterAccountActionTransportContext(input.context.externalActionExecutionAuthorization);
   // A full API token stands for its owner on their own computer, whose sign-in then reads the named accounts.
@@ -87,7 +88,7 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
     if (!usesRequesterSessionSetupConnectedAccountsV1(choices, declared, input.overrides)) return declared;
     if (held) {
       // The Run already carries the requester's chosen defaults. Its sign-in cannot open private Settings.
-      const defaults = input.heldAgentTarget && held.birth.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(input.heldAgentTarget)];
+      const defaults = input.heldAgentTarget && held.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(input.heldAgentTarget)];
       return declared.map(purpose => {
         const binding = defaults?.bindingsByServiceId[buildQualifiedPluginContributionKey(purpose.service)];
         if (binding?.source !== 'connected') return purpose;

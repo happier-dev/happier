@@ -95,6 +95,7 @@ export function TriggerRunsOnRow(props: Readonly<{
     copyOnceScheduleWarning?: boolean;
     /** Schedules alone start these Runs. */
     scheduledRuns?: boolean;
+    allowRestrictedSchedule?: boolean;
 }>): React.ReactElement {
     const { cloudPlacement } = props;
     if (props.executionPlacement === 'cloud') return <View style={[workflowEditorStyles.actionFieldRow, props.presentation === 'value' ? styles.valueRow : undefined]} testID={props.testID}>
@@ -184,6 +185,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
         <WorkflowFieldPair label={t('workflows.triggers.card.runsOn')} trackKey="trigger-runs-on">
             <View style={styles.runsOnColumn}><View><View style={styles.runsOnValue}>
                 <WorkflowProjectTargetControl accountLifetime={props.accountLifetime} purpose="trigger" presentation="value"
+                    allowRestrictedSchedule={props.allowRestrictedSchedule}
                     target={target} pool={pool} onChangePool={props.onChange} machineName={props.target?.machineId === undefined ? null : machineLabel ?? t('machine.unnamedMachine')}
                     machineEditable onChange={(next) => { if (isWorkflowTriggerProject(next)) props.onChange(next); }}
                     testIDPrefix={props.testID} />
@@ -191,7 +193,8 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
                     label={t('workflows.triggers.card.useSame')} onPress={props.onUseSame} /> : null}
             </View>
             {presetRule}</View>
-            <WorkflowRequesterDisclosure machineId={props.target?.machineId} accountLifetime={props.accountLifetime} retention="trigger" />
+            <WorkflowRequesterDisclosure machineId={props.target?.machineId} accountLifetime={props.accountLifetime}
+                retention="trigger" allowRestrictedSchedule={props.allowRestrictedSchedule} />
             <TriggerComputerReplaced testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
             <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
             <TriggerCopyOnceForeignReceiverWarning testID={props.testID} target={props.target} accountLifetime={props.accountLifetime}
@@ -205,6 +208,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
             currentUiContextCommandScope={props.currentUiContextCommandScope}
             accountLifetime={props.accountLifetime}
             purpose="trigger"
+            allowRestrictedSchedule={props.allowRestrictedSchedule}
             presentation="field"
             accessoryLayout={viewportClass === 'compact' ? 'stacked' : 'inline'}
             title={t(props.showTitle ? 'workflows.triggers.editor.runsOn' : 'contextBar.machine')}
@@ -220,7 +224,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
         />
         {presetRule}
         <WorkflowRequesterDisclosure machineId={props.target?.machineId}
-            accountLifetime={props.accountLifetime} retention="trigger" />
+            accountLifetime={props.accountLifetime} retention="trigger" allowRestrictedSchedule={props.allowRestrictedSchedule} />
         <TriggerComputerReplaced testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
         <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
         <TriggerCopyOnceForeignReceiverWarning testID={props.testID} target={props.target} accountLifetime={props.accountLifetime}

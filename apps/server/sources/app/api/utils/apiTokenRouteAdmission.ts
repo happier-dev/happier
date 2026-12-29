@@ -24,7 +24,7 @@ import { readExternalActionPendingResetStartPurpose } from '@/app/auth/externalA
 import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionApprovalReplyPurpose';
 import { PluginInstallationPublisherProofError, readPluginInstallationPublisherHeader } from "@/app/plugins/installations/publisherProof";
 import { readActivePressedWorkflowRunInTx, readPressedWorkflowStepRecordId } from "@/app/workflows/pressedWorkflowRunAdmission";
-import type { ExternalActionApprovalDecisionAdmissionV1, ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { VerifiedExternalActionExecutionRequest } from "@/app/auth/externalActionExecutionAuthorization";
 import type { VerifiedRequestPrincipal } from "./verifyRequestPrincipal";
 import type { FastifyRequest } from "fastify";
@@ -555,7 +555,7 @@ export type RestrictedMachineRunAdmission = Readonly<{
     publisher: ExactAutomationWorkerPublisher;
     hostedClaim?: HostedRestrictedWorkflowClaimTarget;
     pressedClaim?: Readonly<{ custodianAccountId: string; rental?: Readonly<{ requestId: string; managedId: string }> }>;
-    pressedRun?: Readonly<{ runId: string; binding: ExternalActionExecutionAuthorizationBindingV1 }>;
+    pressedRun?: Readonly<{ runId: string }> & NonNullable<Awaited<ReturnType<typeof readActivePressedWorkflowRunInTx>>>;
 }>;
 
 /** The Action a cold computer asks the Home to sign for one step of the Run it was enrolled for. The route checks that the person's start holds it. */
@@ -610,7 +610,7 @@ async function resolvePressedMachineRunAdmission(
         return publisher && { route, publisher, pressedClaim: { custodianAccountId: request.userId,
             ...(scope.managedEnrollment ? { rental: scope.managedEnrollment } : {}) } };
     }
-    if (route !== "started" && route !== "initialize") return undefined;
+    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve") return undefined;
     const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
     const refusal = request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE;
     const stepActionId = readEnrolledRunStepActionId(request);
@@ -635,23 +635,25 @@ async function resolvePressedMachineRunAdmission(
         }
     }
     if (!installationId) return undefined;
-    const beforeBegin = heartbeat || refusal || route === "initialize" || body.operation === "get" || body.operation === "run-key.census";
+    const keptStartOnly = route === "accepted-snapshot.resolve";
+    const beforeBegin = heartbeat || refusal || route === "initialize" || keptStartOnly
+        || body.operation === "get" || body.operation === "run-key.census";
     const stepRecordId = readPressedWorkflowStepRecordId(runId, step?.creationKey);
     if (step && !stepRecordId) return undefined;
     const authorization = await readActivePressedWorkflowRunInTx(db, {
-        runId, custodianAccountId: request.userId, machineId, installationId, beforeBegin, stepRecordId, stepActionId,
+        runId, custodianAccountId: request.userId, machineId, installationId, beforeBegin, keptStartOnly, stepRecordId, stepActionId,
     });
     if (!authorization || scope && authorization.binding.serverIdentityId !== scope.homeId) return undefined;
     const publisher = await sign(machineId, heartbeat ? `/v3/automations/runs/${encodeURIComponent(runId)}/heartbeat`
         : refusal ? `/v3/automations/runs/${encodeURIComponent(runId)}/fail`
         : stepActionId ? bindExternalActionExecutionAuthorizationHttpPathV1(stepActionId) : WORKFLOW_RUN_STORAGE_HTTP_PATH);
     return publisher?.machineInstallationId === installationId
-        ? { route, publisher, pressedRun: { runId, binding: authorization.binding } } : undefined;
+        ? { route, publisher, pressedRun: { ...authorization, runId } } : undefined;
 }
 
 export async function resolvePressedFullMachineRunAdmission(request: FastifyRequest): Promise<RestrictedMachineRunAdmission | undefined> {
     const route = readRestrictedMachineRunRoute(request);
-    if (route !== "started" && route !== "initialize") return undefined;
+    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve") return undefined;
     const body = readRecord(request.body);
     return body ? resolvePressedMachineRunAdmission(request, route, body) : undefined;
 }

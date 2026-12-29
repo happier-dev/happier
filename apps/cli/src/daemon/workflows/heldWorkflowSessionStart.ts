@@ -316,8 +316,19 @@ async function preparePlainPressedWorkflowSessionStart(
 ): ReturnType<typeof prepareHeldWorkflowSessionStart> {
   const { runId, creationKey, machineId, installation, serverIdentityId, serverHttpBaseUrl, signal } = input;
   const target = { kind: 'machine' as const, machineId };
-  if (!input.isAcceptedStep(creationKey)) throw new WorkflowSessionCompositionError('credential_scope_denied');
-  const named = selectHeldWorkflowStepProvider(input.credentials, input.admission.input.modelSelection, machineId);
+  const acceptedStep = input.isAcceptedStep(creationKey);
+  if (!acceptedStep) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const saved = input.credentials.pressedWorkflowRun;
+  const signIns = saved?.signIns;
+  const { secretReferenceOverlay, ...start } = input.admission.input;
+  const presetId = readLaunchValuesPresetIdV1({ admittedPreset: input.admission.context.admittedPresetSecretBindingsV1,
+    profileId: start.profileId });
+  const carried = selectRunStartEnvironmentV1(signIns?.startEnvironments, { ...start, profileId: presetId, secretReferenceOverlay });
+  const sessionInput = { ...start, ...(!carried && secretReferenceOverlay ? { secretReferenceOverlay } : {}),
+    ...(start.connectedServices ? { connectedServices: replaceWorkflowRunPoolsV1(start.connectedServices, signIns?.pools) } : {}) };
+  const lent = selectWorkflowStepSignInGrantsV1(signIns, signIns ? start.connectedServices : undefined);
+  if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code, describeWorkflowStepSignInRefusalV1(lent));
+  const named = selectHeldWorkflowStepProvider(input.credentials, sessionInput.modelSelection, machineId);
   if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: creationKey, target, input: { creationKey } });
   const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
@@ -335,11 +346,26 @@ async function preparePlainPressedWorkflowSessionStart(
     serverIdentityId, serverHttpBaseUrl, target, installationId: installation.installationId, privateKey: installation.privateKey,
     isCurrent: input.isCurrent, rootAdmitted: true, ...(signal ? { signal } : {}) });
   if (!authorization) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const brought = readWorkflowStepStartContentV1(signIns, typeof acceptedStep === 'object' ? acceptedStep : undefined);
+  const toolKeys = brought?.mcp && Object.fromEntries(listStartToolKeysV1(brought.mcp).flatMap(({ name }) => {
+    const value = brought.toolKeys?.[name];
+    return value === undefined ? [] : [[name, value]];
+  }));
+  const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, sessionInput.agentTarget);
+  const launchProfile = presetId ? saved?.launchProfiles?.find(profile => profile.id === presetId) : undefined;
+  const environment = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys, ...toolKeys };
+  const chosenSkills = brought?.startSkills;
+  const selectedGrants = [...lent.selected, ...(chosenSkills?.length ? [{ credential: { kind: 'startSkills' as const },
+    open: async () => ({ kind: 'startSkills' as const, skills: chosenSkills }) }] : [])];
   retainRestrictedSessionBirthCarrier(authorization, {
-    startValues: named ? { provider: named.provider } : {},
+    startValues: { ...(named ? { provider: named.provider } : {}), ...(ownAgent ? { agent: ownAgent.definition } : {}),
+      ...(launchProfile ? { launchProfile } : {}), ...(brought?.skills ? { skills: brought.skills } : {}),
+      ...(brought?.skillsIncomplete ? { skillsIncomplete: true } : {}), ...(brought?.prompts ? { prompts: brought.prompts } : {}),
+      ...(brought?.mcp ? { mcp: brought.mcp } : {}) },
     workflowStep: { runId, workDepth: input.workDepth },
-    ...(named ? { providerEnvironment: named.keys } : {}),
+    ...(Object.keys(environment).length ? { providerEnvironment: environment } : {}),
+    ...(selectedGrants.length ? { selectedGrants } : {}),
   });
-  return { authorization, admission: { ...input.admission, context: { ...input.admission.context,
+  return { authorization, admission: { ...input.admission, input: sessionInput, context: { ...input.admission.context,
     externalActionExecutionAuthorization: authorization, externalActionTarget: target } } };
 }

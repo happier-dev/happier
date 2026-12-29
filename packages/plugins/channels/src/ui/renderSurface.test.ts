@@ -5576,6 +5576,7 @@ describe('Channels mounted binding creation', () => {
 
   it('submits the selected generic result delivery for an Automation target without a client-side verifier', async () => {
     let firstPageReads = 0;
+    let bindingCreateRefusal = 'resultDeliveryUnsupported';
     const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve) {
         return (input as Readonly<{ kind?: unknown }>).kind === 'endpoint'
@@ -5617,7 +5618,7 @@ describe('Channels mounted binding creation', () => {
         };
       }
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate) {
-        return { kind: 'notVerified', reason: 'resultDeliveryUnsupported' };
+        return { kind: 'notVerified', reason: bindingCreateRefusal };
       }
       throw new Error(`Unexpected mounted Action: ${String(action)}`);
     });
@@ -5704,6 +5705,11 @@ describe('Channels mounted binding creation', () => {
         }));
       });
       await expect(fixture.getByText('This Workflow cannot return a final result')).resolves.toBeDefined();
+      bindingCreateRefusal = 'encryptedKeptStartUnsupported';
+      await fixture.press(await fixture.getByRole('button', { name: 'Link conversation' }));
+      await expect(fixture.getByText(
+        'Workflows on Restricted computers can’t reply to messages from encrypted Accounts yet.',
+      )).resolves.toBeDefined();
       expect(document.body.textContent).not.toContain('The selected target is no longer available');
       expect(executeAction.mock.calls.map(([request]) => request.action)).not.toContain(
         'automation.conversation.target.verify',

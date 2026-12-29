@@ -21,6 +21,7 @@ import { readInstalledRestrictedSessionGrants, type OpenedRestrictedSessionGrant
 
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 import type { openRestrictedDaemonSession } from './resolveRestrictedDaemonSessionAttach';
+import type { RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 export type RestrictedDaemonSessionConnectedServiceGrant = Readonly<{
   account: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>;
@@ -98,6 +99,8 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   suppliedSecretNames: readonly string[];
   /** The Skills the start names; those with a version bring their files in one grant. */
   chosenSkills: StartSkills['chosen'];
+  /** Plain Workflow step grants already brought by the admitted Run. */
+  admitted?: readonly RestrictedSpawnSelectedGrantV1[] | undefined;
   /** The start brought the person's own Project, delivered as this Session's own grant. */
   bringsProject: boolean;
   projectRead?: 'birth' | 'reopen';
@@ -127,9 +130,10 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   // A secret that something else in the Session uses too isn't optional.
   const required = new Set(selection.flatMap(({ name, credential }) => input.optionalSecretNames?.includes(name) ? [] : [credential.resourceId]));
   const optional = selection.flatMap(({ credential }) => required.has(credential.resourceId) ? [] : [credential]);
+  const grantKey = (credential: RestrictedSpawnSelectedGrantV1['credential']) =>
+    machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential });
   const readSelectedGrants = (grants: ReadonlyMap<string, OpenedRestrictedSessionGrant>): RestrictedDaemonSessionGrants | null => {
-    const open = (credential: (typeof credentials)[number]) =>
-      grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential }));
+    const open = (credential: (typeof credentials)[number]) => grants.get(grantKey(credential));
     const environment: Record<string, string> = {};
     for (const { name, credential } of selection) {
       const content = open(credential);
@@ -226,6 +230,11 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   let deadline: AbortSignal | undefined;
   let missing: MissingSessionGrants | RestrictedSessionGrantRefusal | ProjectSessionGrantAuthenticationFailure | null = null;
   try {
+    const openedAdmitted = new Map<string, OpenedRestrictedSessionGrant>();
+    for (const grant of input.admitted ?? []) {
+      const content = await grant.open();
+      if (content) openedAdmitted.set(grantKey(grant.credential), content);
+    }
     seed = await readOrCreateInstallationXWingSeed(confirmed.installation);
     const budget = input.remainingStartupMs?.() ?? 0;
     const canAwaitPublication = Boolean(unsubscribe && budget > 0);
@@ -238,7 +247,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       input.onRefusal?.('grants');
       const grants = await readInstalledRestrictedSessionGrants({ sessionId, binding,
         serverUrl: authority.projection.serverHttpBaseUrl, installationPrivateKey: confirmed.installation.privateKey,
-        installationXWingSeed: seed, credentials,
+        installationXWingSeed: seed, credentials: credentials.filter(credential => !openedAdmitted.has(grantKey(credential))),
         optional: input.projectRead === 'reopen' ? [...optional, startProject] : optional,
         skipSelectedProject: input.projectRead !== undefined,
         readSessionCipher: async () => {
@@ -258,7 +267,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       missing = grants && ('refusal' in grants || 'projectAuthenticationFailure' in grants)
         ? grants : grants && 'missing' in grants ? readMissing(grants.missing) : null;
       const opened = grants && !('refusal' in grants) && !('projectAuthenticationFailure' in grants) && !('missing' in grants)
-        ? readSelectedGrants(grants) : null;
+        ? readSelectedGrants(new Map([...grants, ...openedAdmitted])) : null;
       const selected = opened && await readRecordedModel(opened, readSignal);
       if (opened?.teamModel && !selected) missing = { teamCredentialMissing: true };
       if (selected || publicationBeforeRead || !canAwaitPublication) return selected ?? missing;

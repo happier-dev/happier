@@ -932,6 +932,18 @@ describe('workflow project target control', () => {
         expect(onChange).not.toHaveBeenCalled();
     });
 
+    it('can select an existing Restricted Machine for an Account schedule', async () => {
+        const onChange = vi.fn();
+        const restricted = { ...MACHINES[1]!, accessClass: 'restricted' as const };
+        const screen = await renderControl({ purpose: 'trigger', allowRestrictedSchedule: true, machines: [MACHINES[0]!, restricted],
+            target: { machineId: 'machine-1', directory: '/repo/payments' }, onChange });
+
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
+        await screen.pressByTestIdAsync('workflow-editor-machine-option:machine-2');
+
+        expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
+    });
+
     it('returns a Workflow Project from the mounted Machine and folder picker without starting a Run', async () => {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { createPluginActionInputSelectionHostApiHandler } = await import(

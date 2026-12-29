@@ -716,6 +716,9 @@ describe("composed saved Workflow start admission", () => {
                     if (mode === 'plain') expect(changedProviderKey).toMatchObject({ ok: false, errorCode: 'run_access_denied' });
                     else expect(assignment.restrictedRunGrant).toMatchObject({ requesterAccountContext: proof.requesterAccountContext });
                     expect(assignment.restrictedRunGrant).toMatchObject({ v: proof.v, token: proof.token, binding: proof.binding });
+                    if (mode === 'plain') {
+                        expect(assignment.restrictedRunGrant).toHaveProperty('providerSignInsCiphertext', expect.any(String));
+                    }
                     expect(JSON.stringify(assignment.restrictedRunGrant)).not.toContain(scopedProviderKey);
                     expect(JSON.stringify(read)).not.toContain(scopedProviderKey);
                     const install = async (target: { machineId: string; installationId: string }) => {
@@ -829,6 +832,11 @@ describe("composed saved Workflow start admission", () => {
                         expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
                             state: 'failed', errorCode: 'target_unavailable', workflowCustodyState: 'settled', workflowCheckpointEnvelope: null,
                         });
+                        const settledAssignment = await db.automationRunAssignment.findUniqueOrThrow({
+                            where: { runId_machineId: { runId, machineId } },
+                        });
+                        expect(Object.keys(settledAssignment.restrictedRunGrant ?? {})).toEqual(['binding']);
+                        expect(settledAssignment.restrictedRunGrant).toEqual({ binding: proof.binding });
                         expect(await execute({ actionId: 'workflow.run.get', input: { runId }, context }))
                             .toMatchObject({ run: { id: runId, state: 'failed', errorCode: 'target_unavailable' } });
                         return;
@@ -1002,6 +1010,21 @@ describe("composed saved Workflow start admission", () => {
                         expect(await db.workflowRunInvocation.findUnique({ where: { id: recordId } }))
                             .toMatchObject({ runId, lifecycle: 'completed' });
                     }
+                    expect(await db.automationRun.findUniqueOrThrow({
+                        where: { id: runId },
+                        select: { state: true, workflowCustodyState: true },
+                    })).toEqual({ state: 'succeeded', workflowCustodyState: 'settled' });
+                    const settledAssignment = await db.automationRunAssignment.findUniqueOrThrow({
+                        where: { runId_machineId: { runId, machineId } },
+                        select: { restrictedRunGrant: true },
+                    });
+                    expect(settledAssignment.restrictedRunGrant).toEqual({ binding: proof.binding });
+                    const settledReplay = await claim({ machineId, installationId, keyPair }, workerBearer, claimNonce, claimIssuedAt);
+                    expect(settledReplay.statusCode).toBe(200);
+                    const settledDelivery = AutomationV3WorkerClaimResponseSchema.parse(settledReplay.json());
+                    expect(settledDelivery).toMatchObject({ run: null });
+                    expect(settledDelivery.pressedWorkflowStart).toBeUndefined();
+                    expect(settledDelivery.workflowRunProviderSignIns).toBeUndefined();
                     expect(sessionSteps.size).toBe(1);
                     for (const stepSession of sessionSteps.values()) {
                         await stepSession.deliverFollowUp();

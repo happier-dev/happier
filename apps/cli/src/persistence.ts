@@ -731,7 +731,10 @@ type CredentialProvenanceMarker = Readonly<{
   heldWorkflowRun?: HeldWorkflowRunV1 & Readonly<{ requesterAccountId?: string;
     machineSetupPreset?: import('@happier-dev/protocol/machines/managed/actionsV1').MachineSetupRequesterPresetV1 }>;
   /** In-memory authority of a pressed Workflow using only this installation's credential. */
-  pressedWorkflowRun?: Readonly<{ runId: string; requesterAccountId: string; providerSignIns?: WorkflowRunProviderSignInsV1 }>;
+  pressedWorkflowRun?: Readonly<{ runId: string; requesterAccountId: string; providerSignIns?: WorkflowRunProviderSignInsV1;
+    signIns?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').WorkflowRunSignInsV1;
+    launchFacts?: HeldWorkflowRunV1['birth']['launchFacts']; roles?: HeldWorkflowRunV1['birth']['roles'];
+    approvalProfiles?: HeldWorkflowRunV1['birth']['approvalProfiles']; launchProfiles?: HeldWorkflowRunV1['birth']['launchProfiles'] }>;
 }>;
 
 export type Credentials = CredentialProvenanceMarker & {

@@ -348,6 +348,8 @@
   "plugins.channels.surface.bindingCreateCreated": "Conversation linked.",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableTitle": "This Workflow cannot return a final result",
   "plugins.channels.surface.bindingCreateResultDeliveryUnavailableDescription": "Choose “Do not reply” to save. The Workflow still runs, but it can’t answer in the conversation.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Replies are unavailable",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Workflows on Restricted computers can’t reply to messages from encrypted Accounts yet.",
   "plugins.channels.surface.bindingCreateUnavailableTitle": "The bot couldn’t look this up",
   "plugins.channels.surface.bindingCreateUnavailableDescription": "Check the bot in its settings, then try again.",
   "plugins.channels.surface.bindingCreateFailedTitle": "Couldn’t link this conversation",

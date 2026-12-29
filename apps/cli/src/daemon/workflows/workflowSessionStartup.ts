@@ -275,7 +275,7 @@ function buildWorkflowRoleResolver(params: Readonly<{
   );
   const leadTarget = resolveAgentExecutionTargetFromSessionMetadata(params.lead.metadata);
   const leadAgent = leadTarget ? deps.resolveSessionCreationAgentTarget(leadTarget) : null;
-  const launchFacts = params.credentials.heldWorkflowRun?.birth.launchFacts;
+  const launchFacts = params.credentials.heldWorkflowRun?.birth.launchFacts ?? params.credentials.pressedWorkflowRun?.launchFacts;
   // Pass params directly with a getter for workflowStepRoleDefaultEngine so concurrent/sequential
   // fresh Session steps in the same Run claim share one createCliActionDeps graph while preserving
   // each step's exact agent/model default engine and fresh private Account settings via AsyncLocalStorage.
@@ -393,7 +393,7 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   const scopeState = readActiveStartupScopeState(params.runStartupScope);
   const fetchSignal = scopeState?.signal ?? params.signal;
-  const settingsPromise = params.credentials.heldWorkflowRun ? undefined : resolveScopedWorkflowAccountSettingsSnapshot({
+  const settingsPromise = params.credentials.heldWorkflowRun || params.credentials.pressedWorkflowRun ? undefined : resolveScopedWorkflowAccountSettingsSnapshot({
     credentials: params.credentials,
     serverHttpBaseUrl,
     ...(params.stepAccountSettingsScope ? { stepAccountSettingsScope: params.stepAccountSettingsScope } : {}),
@@ -594,7 +594,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
     ? createForwardedSavedSecretOperationContext(() => invocationStorage.getStore()?.savedSecretOperationContext)
     : undefined;
   // Switched off for a saved start applies to that start, on every computer that runs it.
-  const armedActionChoices = params.credentials.heldWorkflowRun?.birth.launchFacts.actionChoices;
+  const armedActionChoices = (params.credentials.heldWorkflowRun?.birth.launchFacts ?? params.credentials.pressedWorkflowRun?.launchFacts)?.actionChoices;
   const { executor } = deps.createHarness({
     credentials: params.credentials,
     token: params.credentials.token,

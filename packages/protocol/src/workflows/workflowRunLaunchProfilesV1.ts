@@ -272,10 +272,9 @@ export function doesRestrictedWorkflowStepNeedRequesterAccountV1(
 
 /** Check known Action operands while the requester can still select a computer with Account access. */
 export function readRestrictedWorkflowActionRefusalV1(
-  input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0]
-    & { machineId: string; machineRole: MachineAccessRoleV1 | undefined },
+  input: (Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0] | { choices: WorkflowDefinitionChoices }) & { machineId: string; machineRole: MachineAccessRoleV1 | undefined },
 ): ActionExecuteFailure | undefined {
-  const choices = readWorkflowRunDefinitionChoicesV1(input);
+  const choices = 'choices' in input ? input.choices : readWorkflowRunDefinitionChoicesV1(input);
   if (!choices) return undefined;
   let refusal: ActionExecuteFailure | undefined;
   const target = { kind: 'machine' as const, machineId: input.machineId };

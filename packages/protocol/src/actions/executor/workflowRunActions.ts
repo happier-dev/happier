@@ -35,6 +35,7 @@ import type { ActionAutomationWaitV1, ActionAutomationCancelV1, ActionAutomation
 import { readManagedGithubRepositoryEventV1 } from '../../automations/automationEventSetupResultV1.js';
 import { isTerminalAutomationRunStateV3 } from '../../automations/automationRunStateV3.js';
 import type { KeptWorkflowStartV1, ReadKeptWorkflowSignInsV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
+import type { AutomationKeptStartGrantRequestV1 } from '../../automations/automationApiV3.js';
 import { WorkflowApprovedOperationStepV1Schema } from '../approvedOperationV1.js';
 export { DeploymentShaApprovalInputV1Schema, WorkflowApprovedOperationStepV1Schema,
   matchesApprovedOperationStepV1 } from '../approvedOperationV1.js';
@@ -821,6 +822,8 @@ export type WorkflowAccountRunActionDeps = Readonly<{
     retain: (input: Readonly<{ scopeId: string; machineId: string; automationId?: string; machineInstallationId?: string }>,
       options?: Readonly<{ signal?: AbortSignal;
         keptStartRefusal?: string;
+        /** A fixed placement whose Automation can hold the encrypted or plain start at the Home. */
+        keptStartKind?: 'schedule' | 'plain_message';
         /** Present when this computer already holds the schedule: retain prepares the private start, and it is published after the Home accepts the edit. */
         publishKeptWorkflowAfterCommit?: (publish: (templateVersion: number) => Promise<void>) => void;
         /** Present for a schedule. Read only for a computer that can't open the person's Library: it keeps this start. */
@@ -828,7 +831,7 @@ export type WorkflowAccountRunActionDeps = Readonly<{
           readSignIns: ReadKeptWorkflowSignInsV1,
           /** The key of a Session that is the person's own and runs on that computer, or `null` for every other. It is cleared here. */
           readSessionKey: (sessionId: string) => Promise<Uint8Array | null>) => Promise<KeptWorkflowStartV1>;
-      }>) => Promise<void | (() => Promise<void>)>;
+      }>) => Promise<void | (() => Promise<void>) | AutomationKeptStartGrantRequestV1>;
     /** Session birth supplies the already minted trigger identities before their rows are committed. */
     retainInitialTriggers?: (admissions: readonly SessionInitialTriggerAdmissionV1[]) => Promise<Readonly<{
       cleanupOnFailure: () => Promise<void>;

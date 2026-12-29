@@ -3693,7 +3693,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     context: ActionExecutorContext,
     startOperand: NonNullable<ReturnType<typeof readSessionStartOperandV1>>,
     executeHostChild: (id: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
-    options?: Readonly<{ hostInternal: boolean; approvalReplay: boolean }>,
+    options?: Readonly<{ hostInternal: boolean; approvalReplay: boolean; retainSessionBirth?: true }>,
   ): Promise<ActionExecuteFailure | Readonly<{ ok: true; input: unknown; context: ActionExecutorContext;
     agentStartContext?: ActionExecutorContext['agentStartContext'];
     freshSessionSelection?: Readonly<{
@@ -3828,9 +3828,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     // Replay and host children spend the Session selection that their parent admitted.
     let nestedStart: ApprovedLaunchProfileV1['nested'];
-    // An accepted step keeps its exact input, but its unset choices still take the person's
-    // current defaults. Otherwise an unset permission runs at the Run's ceiling.
-    if (includesSessionStart && (directSessionStart || !carriesWorkflowSessionStart)
+    // An accepted step normally reads current defaults for unset choices. A scoped Workflow Session
+    // starts from the saved input through its signed birth, which does not read the requester's Settings.
+    const retainWorkflowBirth = options?.retainSessionBirth === true && carriesWorkflowSessionStart;
+    if (includesSessionStart && !retainWorkflowBirth && (directSessionStart || !carriesWorkflowSessionStart)
       && !carriesReviewedPresetStart && !carriesReviewedCrewStart && !scopedStart) {
       const applyStartInput = (input: SessionSpawnNewActionAuthoringInputV2) => {
         if (discussionStart) {
@@ -4494,7 +4495,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const startOperand = !existingAdmission && !homeSpawn?.success ? readSessionStartOperandV1(actionId, parsed.data) : undefined;
     if (startOperand) {
       const prepared = await prepareSessionStart(actionId, parsed.data, ctx, startOperand, executeHostChild,
-        { hostInternal, approvalReplay: options?.approvalReplay === true });
+        { hostInternal, approvalReplay: options?.approvalReplay === true,
+          ...(options?.retainSessionBirth ? { retainSessionBirth: true } : {}) });
       if (!prepared.ok) return prepared;
       // The start takes its Role and Preset choices here. A parent's consent moves to that exact input.
       const reviewedInput = readHostAdmittedReviewedChildRoleV1(prepared.context, actionId, parsed.data)

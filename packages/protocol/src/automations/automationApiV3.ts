@@ -2,6 +2,7 @@ import { SignedBrokerPressV1Schema } from '../broker/brokerJobV1.js';
 import { BrokerPermissionRefV1Schema, BrokerPermissionPublicKeyV1Schema, BrokerScheduledJobV1Schema } from '../broker/brokerPermissionV1.js';
 import { BrokerRentalStartV1Schema, BrokerRentalWorkflowRunV1Schema } from '../broker/brokerRentalStartV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, isRestrictedWorkflowStartBindingV1 } from '../actions/externalActionApi.js';
+import { ExternalActionActionIdV1Schema } from '../actions/externalActionRequestId.js';
 import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1 } from '../plugins/webhooks/endpointV1.js';
@@ -52,6 +53,7 @@ import {
   MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
 } from './automationEventV1.js';
 import { AutomationStoredContentEnvelopeV1Schema } from './automationStoredContentEnvelopeV1.js';
+import { AutomationKeptStartPlainPartAV1Schema, AutomationKeptStartPartBV1Schema } from './automationArmedWorkflowMaterialSchemaV1.js';
 import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBoundsV1.js';
 import { AutomationSourceSelectorIdV1Schema } from './automationEventJsonBoundsV1.js';
 import {
@@ -389,6 +391,62 @@ const automationArmingGrantFields = () => ({
   resources: z.array(AutomationArmingResourceV1Schema),
 });
 
+const keptStartCiphertextSchema = lazyZodSchema(() => IDENTIFIER_SCHEMA.check(z.refine(value => value !== 'keep_saved')));
+const keptStartPartBReference = z.literal('keep_saved');
+
+const keptStartEncryptedMaterialFields = () => ({
+  mode: z.literal('e2ee'), partA: keptStartCiphertextSchema, partB: z.nullable(keptStartCiphertextSchema),
+});
+
+const keptStartPlainMaterialFields = () => ({
+  mode: z.literal('plain'), partA: AutomationKeptStartPlainPartAV1Schema, partB: z.nullable(AutomationKeptStartPartBV1Schema),
+});
+
+const keptStartGrantFields = () => ({
+  ...automationArmingGrantFields(),
+  issuerMode: z.literal('kept_start'),
+  machineId: SocketRpcMachineAdmissionContextV1Schema.shape.machineId,
+  installationId: SocketRpcMachineAdmissionContextV1Schema.shape.installationId,
+  stepActionIds: z.array(ExternalActionActionIdV1Schema),
+  // The other arms use those fields. Preserve their existing presence discriminants.
+  armingDelegation: z.optional(z.never()),
+  brokerArm: z.optional(z.never()),
+  brokerRental: z.optional(z.never()),
+  hostedDelivery: z.optional(z.never()),
+  sealedContent: z.optional(z.never()),
+  recipientBindingDigest: z.optional(z.never()),
+});
+
+function matchesKeptStartMaterialScope(scope: z.infer<typeof AutomationKeptStartPlainPartAV1Schema>['scope'],
+  grant: Omit<typeof scope, 'accountId'>): boolean {
+  return scope.homeId === grant.homeId && scope.automationId === grant.automationId
+    && scope.templateVersion === grant.templateVersion && scope.armingGrantId === grant.armingGrantId;
+}
+
+/** Saving a start may keep the readable or sealed B part from the arm being replaced. */
+export const AutomationKeptStartGrantRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...keptStartGrantFields(),
+  keptMaterial: z.discriminatedUnion('mode', [
+    z.strictObject({ ...keptStartEncryptedMaterialFields(), partB: z.union([z.nullable(keptStartCiphertextSchema), keptStartPartBReference]) }),
+    z.strictObject({ ...keptStartPlainMaterialFields(), partB: z.union([z.nullable(AutomationKeptStartPartBV1Schema), keptStartPartBReference]) }),
+  ]),
+}).check(z.refine(grant => grant.keptMaterial.mode !== 'plain' || matchesKeptStartMaterialScope(grant.keptMaterial.partA.scope, grant))));
+export type AutomationKeptStartGrantRequestV1 = z.infer<typeof AutomationKeptStartGrantRequestV1Schema>;
+
+/** The Home stores opaque installation boxes or its own at-rest ciphertext. */
+export const AutomationKeptStartStoredMaterialV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
+  z.strictObject(keptStartEncryptedMaterialFields()),
+  z.strictObject({ mode: z.literal('plain'), partA: keptStartCiphertextSchema, partB: z.nullable(keptStartCiphertextSchema) }),
+]));
+
+export const AutomationKeptStartGrantV1Schema = lazyZodSchema(() => z.strictObject({
+  ...keptStartGrantFields(),
+  accountId: IDENTIFIER_SCHEMA,
+  tokenEpoch: z.number().check(z.int(), z.nonnegative()),
+  keptMaterial: AutomationKeptStartStoredMaterialV1Schema,
+}));
+export type AutomationKeptStartGrantV1 = z.infer<typeof AutomationKeptStartGrantV1Schema>;
+
 const automationRecipientBindingDigest = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/));
 
 const hostedChannelsDeliveryPin = lazyZodSchema(() => z.strictObject({
@@ -482,6 +540,7 @@ export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...privateProvisionBrokerArmFields(), sealedContent: z.optional(z.never()) })
     .check(z.refine(matchesPrivateProvisionBrokerArm)),
   z.strictObject(scheduledBrokerRentalArmFields()).check(z.refine(matchesScheduledBrokerRentalArm)),
+  AutomationKeptStartGrantRequestV1Schema,
 ]));
 export type AutomationArmingGrantV1 = z.infer<typeof AutomationArmingGrantV1Schema>;
 
@@ -527,6 +586,7 @@ export const AccountArmedWorkflowGrantV1Schema = lazyZodSchema(() => z.union([
   }).check(z.refine(grant => grant.accountId === grant.brokerArm.accountId && matchesPrivateProvisionBrokerArm(grant))),
   z.strictObject({ ...accountArmedWorkflowGrantFields(), ...scheduledBrokerRentalArmFields() })
     .check(z.refine(matchesScheduledBrokerRentalArm)),
+  AutomationKeptStartGrantV1Schema,
 ]));
 export type AccountArmedWorkflowGrantV1 = z.infer<typeof AccountArmedWorkflowGrantV1Schema>;
 
@@ -1581,6 +1641,42 @@ export const ArmedWorkflowRunFrozenInputsV1Schema = lazyZodSchema(() => z.strict
 }));
 export type ArmedWorkflowRunFrozenInputsV1 = z.infer<typeof ArmedWorkflowRunFrozenInputsV1Schema>;
 
+export const AutomationKeptStartMaterialV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
+  z.strictObject(keptStartEncryptedMaterialFields()),
+  z.strictObject(keptStartPlainMaterialFields()),
+]));
+export type AutomationKeptStartMaterialV1 = z.infer<typeof AutomationKeptStartMaterialV1Schema>;
+
+const automationKeptStartClaimFields = () => ({
+  v: z.literal(1),
+  runId: IDENTIFIER_SCHEMA,
+  homeId: IDENTIFIER_SCHEMA,
+  automationId: asProtocolZod(AutomationIdV1Schema),
+  templateVersion: AutomationEventPositiveSafeIntegerV1Schema,
+  armingGrantId: z.uuid(),
+  ...z.pick(SocketRpcMachineAdmissionContextV1Schema, {
+    actorAccountId: true, custodianAccountId: true, machineId: true, installationId: true, role: true, encryptionMode: true,
+  }).shape,
+  tokenEpoch: z.number().check(z.int(), z.nonnegative()),
+  stepActionIds: z.array(ExternalActionActionIdV1Schema),
+});
+
+/** The admitted start and its authority are frozen on the first claim. */
+export const AutomationKeptStartClaimV1Schema = lazyZodSchema(() => z.strictObject({
+  ...automationKeptStartClaimFields(),
+  keptMaterial: AutomationKeptStartMaterialV1Schema,
+}).check(z.refine(claim => claim.encryptionMode === claim.keptMaterial.mode && (claim.keptMaterial.mode !== 'plain' || (
+  claim.keptMaterial.partA.scope.accountId === claim.actorAccountId && matchesKeptStartMaterialScope(claim.keptMaterial.partA.scope, claim)
+)))));
+export type AutomationKeptStartClaimV1 = z.infer<typeof AutomationKeptStartClaimV1Schema>;
+
+/** The same claim record at rest, before opening Plain material for its assigned installation. */
+export const AutomationKeptStartStoredClaimV1Schema = lazyZodSchema(() => z.strictObject({
+  ...automationKeptStartClaimFields(),
+  keptMaterial: AutomationKeptStartStoredMaterialV1Schema,
+}).check(z.refine(claim => claim.encryptionMode === claim.keptMaterial.mode)));
+export type AutomationKeptStartStoredClaimV1 = z.infer<typeof AutomationKeptStartStoredClaimV1Schema>;
+
 export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.strictObject({
   run: z.nullable(AutomationV3WorkerClaimedRunSchema),
   automation: z.nullable(AutomationV3WorkerClaimedAutomationSchema),
@@ -1589,6 +1685,7 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
   /** Returned only to the installed Restricted guest for the exact admitted hosted Run. */
   restrictedRunGrant: z.optional(HostedRestrictedRunDeliveryV2Schema),
   pressedWorkflowStart: z.optional(ExternalActionExecutionAuthorizationV1Schema),
+  keptStart: z.optional(AutomationKeptStartClaimV1Schema),
   workflowRunProviderSignIns: z.optional(WorkflowRunProviderSignInsV1Schema),
   /** The accounts that Run's signed start names for its steps, sealed to the same guest and never stored. */
   sealedRunSignIns: z.optional(IDENTIFIER_SCHEMA),
@@ -1608,6 +1705,17 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
   const snapshot = value.workflowSnapshot;
   const restricted = value.restrictedRunGrant;
   const pressed = value.pressedWorkflowStart;
+  const kept = value.keptStart;
+  const admission = value.run?.machineAdmission;
+  if (kept && (restricted || pressed || value.run?.recipeKind !== 'workflow-v2'
+    || value.run.id !== kept.runId || value.run.automationId !== kept.automationId || value.automation?.id !== kept.automationId
+    || value.accountCurrentness?.mode !== kept.encryptionMode || !admission
+    || admission.actorAccountId !== kept.actorAccountId || admission.custodianAccountId !== kept.custodianAccountId
+    || admission.machineId !== kept.machineId || admission.installationId !== kept.installationId
+    || admission.role !== kept.role || admission.encryptionMode !== kept.encryptionMode
+    || (snapshot && snapshot.run.ownerAccountId !== kept.actorAccountId))) {
+    context.addIssue({ code: 'custom', path: ['keptStart'], message: 'A kept start belongs to its admitted Workflow and installation' });
+  }
   if (value.workflowRunProviderSignIns && pressed?.binding.accountEncryptionMode !== 'plain') {
     context.addIssue({ code: 'custom', path: ['workflowRunProviderSignIns'], message: 'Readable provider material belongs to the exact Plain Workflow claim' });
   }

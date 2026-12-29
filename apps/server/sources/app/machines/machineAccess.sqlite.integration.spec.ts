@@ -320,7 +320,7 @@ describe('Machine current access (real SQLite)', () => {
             requesterStart: { placement: 'full', effectiveAccessClass: 'full' } });
     });
 
-    it('admits an encrypted member’s schedule on a Full computer, and keeps every other kept or unsigned start refused', async () => {
+    it('projects Full and Restricted guest schedule access while refusing unsigned Session starts', async () => {
         const { owner, machine } = await fixture();
         await db.machine.update({ where: { id: machine.id }, data: { active: true } });
         const outsider = await createRotatedE2eeAccount({ seed: 121 });
@@ -347,8 +347,16 @@ describe('Machine current access (real SQLite)', () => {
         }
         await db.machineGrant.updateMany({ where: { machineId: machine.id, teamId: team.id }, data: { accessClass: 'restricted' } });
         expect(await keep(guest.accountId)).toEqual(refused);
-        // The saved schedule's page says that their access ended.
-        expect(await due(guest.accountId)).toEqual({ kind: 'denied', code: 'access_denied' });
+        expect(await due(guest.accountId)).toMatchObject({
+            kind: 'admitted', custodianAccountId: owner.id, effectiveAccessClass: 'restricted',
+        });
+        const batch = await inTx(tx => access.resolveMachineAdmissionsInTx(tx, {
+            actorAccountId: guest.accountId, machineIds: [machine.id], purpose: 'workflow',
+            requesterStart: { kind: 'kept_workflow' },
+        }));
+        expect(batch.get(machine.id)).toMatchObject({
+            kind: 'admitted', custodianAccountId: owner.id, effectiveAccessClass: 'restricted',
+        });
     });
 
     it('resolves Machine access and admission without reaching the SQLite writer', async () => {

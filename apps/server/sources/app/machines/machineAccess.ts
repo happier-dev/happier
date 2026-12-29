@@ -753,6 +753,7 @@ export type WorkflowMachineAdmission = Exclude<MachineAdmission, { kind: 'admitt
     | (Omit<Extract<MachineAdmission, { kind: 'admitted' }>, 'installationId'> & {
         installationId: string | null;
         availability: 'available' | 'replaced';
+        effectiveAccessClass?: MachineAccessClassV1;
     });
 type WorkflowMachineAdmissionInput = MachineActor & Pick<MachineAdmissionInput, 'requesterStart'> & Readonly<{ purpose: 'workflow' }>;
 export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;
@@ -1209,6 +1210,11 @@ async function resolveMachineAdmissionsFromFactsByIdInTx(
     const roles = await machineRolesInTx(tx, [...byId.values()], [input.actorAccountId]);
     const foreignEncryptedIds = [...byId.values()].filter(row => row.accountId !== input.actorAccountId
         && roles.get(row.id)?.get(input.actorAccountId) && resourceMode(row) === 'e2ee').map(row => row.id);
+    const sharedFullMachineIds = input.purpose === 'workflow' && input.requesterStart?.kind === 'kept_workflow'
+        ? [...byId.values()].filter(row => row.accountId !== input.actorAccountId && row.accessClass === 'full'
+            && roles.get(row.id)?.get(input.actorAccountId)).map(row => row.id) : [];
+    const keptClasses = sharedFullMachineIds.length > 0
+        ? await readEffectiveMachineAccessClassesInTx(tx, sharedFullMachineIds, [input.actorAccountId]) : undefined;
     const material = foreignEncryptedIds.length > 0
         ? await readRecipientAccessMaterialInTx(tx, input.actorAccountId, foreignEncryptedIds) : undefined;
     const admissions = new Map<string, RequesterStartAdmission | WorkflowMachineAdmission>();
@@ -1216,7 +1222,8 @@ async function resolveMachineAdmissionsFromFactsByIdInTx(
         const reachDenial = driveReach && driveCallerMachineId !== undefined
             ? projectMachineDriveReachDenial(driveReach, driveCallerMachineId, machineId, restrictedTargets) : null;
         admissions.set(machineId, reachDenial ?? await machineAdmissionFromFactsWithRoleInTx(tx, byId.get(machineId) ?? null,
-            { ...input, machineId }, roles.get(machineId)?.get(input.actorAccountId) ?? null, material));
+            { ...input, machineId }, roles.get(machineId)?.get(input.actorAccountId) ?? null, material,
+            undefined, undefined, keptClasses?.get(machineId)));
     }
     return admissions;
 }
@@ -1313,9 +1320,9 @@ export async function resolveMachineAdmissionsForActorsFromFactsInTx(
             }
         }
     }
-    // One read answers for everybody whose kept schedule asks for Full access.
+    // One read answers for everybody with a kept Workflow on this installation.
     const accessClassesByActor = input.requesterStart?.kind === 'kept_workflow' && facts.accessClass === 'full'
-        && [...postQuantumAccountsById?.values() ?? []].some(isPostQuantumAccount)
+        && foreignRoleActors.length > 0
         ? (await readEffectiveMachineAccessClassesInTx(tx, [facts.id], foreignRoleActors)).get(facts.id) ?? new Map<string, MachineAccessClassV1>()
         : undefined;
     const admissions = new Map<string, RequesterStartAdmission | WorkflowMachineAdmission>();
@@ -1365,12 +1372,13 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     accessClassesByActor?: ReadonlyMap<string, MachineAccessClassV1>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     const access = row && await accessFromFactsInTx(tx, row, input.actorAccountId, material, role, storedContentMatchesByMachine);
     if (!row || !access) return { kind: 'denied', code: 'access_denied' };
+    const startsKeptWorkflow = input.purpose === 'workflow' && input.requesterStart?.kind === 'kept_workflow';
     if (input.purpose === 'workflow' && access.owned) {
         const availability = classifyMachineAvailabilityState(row);
         if (availability !== 'available' && availability !== 'replaced') return { kind: 'denied', code: 'machine_unavailable' };
         return { kind: 'admitted', actorAccountId: input.actorAccountId, custodianAccountId: row.accountId,
             machineId: row.id, installationId: row.installationId, role: access.role, encryptionMode: access.encryptionMode,
-            availability };
+            availability, ...(startsKeptWorkflow ? { effectiveAccessClass: row.accessClass } : {}) };
     }
     const accessRefusal = access.accessState === 'refused' ? access.reason ?? 'recipient_encryption_incompatible'
         : access.accessState === 'ready' ? undefined : 'recipient_key_pending';
@@ -1491,6 +1499,9 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
         && (pressedWorkflow || start.effectiveAccessClass === 'full') ? start : undefined;
     if (restrictedWorkflowStart && !reviewedWorkflow && !signedStart) return { kind: 'denied', code: 'unsupported_operation' };
+    const workflowAccessClass = startsKeptWorkflow ? (row.accessClass === 'restricted' ? 'restricted'
+        : accessClassesByActor ? accessClassesByActor.get(input.actorAccountId)
+            : await resolveEffectiveMachineAccessClassInTx(tx, { machineId: row.id, actorAccountId: input.actorAccountId }) ?? undefined) : undefined;
     if ((!access.owned || ownRestrictedStart && (accountSessionStart || scopedDetachedRun) || restrictedWorkflowStart)
         && !signedStart && (requesterCustody || accountSessionStart || reviewedWorkflow || backgroundRun)) {
         const placedSessionStart = accountSessionStart && directSessionStart;
@@ -1514,13 +1525,12 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             const account = postQuantumAccountsById?.get(input.actorAccountId)
                 ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
             // Keeping a schedule there, and its due Runs, bring no Account key: the computer opens only that Workflow.
-            const keptWorkflow = input.purpose === 'workflow' ? start?.kind === 'kept_workflow'
-                : custodyMethod === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY;
+            const keptFullCustody = workflowAccessClass === undefined
+                && isPostQuantumAccount(account) && custodyMethod === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY
+                && row.accessClass === 'full' && (accessClassesByActor ? accessClassesByActor.get(input.actorAccountId)
+                    : await resolveEffectiveMachineAccessClassInTx(tx, { machineId: row.id, actorAccountId: input.actorAccountId })) === 'full';
             const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account,
-                keptWorkflow && isPostQuantumAccount(account) && row.accessClass === 'full'
-                && (accessClassesByActor ? accessClassesByActor.get(input.actorAccountId)
-                    : await resolveEffectiveMachineAccessClassInTx(tx, { machineId: row.id, actorAccountId: input.actorAccountId })) === 'full');
-            // A schedule was saved with Full access, so without it the access it needs has ended.
+                isPostQuantumAccount(account) && (workflowAccessClass !== undefined || keptFullCustody));
             if (denied) return start?.kind === 'kept_workflow' && isPostQuantumAccount(account) ? { kind: 'denied', code: 'access_denied' } : denied;
         }
     }
@@ -1556,7 +1566,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         machineId: row.id, installationId: row.installationId, role: access.role, encryptionMode: access.encryptionMode,
         ...projectOwnerShareFacts(row, input.actorAccountId, access.role, access.encryptionMode),
         ...(requesterStart ? { requesterStart } : {}),
-        ...(input.purpose === 'workflow' ? { availability: 'available' as const } : {}),
+        ...(input.purpose === 'workflow' ? { availability: 'available' as const,
+            ...(workflowAccessClass ? { effectiveAccessClass: workflowAccessClass } : {}) } : {}),
         ...(admittedDisconnection ? { disconnectedDiagnostic: admittedDisconnection } : {}) };
 }
 export async function resolveMachineAdmission(input: MachineAdmissionInput): Promise<MachineAdmission> { return inReadSnapshot(tx => resolveMachineAdmissionInTx(tx, input)); }

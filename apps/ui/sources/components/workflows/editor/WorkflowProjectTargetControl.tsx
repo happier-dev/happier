@@ -208,6 +208,7 @@ type WorkflowProjectTargetControlProps = Readonly<{
     currentUiContextCommandScope?: string;
     accountLifetime?: ServerAccountScopeLifetime | null;
     purpose?: 'workflow' | 'trigger' | 'background';
+    allowRestrictedSchedule?: boolean;
     target: WorkflowAuthoringTarget | null | undefined;
     /** With `onChangePool`: the host can start on a Machine Pool, so Pools are offered; `pool` is the one it holds instead of `target`. */
     pool?: WorkflowPoolProject | null;
@@ -286,6 +287,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             currentUiContextCommandScope={props.currentUiContextCommandScope}
             accountLifetime={props.accountLifetime}
             purpose={props.purpose}
+            allowRestrictedSchedule={props.allowRestrictedSchedule}
             target={target ?? null}
             pool={props.pool}
             onChangePool={props.onChangePool}
@@ -465,6 +467,7 @@ type WorkflowWhereInput = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** `workflow` and `trigger`: the place may be a saved cloud computer alone; every other place starts from a Machine. */
     purpose?: 'workflow' | 'trigger' | 'background';
+    allowRestrictedSchedule?: boolean;
     target: WorkflowAuthoringTarget | null;
     /** The host's eligible Machines; absent with `machineEditable`: this Home's Machines resolved when opened. */
     machines?: readonly Machine[];
@@ -612,7 +615,8 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         recentPaths: target?.machineId === undefined ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(target.machineId),
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
         ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: selectMachine,
-            ...(props.purpose === 'workflow' || detachedPress ? {} : { resolveMachineAvailability: workflowMachineAvailability }),
+            ...(props.purpose === 'workflow' || detachedPress || (props.purpose === 'trigger' && props.allowRestrictedSchedule)
+                ? {} : { resolveMachineAvailability: workflowMachineAvailability }),
             // A saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
             ...(!detachedPress ? { managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset, project } : {}),
             ...(!detachedPress && serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
@@ -793,7 +797,7 @@ export function WorkflowStartPlacementPicker(props: WorkflowWhereOrPoolInput & R
 }
 
 const EMPTY_RECENT_PATHS: readonly string[] = [];
-/** Triggers and background Workflows still require a computer with Full access. */
+/** Placement for work that requires a computer with Full access. */
 const workflowMachineAvailability: SessionPlacementChoiceProps['resolveMachineAvailability'] = machine => machine.accessClass === 'restricted'
     ? { selectable: false, detail: t('errors.restrictedMachineOperationUnsupported') } : undefined;
 const NO_POOL_GROUPS: ReturnType<typeof useMachinePoolGroups> = [];

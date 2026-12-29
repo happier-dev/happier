@@ -87,6 +87,7 @@ import { automationRunCauseSelect, automationRunWithoutExecutionWhere, latestObs
 import { decodeAutomationRunCause, isAutomationCauseRow } from "@/app/automations/automationRunCauseCodec";
 import { automationRunCancellationSelect, cancelAutomationRunRowTx } from "@/app/automations/automationRunCancellation";
 import { cancelCloudAutomationRunInTx } from "@/app/automations/automationCloudClaimService";
+import { discardSettledWorkflowRunStartMaterialInTx, keptWorkflowRunAssignmentWhere } from "./pressedWorkflowRunAdmission";
 import { applyAutomationRunTerminalEffectsTx, failAutomationRunWithoutContentInTx } from "@/app/automations/automationRunSucceeded";
 import { tryClaimAutomationRunInTx } from '@/app/automations/automationRunClaim';
 import { readRetainedAutomationRunExecutionInputForWorkflowAdmission, validateAutomationStoredContentEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
@@ -944,12 +945,13 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
     attempt: number; accountCurrentness: AutomationAccountCurrentnessWitnessV1;
 }> & (Readonly<{ errorCode: 'waiting_for_keys' }> | Readonly<{
     /** The Restricted computer that holds this Run refused its start. Nobody else can tell the person. */
-    errorCode: string; restrictedMachine: true; terminalState?: 'skipped';
+    errorCode: string; restrictedMachine: true; keptStart?: true; terminalState?: 'skipped';
 }>) & WorkflowLifecyclePoolInput): Promise<boolean> {
     try {
         return await inTx(async tx => {
             const mode = await loadCurrentWorkflowAccountModeTx(tx, input.accountId, input.accountCurrentness, input.runId);
-            if (mode !== "e2ee") return false;
+            const keptStart = 'keptStart' in input && input.keptStart === true;
+            if (mode !== "e2ee" && !keptStart) return false;
             const deliveryBefore = await readOriginDeliverySignalTx(tx, input.accountId, input.runId);
             const now = new Date();
             const restricted = 'restrictedMachine' in input;
@@ -960,6 +962,7 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
                     workflowAcceptedSnapshotEnvelope: restricted ? undefined : { not: null }, claimedByMachineId: input.machineId,
                     attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {
                         machineId: input.machineId, admittedMachineInstallationId: input.installationId,
+                        ...(keptStart ? keptWorkflowRunAssignmentWhere() : {}),
                     } } } });
             if (result.changed) await markWorkflowRunChangedTx(tx, input.accountId, input.runId, deliveryBefore, false, undefined,
                 { lifecyclePoolSelections: input.lifecyclePoolSelections });
@@ -1134,6 +1137,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
     recipientKeyEnvelopes?: readonly WorkflowRunRecipientKeyEnvelopeV1[];
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
+    keptStartInstallationId?: string;
 }> & WorkflowLifecyclePoolInput) {
     if (!Number.isSafeInteger(params.expectedAttempt) || params.expectedAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
     const grant = params.restrictedRunGrant;
@@ -1146,7 +1150,8 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             id: params.runId, accountId: params.accountId, workflowAcceptedSnapshotEnvelope: null,
         }, select: { id: true, sourceArtifactId: true, ...workflowRunConsentSourceSelect } });
         // A computer that holds only this Run may name the Workflow the Run was made for, and no other one.
-        if (grant && unresolved && params.sourceArtifactId != null && params.sourceArtifactId !== unresolved.sourceArtifactId) {
+        if ((grant || params.keptStartInstallationId !== undefined)
+            && unresolved && params.sourceArtifactId != null && params.sourceArtifactId !== unresolved.sourceArtifactId) {
             throw new WorkflowRunServiceError("run_access_denied");
         }
         const consentFor = unresolved ? readWorkflowRunConsentFor(unresolved) : null;
@@ -1157,7 +1162,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) },
         }));
         const now = new Date();
-        const installationId = await verifyWorkflowPrivateFirstStartInTx(tx, params, now, "snapshot");
+        const installationId = params.keptStartInstallationId ?? await verifyWorkflowPrivateFirstStartInTx(tx, params, now, "snapshot");
         const restriction = installationId ? {
             state: "claimed" as const,
             leaseExpiresAt: { gt: now },
@@ -4424,6 +4429,9 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                 },
         });
         if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        if (!terminalAutomationState && (sameTerminalCustodySettlement || custodyState === "settled")) {
+            await discardSettledWorkflowRunStartMaterialInTx(tx, [params.runId]);
+        }
         if (!sameTerminalCustodySettlement) {
             const changingTransitions = requestedTransitions.filter((transition) => transition.lifecycle !== transition.expectedLifecycle);
             if (new Set(changingTransitions.map((transition) => transition.id)).size !== changingTransitions.length) {
@@ -4817,6 +4825,9 @@ export async function cancelWorkflowRunTx(
             await tx.automationRun.update({ where: { id: params.runId }, data: { workflowCustodyState: "settled" } });
             custodySettled = true;
         }
+    }
+    if (custodySettled && current.originKind !== "automation") {
+        await discardSettledWorkflowRunStartMaterialInTx(tx, [params.runId]);
     }
     if (settlesNow && current.originKind === "automation") {
         await applyAutomationRunTerminalEffectsTx({
@@ -5213,6 +5224,7 @@ async function settleEndedRunCustodyWithoutMachineTx(tx: Tx, runIds: readonly st
             where: { runId: { in: waitingIds }, lifecycle: { in: [...WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1] } },
             data: { lifecycle: "outcome_uncertain", contentRevision: { increment: 1 } },
         });
+        await discardSettledWorkflowRunStartMaterialInTx(tx, waitingIds);
         settled.push(...waiting);
     }
     return settled;

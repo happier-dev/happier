@@ -1113,6 +1113,16 @@ or a Run stored as Plain, stays readable and ends the claim with
 `waiting_for_keys`. The same rule applies where a computer passes on Run content
 by itself: to the Session that started the Run, as an automatic reply, or to
 close a preview. An Account mode change seals the copies of existing Runs the same way.
+In 0.3 development, a scheduled Account Workflow on a fixed Restricted Machine
+uses an Automation-scoped kept start. Encrypted Accounts seal two parts to the
+Machine installation. One contains the saved Workflow, purpose-specific sign-ins
+and Run key seed. The other contains the prompts, skills and MCP choices from
+the last Save. Renewal replaces the first part and can retain the second.
+Plain Accounts use the same structure protected by the Home's at-rest key.
+The first installed claim freezes both parts in the Run assignment, which
+limits later requests to that active Run. The Machine gets no requester Happier
+sign-in. For encrypted Accounts, the installed worker derives the Run key from
+the saved seed and Run ID and uses the existing accepted-snapshot recovery path.
 In 0.3 development, the App also converts a retained Workflow Run's ordered
 step destination rows with their root invocation. The Home writes both in the
 Account conversion transaction. The digest stays valid because it covers the

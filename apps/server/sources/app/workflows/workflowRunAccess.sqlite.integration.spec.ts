@@ -1428,6 +1428,82 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             .rejects.toMatchObject({ code: "currentness_conflict" });
     });
 
+    it('lets the installed custodian resolve only the source of the requester’s held Workflow Run', async () => {
+        const f = await fixture();
+        const installationId = f.machine.installationId!;
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const signIn = await db.accountSignIn.create({ data: { accountId: custodian.id, kind: 'terminal', method: 'approval' } });
+        const keyPair = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { id: f.machine.id }, data: { accountId: custodian.id, signInId: signIn.id,
+            accessClass: 'restricted', installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const token = await auth.createToken(custodian.id, { restrictedMachine: { v: 1, homeId: serverIdentityId,
+            machineId: f.machine.id, installationId } }, { kind: 'restricted_machine', authority: 'account_automation',
+            signIn: { existing: signIn.id } });
+        const automation = await db.automation.create({ data: {
+            accountId: f.owner.id, name: 'Scheduled Workflow', templateVersion: 1, templateCiphertext: '{}',
+        } });
+        const trigger = await db.automationTrigger.create({ data: {
+            automationId: automation.id, kind: 'schedule', scheduleKind: 'interval', everyMs: 60_000,
+        } });
+        const now = new Date();
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: trigger.id, triggerKind: 'schedule',
+            triggerRevision: trigger.revision, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id,
+                evidence: { v: 1, kind: 'schedule', scheduledFor: now.getTime() } }),
+            occurredAt: now.getTime(), evidence: { scheduledFor: now.getTime() },
+        });
+        const definitionEnvelope = JSON.stringify({ t: 'plain', v: {} });
+        const otherSource = await db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: f.owner.id, kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+            header: f.artifact.header, body: f.artifact.body, dataEncryptionKey: f.artifact.dataEncryptionKey,
+        } });
+        await db.automationRun.update({ where: { id: f.runId }, data: {
+            originKind: 'automation', automationId: automation.id, ...encodeAutomationRunCause(cause),
+            state: 'claimed', claimedByMachineId: f.machine.id,
+            claimedAt: now, leaseExpiresAt: new Date(now.getTime() + 60_000), visibleTeamId: null,
+            executionInputEnvelope: definitionEnvelope, workflowAcceptedSnapshotEnvelope: null,
+            assignments: { updateMany: { where: { machineId: f.machine.id }, data: {
+                admittedMachineInstallationId: installationId,
+                restrictedRunGrant: { keptStart: { v: 1, homeId: serverIdentityId, automationId: automation.id,
+                    actorAccountId: f.owner.id, custodianAccountId: custodian.id, machineId: f.machine.id, installationId,
+                    role: 'use', encryptionMode: 'plain', tokenEpoch: f.owner.tokenEpoch,
+                    frozen: { templateVersion: automation.templateVersion, armingGrantId: crypto.randomUUID(),
+                        stepActionIds: [], keptMaterial: { mode: 'plain', partA: 'fixture', partB: null } } } },
+            } } },
+        } });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableErrorHandlers(app);
+        enableAuthentication(app);
+        registerWorkflowRunStorageRoutes(app);
+        const post = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+            headers: { authorization: `Bearer ${token}`,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair, machineId: f.machine.id, installationId, path: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                    body: payload, nonce: crypto.randomUUID(),
+                }),
+            }, payload,
+        });
+        const request = { operation: 'accepted-snapshot.resolve', publisherMachineId: f.machine.id, runId: f.runId,
+            automationId: automation.id, expectedAttempt: 0, expectedRevision: 0, definitionEnvelope,
+            acceptedEnvelope: f.acceptedEnvelope, sourceArtifactId: f.artifact.id,
+            accountCurrentness: { mode: 'plain', version: f.owner.seq, contentKeyFingerprint: null } };
+        try {
+            const anotherRun = await post({ ...request, runId: crypto.randomUUID() });
+            expect(anotherRun.statusCode, anotherRun.body).toBe(403);
+            const anotherSource = await post({ ...request, sourceArtifactId: otherSource.id });
+            expect.soft(anotherSource.json()).toEqual({ error: 'run_access_denied' });
+            const admitted = await post(request);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.json()).toMatchObject({ disposition: 'created', run: {
+                id: f.runId, ownerAccountId: f.owner.id, sourceArtifactId: f.artifact.id,
+            } });
+            const retried = await post(request);
+            expect(retried.statusCode, retried.body).toBe(200);
+            expect(retried.json()).toMatchObject({ disposition: 'existing' });
+        } finally { await app.close(); }
+    });
+
     it('opens a Team Workflow snapshot and key census for its signed requester beside a split-role Machine presence owner', async () => {
         const f = await fixture();
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });

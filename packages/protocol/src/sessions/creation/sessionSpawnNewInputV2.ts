@@ -345,7 +345,10 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
 });
 export type SessionSpawnNewHomeActionInputV2 = z.infer<typeof SessionSpawnNewHomeActionInputV2Schema>;
 
-export const SessionSpawnNewActionInputV2Schema = lazyZodSchema(() =>
+export const SessionSpawnNewActionInputV2Schema: z.ZodMiniUnion<readonly [
+  typeof SessionSpawnNewHomeActionInputV2Schema,
+  typeof SessionSpawnNewMachineActionInputV2Schema,
+]> = lazyZodSchema(() =>
   z.union([SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineActionInputV2Schema]));
 
 export function isSessionSpawnNewHomeActionInputV2(

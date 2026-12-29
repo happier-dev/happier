@@ -33,7 +33,7 @@ import { readSessionOwnerMetadataWithHistory, tryDecryptSessionOwnerMetadataView
 import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { sealKeptWorkflowStartV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { prepareAutomationKeptStartGrantV1, sealKeptWorkflowStartV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { prepareInstalledRequestSealerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -66,7 +66,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
     failureCause: projectActionFailureCauseV1({ code: cause }, 'workflow.trigger.add', { allowUnknownErrorCode: true }) }); };
   return {
     retain: async ({ scopeId, machineId, automationId, machineInstallationId },
-      { signal, readKeptWorkflow, keptStartRefusal, publishKeptWorkflowAfterCommit }: NonNullable<Parameters<WorkflowRequesterCustody['retain']>[1]> = {}) => {
+      { signal, readKeptWorkflow, keptStartKind, keptStartRefusal, publishKeptWorkflowAfterCommit }: NonNullable<Parameters<WorkflowRequesterCustody['retain']>[1]> = {}) => {
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const observed = await runWithServerHttpBaseUrl(serverUrl,
         () => readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal, includeAccessClass: true }));
@@ -74,16 +74,19 @@ function createCliTriggerRequesterCustody(params: Readonly<{
       const custodian = observed?.row.access?.custodian;
       if (observed?.legacyOwnerOnly) return;
       if (!accountId || !observed) return unavailable('admission_unavailable');
-      let encrypted = false;
+      const restricted = observed.row.accessClass === 'restricted';
+      let observedMode: 'plain' | 'e2ee' | undefined;
+      const readAccountMode = async () => {
+        const mode = await runWithServerHttpBaseUrl(serverUrl, () =>
+          new ConnectedServiceCredentialHttpClient(credentials).getAccountEncryptionMode({ signal, throwOnTransportError: true }));
+        if (mode === 'unknown') return unavailable('admission_unavailable');
+        observedMode = mode;
+        return mode;
+      };
+      if (keptStartKind === 'plain_message' && (!restricted || await readAccountMode() !== 'plain')) return;
       const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId, machine: observed.row,
-        // For a schedule this computer seals the Workflow it runs beside the sign-in, never an Account key.
-        scopedStart: readKeptWorkflow !== undefined, keptStartRefusal,
-        accountEncryptionMode: async () => {
-          const mode = await runWithServerHttpBaseUrl(serverUrl, () =>
-            new ConnectedServiceCredentialHttpClient(credentials).getAccountEncryptionMode({ signal, throwOnTransportError: true }));
-          encrypted = mode === 'e2ee';
-          return mode === 'unknown' ? unavailable('admission_unavailable') : mode;
-        },
+        scopedStart: readKeptWorkflow !== undefined && (!restricted || keptStartKind !== undefined),
+        accountEncryptionMode: readAccountMode, keptStartRefusal,
       });
       if (custodyAccess === 'local') return;
       if (custodyAccess === 'unavailable') return unavailable('admission_unavailable');
@@ -92,19 +95,23 @@ function createCliTriggerRequesterCustody(params: Readonly<{
         || (machineInstallationId !== undefined && machineInstallationId !== recipient.installationId)) {
         return unavailable('admission_unavailable');
       }
-      if (!hasStoredSessionCredentialProvenance(credentials)) return refuse('requester_account_material_unavailable');
+      const accountMode = observedMode ?? await readAccountMode();
+      if ((!restricted || accountMode === 'e2ee') && !hasStoredSessionCredentialProvenance(credentials)) {
+        return refuse('requester_account_material_unavailable');
+      }
       signal?.throwIfAborted();
       if (options.isCredentialCurrent && !await options.isCredentialCurrent()) return unavailable('not_authenticated');
       const { installationId, installationXWingPublicKey } = recipient;
-      const executorKeyPin = encrypted
+      const executorKeyPin = accountMode === 'e2ee'
         ? await readOpenedMachineExecutorKeyPin({ credentials, machineId, serverHttpBaseUrl: serverUrl, signal })
         : undefined;
       const seal = prepareInstalledRequestSealerV1({ ...recipient, machineId, executorKeyPin, randomBytes: getRandomBytes });
       // The receiving Machine has its own saved profile id for this Home; only the Home identity is shared.
       const serverId = options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(options.serverId) ?? options.serverId;
-      const sealArmedWorkflow = encrypted && readKeptWorkflow ? await runWithServerHttpBaseUrl(serverUrl, async () => {
+      const material = readKeptWorkflow && (restricted || accountMode === 'e2ee') ? await runWithServerHttpBaseUrl(serverUrl, async () => {
         const { readKeptWorkflowSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
         const readSessionKey = async (sessionId: string): Promise<Uint8Array | null> => {
+          if (accountMode === 'plain') return null;
           const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
           const session = await resolveSessionTransportContext({ credentials, idOrPrefix: sessionId, exact: true, reason: 'session-control', signal });
           // A Session from 0.2 without a key of its own opens with the sign-in's key, which is never the Session's to name.
@@ -123,19 +130,27 @@ function createCliTriggerRequesterCustody(params: Readonly<{
         };
         const [start, census, { settings }, encryption] = await Promise.all([
           readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, (start, renewal, keepStartContent) => readKeptWorkflowSignIns({
-            credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', custodianAccountId: custodian.accountId, signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start, machineId,
+            credentials, serverHttpBaseUrl: serverUrl, accountMode, custodianAccountId: custodian.accountId, signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start, machineId,
             renewal, { serverId: options.serverId, serverIdentityId: serverId }, keepStartContent), readSessionKey),
-          options.readRunKeyCensus?.(signal),
+          accountMode === 'e2ee' ? options.readRunKeyCensus?.(signal) : undefined,
           readAccountSettings(credentials, signal),
-          createCliAutomationEncryptionResolver({ credentials, serverHttpBaseUrl: serverUrl, signal })(),
+          accountMode === 'e2ee' ? createCliAutomationEncryptionResolver({ credentials, serverHttpBaseUrl: serverUrl, signal })() : undefined,
         ]);
-        const contentRoot = isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
+        const computer = { homeId: serverId, accountId, machineId, installationId, installationXWingPublicKey };
+        if (accountMode === 'plain') return { start, settings, computer, mode: 'plain' as const };
+        const contentRoot = encryption && isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
         if (!contentRoot) return refuse('content_unavailable');
         const runKeyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse(census);
-        return (templateVersion = start.templateVersion) => sealKeptWorkflowStartV1({
-          start: { ...start, templateVersion }, settings, contentRoot, runKeyCensus,
-          computer: { homeId: serverId, accountId, machineId, installationId, installationXWingPublicKey },
-          armingGrantId: randomUUID(), randomBytes: getRandomBytes });
+        return { start, settings, computer, mode: 'e2ee' as const, contentRoot, runKeyCensus, randomBytes: getRandomBytes };
+      }) : undefined;
+      if (restricted && material) {
+        const { triggerId: _triggerId, session: _session, ...start } = material.start;
+        signal?.throwIfAborted();
+        return await prepareAutomationKeptStartGrantV1({ ...material, start, machineRole: observed.row.access?.role, armingGrantId: randomUUID(),
+          keepStartContent: start.signIns?.startContent?.kind === 'keep_saved' });
+      }
+      const sealArmedWorkflow = material?.mode === 'e2ee' ? (templateVersion = material.start.templateVersion) => sealKeptWorkflowStartV1({
+        ...material, start: { ...material.start, templateVersion }, armingGrantId: randomUUID(),
       }) : undefined;
       const prepareBootstrap = async (requestSignal?: AbortSignal) => await prepareRequesterCredentials(credentials,
         { machineId, ownMachine: false, serverHttpBaseUrl: serverUrl, signal: requestSignal });

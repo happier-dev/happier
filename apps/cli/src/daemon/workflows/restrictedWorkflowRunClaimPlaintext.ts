@@ -10,7 +10,8 @@ import type { openManagedControllerActionCodecV1, RestrictedWorkflowBirthV1 } fr
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import type { WorkflowRunSavedSourceV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
-import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { sealWorkflowStartEnvironmentsV1, WorkflowRunProviderSignInsV1, WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { PressedRestrictedWorkflowStart } from './runInstalledRestrictedWorkflowFirstStart';
 
 type PressedWorkflowMaterial = Readonly<{
   birth?: RestrictedWorkflowBirthV1;
@@ -60,9 +61,37 @@ export function bindPressedRestrictedStartToCredentials(credentials: StoredCrede
     ...(start.sources ? { savedSources: start.sources } : {}),
     ...(start.replaySourceKey ? { replaySourceKey: start.replaySourceKey } : {}),
   }) : scoped;
-  return Object.defineProperty(credentialsForRun, 'pressedWorkflowRun', {
-    value: Object.freeze({ runId, requesterAccountId, ...(!start && providerSignIns ? { providerSignIns } : {}) }), enumerable: false,
-  });
+  return bindScopedWorkflowRun(credentialsForRun, { runId, requesterAccountId, ...(!start && providerSignIns ? { providerSignIns } : {}) });
+}
+
+export function bindKeptStartToCredentials(credentials: StoredCredentials, runId: string, requesterAccountId: string,
+  kept: NonNullable<PressedRestrictedWorkflowStart['kept']>,
+  namedSessions?: NonNullable<StoredCredentials['heldWorkflowRun']>['birth']['namedSessions']): StoredCredentials {
+  const scoped = { token: credentials.token, encryption: null };
+  if (kept.mode === 'e2ee') return bindScopedWorkflowRun(
+    bindRestrictedStartToCredentials(scoped, runId, kept.start, namedSessions, requesterAccountId), { runId, requesterAccountId });
+  const { signIns, launchFacts, roles, approvalProfiles, launchProfiles } = kept;
+  return bindScopedWorkflowRun(scoped, { runId, requesterAccountId, signIns, launchFacts, roles, approvalProfiles, launchProfiles });
+}
+
+function bindScopedWorkflowRun(credentials: StoredCredentials, scope: NonNullable<StoredCredentials['pressedWorkflowRun']>): StoredCredentials {
+  return Object.defineProperty(credentials, 'pressedWorkflowRun', { value: Object.freeze(scope), enumerable: false });
+}
+
+/** A saved launch environment gets the Run's scope before a Session reads it. */
+export async function sealKeptRunStartEnvironments(signIns: WorkflowRunSignInsV1 | undefined, installationXWingSeed: Uint8Array,
+  scope: Parameters<typeof sealWorkflowStartEnvironmentsV1>[0]['scope'],
+  randomBytes: (length: number) => Uint8Array): Promise<WorkflowRunSignInsV1 | undefined> {
+  if (!signIns || !Array.isArray(signIns.startEnvironments)) return signIns;
+  const [{ createXWingDraft11Recipient }, { sealWorkflowStartEnvironmentsV1 }] = await Promise.all([
+    import('@happier-dev/protocol/crypto/xWingDraft11'),
+    import('@happier-dev/protocol/workflows/workflowRunSignInsV1'),
+  ]);
+  const recipient = await createXWingDraft11Recipient(installationXWingSeed);
+  try {
+    return { ...signIns, startEnvironments: await sealWorkflowStartEnvironmentsV1({ environments: signIns.startEnvironments,
+      scope, recipientXWingPublicKey: recipient.publicKey, randomBytes }) };
+  } finally { recipient.secretKey.fill(0); }
 }
 
 function rearmRequired(): Error {
@@ -118,10 +147,11 @@ export function bindHeldRunKey(credentials: StoredCredentials, { accountXWingPub
 export function bindRestrictedStartToCredentials(credentials: StoredCredentials, runId: string,
   start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'ownerWriteRecipient' | 'launchFacts' | 'roles' | 'signIns' | 'launchProfiles' | 'approvalProfiles' | 'stepApprovalAccountMlDsa65Pk'>,
   namedSessions?: NonNullable<StoredCredentials['heldWorkflowRun']>['birth']['namedSessions'],
+  requesterAccountId?: string,
 ): StoredCredentials {
   const owner = start.recipientKeyEnvelopes[0];
   if (!owner) throw rearmRequired();
-  return bindHeldRunKey(credentials, { runId, accountXWingPublicKey: decodeBase64(start.ownerWriteRecipient.publicKey),
+  return bindHeldRunKey(credentials, { runId, requesterAccountId, accountXWingPublicKey: decodeBase64(start.ownerWriteRecipient.publicKey),
     ...(start.stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk: start.stepApprovalAccountMlDsa65Pk } : {}), birth: {
     runDataKey: encodeBase64(start.runDataKey), dataEncryptionKey: owner.encryptedDataKey, launchFacts: start.launchFacts,
     ...(start.roles ? { roles: start.roles } : {}),

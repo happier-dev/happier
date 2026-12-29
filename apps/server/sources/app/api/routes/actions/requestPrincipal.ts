@@ -26,8 +26,9 @@ export function readExternalActionRequestPrincipal(
     // The authenticator has already verified the signature and current epoch.
     // Legacy paired credentials may propose only through the installed Session
     // proof below; they never acquire original headless execution authority.
-    const pressedBinding = request.restrictedMachineRunAdmission?.pressedRun?.binding;
-    const retainedAuthentication = pressedBinding && 'authentication' in pressedBinding ? pressedBinding.authentication : undefined;
+    const pressedRun = request.restrictedMachineRunAdmission?.pressedRun;
+    const retainedAuthentication = pressedRun?.kind === 'pressed' && 'authentication' in pressedRun.binding
+        ? pressedRun.binding.authentication : undefined;
     const tokenEpoch = retainedAuthentication?.tokenEpoch ?? request.authTokenEpoch;
     const authenticationEvidence = retainedAuthentication?.evidence ?? request.authTokenAuthenticationEvidence;
     const credentialProvenanceAvailable = retainedAuthentication !== undefined || request.authTokenLegacy === false

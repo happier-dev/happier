@@ -1,6 +1,8 @@
 import { derivePrivateProvisionBrokerIdsV1, namesPrivateProvisionBrokerArmV1, type PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import type { Prisma } from "@prisma/client";
 import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
+import { storeKeptWorkflowRunAssignment } from "@/app/workflows/pressedWorkflowRunAdmission";
+import { matchesAutomationKeptStartPlacement, readAutomationKeptStartGrant } from "./automationKeptStart";
 import { prismaRuntime } from "@/storage/prisma";
 import type { WorkflowRunCustodyState } from "@/storage/enums.generated";
 import { isDeepStrictEqual } from 'node:util';
@@ -365,6 +367,8 @@ type AutomationAdmissionDefinitionRow = Prisma.AutomationGetPayload<{
 type AutomationAdmissionDefinition = Omit<AutomationAdmissionDefinitionRow, 'assignments'> & Readonly<{
     assignments: readonly (AutomationAdmissionDefinitionRow['assignments'][number] & Readonly<{
         admittedMachineRole?: MachineAccessRoleV1;
+        restricted?: true;
+        keptStart?: ReturnType<typeof storeKeptWorkflowRunAssignment>;
     }>)[];
 }>;
 
@@ -413,6 +417,7 @@ type PreparedAutomationRunAdmission = Readonly<{
     cloudLearning?: NonNullable<Awaited<ReturnType<typeof freezeCloudGrowthLearningOccurrence>>>;
     automation: Omit<AutomationAdmissionDefinition, 'assignments'> & Readonly<{
         assignments: readonly Readonly<{ machineId: string; priority: number; admittedMachineRole?: MachineAccessRoleV1;
+            keptStart?: ReturnType<typeof storeKeptWorkflowRunAssignment>;
             machine: Readonly<{ accountId: string; installationId: string | null }> }>[];
     }>;
     presetTarget?: AdmittedManagedPresetTarget;
@@ -738,6 +743,11 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const botPaused = cause.kind !== "manual" && automation.scopeSessionId !== null
         && params.pausedBotSessionIds.has(automation.scopeSessionId);
     const assignmentMayBeFrozen = (assignment: AutomationAdmissionDefinition["assignments"][number]): boolean => {
+        if (assignment.restricted && (!assignment.keptStart || !(
+            (cause.kind === 'trigger' && cause.triggerKind === 'schedule' && !isPullRequestWatchDeadlineId(cause.triggerId))
+            || (cause.kind === 'conversation' && cause.triggerId === undefined
+                && assignment.keptStart.keptStart.encryptionMode === 'plain')
+        ))) return false;
         const availability = classifyMachineAvailabilityState(assignment.machine);
         return availability === "available"
             || (availability === "replaced" && isSessionLifecycleCause(cause));
@@ -764,7 +774,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
             ? "machine_presence_at_due_unavailable" : "machine_offline"
         : null;
     const target = params.request.runTargetMachineId === undefined ? undefined : params.runTargetAdmission;
-    const targetAssignments = target?.kind === 'admitted' && target.availability === 'available'
+    const targetAssignments = target?.kind === 'admitted' && target.availability === 'available' && target.effectiveAccessClass !== 'restricted'
         ? [{ machineId: target.machineId, priority: 0, admittedMachineRole: target.role,
             machine: { accountId: target.custodianAccountId, installationId: target.installationId } }] : [];
     const usePresetTarget = params.request.runTargetMachineId === undefined && params.presetPlacement !== undefined;
@@ -1092,7 +1102,9 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
                     priority: assignment.priority,
                     ...(workflowDefinitionEnvelope !== null
                         ? { admittedMachineInstallationId: assignment.machine.installationId,
-                            admittedMachineRole: assignment.admittedMachineRole ?? null } : {}),
+                            admittedMachineRole: assignment.admittedMachineRole ?? null,
+                            ...(!terminal && assignment.keptStart ? { restrictedRunGrant: assignment.keptStart } : {}),
+                        } : {}),
                 })),
             },
             scheduledAt: request.now,
@@ -1155,6 +1167,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     if (!terminal && workflowDefinitionEnvelope !== null) await publishWorkflowRunMachineWakeInTx(params.tx,
         { accountId: params.accountId, run, cursor, admittedTargets: automation.assignments.map(assignment => ({
             machineId: assignment.machineId, custodianAccountId: assignment.machine.accountId,
+            ...(assignment.keptStart ? { pressedStart: true } : {}),
         })) });
     afterTx(params.tx, () => {
         if (!terminal && automation.cloudJobKind !== null) publishHomeWorkerWake('growth');
@@ -1516,12 +1529,15 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const scheduledAutomationIds = new Set(placedAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "trigger" && cause.triggerKind === "schedule" ? [request.automationId] : []));
     const assignmentsWithoutSignIn = new Set<object>();
+    const keptStarts = new Map(automations.map(row => [row.id, readAutomationKeptStartGrant(row.armedWorkflowGrant)]));
     for (const automation of automations) {
         if (!scheduledAutomationIds.has(automation.id) || !workflowRecipes.has(automation.id)) continue;
         for (const assignment of automation.assignments) {
             const admission = machineAdmissions.get(assignment.machineId);
-            if (admission?.kind === "admitted" && !await hasKeptScheduleSignIn(params.tx, { accountId: params.accountId, machineId: assignment.machineId,
-                custodianAccountId: admission.custodianAccountId, schedule: automation })) assignmentsWithoutSignIn.add(assignment);
+            if (admission?.kind === "admitted" && admission.effectiveAccessClass !== "restricted" && !await hasKeptScheduleSignIn(
+                params.tx, { accountId: params.accountId, machineId: assignment.machineId, custodianAccountId: admission.custodianAccountId,
+                    schedule: keptStarts.get(automation.id) ? { ...automation, armedWorkflowGrant: null } : automation },
+            )) assignmentsWithoutSignIn.add(assignment);
         }
     }
     const automationsById = new Map(automations.map((automation) => {
@@ -1539,8 +1555,17 @@ export async function admitAutomationRunsTx(params: Readonly<{
                 if (availability === "available") deniedAvailableAssignments += 1;
             }
             if (admission?.kind !== "admitted" || assignmentsWithoutSignIn.has(assignment) || availability === "revoked") return [];
+            const grant = keptStarts.get(automation.id);
+            const restricted = admission.effectiveAccessClass === 'restricted';
+            const keptStart = restricted && grant && grant.accountId === params.accountId && grant.automationId === automation.id
+                && admission.installationId !== null && matchesAutomationKeptStartPlacement(grant, admission)
+                ? storeKeptWorkflowRunAssignment({ v: 1, homeId: grant.homeId, automationId: grant.automationId,
+                    actorAccountId: params.accountId, custodianAccountId: admission.custodianAccountId,
+                    machineId: admission.machineId, installationId: admission.installationId, role: admission.role,
+                    encryptionMode: grant.keptMaterial.mode, tokenEpoch: grant.tokenEpoch })
+                : undefined;
             return [{ ...assignment, admittedMachineRole: admission.role, machine: { ...assignment.machine, installationId: admission.installationId,
-                accountId: admission.custodianAccountId } }];
+                accountId: admission.custodianAccountId }, ...(restricted ? { restricted: true as const, keptStart } : {}) }];
         });
         return [automation.id, {
             ...automation,

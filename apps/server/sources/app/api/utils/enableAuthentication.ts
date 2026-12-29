@@ -645,7 +645,15 @@ export function enableAuthentication(app: Fastify) {
             request.restrictedMachineRunAdmission = await resolvePressedFullMachineRunAdmission(request);
         }
         const pressedRun = request.restrictedMachineRunAdmission?.pressedRun;
-        if (pressedRun) request.userId = pressedRun.binding.accountId;
+        if (pressedRun) {
+            request.userId = pressedRun.binding.accountId;
+            if (pressedRun.kind === 'kept_start') {
+                request.authAuthority = 'account_automation';
+                request.authTokenEpoch = pressedRun.binding.tokenEpoch;
+                request.authTokenLegacy = false;
+                request.authTokenAuthenticationEvidence = undefined;
+            }
+        }
         if (isRestrictedAuthTokenDeniedForRoute(request)) {
             const error = request.routeOptions?.config?.allowAccountDirectoryToken === true
                 ? ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidRequest

@@ -730,6 +730,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     );
     // A new schedule's Settings say where it runs, from the Canvas and from the List (a phone's own view) alike.
     const scheduleSettingsRunsOn = !repositoryFile && lifetimeSessionId === undefined && props.set?.deploymentEnvironment === undefined;
+    const visibleTeamId = props.draft.context?.visibleTeamId === undefined ? props.set?.context?.visibleTeamId : props.draft.context.visibleTeamId;
+    const allowRestrictedSchedule = scheduleSettingsRunsOn && hasSchedule && !visibleTeamId
+        && rows.every(row => !row.enabled || row.schedule !== null)
+        && pending.every(item => item.enabled === false || item.when.kind === 'schedule');
     const usesAttachedScheduleSettings = props.presentation === 'sentence' && scheduleSettingsRunsOn;
     const addStart = (id: string, openSettings?: (key: string) => void) => {
         const when = createWorkflowTriggerStartWhen(id, null, props.startContext);
@@ -840,6 +844,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                                 runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                                 copyOnceScheduleWarning
                                 scheduledRuns
+                                allowRestrictedSchedule={allowRestrictedSchedule}
                                 onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null}
                     </> };
             }),
@@ -868,6 +873,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                         copyOnceScheduleWarning={hasSchedule}
                         scheduledRuns={scheduledRuns}
+                        allowRestrictedSchedule={allowRestrictedSchedule}
                         onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : eachRunCost)}
                 {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
                 {rows.length > 0 ? testsRow : null}
@@ -901,6 +907,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                     copyOnceScheduleWarning={hasSchedule}
                     scheduledRuns={scheduledRuns}
+                    allowRestrictedSchedule={allowRestrictedSchedule}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : eachRunCost)}
             {setStateCard ?? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />}
@@ -1184,12 +1191,14 @@ function WorkflowTriggerRunsOnRow(props: Readonly<{
     executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
     copyOnceScheduleWarning?: boolean;
     scheduledRuns?: boolean;
+    allowRestrictedSchedule?: boolean;
     onChange: (project: WorkflowRunsOnTargetV1) => void;
 }>) {
     return <TriggerRunsOnRow testID={`${props.testIDPrefix}-trigger-runs-on`} accountLifetime={props.accountLifetime}
         target={props.runsOn} executionPlacement={props.executionPlacement} presentation="value" description=""
         copyOnceScheduleWarning={props.copyOnceScheduleWarning}
         scheduledRuns={props.scheduledRuns}
+        allowRestrictedSchedule={props.allowRestrictedSchedule}
         onChange={props.onChange} onUseSame={props.whereTarget === null ? undefined : () => {
             if (props.whereTarget) props.onChange(props.whereTarget);
         }} />;

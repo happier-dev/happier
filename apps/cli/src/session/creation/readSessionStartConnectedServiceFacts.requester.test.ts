@@ -4,6 +4,8 @@ import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1,
@@ -14,6 +16,7 @@ import { configuration } from '@/configuration';
 import { writeCredentialsTokenOnly } from '@/persistence';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createPrepareSessionSpawnInput } from '@/session/creation/prepareSessionSpawnInput';
+import { readSessionStartConnectedServiceFacts } from '@/session/creation/readSessionStartConnectedServiceFacts';
 import { readAgentPurposeDefaults } from '@/session/services/spawnConnectedServicesDefaults';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -406,6 +409,25 @@ async function leadStarts(documents: SessionStartDocumentsV1, options: Readonly<
   } finally { await channel.close(); }
 }
 const museService = 'happier.agent.muse/muse-account';
+it('uses the admitted plain Workflow requester’s saved default when its Action starts a Session', async () => {
+  const { purpose, service } = musePurpose();
+  const homeRead = vi.spyOn(axios, 'get').mockRejectedValue(new Error('This Run has no private Account transport'));
+  const facts = await readSessionStartConnectedServiceFacts({
+    credentials: { ...custodian, pressedWorkflowRun: {
+      runId: 'workflow', requesterAccountId: 'requester',
+      launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+      signIns: { defaultsByAgentTargetKey: { [musePlain]: { v: 2, bindingsByServiceId: {
+        [museService]: { source: 'connected', selection: 'profile', profileId: 'saved-by-requester' },
+      } } }, accounts: [] },
+    } },
+    context: { surface: 'cli' }, agentId: 'muse', heldAgentTarget: agentTarget,
+    choices: { row: [{ purpose, choice: { account: 'own' } }] },
+  });
+  expect(facts.purposes).toContainEqual(expect.objectContaining({ purpose,
+    target: { kind: 'account', account: { service, accountId: 'saved-by-requester' } } }));
+  expect(homeRead).not.toHaveBeenCalled();
+});
+
 const musePreset = (body: object = {}) => LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'saved', name: 'Member',
   createdAt: 1, updatedAt: 1, preferredAgentTargetKey: musePlain, ...body });
 const museRole = { roleId: 'member', name: 'Member', engine: { agentTargetKey: musePlain } } as unknown as ResolvedRoleV1;

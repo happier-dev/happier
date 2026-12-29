@@ -97,10 +97,6 @@ export async function birthPressedWorkflowStepSession(input: Readonly<{
         expect(openWorkflowStepSessionOwnerFactsV1({ ...requesterEncryption, sessionId,
             sessionDataKey: openedKey, ownerMetadata })).toMatchObject({ sessionId });
         await carrier.workflowStep?.publishKey?.(sessionId);
-    } else {
-        const binding = await app.inject({ method: 'POST', url: `/v1/access-keys/${sessionId}/${machineId}`,
-            headers: requesterHeaders, payload: { data: 'plain-pressed-workflow-session' } });
-        expect(binding.statusCode, binding.body).toBe(200);
     }
 
     const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });

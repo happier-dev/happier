@@ -186,7 +186,8 @@ export const SessionHandoffPublicInputSchema = lazyZodSchema(() => (<T extends z
   handoffTargetReplacementApprovalActionInput: true,
 })).check(z.superRefine(refineSessionHandoffStateTransferV3)));
 
-export const SessionSpawnNewInputSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2Schema);
+export const SessionSpawnNewInputSchema: typeof SessionSpawnNewActionInputV2Schema =
+  lazyZodSchema(() => SessionSpawnNewActionInputV2Schema);
 /** Ordinary terminal callers do not own negotiated committed-observer lifecycle. */
 export const SessionSpawnNewTerminalInputSchema = lazyZodSchema(() => z.omit(SessionSpawnNewActionInputV2BaseSchema, {
   observeSessionCommit: true,
@@ -203,7 +204,10 @@ const SessionSpawnNewMachineApiInputSchema = lazyZodSchema(() => (<T extends z.Z
   spokenModelName: true,
   spokenAgentName: true,
 }), { executionTarget: true })).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
-export const SessionSpawnNewApiInputSchema = lazyZodSchema(() =>
+export const SessionSpawnNewApiInputSchema: z.ZodMiniUnion<readonly [
+  typeof SessionSpawnNewHomeActionInputV2Schema,
+  typeof SessionSpawnNewMachineApiInputSchema,
+]> = lazyZodSchema(() =>
   z.union([SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineApiInputSchema]));
 export const SessionSpawnNewInputHints = {
   title: 'Create a new session',

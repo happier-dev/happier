@@ -168,7 +168,7 @@ export function createRunMachineCheck(
 
 /** The requester's own Agents available to a held Workflow are the definitions admitted at its start. */
 export function readAdmittedWorkflowAcpCatalog(credentials: StoredCredentials): AcpCatalogSnapshotV1 {
-  const ownAgents = credentials.heldWorkflowRun?.birth.signIns?.ownAgents ?? [];
+  const ownAgents = (credentials.heldWorkflowRun?.birth ?? credentials.pressedWorkflowRun)?.signIns?.ownAgents ?? [];
   return { status: 'ready', revision: 1, record: { v: 1, definitions: ownAgents.map(({ definition }) => definition) } };
 }
 
@@ -176,7 +176,7 @@ export function readAdmittedWorkflowAcpCatalog(credentials: StoredCredentials): 
 function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterializationHostDepsV1,
   'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
   & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>) {
-  const birth = input.credentials.heldWorkflowRun?.birth;
+  const birth = input.credentials.heldWorkflowRun?.birth ?? input.credentials.pressedWorkflowRun;
   return createPortableWorkflowMaterializationHostV1({ ...input,
     acpCatalogSnapshot: readAdmittedWorkflowAcpCatalog(input.credentials),
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,

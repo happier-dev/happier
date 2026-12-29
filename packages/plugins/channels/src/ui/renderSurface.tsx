@@ -148,6 +148,7 @@ import {
   CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,
   conversationSessionBindingDeliveryModeForOmittedFieldV1,
   CONVERSATION_CORE_PLUGIN_ID_V1,
+  type ConversationAutomationTargetNotVerifiedResultV1,
   type ConversationBindingTargetV1,
   type ConversationBindingV1,
   type ConversationProviderFailureV1,
@@ -3821,8 +3822,7 @@ type BindingCreateFeedback =
   | 'sessionUnavailable'
   | 'automationUnavailable'
   | 'newSessionUnavailable'
-  | 'targetNotVerified'
-  | 'targetResultDeliveryUnavailable'
+  | BindingTargetVerificationFeedback
   | 'createUnavailable'
   | 'pairingUnavailable'
   | 'pairingRouterBootstrapInvalid'
@@ -3985,12 +3985,33 @@ function pairingCreateRefusalFeedback(code: string | undefined): BindingCreateFe
   }
 }
 
+type BindingTargetVerificationFeedback =
+  | 'targetNotVerified'
+  | 'targetResultDeliveryUnavailable'
+  | 'encryptedKeptStartUnsupported';
+
 function bindingTargetVerificationFeedback(
-  reason: string,
-): 'targetNotVerified' | 'targetResultDeliveryUnavailable' {
-  return reason === 'resultDeliveryUnsupported'
-    ? 'targetResultDeliveryUnavailable'
-    : 'targetNotVerified';
+  reason: ConversationAutomationTargetNotVerifiedResultV1['reason'],
+): BindingTargetVerificationFeedback {
+  switch (reason) {
+    case 'encryptedKeptStartUnsupported':
+      return reason;
+    case 'resultDeliveryUnsupported':
+      return 'targetResultDeliveryUnavailable';
+    case 'notFound':
+    case 'scopedTriggerIdentityMismatch':
+      return 'targetNotVerified';
+  }
+}
+
+function encryptedKeptStartUnsupportedCopy(t: Translate): readonly [string, string] {
+  return [
+    t('plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle', 'Replies are unavailable'),
+    t(
+      'plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription',
+      'Workflows on Restricted computers can’t reply to messages from encrypted Accounts yet.',
+    ),
+  ];
 }
 
 type BindingEditorDetail = Extract<
@@ -4029,8 +4050,7 @@ type BindingEditorFeedback =
   | 'sessionUnavailable'
   | 'automationUnavailable'
   | 'newSessionUnavailable'
-  | 'targetNotVerified'
-  | 'targetResultDeliveryUnavailable'
+  | BindingTargetVerificationFeedback
   | 'updateUnavailable'
   | BindingSaveLayoutRefusal
   | 'updated';
@@ -5660,8 +5680,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
   const cancelAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCancel);
   const [feedback, setFeedback] = React.useState<
     | 'completed'
-    | 'targetNotVerified'
-    | 'targetResultDeliveryUnavailable'
+    | BindingTargetVerificationFeedback
     | 'expired'
     | 'restarted'
     | 'unavailable'
@@ -5906,7 +5925,16 @@ function BindingCreatePairingHandoff(props: Readonly<{
     );
   }
 
-  const feedbackContent = feedback === undefined ? null : feedback === 'completed' ? (
+  const encryptedKeptStartRefusal = feedback === 'encryptedKeptStartUnsupported'
+    ? encryptedKeptStartUnsupportedCopy(props.t)
+    : null;
+  const feedbackContent = feedback === undefined ? null : encryptedKeptStartRefusal ? (
+    <Banner
+      tone="warning"
+      title={encryptedKeptStartRefusal[0]}
+      description={encryptedKeptStartRefusal[1]}
+    />
+  ) : feedback === 'completed' ? (
     <Status
       tone="secondary"
       label={completedBinding?.enabled === true
@@ -7129,6 +7157,7 @@ function BindingCreateJourney(props: Readonly<{
           'Choose “Do not reply” to save. The Workflow still runs, but it can’t answer in the conversation.',
         ),
       ],
+      encryptedKeptStartUnsupported: encryptedKeptStartUnsupportedCopy(props.t),
       createUnavailable: [
         props.t('plugins.channels.surface.bindingCreateFailedTitle', 'Couldn’t link this conversation'),
         props.t('plugins.channels.surface.bindingCreateFailedDescription', 'Nothing was linked. Try again, or go back and change your choices.'),
@@ -8827,6 +8856,7 @@ function BindingEditJourney(props: Readonly<{
           'Keep this draft and choose "Do not reply" before saving. The Workflow still runs; only the reply back to the conversation is unavailable.',
         ),
       ],
+      encryptedKeptStartUnsupported: encryptedKeptStartUnsupportedCopy(props.t),
       updateUnavailable: [
         props.t('plugins.channels.surface.bindingEditUnavailableTitle', 'Couldn’t save this conversation'),
         props.t('plugins.channels.surface.bindingEditUnavailableDescription', 'Your draft is still here. Reload current details before trying again.'),

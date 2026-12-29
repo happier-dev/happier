@@ -10,7 +10,7 @@ import {
 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { resolveReadableWorkflowRunIdsInTx } from "@/app/workflows/workflowRunAccess";
 import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
-import { resolveEffectiveMachineAccessClassesInTx, resolveMachineAdmissionsInTx } from "@/app/machines/machineAccess";
+import { resolveMachineAdmissionsInTx } from "@/app/machines/machineAccess";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
@@ -25,6 +25,7 @@ import {
     toPreloadedAdmissionTrigger,
 } from "./automationRunAdmissionService";
 import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
+import { matchesAutomationKeptStartPlacement, readAutomationKeptStartGrant } from "./automationKeptStart";
 import { publishSpentScheduleAssignmentChangesInTx } from "./automationAssignmentService";
 import { computeNextDueAtForAutomation, isCanonicalScheduleKind } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
@@ -78,21 +79,20 @@ export async function readScheduleComputerHolds(
     if (scheduled.length === 0) return holds;
     const admissions = await resolveMachineAdmissionsInTx(reader, { actorAccountId: accountId, purpose: "workflow", requesterStart: { kind: "kept_workflow" },
         machineIds: [...new Set(scheduled.flatMap(({ machineIds }) => machineIds))] });
-    const elsewhere = [...admissions].flatMap(([machineId, admission]) =>
-        (admission.kind === "denied" ? admission.code === "access_denied" : admission.custodianAccountId !== accountId) ? [machineId] : []);
-    if (elsewhere.length === 0) return holds;
-    const accessClasses = await resolveEffectiveMachineAccessClassesInTx(reader, elsewhere, accountId);
+    const needsHold = [...admissions.values()].some(admission => admission.kind === 'denied' ? admission.code === 'access_denied'
+        : admission.effectiveAccessClass === 'restricted' || admission.custodianAccountId !== accountId);
+    if (!needsHold) return holds;
     const signedStarts = new Map((await reader.automation.findMany({ where: { id: { in: scheduled.map(({ automation }) => automation.id) },
         armedWorkflowGrant: { not: prismaRuntime.DbNull } }, select: { id: true, armedWorkflowGrant: true } })).map(row => [row.id, row.armedWorkflowGrant]));
     const readHold = async ({ automation, triggers }: typeof scheduled[number], machineId: string): Promise<ComputerHoldReason | null> => {
         const admission = admissions.get(machineId);
-        const denied = admission?.kind === "denied" && admission.code === "access_denied";
-        if (!denied && (admission?.kind !== "admitted" || await hasKeptScheduleSignIn(reader, { accountId, machineId,
-            custodianAccountId: admission.custodianAccountId,
-            schedule: { updatedAt: automation.updatedAt, armedWorkflowGrant: signedStarts.get(automation.id) ?? null } }))) return null;
-        const accessClass = accessClasses.get(machineId);
-        if (accessClass === "restricted") return "machine_restricted";
-        if (denied || accessClass === undefined) return "machine_access_ended";
+        const signed = signedStarts.get(automation.id) ?? null;
+        const kept = readAutomationKeptStartGrant(signed);
+        if (admission?.kind !== 'admitted') return admission?.code === 'access_denied' ? 'machine_access_ended' : null;
+        if (admission.effectiveAccessClass === 'restricted') return kept && kept.accountId === accountId
+            && kept.automationId === automation.id && matchesAutomationKeptStartPlacement(kept, admission) ? null : 'machine_restricted';
+        if (await hasKeptScheduleSignIn(reader, { accountId, machineId, custodianAccountId: admission.custodianAccountId,
+            schedule: { updatedAt: automation.updatedAt, armedWorkflowGrant: kept ? null : signed } })) return null;
         return await reader.automationTriggerDisposition.findFirst({ where: { triggerId: { in: triggers.map(trigger => trigger.id) },
             sourceMachineId: machineId, reasonCode: MACHINE_RESTRICTED_TRIGGER_REASON_V1, observedAt: { gte: automation.updatedAt } },
             select: { id: true } }) ? "sign_in_ended" : "signed_out";

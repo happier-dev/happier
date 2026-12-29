@@ -129,7 +129,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { executeDefaultActionInCapturedAccount } from './lazyDefaultActionExecutor';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { sealKeptWorkflowStartV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { prepareAutomationKeptStartGrantV1, sealKeptWorkflowStartV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
@@ -315,11 +315,13 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     };
     const prepareKeptWorkflow = async ({ id: machineId, access }: MachinePublishedRowV1,
         { installationId, installationXWingPublicKey }: NonNullable<Awaited<ReturnType<typeof loadMachineRowRecipientV1>>>,
-        readKeptWorkflow: NonNullable<NonNullable<Parameters<typeof deliverRequesterCustody>[1]>['readKeptWorkflow']>) => {
+        readKeptWorkflow: NonNullable<NonNullable<Parameters<typeof deliverRequesterCustody>[1]>['readKeptWorkflow']>,
+        accountMode: 'plain' | 'e2ee') => {
         const homeId = account.serverIdentityId;
         if (!homeId || !access) targetUnavailable();
         const { readKeptWorkflowSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
         const readSessionKey = async (sessionId: string): Promise<Uint8Array | null> => {
+            if (accountMode === 'plain') return null;
             const [named] = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope, activeRequest: account.request },
                 authority => readOwnSessionKeysOnMachine({ authority, sessionIds: [sessionId], machineId,
                     signal: account.invocationSignal, assertCurrent: account.assertCurrent }));
@@ -343,21 +345,19 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                         signIns: { accounts: [], defaultsByAgentTargetKey: {}, ...kept.signIns, startEnvironments },
                     } : {}) };
                 }, readSessionKey), account.readSettings(),
-            runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
-                { signal: account.invocationSignal }),
-            resolveEncryption(account.invocationSignal),
+            accountMode === 'e2ee' ? runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
+                { signal: account.invocationSignal }) : undefined,
+            accountMode === 'e2ee' ? resolveEncryption(account.invocationSignal) : undefined,
         ]);
         account.assertCurrent();
-        const contentRoot = isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
+        const computer = { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey };
+        if (accountMode === 'plain') return { start, settings, computer, mode: 'plain' as const };
+        const contentRoot = encryption && isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
         if (!contentRoot) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
         const runKeyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse(census);
-        return (templateVersion = start.templateVersion) => sealKeptWorkflowStartV1({
-            start: { ...start, templateVersion }, settings, contentRoot, runKeyCensus,
-            computer: { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey },
-            armingGrantId: randomUUID(), randomBytes: getRandomBytes });
+        return { start, settings, computer, mode: 'e2ee' as const, contentRoot, runKeyCensus, randomBytes: getRandomBytes };
     };
-    // Account authoring stays local. Only shared targets need the existing
-    // private installation channel to retain the requester's own sign-in.
+    // Both paths start with the published, pinned installation. A Restricted start returns its grant to the Automation write.
     const deliverRequesterCustody: NonNullable<WorkflowAccountRunActionDeps['workflowRequesterCustody']>['retain'] = async (input, options) => {
         const readKeptWorkflow = options?.readKeptWorkflow;
         account.assertCurrent();
@@ -366,21 +366,33 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const machine = (await readMachineRows({ readTransport, projection: MACHINE_PREPARED_BIRTH_PROJECTION_V1,
             machineIds: [input.machineId], includeAccessClass: true, signal: account.invocationSignal })).get(input.machineId);
         account.assertCurrent();
+        const restricted = machine?.accessClass === 'restricted';
+        if (options?.keptStartKind === 'plain_message'
+            && (!restricted || await account.resolveAccountMode(account.invocationSignal) !== 'plain')) return;
         const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine,
-            // For a schedule the person's own device seals the Workflow it runs beside their sign-in, never an Account key.
-            scopedStart: readKeptWorkflow !== undefined,
+            scopedStart: readKeptWorkflow !== undefined && (!restricted || options?.keptStartKind !== undefined),
             accountEncryptionMode: () => account.resolveAccountMode(account.invocationSignal), keptStartRefusal: options?.keptStartRefusal });
         if (custodyAccess === 'local') return;
         if (custodyAccess === 'unavailable' || !machine) targetUnavailable();
         const recipient = await loadMachineRowRecipientV1(machine);
         account.assertCurrent();
-        if (!recipient) targetUnavailable();
+        if (!recipient || (input.machineInstallationId !== undefined && input.machineInstallationId !== recipient.installationId)) targetUnavailable();
         const accountMode = await account.resolveAccountMode(account.invocationSignal);
         const seal = prepareInstalledRequestSealerV1({ ...recipient, machineId: input.machineId, randomBytes: getRandomBytes,
             executorKeyPin: accountMode === 'e2ee' ? readOpenedExecutorKeyPin(account, input.machineId) : undefined });
+        if (restricted && readKeptWorkflow) {
+            if (accountMode !== 'plain' && accountMode !== 'e2ee') targetUnavailable();
+            const material = await prepareKeptWorkflow(machine, recipient, readKeptWorkflow, accountMode);
+            const { triggerId: _triggerId, session: _session, ...start } = material.start;
+            return await prepareAutomationKeptStartGrantV1({ ...material, start, machineRole: machine.access?.role, armingGrantId: randomUUID(),
+                keepStartContent: start.signIns?.startContent?.kind === 'keep_saved' });
+        }
         const requesterBootstrap = await prepareRequesterSessionForSpawn(account, input.machineId, account.invocationSignal);
-        const sealArmedWorkflow = readKeptWorkflow && accountMode === 'e2ee'
-            ? await prepareKeptWorkflow(machine, recipient, readKeptWorkflow) : undefined;
+        const material = readKeptWorkflow && accountMode === 'e2ee'
+            ? await prepareKeptWorkflow(machine, recipient, readKeptWorkflow, accountMode) : undefined;
+        const sealArmedWorkflow = material?.mode === 'e2ee' ? (templateVersion = material.start.templateVersion) => sealKeptWorkflowStartV1({
+            ...material, start: { ...material.start, templateVersion }, armingGrantId: randomUUID(),
+        }) : undefined;
         const deliver = async (armedWorkflow?: string) => {
             account.assertCurrent();
             const payload = seal({

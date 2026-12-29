@@ -562,6 +562,8 @@ function AccountTriggerPopover(props: Readonly<{
                     : <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project}
                         executionPlacement={set.executionPlacement}
                         copyOnceScheduleWarning={when.kind === 'schedule'}
+                        allowRestrictedSchedule={when.kind === 'schedule' && !set.scopeSessionId && !set.context?.visibleTeamId
+                            && set.triggers.every(trigger => trigger.id === triggerId || !trigger.enabled || trigger.kind === 'schedule')}
                         onChange={setProject} accountLifetime={props.accountLifetime}
                         description={t('workflows.triggers.editor.runsOnAccountDescription')} />}
                 {set.executionPlacement === 'cloud' ? controllerField : null}
@@ -828,6 +830,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     testID="workflows-column-new-trigger-runs-on"
                     target={project}
                     copyOnceScheduleWarning={when.kind === 'schedule'}
+                    allowRestrictedSchedule={when.kind === 'schedule' && !props.scheduleEnvironment && !props.deploymentEnvironment}
                     onChange={(next) => {
                         setProject(next);
                         setFundedProvisioning(false);

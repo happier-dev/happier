@@ -417,9 +417,11 @@ export async function insertLayout1SessionRowInTx(
         && authorization.actionId === 'session.spawn_new' && authorization.custodianAccountId === prepared.accountId
         ? authorization.machineId
         : !authorization && signedBirth?.custodianAccountId === prepared.accountId ? signedBirth.machineId : undefined;
-    // No device of the person follows a start by their API key, so its birth binds here too. Any other start's own device binds it.
+    // Unattended starts have no device to bind the new Session. Plain Run steps need only the machine association.
     const startedByApiToken = authorization && !('binding' in authorization) && authorization.startedByApiTokenId !== undefined;
-    const boundMachineId = signedOwnedMachineId ?? (startedByApiToken && prepared.restrictedSpawnBirth ? authorizedMachineId : undefined);
+    const plainRestrictedStep = scopedStepBirth && effectiveEncryptionMode === 'plain'
+        && restrictedBirthInstallation?.enrolledWorkflowRunStep?.pressed === true;
+    const boundMachineId = signedOwnedMachineId ?? (startedByApiToken || plainRestrictedStep ? restrictedBirthInstallation?.machineId : undefined);
     let machineAccessBindingCommittedFor: string | undefined;
     if (boundMachineId && (!managedBirth || restrictedBirthInstallation)) {
         const binding = await createSessionMachineAccessKeyInTx(tx, {

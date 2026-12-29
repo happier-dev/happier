@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
 import Fastify, { type FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -13,6 +14,10 @@ import {
     AutomationConversationOccurrenceEvidenceV1Schema,
     AutomationStoredContentEnvelopeV1Schema,
     AutomationTriggerIdSchema,
+    AutomationV3WorkerClaimResponseSchema,
+    DEFAULT_ACTIONS_SETTINGS_V1,
+    DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+    DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
     automationReplyHandoffIdForRunV1,
     buildAutomationConversationOccurrenceEvidenceV1,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
@@ -38,6 +43,7 @@ import {
     type PluginJsonValueV2,
     type JsonValue,
 } from "@happier-dev/protocol";
+import { prepareAutomationKeptStartGrantV1 } from "@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1";
 
 import { registerAccountEncryptionMigrateRoutes } from "@/app/api/routes/account/registerAccountEncryptionMigrateRoutes";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
@@ -47,13 +53,16 @@ import { inTx } from "@/storage/inTx";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 
 import { encodePlainAutomationOccurrenceEvidence } from "./automationOccurrencePersistence";
 import {
     createAutomationTrigger,
     deleteAutomation,
     getAutomation,
+    updateAutomation,
 } from "./automationCrudService";
+import { claimAutomationRun, selectPressedWorkflowClaimTarget, toAutomationV3WorkerClaimResponse } from "./automationClaimService";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
 import { readAdmittedTriggerDefinition } from "./automationRunPresetPlacement";
 import {
@@ -711,6 +720,7 @@ describe("Automation Conversation admission database boundary", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-conversation-admission-",
             initAuth: false,
+            initEncrypt: true,
             env: { HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID },
         });
     }, 120_000);
@@ -729,6 +739,7 @@ describe("Automation Conversation admission database boundary", () => {
             () => db.automationTrigger.deleteMany(),
             () => db.automationAssignment.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.machineGrant.deleteMany(),
             () => db.pluginMachineMaterialization.deleteMany(),
             () => db.accountPluginIntent.deleteMany(),
             () => db.accountPluginRelease.deleteMany(),
@@ -819,6 +830,74 @@ describe("Automation Conversation admission database boundary", () => {
             },
         });
     }
+
+    it("delivers a Plain message to the installed Restricted claimant and keeps reply custody with the channel host", async () => {
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const custodian = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.machine.create({ data: {
+            id: machineId, accountId: custodian.id, installationId,
+            metadata: encodePlainMachineStoredContent({ host: "worker", platform: "linux", happyCliVersion: "0.3.0",
+                homeDir: "/home/worker", happyHomeDir: "/home/worker/.happier" }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        await db.machineGrant.create({ data: { machineId, accountId: ACCOUNT_ID, principalKind: "account", accessLevel: "view",
+            accessClass: "restricted", createdByAccountId: custodian.id } });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 4, directory: "/repo", prompt: "Answer the message" });
+        if (recipe.workflow.t !== "plain") throw new Error("Expected a Plain Workflow fixture");
+        const grant = await prepareAutomationKeptStartGrantV1({
+            mode: "plain", armingGrantId: randomUUID(),
+            computer: { homeId: SERVER_IDENTITY_ID, accountId: ACCOUNT_ID, machineId, installationId },
+            settings: { sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 2,
+                sessionAgentStartAllowListsV1: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, actionsSettingsV1: DEFAULT_ACTIONS_SETTINGS_V1 },
+            start: { automationId: AUTOMATION_ID, templateVersion: 4, content: recipe.workflow.v, workflowCopy: { children: {} },
+                signIns: { accounts: [], defaultsByAgentTargetKey: {} } },
+        });
+        await updateAutomation({ accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, expectedTemplateVersion: 3, input: {
+            workflowDefinitionId: "builtin:keep-going", executionRecipe: recipe,
+            assignments: [{ machineId }], restrictedArmingGrant: grant,
+        } });
+        expect(await db.automationTrigger.count({ where: { automationId: AUTOMATION_ID } })).toBe(0);
+        const input = conversationInput();
+        await expect(verifyAutomationConversationTargetV1({ accountId: ACCOUNT_ID, caller,
+            input: { automationId: AUTOMATION_ID, resultDelivery: "finalResult" } })).resolves.toEqual({ kind: "verified" });
+        const admitted = await admitAutomationConversationV1({ accountId: ACCOUNT_ID, caller, input });
+        if (admitted.kind !== "admitted") throw new Error(`Expected Conversation admission: ${JSON.stringify(admitted)}`);
+        const claimRequest = { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000) };
+        expect(await selectPressedWorkflowClaimTarget({ machineId, custodianAccountId: custodian.id, claimRequest }))
+            .toMatchObject({ accountId: ACCOUNT_ID, runId: admitted.runId });
+        const claim = AutomationV3WorkerClaimResponseSchema.parse(toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+            accountId: ACCOUNT_ID, machineId, scope: "workflow", leaseDurationMs: 30_000, claimRequest,
+            pressedRestrictedClaim: { custodianAccountId: custodian.id, runId: admitted.runId },
+        })));
+        expect(claim).toMatchObject({
+            run: { id: admitted.runId, cause: { kind: "conversation" },
+                resultDelivery: { kind: "finalResult", accountId: ACCOUNT_ID, handoffId: expect.any(String) } },
+            keptStart: { actorAccountId: ACCOUNT_ID, custodianAccountId: custodian.id, keptMaterial: { mode: "plain" } },
+        });
+        expect(JSON.stringify(claim.run?.automationEvidenceEnvelope)).toContain(input.text);
+        await expect(db.automationRun.findUniqueOrThrow({ where: { id: admitted.runId }, select: {
+            replyHandoffState: true, replyHandoffTargetMachineId: true, replyHandoffTargetMachineInstallationId: true,
+        } })).resolves.toEqual({
+            replyHandoffState: "awaitingResult", replyHandoffTargetMachineId: MACHINE_ID,
+            replyHandoffTargetMachineInstallationId: MACHINE_INSTALLATION_ID,
+        });
+    });
+
+    it("refuses a message binding to a fixed Restricted Workflow for an encrypted Account", async () => {
+        await configureE2eeAccount({ resealAutomationTemplate: false });
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: ACCOUNT_ID, installationId: randomUUID(),
+            metadata: "encrypted-machine-metadata", accessClass: "restricted" } });
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: { targetType: null,
+            assignments: { update: { where: { automationId_machineId: { automationId: AUTOMATION_ID, machineId: MACHINE_ID } },
+                data: { machineId } } },
+        } });
+        await expect(verifyAutomationConversationTargetV1({ accountId: ACCOUNT_ID, caller,
+            input: { automationId: AUTOMATION_ID, resultDelivery: "finalResult" } })).resolves.toEqual({
+            kind: "notVerified", reason: "encryptedKeptStartUnsupported",
+        });
+    });
 
     it("refuses retained webhook custody outside the exact endpoint and frozen enrollment", async () => {
         await configurePlainExistingSessionTarget();

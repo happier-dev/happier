@@ -118,6 +118,7 @@ import { readCloudWorkflowTemplateRecipientInTx } from '@/app/workflows/settleCl
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { assertPlainHostedDataViewDeliveryInTx, prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
+import { matchesAutomationKeptStartPlacement, readAutomationKeptStartGrant } from './automationKeptStart';
 import { prismaRuntime } from '@/storage/prisma';
 import { readGrowthPlacementForAdmissionInTx, signalSocialHistoryChanged } from '@/app/growth/growthStore';
 import { admitHostedGrowthSocialScheduleInTx } from '@/app/plans/accountPlanEntitlement';
@@ -444,11 +445,23 @@ function advanceAutomationDefinitionRevision(existing: Pick<AutomationListItem, 
     };
 }
 
-async function advanceAutomationTriggerSetRevisionTx(tx: Tx, automation: AutomationListItem, now: Date) {
-    await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: automation.accountId, automationId: automation.id, now });
+async function advanceAutomationTriggerSetRevisionTx(tx: Tx, automation: AutomationListItem, now: Date, changedTriggerId: string) {
+    const retained = await tx.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { armedWorkflowGrant: true } });
+    const kept = readAutomationKeptStartGrant(retained.armedWorkflowGrant);
+    const before = automation.triggers.find(trigger => trigger.id === changedTriggerId);
+    const after = kept ? await tx.automationTrigger.findMany({
+        where: { automationId: automation.id, kind: 'schedule', enabled: true, deletedAt: null },
+        select: { id: true },
+    }) : [];
+    const withdrawn = before?.kind === 'schedule' && before.enabled && !after.some(trigger => trigger.id === changedTriggerId);
+    const retainKept = kept && (!withdrawn || after.length > 0);
+    if (!retainKept || withdrawn) await withdrawQueuedArmedWorkflowStartsInTx(tx, {
+        accountId: automation.accountId, automationId: automation.id, now,
+        ...(retainKept ? { triggerIds: [changedTriggerId] } : {}),
+    });
     const updated = await tx.automation.updateMany({
         where: { id: automation.id, accountId: automation.accountId, deletedAt: null, templateVersion: automation.templateVersion },
-        data: { ...advanceAutomationDefinitionRevision(automation), armedWorkflowGrant: prismaRuntime.DbNull, updatedAt: now },
+        data: { ...advanceAutomationDefinitionRevision(automation), ...(retainKept ? {} : { armedWorkflowGrant: prismaRuntime.DbNull }), updatedAt: now },
     });
     if (updated.count !== 1) throw new AutomationTemplateMutationConflictError();
 }
@@ -1327,6 +1340,7 @@ async function tryRejoinAutomationCreateTx(params: Readonly<{
             scopeSessionId: existing.scopeSessionId, templateCiphertext: existing.templateCiphertext,
             templateVersion: existing.templateVersion, grant: requestedGrant,
             cloudDataView: params.input.cloudDataView, termsAcceptance: params.termsAcceptance, retainedGrant: armedWorkflowGrant,
+            assignments: existing.assignments,
         });
         if (createCanonicalJsonSigningInput(armedWorkflowGrant) !== createCanonicalJsonSigningInput(expected)) {
             throw new AutomationDefinitionCreateConflictError();
@@ -4070,7 +4084,7 @@ export async function markAutomationChangedTx(tx: Tx, params: {
 
 /** Publish a dedicated monitor edit through the same revision and catalog owners as Event CRUD. */
 export async function publishHomeMonitorTriggerMutationInTx(tx: Tx, automation: AutomationListItem, triggerId: string, now: Date) {
-    await advanceAutomationTriggerSetRevisionTx(tx, automation, now);
+    await advanceAutomationTriggerSetRevisionTx(tx, automation, now, triggerId);
     if (automation.enabled) await ensureAutomationEventCatalogStateTx({ tx, accountId: automation.accountId, projectionChanged: true });
     await deleteSupersededAutomationEventSourceStatusTx({ tx, triggerId });
     const updated = await loadAutomationTx(tx, { accountId: automation.accountId, automationId: automation.id });
@@ -5395,6 +5409,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             accountId: params.accountId, automationId, enabled: params.input.enabled,
             scopeSessionId: params.input.scopeSessionId ?? null, templateCiphertext: definition.templateCiphertext,
             templateVersion: 1, cloudDataView, grant: currentUpsert.restrictedArmingGrant, termsAcceptance: params.termsAcceptance,
+            assignments: params.input.assignments ?? [],
         })
         : undefined;
     const growthTarget = cloudGrowth ? projectCloudGrowthTarget(cloudGrowth) : null;
@@ -5964,6 +5979,15 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
         const templateSemanticsWritten = (currentDefinition?.changed
             ?? (inputSuppliesTemplate && effectiveTemplateCiphertext !== existing.templateCiphertext)) || targetTypeChanged;
         const restrictedArmingGrant = params.input.restrictedArmingGrant;
+        const effectiveAssignments = params.input.assignments ?? existing.assignments;
+        const { armedWorkflowGrant: retainedGrant } = await tx.automation.findUniqueOrThrow({
+            where: { id: existing.id }, select: { armedWorkflowGrant: true },
+        });
+        const retainedKept = readAutomationKeptStartGrant(retainedGrant);
+        const movesKept = retainedKept && (
+            effectiveAssignments.filter(assignment => assignment.enabled !== false).length !== 1
+            || !effectiveAssignments.some(assignment => assignment.enabled !== false && assignment.machineId === retainedKept.machineId)
+        );
         const revisionUpdate = templateSemanticsWritten
             ? { templateVersion: existing.templateVersion + 1 }
             : (dispatchChanged || restrictedArmingGrant)
@@ -5974,13 +5998,16 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
                 accountId: params.accountId, automationId: existing.id, enabled: effectiveEnabled,
                 scopeSessionId: effectiveScopeSessionId, templateCiphertext: effectiveTemplateCiphertext,
                 templateVersion: existing.templateVersion + 1, grant: restrictedArmingGrant,
+                assignments: effectiveAssignments, retainedGrant,
             })
             : (!effectiveEnabled && existing.enabled || revisionUpdate || effectiveScopeSessionId !== existing.scopeSessionId
-                || effectiveWorkflowDefinitionId !== existing.workflowDefinitionId)
+                || effectiveWorkflowDefinitionId !== existing.workflowDefinitionId || movesKept)
                 ? prismaRuntime.DbNull
                 : undefined;
         const observationBoundaryNow = new Date();
-        if (armedWorkflowGrant !== undefined) {
+        const replacementKept = readAutomationKeptStartGrant(armedWorkflowGrant);
+        if (armedWorkflowGrant !== undefined && !(replacementKept && retainedKept
+            && matchesAutomationKeptStartPlacement(replacementKept, retainedKept))) {
             await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now: observationBoundaryNow });
         }
         const automationUpdate = {
@@ -6103,8 +6130,11 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             }
         }
 
-        if (scheduleChanged && !templateSemanticsWritten && !dispatchChanged) {
-            await advanceAutomationTriggerSetRevisionTx(tx, existing, observationBoundaryNow);
+        if (scheduleChanged && !revisionUpdate) {
+            const changedTrigger = existing.triggers[0]?.id ?? (await tx.automationTrigger.findFirstOrThrow({
+                where: { automationId: existing.id, kind: 'schedule', deletedAt: null }, select: { id: true },
+            })).id;
+            await advanceAutomationTriggerSetRevisionTx(tx, existing, observationBoundaryNow, changedTrigger);
         }
 
         const assignmentChange = params.input.assignments && !cleanupOnly
@@ -6137,7 +6167,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
                 now,
                 ...(presetPoolSelections ? { presetPoolSelections } : {}),
             });
-            if (templateSemanticsWritten) wakeParkedAutomationScheduleTx(tx, existing, now);
+            if (templateSemanticsWritten || replacementKept) wakeParkedAutomationScheduleTx(tx, existing, now);
         }
 
         const enabledTransitionMutatedTriggers = (!existing.enabled && effectiveEnabled
@@ -6535,15 +6565,47 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         const retainsDataViewDelivery = existing.cloudDataViewId !== null && !cloudGrowth && !currentDefinition?.changed
             && (!cloudDataView || (cloudDataView.dataViewId === existing.cloudDataViewId
                 && cloudDataView.revision === existing.cloudDataViewRevision));
-        const armedWorkflowGrant = params.input.restrictedArmingGrant
+        const { armedWorkflowGrant: retainedGrant } = await tx.automation.findUniqueOrThrow({
+            where: { id: existing.id }, select: { armedWorkflowGrant: true },
+        });
+        const retainedKept = readAutomationKeptStartGrant(retainedGrant);
+        const requestedGrant = params.input.restrictedArmingGrant;
+        const removedTriggerIds = new Set(params.input.removedTriggers.map(item => item.triggerId));
+        const triggerWrites = new Map(params.input.triggers.map(item => [item.triggerId, item]));
+        const withdrawnScheduleIds = retainedKept || requestedGrant?.issuerMode === 'kept_start' ? existing.triggers.flatMap(trigger => {
+            if (!trigger.enabled || trigger.kind !== 'schedule' || trigger.deletedAt !== null) return [];
+            const patch = triggerWrites.get(trigger.id);
+            return removedTriggerIds.has(trigger.id) || patch?.kind === 'existing'
+                && (patch.enabled === false || patch.trigger && patch.trigger.kind !== 'schedule') ? [trigger.id] : [];
+        }) : [];
+        const continuingSchedule = existing.triggers.some(trigger => {
+            if (trigger.deletedAt !== null || removedTriggerIds.has(trigger.id)) return false;
+            const patch = triggerWrites.get(trigger.id);
+            return patch?.kind === 'existing' ? (patch.enabled ?? trigger.enabled)
+                && (patch.trigger?.kind ?? trigger.kind) === 'schedule' : trigger.enabled && trigger.kind === 'schedule';
+        })
+            || params.input.triggers.some(item => item.kind === 'new' && item.trigger.kind === 'schedule' && item.trigger.enabled);
+        const retiresKeptSchedules = withdrawnScheduleIds.length > 0 && !continuingSchedule;
+        const enabledMachineIds = params.input.assignments.filter(assignment => assignment.enabled !== false).map(assignment => assignment.machineId);
+        const retainsKept = retainedKept && params.input.enabled && !currentDefinition?.changed && !dispatchChanged
+            && enabledMachineIds.length === 1 && enabledMachineIds[0] === retainedKept.machineId
+            && effectiveAutomation.workflowDefinitionId === existing.workflowDefinitionId
+            && effectiveAutomation.scopeSessionId === existing.scopeSessionId
+            && !retiresKeptSchedules;
+        const armedWorkflowGrant = requestedGrant && !(requestedGrant.issuerMode === 'kept_start' && retiresKeptSchedules)
             ? await prepareArmedWorkflowGrantInTx(tx, {
                 accountId: params.accountId, automationId: existing.id, enabled: params.input.enabled,
                 scopeSessionId: effectiveAutomation.scopeSessionId, templateCiphertext: effectiveAutomation.templateCiphertext,
-                templateVersion: revisionUpdate.templateVersion, cloudDataView, grant: params.input.restrictedArmingGrant,
+                templateVersion: revisionUpdate.templateVersion, cloudDataView, grant: requestedGrant,
                 termsAcceptance: params.input.termsAcceptance,
+                assignments: params.input.assignments, retainedGrant,
             })
-            : retainsDataViewDelivery ? undefined : prismaRuntime.DbNull;
-        await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now });
+            : retainsDataViewDelivery || retainsKept ? undefined : prismaRuntime.DbNull;
+        const replacementKept = readAutomationKeptStartGrant(armedWorkflowGrant);
+        const compatibleKept = retainsKept && armedWorkflowGrant === undefined || replacementKept && retainedKept
+            && matchesAutomationKeptStartPlacement(replacementKept, retainedKept);
+        await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now,
+            ...(compatibleKept ? { triggerIds: withdrawnScheduleIds } : {}) });
         const definitionUpdated = await tx.automation.updateMany({
             where: {
                 id: existing.id,
@@ -6775,7 +6837,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             await startSignedIntervalInTx(tx, existing.id, armedWorkflowGrant);
             await ensureAutomationScheduleCursorsTx({ tx, automationId: existing.id, now,
                 ...(presetPoolSelections ? { presetPoolSelections } : {}) });
-            if (currentDefinition?.changed) wakeParkedAutomationScheduleTx(tx, existing, now);
+            if (currentDefinition?.changed || replacementKept) wakeParkedAutomationScheduleTx(tx, existing, now);
         }
         // An admitted Growth Run finishes with its own target; a data view Run reads the edited view.
         if (existing.cloudJobKind === 'data_view_run') {
@@ -6868,7 +6930,7 @@ export async function createAutomationTrigger(params: AutomationCrudPoolPrefligh
                 ...normalized.data,
             },
         });
-        await advanceAutomationTriggerSetRevisionTx(tx, automation, now);
+        await advanceAutomationTriggerSetRevisionTx(tx, automation, now, params.triggerId);
         if (normalized.isEvent) {
             await ensureAutomationEventCatalogStateTx({
                 tx,
@@ -7158,7 +7220,7 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
         if (updatedTrigger.count !== 1) {
             throw new AutomationTriggerMutationConflictError();
         }
-        await advanceAutomationTriggerSetRevisionTx(tx, automation, now);
+        await advanceAutomationTriggerSetRevisionTx(tx, automation, now, existing.id);
         notifyDetachedWebhookConsumerAfterTx(tx, existing, data.webhookEndpointId, params.onDeletedWebhookConsumer);
         const eventProjectionChanged = automation.enabled && (
             existing.kind === "pluginEvent" || nextKind === "pluginEvent"
@@ -7264,7 +7326,7 @@ export async function deleteAutomationTrigger(params: AutomationTriggerDelete & 
             tx, automationId: automation.id, triggerId: existing.id, revision: existing.revision,
             enabled: false, scheduledAt: null, existing,
         });
-        await advanceAutomationTriggerSetRevisionTx(tx, automation, now);
+        await advanceAutomationTriggerSetRevisionTx(tx, automation, now, existing.id);
         notifyDetachedWebhookConsumerAfterTx(tx, existing, null, params.onDeletedWebhookConsumer);
         if (existing.kind === "pluginEvent") {
             await ensureAutomationEventCatalogStateTx({

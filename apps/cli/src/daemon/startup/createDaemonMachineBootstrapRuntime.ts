@@ -933,15 +933,47 @@ export function createDaemonMachineBootstrapRuntime(
       const coordinatePressed = async (claim: import('../workflows/worker').WorkflowClaimForCoordination,
         start: import('../workflows/runInstalledRestrictedWorkflowFirstStart').PressedRestrictedWorkflowStart) => {
         const { machineAdmission, birth, providerSignIns } = start;
-        const { bindPressedRestrictedStartToCredentials } = await import('../workflows/restrictedWorkflowRunClaimPlaintext');
+        let { kept } = start;
+        const { bindPressedRestrictedStartToCredentials, bindKeptStartToCredentials } = await import('../workflows/restrictedWorkflowRunClaimPlaintext');
+        if (kept?.mode === 'e2ee' && claim.acceptedEnvelope !== undefined) {
+          const [{ createWorkflowRunStorageClient }, { parseRunSnapshot }] = await Promise.all([
+            import('../workflows/workflowRunStorageClient'), import('../workflows/production'),
+          ]);
+          const signal = claim.storageSignal && claim.signal ? AbortSignal.any([claim.storageSignal, claim.signal]) : claim.storageSignal ?? claim.signal;
+          const snapshot = claim.workflowSnapshot ? { ...claim.workflowSnapshot, acceptedEnvelope: claim.acceptedEnvelope }
+            : parseRunSnapshot(await createWorkflowRunStorageClient({ token: params.credentials.token, machineId: runtimeMachineId, pressedRunId: claim.runId })
+              .execute({ operation: 'get', runId: claim.runId }, signal ? { signal } : {}));
+          const { keyCensus } = snapshot;
+          const envelope = keyCensus.callerDataEncryptionKey ?? keyCensus.dataEncryptionKey;
+          if (!envelope || keyCensus.runId !== claim.runId || keyCensus.ownerAccountId !== machineAdmission.actorAccountId
+            || snapshot.acceptedEnvelope !== claim.acceptedEnvelope) {
+            return { state: 'failed' as const, reason: 'content_unavailable' };
+          }
+          const armed = kept.start;
+          kept = { mode: 'e2ee', start: { ...armed, recipientKeyEnvelopes: armed.recipientKeyEnvelopes.map(owner => ({ ...owner,
+            encryptedDataKey: envelope })) } };
+          claim = { ...claim, loadedSnapshot: snapshot };
+        }
+        const recipientFingerprint = birth?.accountXWingPublicKeyFingerprint
+          ?? (kept?.mode === 'e2ee' ? kept.start.ownerWriteRecipient.bindingFingerprint : undefined);
+        let namedSessions: NonNullable<StoredCredentials['heldWorkflowRun']>['birth']['namedSessions'];
+        if (kept?.mode === 'e2ee' && kept.namedSessions?.length) {
+          const { openKeptWorkflowSession } = await import('../workflows/keptWorkflowSession');
+          const home = { token: params.credentials.token, serverId: automationHomeId, serverHttpBaseUrl: readMachineSkillHomeUrl() };
+          const place = { homeId: kept.start.homeId, accountId: machineAdmission.actorAccountId,
+            machineId: runtimeMachineId, installationId: machineAdmission.installationId };
+          namedSessions = (await Promise.all(kept.namedSessions.map(session => openKeptWorkflowSession({ session, home, place }))))
+            .filter(opened => typeof opened === 'object');
+        }
         const enrolledRunAdmission = {
           machineAdmission,
           verifyMachineAdmissionCurrent: async () => !claim.signal?.aborted && isCurrent(),
           pressed: { runId: claim.runId, accountCurrentness: claim.accountCurrentness,
-            ...(birth ? { recipientFingerprint: birth.accountXWingPublicKeyFingerprint } : {}) },
+            ...(recipientFingerprint ? { recipientFingerprint } : {}) },
         };
         return await coordinateEnrolled(claim, enrolledRunAdmission, makeEnrolledRunCredentials(enrolledRunAdmission,
-          bindPressedRestrictedStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, birth, providerSignIns)));
+          kept ? bindKeptStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, kept, namedSessions)
+            : bindPressedRestrictedStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, birth, providerSignIns)));
       };
       if (restrictedMachineScope !== undefined) {
         const scope = restrictedMachineScope;
@@ -1115,19 +1147,21 @@ export function createDaemonMachineBootstrapRuntime(
           }, releaseRequester);
         }
         : null;
-      const coordinateWorkflowRun: CoordinateWorkflowRun | null = coordinateHeldRun && (async (claim, runCredentials, pressedClaim) => {
-        if (pressedClaim) {
+      const coordinateWorkflowRun: CoordinateWorkflowRun | null = coordinateHeldRun && (async (claim, runCredentials, scopedClaim) => {
+        if (scopedClaim) {
           const unavailable = { state: 'failed', reason: 'content_unavailable', admission: 'refused' } as const;
           const installation = readInstallationIdentityIfExistsSync();
           const homeId = await params.resolveCurrentServerIdentityId?.();
           if (!installation || installation.installationId !== automationInstallationId || !homeId || !automationAccountId) return unavailable;
-          const [{ openPressedWorkflowClaim }, { readOrCreateInstallationXWingSeed }] = await Promise.all([
+          const [{ openPressedWorkflowClaim, coordinateInstalledKeptWorkflowClaim }, { readOrCreateInstallationXWingSeed }] = await Promise.all([
             import('../workflows/runInstalledRestrictedWorkflowFirstStart'),
             import('../identity/store'),
           ]);
-          const start = await openPressedWorkflowClaim(pressedClaim, { machineId: runtimeMachineId, homeId,
+          const installed = { machineId: runtimeMachineId, homeId,
             accountId: automationAccountId, installationId: installation.installationId, signal: claim.signal,
-            loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation) });
+            loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation) };
+          if (scopedClaim.keptStart) return await coordinateInstalledKeptWorkflowClaim(scopedClaim, installed, claim, coordinatePressed);
+          const start = await openPressedWorkflowClaim(scopedClaim, installed);
           return start ? await coordinatePressed(claim, start) : unavailable;
         }
         if (runCredentials.kind !== 'requester' || !runCredentials.armedWorkflow) return await coordinateHeldRun(claim, runCredentials);

@@ -145,6 +145,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
     },
     ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
     ...(response.restrictedRunGrant ? { restrictedRunGrant: response.restrictedRunGrant } : {}),
+    ...(response.keptStart ? { keptStart: response.keptStart } : {}),
     ...(response.sealedRunSignIns ? { sealedRunSignIns: response.sealedRunSignIns } : {}),
     accountCurrentness: response.accountCurrentness,
   };

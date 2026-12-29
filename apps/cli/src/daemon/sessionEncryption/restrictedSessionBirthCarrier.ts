@@ -5,6 +5,7 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { ExternalActionRequesterInvocationV1, RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 type WorkflowStepOrigin = Readonly<{ runId: string; workDepth: number }>;
 
@@ -19,8 +20,9 @@ type OpenedRestrictedSessionStart = Readonly<{
 
 type ReadableRestrictedSessionStart = Readonly<{ birth?: undefined; startValues: RestrictedSessionStartValuesV1;
   workflowStep?: WorkflowStepOrigin;
-  /** The selected Plain Run Provider's values live only in this Session launch. */
+  /** Selected Plain Run values stay in this in-process launch. */
   providerEnvironment?: Readonly<Record<string, string>>;
+  selectedGrants?: readonly RestrictedSpawnSelectedGrantV1[];
 }>;
 type AdmittedSessionStart = (OpenedRestrictedSessionStart & { birthRequest?: Readonly<Record<string, unknown>> }) | ReadableRestrictedSessionStart;
 
@@ -46,6 +48,11 @@ export function readRestrictedSessionWorkflowStep(authorization: ExternalActionE
 export function readPlainWorkflowStepProviderEnvironment(authorization: ExternalActionExecutionAuthorizationV1): Readonly<Record<string, string>> | undefined {
   const start = admittedStarts.get(authorization);
   return start?.birth === undefined ? start?.providerEnvironment : undefined;
+}
+
+export function readPlainWorkflowStepGrants(authorization: ExternalActionExecutionAuthorizationV1): readonly RestrictedSpawnSelectedGrantV1[] | undefined {
+  const start = admittedStarts.get(authorization);
+  return start?.birth === undefined ? start?.selectedGrants : undefined;
 }
 
 export function readAdmittedSessionStartValues(authorization: ExternalActionExecutionAuthorizationV1): RestrictedSessionStartValuesV1 | undefined {

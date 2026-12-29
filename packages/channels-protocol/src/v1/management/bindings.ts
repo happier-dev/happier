@@ -1,5 +1,5 @@
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import { AutomationIdV1Schema } from '@happier-dev/plugin-sdk/automations';
+import { AutomationConversationTargetNotVerifiedV1Schema, AutomationIdV1Schema } from '@happier-dev/plugin-sdk/automations';
 
 import {
     ApprovalProfileIdV1ProtocolSchema,
@@ -406,14 +406,7 @@ const conversationBindingUpdateResultFieldsV1 = {
 const conversationBindingUpdateResultV1 = defineProtocolObject(conversationBindingUpdateResultFieldsV1, { policy: 'closed' });
 
 /** @internal Relative-only input for composed Channels management schemas. */
-export const ConversationAutomationTargetNotVerifiedResultV1ProtocolSchema = defineProtocolObject({
-    kind: defineProtocolLiteral('notVerified'),
-    reason: defineProtocolUnion([
-        defineProtocolLiteral('notFound'),
-        defineProtocolLiteral('resultDeliveryUnsupported'),
-        defineProtocolLiteral('scopedTriggerIdentityMismatch'),
-    ]),
-}, { policy: 'closed' });
+export const ConversationAutomationTargetNotVerifiedResultV1ProtocolSchema = AutomationConversationTargetNotVerifiedV1Schema;
 
 export const ConversationBindingSetEnabledInputV1Schema = defineProtocolObject({
     bindingId: ConversationBindingIdV1ProtocolSchema,

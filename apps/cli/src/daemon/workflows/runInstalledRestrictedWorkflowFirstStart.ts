@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   automationRunGrantXWingContextV1,
   DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE,
@@ -15,7 +16,7 @@ import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/mac
 import { isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { RestrictedWorkflowBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { WorkflowRunProviderSignInsV1, WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -31,10 +32,13 @@ import type { WorkflowClaimCoordinationResult } from './production';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { invalidateActiveAutomationRun, type ActiveAutomationRun } from '../automation/automationRunInvalidation';
 import { startAutomationLeaseHeartbeat } from '../automation/automationLeaseHeartbeat';
-import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import {
+  openAutomationKeptStartMaterialV1, readRestrictedWorkflowRunClaimPlaintext, useArmedWorkflowRunClaimV1,
+  type KeptWorkflowSessionV1, type RestrictedWorkflowFirstStart,
+} from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowClaimForCoordination } from './worker';
-import { openClaimedRestrictedWorkflowBirth } from './restrictedWorkflowRunClaimPlaintext';
+import { openClaimedRestrictedWorkflowBirth, sealKeptRunStartEnvironments } from './restrictedWorkflowRunClaimPlaintext';
+import { readKeptSignInsForStart } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 
 type RunGrant = NonNullable<AutomationV3WorkerClaimRequest['restrictedRunGrant']>;
 type RegisteredInstallation = Readonly<{
@@ -44,7 +48,7 @@ type RegisteredInstallation = Readonly<{
   machineId: string;
   installationId: string;
 }>;
-type ClaimedRun = Readonly<{ run: Readonly<{ id: string; attempt: number }>; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }>;
+type ClaimedRun = Readonly<{ run: Readonly<{ id: string; attempt: number }>; accountCurrentness: AutomationAccountCurrentnessWitnessV1; keptStart?: true }>;
 /** One time this computer has the Run. The Home may take it away meanwhile, or the lease ends. */
 type RunHold = { claim?: ClaimedRun; readonly lost: AbortController; readonly takenAway: AbortController };
 /** The start broke off without an answer about it, so this computer takes the Run again once its lease has ended. */
@@ -80,6 +84,10 @@ export type PressedRestrictedWorkflowStart = Readonly<{
   machineAdmission: SocketRpcMachineAdmissionContextV1;
   birth: RestrictedWorkflowBirthV1 | null;
   providerSignIns?: WorkflowRunProviderSignInsV1;
+  kept?: Readonly<{ mode: 'plain'; signIns?: WorkflowRunSignInsV1; launchFacts: RestrictedWorkflowFirstStart['launchFacts'];
+    roles?: RestrictedWorkflowFirstStart['roles']; approvalProfiles?: RestrictedWorkflowFirstStart['approvalProfiles'];
+    launchProfiles?: RestrictedWorkflowFirstStart['launchProfiles'] }>
+    | Readonly<{ mode: 'e2ee'; start: RestrictedWorkflowFirstStart; namedSessions?: readonly KeptWorkflowSessionV1[] }>;
 }>;
 type PressedFirstStart = Readonly<{
   managedEnrollment?: undefined;
@@ -136,7 +144,8 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
     logger.warnLocalFile('[Workflow] This computer refused the Run\'s start', { runId: claimed.run.id, ...outcome });
     input.signal?.throwIfAborted();
     const report = { protocol: 'v3' as const, runId: claimed.run.id, machineId: input.machineId, attempt: claimed.run.attempt,
-      accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, ...outcome };
+      accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null,
+      ...(claimed.keptStart ? { pressedWorkflowRun: true } : {}), ...outcome };
     try {
       await input.failRun(report).catch(error => {
         // Older Homes reject the new codes on this credential before recording any outcome.
@@ -274,6 +283,56 @@ export async function openPressedWorkflowClaim(claim: AutomationClaimedRunPayloa
     ? { providerSignIns: workflowRunProviderSignIns } : {}) };
 }
 
+/** Use the saved start only for the requester and installation named by the existing Run claim. */
+export async function coordinateInstalledKeptWorkflowClaim(
+  claim: AutomationClaimedRunPayload,
+  input: Pick<PrivateFirstStartTransport, 'machineId' | 'homeId' | 'installationId' | 'accountId' | 'loadInstallationXWingSeed'>,
+  workflow: WorkflowClaimForCoordination,
+  coordinate: PressedFirstStart['coordinate'],
+): Promise<WorkflowClaimCoordinationResult> {
+  const { keptStart, run, automation, accountCurrentness } = claim;
+  const { homeId, machineId, installationId, accountId: custodianAccountId } = input;
+  const machineAdmission = run.machineAdmission;
+  if (!keptStart || !automation || !machineAdmission || keptStart.runId !== run.id || keptStart.homeId !== homeId
+    || keptStart.automationId !== automation.id || keptStart.automationId !== run.automationId
+    || keptStart.machineId !== machineId || keptStart.installationId !== installationId
+    || keptStart.custodianAccountId !== custodianAccountId || keptStart.actorAccountId !== machineAdmission.actorAccountId
+    || keptStart.role !== machineAdmission.role || keptStart.encryptionMode !== accountCurrentness.mode
+    || keptStart.encryptionMode !== machineAdmission.encryptionMode || machineAdmission.custodianAccountId !== custodianAccountId
+    || machineAdmission.machineId !== machineId || machineAdmission.installationId !== installationId) return unavailable;
+  const { automationId, actorAccountId: accountId, templateVersion, armingGrantId, keptMaterial } = keptStart;
+  workflow.signal?.throwIfAborted();
+  const seed = keptMaterial.mode === 'e2ee' ? await input.loadInstallationXWingSeed() : undefined;
+  try {
+    const opened = await openAutomationKeptStartMaterialV1({ keptMaterial,
+      holder: { homeId, accountId, automationId, machineId, installationId }, installationXWingSeed: seed });
+    workflow.signal?.throwIfAborted();
+    if (!opened || opened.mode !== accountCurrentness.mode || opened.material.scope.templateVersion !== templateVersion
+      || opened.material.scope.armingGrantId !== armingGrantId) return unavailable;
+    if (opened.mode === 'plain') {
+      const { definition, workflowCopy, launchFacts, roles, approvalProfiles, launchProfiles, signIns } = opened.material;
+      return await coordinate(workflow.acceptedEnvelope === undefined ? { ...workflow,
+        restrictedFirstStart: { mode: 'plain', runId: run.id, automationRunId: run.id, automationId, accountId,
+          accountCurrentness, definition, workflowCopy, launchFacts, launchProfiles },
+      } : workflow, { machineAdmission, birth: null, kept: { mode: 'plain', launchFacts, roles, approvalProfiles, launchProfiles,
+        signIns: signIns && readKeptSignInsForStart(signIns, Date.now(), accountId === custodianAccountId) } });
+    }
+    if (!seed) return unavailable;
+    const makeRandomBytes = (length: number) => new Uint8Array(randomBytes(length));
+    return await useArmedWorkflowRunClaimV1({ material: opened.material, runId: run.id, accountCurrentness, randomBytes: makeRandomBytes,
+      use: async start => {
+        workflow.signal?.throwIfAborted();
+        const signIns = start.signIns && readKeptSignInsForStart(start.signIns, Date.now(), accountId === custodianAccountId);
+        const prepared = { ...start, signIns: await sealKeptRunStartEnvironments(signIns, seed,
+          { homeId, accountId, runId: run.id, installationId }, makeRandomBytes) };
+        return await coordinate(workflow.acceptedEnvelope === undefined
+          ? { ...workflow, restrictedFirstStart: { ...prepared, keptStart: true } } : workflow,
+        { machineAdmission, birth: null, kept: { mode: 'e2ee', start: prepared, namedSessions: opened.material.namedSessions } });
+      },
+    }) ?? rearmRequired;
+  } finally { seed?.fill(0); }
+}
+
 async function runInstalledPressedFirstStart(input: PrivateFirstStartTransport & PressedFirstStart, hold: RunHold):
   Promise<WorkflowClaimCoordinationResult | null> {
   const { machineId, signal } = input;
@@ -283,8 +342,21 @@ async function runInstalledPressedFirstStart(input: PrivateFirstStartTransport &
     if (readAxiosResponseErrorCode(error) === 'credential_scope_denied') return null;
     throw error;
   });
-  if (!claim?.run || claim.automation !== null || !claim.pressedWorkflowStart) return null;
+  if (!claim?.run) return null;
   const { run, accountCurrentness } = claim;
+  if (claim.keptStart && claim.automation && run.automationId !== null && run.machineAdmission) {
+    hold.claim = { run, accountCurrentness, keptStart: true };
+    return await withRunClaim(input, hold, run, controls => coordinateInstalledKeptWorkflowClaim(claim, input, {
+      runId: run.id, automationId: run.automationId, automationName: claim.automation.name, attempt: run.attempt,
+      expectedRevision: run.revision, accountCurrentness, workflowResumeRequestedRevision: run.workflowResumeRequestedRevision,
+      acceptedEnvelope: run.workflowAcceptedSnapshotEnvelope, workflowSnapshot: claim.workflowSnapshot,
+      definitionEnvelope: run.executionInputEnvelope ?? undefined, workflowDefinitionId: claim.automation.workflowDefinitionId,
+      scopeSessionId: claim.automation.scopeSessionId, causeWorkDepth: run.causeWorkDepth, automationCause: run.cause,
+      lastSucceededRun: run.lastSucceededRun, automationEvidenceEnvelope: run.automationEvidenceEnvelope,
+      triggerDefinitionEnvelope: run.triggerDefinitionEnvelope, ...controls.claim,
+    }, input.coordinate), run.machineAdmission.actorAccountId);
+  }
+  if (claim.automation !== null || !claim.pressedWorkflowStart) return null;
   const start = await openPressedWorkflowClaim(claim, input);
   if (start === undefined) return null;
   hold.claim = { run, accountCurrentness };
@@ -315,7 +387,8 @@ async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
   const heartbeat = startAutomationLeaseHeartbeat({
     heartbeatMs: leaseDurationMs / 2, leaseExpiresAtMs: run.leaseExpiresAt,
     onHeartbeat: (onProgress, renewalDeadlineAtMs, renewalSignal) => heartbeatRun({ protocol: 'v3', runId: run.id, machineId,
-      attempt: run.attempt, leaseDurationMs, renewalDeadlineAtMs, signal: renewalSignal, onProgress }),
+      attempt: run.attempt, leaseDurationMs, renewalDeadlineAtMs, signal: renewalSignal, onProgress,
+      ...(hold.claim?.keptStart ? { pressedWorkflowRun: true } : {}) }),
     onError: error => lease.abort(error),
   });
   try {

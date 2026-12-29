@@ -249,6 +249,14 @@ export async function executeClaimedRun(params: {
   }
   const isCurrent = () => !executionController.signal.aborted;
   const claimedAutomationId = claimed.run.automationId;
+  const scopedStart = Boolean(claimed.pressedWorkflowStart || claimed.keptStart);
+  const settleScopedStart = async (result: WorkflowClaimCoordinationResult) => {
+    if (!isCurrent() || !('admission' in result || 'preInitializationFailure' in result)) return;
+    const outcome = result.state === 'skipped' ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
+      : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
+    await claimClient.failRun({ protocol: 'v3', runId: claimed.run.id, machineId, attempt,
+      accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, pressedWorkflowRun: true, ...outcome });
+  };
   const settleUninitializedRun = async (result: WorkflowClaimCoordinationResult) => {
     if (!isCurrent() || !('preInitializationFailure' in result)) return;
     if ('recipientReason' in result && !isDirectWorkflowRunClaim(claimed)) {
@@ -292,7 +300,7 @@ export async function executeClaimedRun(params: {
         attempt,
         leaseDurationMs,
         renewalDeadlineAtMs,
-        ...(claimed.pressedWorkflowStart ? { pressedWorkflowRun: true } : {}),
+        ...(scopedStart ? { pressedWorkflowRun: true } : {}),
         signal,
         onProgress,
       });
@@ -340,17 +348,11 @@ export async function executeClaimedRun(params: {
           acquireMachineStartCapacity: params.acquireMachineStartCapacity,
           signal: executionController.signal,
         });
-        if (claimed.pressedWorkflowStart && isCurrent() && ('admission' in result || 'preInitializationFailure' in result)) {
-          const outcome = result.state === 'skipped' ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
-            : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
-          await claimClient.failRun({ protocol: 'v3', runId: claimed.run.id, machineId, attempt,
-            accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, pressedWorkflowRun: true, ...outcome });
-        } else {
-          await settleUninitializedRun(result);
-        }
+        if (scopedStart) await settleScopedStart(result);
+        else await settleUninitializedRun(result);
         return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
       }
-      if (params.finishOwnCreationSetup && mayOweCreationSetup(claimed)) {
+      if (!scopedStart && params.finishOwnCreationSetup && mayOweCreationSetup(claimed)) {
         const failure = await params.finishOwnCreationSetup(claimed.run.id, executionController.signal);
         if (failure) await failV3ClaimedRunBeforeStart({
           machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
@@ -395,6 +397,10 @@ export async function executeClaimedRun(params: {
           acquireMachineStartCapacity: params.acquireMachineStartCapacity,
           signal: executionController.signal,
         });
+        if (scopedStart) {
+          await settleScopedStart(result);
+          return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+        }
         await settleUninitializedRun(result);
         if ('admission' in result && result.admission === 'refused') {
           const previewSaveRequired = result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && result.stage === 'preview_source';
@@ -542,7 +548,9 @@ export async function executeClaimedRun(params: {
           || error instanceof RangeError
           || error instanceof URIError
           || error instanceof EvalError;
-        if (deterministicDefect && !isDirectWorkflowRunClaim(claimed)) {
+        if (deterministicDefect && claimed.keptStart) {
+          await settleScopedStart({ state: 'failed', reason: 'admission_unavailable', admission: 'refused' }).catch(() => undefined);
+        } else if (deterministicDefect && !isDirectWorkflowRunClaim(claimed)) {
           try {
             const defectMessage = (error.message.trim().length > 0
               ? `${error.name}: ${error.message.trim()}`
