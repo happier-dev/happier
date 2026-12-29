@@ -429,7 +429,7 @@ export async function mutateProjectAccountRows(input: ReadInput & Readonly<{
     return result;
   });
 }
-async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<readonly OpenedProjectAccountRow[]> {
+async function fetchStoredRows(input: ReadInput, selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<readonly ProjectAccountRowV1[]> {
   const path = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${'key' in selection ? 'read' : 'list'}`;
   const admittedHeaders = await timeWebLatencyPhase('projectRows.requestAdmission', () => requestHeaders(input, path, selection));
   const send = (signal?: AbortSignal) => axios.post<unknown>(`${baseUrl(input)}${path}`, selection, {
@@ -457,6 +457,9 @@ async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: Pr
     if (result.status !== 'listed') throw rowError(`project_account_rows_${result.status}`);
     selectedRows = result.rows;
   }
+  return selectedRows;
+}
+async function openFetchedRows(input: ReadInput, mode: 'plain' | 'e2ee', selectedRows: readonly ProjectAccountRowV1[]): Promise<readonly OpenedProjectAccountRow[]> {
   await timeWebLatencyPhase('projectRows.responseAdmission', () => assertRequesterCurrent(input));
   const contents = selectedRows.flatMap(row => {
     if (row.content === null) return [];
@@ -485,6 +488,9 @@ async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: Pr
   if (reader.openStoredRows) await assertRequesterCurrent(input);
   let nextPayload = 0;
   return selectedRows.map(row => ({ key: row.key, revision: row.revision, payload: row.content === null ? null : payloads[nextPayload++]! }));
+}
+async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<readonly OpenedProjectAccountRow[]> {
+  return openFetchedRows(input, mode, await fetchStoredRows(input, selection));
 }
 async function fetchSnapshot(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<ActiveProjectAccountRowsSnapshot> {
   return projectSnapshotFromRows(await fetchRows(input, mode, selection), scopeKey(input), mode);
@@ -1005,10 +1011,19 @@ export function createProjectAccountSnapshotMutation(authority: StoredCredential
         ?? authority.authorization?.requesterAccountProjection?.serverId ?? configuration.activeServerId,
       ...(signal ? { signal } : {}) };
     signal?.throwIfAborted();
-    const mode = await readMode(input);
     const kinds: ProjectAccountRowListRequestV1['kinds'] = options?.ensureProjectListed
       ? ['workspace-ref', 'relationship-graph', 'project-organization'] : ['workspace-ref', 'relationship-graph'];
-    const opened = openedProjectFactsFromRows(await fetchRows(input, mode, { kinds }), scopeKey(input), mode);
+    const modeRead = readMode(input);
+    // Installed Account requests authorize independently. Keep the existing
+    // mode refusal first, and open the stored census only after mode admission.
+    const stored = !input.authorization && !input.sessionCustody && !input.assertCurrentAuthority
+      ? fetchStoredRows(input, { kinds }).then(rows => ({ ok: true as const, rows }), error => ({ ok: false as const, error }))
+      : undefined;
+    const mode = await modeRead;
+    const census = await stored;
+    if (census?.ok === false) throw census.error;
+    const rows = census ? await openFetchedRows(input, mode, census.rows) : await fetchRows(input, mode, { kinds });
+    const opened = openedProjectFactsFromRows(rows, scopeKey(input), mode);
     const base = parseIndexedProjectAccountSnapshotV1(opened);
     const before = { ...opened, ...base.snapshot };
     const proposal = parseIndexedProjectAccountSnapshotV1(await mutate(base.snapshot));
