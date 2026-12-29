@@ -8600,6 +8600,8 @@ describe('startDaemonSessionControlRuntime', () => {
         vendorQuotaReads: string[];
         vendorModelRequests: string[];
         resumedPiRequests: readonly string[];
+        retryAtPiPoolReset: (resetAtMs: number) => Promise<unknown>;
+        answerPiRequest: () => Promise<void>;
         advancePastPoolCooldown: () => void;
         /** The Session's process ended; only its saved state is left. */
         endRunner: () => void;
@@ -8618,7 +8620,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn: boolean | 'switch_during_open' | 'restart_before_manual_switch' = false) => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn: boolean | 'switch_during_open' | 'restart_before_manual_switch' | 'defer_answer' = false) => {
         const readWallClock = Date.now.bind(Date);
         let offsetMs = 0;
         const clock = gatewayAgent || piSignIn ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
@@ -9063,7 +9065,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     readFailureEvidence: evidence.readFailureEvidence,
                 });
             }
-            const recordPiPoolQuota = (accountId: string, spent: boolean) => {
+            const recordPiPoolQuota = (accountId: string, spent: boolean, live = true) => {
                 const now = Date.now();
                 const observed = mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot({
                     subject: { providerId: CODEX_ACCOUNT_USAGE_PROVIDER_ID, kind: 'providerSubject', accountSubjectId: 'user-' + accountId,
@@ -9074,7 +9076,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const source = { serviceId, profileId: accountId } as const;
                 expect(runtime.providerAccountUsageStore.recordSnapshot({
                     ...observed, recordId: buildProviderAccountUsageRecordId(observed.recordKey),
-                }, { live: true, sources: [
+                }, { live, sources: [
                     { ...source, bindingKind: 'profile' },
                     { ...source, bindingKind: 'group_member', groupId: 'two-keys', groupGeneration: generation },
                 ] })).toMatchObject({ status: 'snapshot_advanced' });
@@ -9212,8 +9214,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     const { credentialContext } = await requestAuth.lookupRequestAuth({
                         subject, purpose: subject.listPurposeUses()[0]!.binding.purpose,
                     });
-                    await runner.answerPiTurn();
                     resumedPiRequests.push(credentialContext.account.accountId);
+                    if (piSignIn !== 'defer_answer') await runner.answerPiTurn();
                     return { ok: true as const, sessionId: idOrPrefix, localId, waited: false };
                 }
                 sendSessionMessageMock.mockImplementation(async input => restartBeforeManualSwitch
@@ -9234,6 +9236,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     };
                     const first = await report();
                     if (restartBeforeManualSwitch) {
+                        expect(first.accountExhausted).toBe(true);
+                        return new Response(response.body, { status: response.status });
+                    }
+                    if (!autoSwitch) {
+                        expect(active).toBe('first');
                         expect(first.accountExhausted).toBe(true);
                         return new Response(response.body, { status: response.status });
                     }
@@ -9437,6 +9444,18 @@ describe('startDaemonSessionControlRuntime', () => {
                     checkLimitNow: async (attemptId, resumePromptMode) =>
                         await runtime.checkRuntimeAuthUsageLimitRecovery({ sessionId: 'pool-session', attemptId, resumePromptMode }),
                     resumedPiRequests, switchPiAccountAfterRestart, deliverPiContinuation,
+                    retryAtPiPoolReset: async resetAtMs => {
+                        offsetMs += resetAtMs - Date.now();
+                        // The timer is the only wake in this test. Store the vendor's new allowance without a push.
+                        recordPiPoolQuota(active, false, false);
+                        const scheduler = controlServerInput.runtimeAuthRecoveryScheduler;
+                        if (!scheduler) throw new Error('Expected the pool recovery scheduler');
+                        return await scheduler.wake({ sessionId: 'pool-session', reason: 'timer' });
+                    },
+                    answerPiRequest: async () => {
+                        if (!runner) throw new Error('Expected the Pi runner');
+                        await runner.answerPiTurn();
+                    },
                     setVendorQuota: (accountId, spent) => { keyLimits.set(accountId, spent); },
                     vendorQuotaReads,
                     vendorModelRequests,
@@ -9642,6 +9661,37 @@ describe('startDaemonSessionControlRuntime', () => {
         } finally {
             getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
         }
+    });
+
+    it('repeats a Pi request on the same account when its explicitly armed pool wait is due', async () => {
+        getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
+            settings: { usageLimitRecoverySettingsV1: { mode: 'ask', resumePromptMode: 'standard' } },
+        }) as never);
+        onTestFinished(() => {
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+        });
+        await withSessionsOnPool('direct', true, async ({ refuseCurrentAccount, reportFailedTurn, readLimitWait, readActive,
+            readRecoveryStatus, enableLimitWait, retryAtPiPoolReset, answerPiRequest, resumedPiRequests }) => {
+            const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+            await refuseCurrentAccount(resetAtMs);
+            const failure = await reportFailedTurn();
+            expect(failure).toMatchObject({ status: 'pool_used_up', resetsAtMs: resetAtMs });
+            await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'cancelled', resetAtMs }), { timeout: 5000 });
+            await expect(enableLimitWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
+            expect(readRecoveryStatus()).toBe('waiting');
+            expect(resumedPiRequests).toEqual([]);
+
+            await retryAtPiPoolReset(resetAtMs);
+
+            await expect.poll(() => resumedPiRequests).toEqual(['first']);
+            const statusBeforeAnswer = readRecoveryStatus();
+            await answerPiRequest();
+
+            expect(readActive()).toBe('first');
+            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(priorityUsageLimitContinuation));
+            expect(statusBeforeAnswer).toBe('resumed_awaiting_proof');
+            await expect.poll(() => readRecoveryStatus()).toBe('recovered');
+        }, false, undefined, undefined, 'defer_answer');
     });
 
     it.each<ClaudePoolIdentity>(['OAuth with distinct organizations', 'setup without organization row', 'setup with organization row',

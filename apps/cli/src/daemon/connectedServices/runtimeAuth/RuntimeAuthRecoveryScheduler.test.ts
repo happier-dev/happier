@@ -12,6 +12,7 @@ import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import { handleConnectedServiceRuntimeAuthFailure } from './handleConnectedServiceRuntimeAuthFailure';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from './handleConnectedServiceRuntimeAuthFailureForSession';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+import { createConnectedServiceContinuationMessageDispatcher } from '../continuation/createConnectedServiceContinuationMessageDispatcher';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../sessionRuntimeAuthRefresh';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServiceChildEnvironment';
@@ -429,6 +430,158 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       expect(scheduler.read('quota-recheck')).toMatchObject({
         status: 'resumed_awaiting_proof', profileId: 'primary', pendingTargetProfileId: 'backup', nextRetryAtMs: null,
       });
+    } finally { scheduler.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each([
+    { sessionKind: 'restart', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'usable' },
+    { sessionKind: 'request_auth', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'still_empty' },
+    { sessionKind: 'request_auth', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'no_next_reset' },
+    { sessionKind: 'request_auth', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'cancel_wait' },
+    { sessionKind: 'request_auth', autoSwitch: false, recoveryMode: 'switch_or_wait', outcome: 'stop' },
+    { sessionKind: 'restart', autoSwitch: true, recoveryMode: 'switch_or_wait', outcome: 'usable' },
+    { sessionKind: 'restart', autoSwitch: true, recoveryMode: 'wait_until_reset', outcome: 'usable' },
+  ] as const)('settles a pool reset wait ($sessionKind, autoSwitch=$autoSwitch, $recoveryMode, $outcome)', async ({ sessionKind, autoSwitch, recoveryMode, outcome }) => {
+    const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const resetAtMs = 20_000;
+    const nextResetAtMs = 80_000;
+    const sessionId = 'pool-reset';
+    // Pi requests a credential per request from the same ChatGPT service Codex uses at startup.
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const groupId = 'test-pool';
+    const profileId = 'primary';
+    const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+    const failure = usageLimitClassification({ serviceId, groupId, profileId, groupGeneration: 1,
+      expectedCredentialRevision: credentialRevision, resetsAtMs: resetAtMs });
+    const quota = (remainingPct: number, reset: number | null) => ({
+      quotaSnapshot: {
+        capturedAtMs: Date.now(), staleAfterMs: 120_000, effectiveRemainingPercent: remainingPct,
+        meters: [{ meterId: 'weekly', limitCategory: 'usage_limit' as const, remainingPct, resetAtMs: reset,
+          providerLimitId: 'weekly' }],
+      },
+    });
+    const memberStates = new Map([
+      [profileId, quota(0, resetAtMs)],
+      ['backup', quota(autoSwitch && recoveryMode === 'switch_or_wait' ? 0 : 100, nextResetAtMs)],
+    ]);
+    const current: ConnectedServiceAuthGroupSwitchState = {
+      serviceId, groupId, activeProfileId: profileId, generation: 1, runtimeStateRevision: 0, credentialRevision,
+      policy: {
+        ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+        strategy: autoSwitch ? 'priority' : 'manual',
+        autoSwitch,
+        recoveryMode,
+        autoUseQuotaResetsWhenExhausted: outcome === 'still_empty',
+      },
+      members: [profileId, 'backup'].map((id, priority) => ({ profileId: id, priority, enabled: true, createdAtMs: 1 })),
+      memberStatesByProfileId: memberStates,
+    };
+    const probes: string[] = [];
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: Date.now,
+      loadState: async () => current,
+      probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
+        probes.push(...profileIds);
+        if (profileIds.includes(profileId)) {
+          memberStates.set(profileId, Date.now() >= resetAtMs
+            ? quota(outcome === 'usable' ? 100 : 0, outcome === 'no_next_reset' ? null : nextResetAtMs)
+            : quota(0, resetAtMs));
+        }
+      },
+      consumeAvailableRecoveryCreditForProfile: async () => {
+        throw new Error('A natural reset wait must not spend a reset credit');
+      },
+      commitSwitch: async () => { throw new Error('The reset wait must not switch accounts'); },
+      applyGeneration: async () => ({
+        ok: true,
+        mode: sessionKind === 'restart' ? 'spawn_next_turn' : 'hot_apply',
+        materializedTargetByServiceId: { [serviceId]: { serviceId, groupId, profileId, generation: 1, credentialRevision } },
+      }),
+    });
+    const requests: string[] = [];
+    const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+      credentials: { token: 'fixture', encryption: null },
+      // The session runner and vendor are outside the daemon recovery pipeline.
+      sendMessage: async ({ localId }) => {
+        requests.push(current.activeProfileId ?? '');
+        return { ok: true, sessionId, localId, waited: false };
+      },
+    });
+    const durableStore = createSerializedRecoveryStore();
+    const handle = (input: Pick<Parameters<typeof handleConnectedServiceRuntimeAuthFailureForSession>[0],
+        'classification' | 'recoveryInvocationSource'>, attemptId: string) =>
+      handleConnectedServiceRuntimeAuthFailureForSession({ ...input, sessionId, switchCoordinator: coordinator,
+        getChildren: () => [{ trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon', happySessionId: sessionId, pid: 123 }],
+        resolveRegisteredRuntimeAuthFailureSource: async () => ({ serviceId, groupId, profileId, generation: 1, credentialRevision }),
+        continueAfterRuntimeAuthSwitch: async continuation => {
+          expect(continuation).toMatchObject({ activeProfileId: profileId,
+            action: sessionKind === 'restart' ? 'restart_requested' : 'hot_applied' });
+          await dispatcher.enqueueInterruptedOriginContinuation({
+            sessionId, attemptId, interruptedOriginId: 'failed-turn', interruption: 'provider_failed_turn',
+            resumePromptMode: 'standard', recoveryKind: 'usage_limit', afterUsageLimitReset: true,
+          });
+        },
+      });
+    let attemptId: string;
+    const recover = vi.fn((input: Parameters<typeof handle>[0]) => handle(input, attemptId));
+    const makeScheduler = () => new RuntimeAuthRecoveryScheduler({ durableStore, nowMs: Date.now,
+      recover,
+    });
+    let scheduler = makeScheduler();
+    try {
+      const admitted = await scheduler.beginClassifiedFailure({ sessionId, reportId: 'pool-reset-refusal', classification: failure });
+      if (admitted.status !== 'scheduled') throw new Error('Expected to admit the limit report');
+      attemptId = admitted.attemptId;
+      await scheduler.settleResultByKey({ sessionId, serviceId, groupId, profileId, expectedAttemptId: attemptId,
+        classificationResetsAtMs: resetAtMs, classificationFailureKind: 'usage_limit',
+        result: await handle({ classification: failure }, attemptId) });
+      await scheduler.wake({ sessionId, attemptId, reason: 'resume', waitAgain: true });
+      expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: resetAtMs });
+      expect(requests).toEqual([]);
+
+      if (!autoSwitch || recoveryMode === 'wait_until_reset') expect(probes).toEqual([]);
+
+      if (sessionKind === 'restart') {
+        scheduler.dispose();
+        scheduler = makeScheduler();
+        scheduler.hydrate();
+      }
+      if (outcome === 'cancel_wait') await scheduler.cancelExact({ sessionId, attemptId });
+      if (outcome === 'stop') await scheduler.cancel({ sessionId, reason: 'session_stopped' });
+      recover.mockClear();
+      probes.length = 0;
+      await vi.advanceTimersByTimeAsync(resetAtMs - Date.now());
+
+      if (outcome === 'usable') {
+        expect(requests, JSON.stringify({
+          probes, result: await recover.mock.results.at(-1)?.value, intent: scheduler.read(sessionId),
+        })).toEqual([profileId]);
+        if (!autoSwitch || recoveryMode === 'wait_until_reset') expect(probes).toEqual([profileId]);
+        expect(scheduler.read(sessionId)).toMatchObject({ status: 'resumed_awaiting_proof', nextRetryAtMs: null });
+        const proof = await scheduler.markProviderOutcomeProofByIdentity({ sessionId, serviceId, groupId, profileId,
+          groupGeneration: 1, credentialRevision, observedAtMs: Date.now(), proofKind: 'provider_activity' });
+        expect(proof).toEqual([expect.objectContaining({ status: 'recovered' })]);
+        expect(scheduler.read(sessionId)).toMatchObject({
+          status: 'recovered', terminalReason: 'provider_outcome_proven', nextRetryAtMs: null,
+        });
+        await vi.advanceTimersByTimeAsync(nextResetAtMs - Date.now());
+        expect(requests).toEqual([profileId]);
+      } else {
+        expect(requests).toEqual([]);
+        if (outcome === 'still_empty') {
+          expect(probes).toEqual([profileId]);
+          expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: nextResetAtMs });
+        } else if (outcome === 'no_next_reset') {
+          expect(probes).toEqual([profileId]);
+          expect(scheduler.read(sessionId)).toMatchObject({ status: 'cancelled', terminalReason: 'no_eligible_member' });
+        } else {
+          expect(probes).toEqual([]);
+          expect(scheduler.read(sessionId)).toMatchObject({ status: 'cancelled' });
+        }
+      }
     } finally { scheduler.dispose(); vi.useRealTimers(); }
   });
 

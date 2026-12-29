@@ -9560,9 +9560,10 @@ export async function startDaemonSessionControlRuntime(
     const modelSourceRefusal = readModelSourceRefusal(input.sessionId, input.classification.serviceId);
     return await withSessionAccountContext(input.sessionId, async (accountContext) => {
       // A request-time sign-in uses the Session's own wait setting when its pool runs out.
-      // Other model sources can keep an already armed wait through the scheduler.
+      // A scheduled usage-limit recovery rechecks the pool using current quota.
       if (modelSourceRefusal?.usedUp && !input.requestedSwitch && !input.quotaObserved
-        && !input.classification.allowUnprovenUsageLimitRetry) {
+        && !input.classification.allowUnprovenUsageLimitRetry
+        && !(input.recoveryInvocationSource === 'scheduler_retry' && input.classification.kind === 'usage_limit')) {
         const signInPool = admittedSource && (accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
           .getBySessionId(input.sessionId)?.connectedServiceSelections.some(selection =>
             selection.kind === 'group' && selection.serviceId === input.classification.serviceId

@@ -22,6 +22,7 @@ import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../.
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
 import { createPiAgentRuntime } from '../../../../../../packages/plugins/pi/src/agent/runtime/engine';
 import { hostBoundaries } from '../../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
+import { PI_ASSISTANT_USAGE_RECORD_TYPE } from '../../../../../../packages/plugins/pi/src/agent/tools/extensionSource';
 
 const providerSessionId = '01a221eb-92f1-724c-a468-7d220e4cf02d';
 const modelId = 'gpt-4.1-nano';
@@ -91,6 +92,10 @@ async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd:
       await process.emit({ type: 'message_update', message,
         assistantMessageEvent: { type: 'text_delta', delta: 'Done' } });
       await process.emit({ type: 'message_end', message });
+      await process.emit({
+        type: PI_ASSISTANT_USAGE_RECORD_TYPE, nativeSessionId: providerSessionId, inferenceId: 'fixture-answer',
+        model: modelId, stopReason: 'stop', usage: { input: 3, output: 1, totalTokens: 4 },
+      });
       await process.emit({ type: 'agent_end', willRetry: false });
     },
     async refuse(response: { status: number; body: string; errorMessage?: string }) {

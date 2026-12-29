@@ -2051,7 +2051,12 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 recoveryMode: loaded.policy.recoveryMode,
             });
             const policyResult = resolveAuthGroupSwitchPolicyResult({ trigger, request: input, loaded });
-            if (policyResult) {
+            // Once the policy wait is due, retry the account that reported the refusal.
+            const retryOnlyProfileId = policyResult?.status === 'no_eligible_member'
+                && input.replayedFailureObservedAtMs !== undefined
+                && (policyResult.retryAtMs == null || policyResult.retryAtMs <= this.deps.nowMs())
+                ? observedProfileId : null;
+            if (policyResult && retryOnlyProfileId === null) {
                 this.emitSwitchResult({ request: input, loaded, resultStatus: policyResult.status,
                     toProfileId: policyResult.status === 'auto_switch_disabled' || policyResult.status === 'switch_reason_disabled' ? loaded.activeProfileId : null,
                     toGeneration: loaded.generation, success: false, startedAtMs,
@@ -2072,21 +2077,28 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     allowCurrentProfileRetry: trigger === 'pre_turn'
                         ? canRetryObservedProfileDuringPreTurnSelection(input)
                         : input.allowCurrentProfileRetry === true,
-                }, refusedAccount ?? undefined));
-                if (!this.isExpectedFailureSourceCurrent(input, loaded)) {
+                }, retryOnlyProfileId ?? refusedAccount ?? undefined));
+                if (!this.isExpectedFailureSourceCurrent(input, loaded)
+                    || (retryOnlyProfileId !== null && loaded.activeProfileId !== retryOnlyProfileId)) {
                     return this.completeSupersededFailure(lease, input, loaded);
                 }
             }
             loaded = applyMemberStateOverrides({ loaded, overrides: input.memberStateOverridesByProfileId });
             const policyAfterProbe = resolveAuthGroupSwitchPolicyResult({ trigger, request: input, loaded });
-            if (policyAfterProbe) {
+            if (policyAfterProbe && (retryOnlyProfileId === null || policyAfterProbe.status !== 'no_eligible_member')) {
                 lease.completeResult(policyAfterProbe, loaded);
                 return policyAfterProbe;
             }
             const requireFreshQuotaEvidence = !refusedAccount && !input.allowUnprovenUsageLimitRetry
                 && probeResult?.status === 'incomplete';
             const recovery = await this.selectWithQuotaRecovery({
-                trigger, request: input, loaded, overrides: input.memberStateOverridesByProfileId, activeProfileId: selectionActiveProfileId,
+                trigger, request: input, overrides: input.memberStateOverridesByProfileId, activeProfileId: selectionActiveProfileId,
+                loaded: retryOnlyProfileId === null ? loaded : {
+                    ...loaded,
+                    members: loaded.members.filter(member => member.profileId === retryOnlyProfileId),
+                    policy: { ...loaded.policy, autoUseQuotaResetsWhenExhausted: false,
+                        strategy: loaded.policy.strategy === 'manual' ? 'priority' : loaded.policy.strategy },
+                },
                 requireFreshQuotaEvidence,
                 quotaProbeIsAdvisory,
                 allowCurrentProfileRetry: trigger === 'pre_turn'
@@ -2094,7 +2106,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     : input.allowCurrentProfileRetry,
             });
             input.signal?.throwIfAborted();
-            loaded = recovery.loaded;
+            if (retryOnlyProfileId === null) loaded = recovery.loaded;
             const selected = recovery.selected;
             if (recovery.policyResult) {
                 lease.completeResult(recovery.policyResult, loaded);
@@ -2163,11 +2175,14 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     startedAtMs,
                     decisionTrace: selected.decisionTrace,
                 });
+                const retryAtMs = resolveEarliestRetryAtMs(selected.excluded);
+                const nowMs = this.deps.nowMs();
                 const result = {
                     status: 'no_eligible_member',
                     generation: loaded.generation,
-                    groupExhausted: true,
-                    retryAtMs: resolveEarliestRetryAtMs(selected.excluded),
+                    groupExhausted: retryOnlyProfileId === null || (retryAtMs !== null && retryAtMs > nowMs)
+                        || (selected.nextQuotaResetAtMs !== undefined && selected.nextQuotaResetAtMs > nowMs),
+                    retryAtMs,
                     ...(selected.nextQuotaResetAtMs === undefined ? {} : { resetsAtMs: selected.nextQuotaResetAtMs }),
                     excluded: selected.excluded,
                     diagnostics: buildSwitchDecisionDiagnostics({ decisionTrace: selected.decisionTrace }),
