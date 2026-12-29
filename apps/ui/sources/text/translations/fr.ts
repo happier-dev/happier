@@ -18852,6 +18852,7 @@ settingsSession: {
       ...sessionMessageAccountActorTranslations['fr'],
       sessionReferenceUnavailable: "Session indisponible",
       sessionReferenceOpen: ({ name }: { name: string }) => `Ouvrir la session ${name}`,
+    savedModelFallback: ({ requested, active }: { requested: string; active: string }) => `${requested} n’est plus disponible. ${active} sera utilisé.`,
     switchedToMode: ({ mode }: { mode: string }) => `Mode ${mode} activé`,
     discarded: "Abandonné",
     recoveredHistory: "Historique récupéré",

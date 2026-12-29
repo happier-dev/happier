@@ -669,6 +669,12 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         text = props.event.message === SESSION_FOLLOW_WAKE_EVENT_MESSAGE
             ? t('session.follow.wakeEventExplanation')
             : openUrlAction ? stripTrailingActionUrl(props.event.message, openUrlAction.url) : props.event.message;
+        const fallback = props.event.savedModelFallbackV1;
+        if (typeof fallback === 'object' && fallback !== null
+            && 'requested' in fallback && typeof fallback.requested === 'string'
+            && 'active' in fallback && typeof fallback.active === 'string') {
+            text = t('message.savedModelFallback', { requested: fallback.requested, active: fallback.active });
+        }
         if (capabilityNotice) {
             testID = 'transcript-event-capability-notice';
             iconName = 'warning';

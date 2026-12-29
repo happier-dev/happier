@@ -237,6 +237,26 @@ describe('public ACP startup recovery', () => {
     });
   });
 
+  it('reopens on the active model when a previously chosen model has disappeared', async () => {
+    await withTempDir('happier-acp-retired-model-', async dir => {
+      const f = fixture(dir, 'models');
+      try {
+        const session = await createPublicAcpSession({ kind: 'resume', sessionId: 'host-session', cwd: dir,
+          providerSessionId: 'native-session',
+          restoreSavedModel: true,
+          configuration: { mode: { value: null, updatedAtMs: 0 },
+            model: { value: 'foreign-model', updatedAtMs: 1, selectionSource: 'explicit' },
+            permissionIntent: { value: null, updatedAtMs: 0 }, options: {} } }, options, f.dependencies);
+        try {
+          expect(f.requests().filter(request => request.method.startsWith('session/')).map(request => request.method))
+            .toEqual(['session/load']);
+          expect(f.publications.modelsSource.read().currentModelId).toBe('gpt-6.1-sol');
+          expect(session.unavailableSavedModel).toEqual({ requestedModelId: 'foreign-model', activeModelId: 'gpt-6.1-sol' });
+        } finally { await session.dispose(); }
+      } finally { f.publications.dispose(); }
+    });
+  });
+
   it.each([false, true])('refuses an unavailable explicit startup model when launch cleanup fails=%s', async cleanupFails => {
     await withTempDir('happier-acp-explicit-model-', async dir => {
       const f = fixture(dir, 'models');

@@ -241,7 +241,7 @@ export type OpenCodeServerClient = Readonly<{
   providersList(): Promise<readonly OpenCodeProviderInventory[]>;
   resetCatalogActivation(): void;
   /** The model OpenCode gives a Session that has none; null when it has no usable one. */
-  defaultModelGet(): Promise<OpenCodeServerPromptModel | null>;
+  defaultModelGet(inventory?: readonly OpenCodeProviderInventory[]): Promise<OpenCodeServerPromptModel | null>;
 }>;
 
 export type OpenCodeServerRequestOperation =
@@ -515,8 +515,10 @@ function readProviderList(raw: unknown): readonly OpenCodeProviderInventory[] {
       ? providerRecord.env.map((value) => normalizeString(value)).filter((value) => value.length > 0)
       : undefined;
     const models = asRecord(providerRecord?.models) ?? undefined;
+    const defaultModelId = readNonBlankOpaqueIdentifier(asRecord(record.default)?.[id]);
     return [{
       id,
+      ...(defaultModelId ? { defaultModelId } : {}),
       ...(isOpenCodeChatGptAccountRoute(id, asRecord(providerRecord?.options)?.baseURL) ? { usesChatGptAccount: true as const } : {}),
       ...(env && env.length > 0 ? { env } : {}),
       ...(models ? { models } : {}),
@@ -1712,7 +1714,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         return id && name ? [{ id, name, ...(description ? { description } : {}), ...(mode ? { mode } : {}), ...(typeof record?.hidden === 'boolean' ? { hidden: record.hidden } : {}) }] : [];
       });
     },
-    async defaultModelGet() {
+    async defaultModelGet(inventory) {
       if (isV2) {
         const query = await prepareV2CatalogLocation();
         return readOpenCodeV2ModelRef(readOpenCodeV2Data(await requestJson({
@@ -1722,14 +1724,16 @@ export function createOpenCodeServerClient(input: Readonly<{
       // V1 has no such route: its configured model, else the first one of its configured or first provider.
       const query = directoryQuery(params.directory);
       const config = asRecord(await requestJson({ fetch: params.fetch, method: 'GET', path: '/config', query }));
-      const inventory = asRecord(await requestJson({ fetch: params.fetch, method: 'GET', path: '/config/providers', query }));
-      const providers = (Array.isArray(inventory?.providers) ? inventory.providers : []).flatMap(row => asRecord(row) ?? []);
       const [configuredProvider, ...configuredModel] = normalizeString(config?.model).split('/');
       if (configuredProvider && configuredModel.length > 0) return { providerID: configuredProvider, modelID: configuredModel.join('/') };
+      let providers = inventory;
+      if (!providers) {
+        const response = asRecord(await requestJson({ fetch: params.fetch, method: 'GET', path: '/config/providers', query }));
+        providers = readProviderList({ all: response?.providers ?? [], default: response?.default });
+      }
       const preferred = asRecord(config?.provider);
-      const providerID = readProviderId(providers.find(row => preferred && Object.hasOwn(preferred, readProviderId(row))) ?? providers[0]);
-      const modelID = readNonBlankOpaqueIdentifier(asRecord(inventory?.default)?.[providerID]);
-      return providerID && modelID ? { providerID, modelID } : null;
+      const provider = providers.find(row => preferred && Object.hasOwn(preferred, row.id)) ?? providers[0];
+      return provider?.defaultModelId ? { providerID: provider.id, modelID: provider.defaultModelId } : null;
     },
     resetCatalogActivation() {
       v2LocationActivation = new Map();
@@ -1764,7 +1768,8 @@ export function createOpenCodeServerClient(input: Readonly<{
           path: '/config/providers',
           query: directoryQuery(params.directory),
         });
-        const providers = readProviderList({ all: asRecord(response)?.providers });
+        const configured = asRecord(response);
+        const providers = readProviderList({ all: configured?.providers, default: configured?.default });
         if (providers.length > 0) return providers;
       } catch {
         // Older attached servers can lack the configured inventory route.

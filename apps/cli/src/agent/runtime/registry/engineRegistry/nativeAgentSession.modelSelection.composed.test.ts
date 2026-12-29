@@ -451,6 +451,48 @@ describe('native model selection provenance', () => {
     });
 });
 
+it('keeps the active model in configuration updates after recovering a saved choice', async () => {
+    const contributions = createExternalContributionFixtures(agentId);
+    const activeModelId = 'custom/active';
+    const plans = await createNativeAgentRuntimeSessionPlanFixture({
+        runtime: { sessions: { open: async request => ({
+            ...(request.restoreSavedModel ? { unavailableSavedModel: { requestedModelId: selection.modelId, activeModelId } } : {}),
+            send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose: async () => undefined,
+            updateConfiguration: async configuration => {
+                if (request.restoreSavedModel) expect(configuration.model.value).toBe(activeModelId);
+                return { status: 'applied', changed: ['permissionIntent'] };
+            },
+        }) } },
+        lease: createLease(agentId), backend: contributions.backend,
+        agent: { ...contributions.agent, richDefinition: { ...contributions.agent.richDefinition,
+            definition: { ...contributions.agent.richDefinition.definition,
+                capabilities: { sessions: { ...contributions.agent.richDefinition.definition.capabilities.sessions, configuration: true } },
+            },
+        } },
+        createSessionHostServiceOwners,
+        sessionInput: buildPluginSessionBindingInput({
+            credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+            directory: '/tmp/model-choice', backendTarget: { kind: 'backend', backendId: agentId },
+            modelSelection: { v: 1, updatedAt: 7, ref: selection },
+        }),
+    });
+    const session = createNativeSessionClientTestPort('model-choice');
+    let restoredModel: AgentSessionRuntime['unavailableSavedModel'];
+    const created = await plans.config.createSessionRuntime({
+        directory: '/tmp/model-choice', metadata: {}, machineId: 'machine-1', session, transcriptSession: {},
+        messageBuffer: {}, mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default',
+        setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        onUnavailableSavedModel: (fallback: typeof restoredModel) => { restoredModel = fallback; },
+    } as never);
+    try {
+        await created.operations.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+        expect(restoredModel).toEqual({ requestedModelId: selection.modelId, activeModelId });
+        await expect(created.operations.updateSessionRuntimeConfig({ permissionMode: 'yolo' })).resolves.toMatchObject({ status: 'applied' });
+    } finally {
+        await created.operations.resetOrDisposeRuntime();
+    }
+});
+
 describe('the Agent mode a reopened conversation gets', () => {
     it.each([
         ['chosen since the start', 'build', { modeId: 'plan', updatedAt: 9 }, 'plan'],

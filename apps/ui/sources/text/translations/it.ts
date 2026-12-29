@@ -19350,6 +19350,7 @@ settingsSession: {
       ...sessionMessageAccountActorTranslations['it'],
       sessionReferenceUnavailable: "Sessione non disponibile",
       sessionReferenceOpen: ({ name }: { name: string }) => `Apri la sessione ${name}`,
+    savedModelFallback: ({ requested, active }: { requested: string; active: string }) => `${requested} non è più disponibile. Verrà usato ${active}.`,
     switchedToMode: ({ mode }: { mode: string }) =>
       `Passato alla modalità ${mode}`,
     discarded: "Scartato",

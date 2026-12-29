@@ -68,7 +68,10 @@ export type OpenCodeRuntimeTurnOperations = Readonly<{
   readModelCatalog(): OpenCodeModelCatalogSnapshot;
   readModeCatalog(): OpenCodeModeCatalogSnapshot;
   isHappierAuthoredProviderUserMessageId(messageId: string): boolean;
-  updateSessionRuntimeConfig(update: Readonly<Record<string, unknown>>): Promise<'applied' | 'deferred' | void>;
+  updateSessionRuntimeConfig(
+    update: Readonly<Record<string, unknown>>,
+    onUnavailableSavedModel?: (fallback: NonNullable<AgentSessionRuntime['unavailableSavedModel']>) => void,
+  ): Promise<'applied' | 'deferred' | void>;
   handleProviderEvent(event: unknown): Promise<void>;
   resetOrDisposeRuntime(): Promise<void>;
 }>;

@@ -15911,6 +15911,7 @@ settingsSession: {
         ...sessionMessageAccountActorTranslations['zh-Hant'],
         sessionReferenceUnavailable: '無法使用的工作階段',
         sessionReferenceOpen: ({ name }: { name: string }) => `開啟工作階段 ${name}`,
+        savedModelFallback: ({ requested, active }: { requested: string; active: string }) => `${requested} 已無法使用。將使用 ${active}。`,
         switchedToMode: ({ mode }: { mode: string }) => `已切換到 ${mode} 模式`,
         recoveredHistory: '已復原的歷史記錄',
         pluginAttribution: ({ pluginId }: { pluginId: string }) => `來自 ${pluginId}`,

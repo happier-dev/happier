@@ -1058,6 +1058,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ? AgentSessionConfigurationSnapshotV1Schema.parse(request.configuration)
     : null;
   let currentConfiguration: AgentSessionConfigurationSnapshot | null = null;
+  let unavailableSavedModel: AgentSessionRuntime['unavailableSavedModel'];
   /** The mode the Agent itself reported on opening: its own default, before any choice made here. */
   let openedModeId: string | null = null;
   let backend: AcpBackend;
@@ -2843,10 +2844,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           }
           changed.push('model');
         } catch (error) {
-          if (!applyOptions?.initial || update.model.selectionSource === 'explicit'
-            || !isPluginError(error) || error.code !== 'acp_model_not_available') throw error;
-          // Standalone controls have scoped the catalog. Inherited selections
-          // can fall back to the Agent's default when the model is unavailable.
+          if (!applyOptions?.initial || !isPluginError(error) || error.code !== 'acp_model_not_available') throw error;
+          const activeModelId = isRecord(error.details) ? error.details.activeModelId : undefined;
+          if ('restoreSavedModel' in request && request.restoreSavedModel === true
+            && !request.providerBinding && typeof activeModelId === 'string') {
+            unavailableSavedModel = { requestedModelId: update.model.value, activeModelId };
+          } else if (update.model.selectionSource === 'explicit') {
+            throw error;
+          }
           initialConfiguration = { ...update, model: { ...update.model, value: null } };
         }
       }
@@ -2956,6 +2961,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     return { status: unconfirmedLaunchModel ? 'deferred' : 'applied', changed: Object.freeze(changed) };
   };
   const session: PublicAcpSessionRuntime = Object.freeze({
+    get unavailableSavedModel() {
+      return unavailableSavedModel;
+    },
     ...(describeExternalTranscriptSource || providerTurnSource ? {
       describeExternalTranscriptSource(identity: Parameters<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>[0]) {
         const journal = observedJournal;

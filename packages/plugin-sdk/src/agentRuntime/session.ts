@@ -775,6 +775,8 @@ export type AgentSessionOpenRequest =
     /** Agent-owned runtime identity, interpreted only by the target Agent. */
     runtimeDescriptorV1?: RuntimeDescriptorV1;
     configuration?: AgentSessionConfigurationSnapshot;
+    /** The host is restoring the saved model of an existing conversation. */
+    restoreSavedModel?: true;
     /** Host-admitted Machine policy for native mode selection at launch, when supplied by the host. */
     machineAllowedPermissionIntents?: readonly AgentPermissionIntent[];
     /** Immutable host preference, supplied only to a runtime declaring native idle compaction. */
@@ -924,6 +926,8 @@ export type AgentSessionDisposeReason =
 
 export interface AgentSessionRuntime extends Disposable {
   dispose(reason?: AgentSessionDisposeReason): void | Promise<void>;
+  /** The saved model was absent from the opened Agent's catalog. */
+  readonly unavailableSavedModel?: Readonly<{ requestedModelId: string; activeModelId: string }>;
   /** Settles a launch already started by open. The host awaits it before admitting a replacement. */
   awaitEagerStartup?(): Promise<void>;
   /**

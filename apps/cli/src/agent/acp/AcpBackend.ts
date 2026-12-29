@@ -3898,8 +3898,11 @@ export class AcpBackend implements CatalogAcpBackend {
       && normalizedModelId !== this.sessionModelState.currentModelId
       && !isAdvertised(normalizedModelId)
       && !(resolvedUpdate?.configOptions && isAdvertised(resolvedUpdate.modelId))) {
+      const currentModelId = this.sessionModelState.currentModelId;
       throw new PluginError({ code: 'acp_model_not_available',
-        message: 'The requested model is not advertised by this Agent.' });
+        message: 'The requested model is not advertised by this Agent.',
+        ...(currentModelId && isAdvertised(currentModelId) ? { details: { activeModelId: currentModelId } } : {}),
+      });
     }
     const providerModelId = resolvedUpdate?.modelId ?? normalizedModelId;
     const providerRequestMeta = resolvedUpdate?.requestMeta ?? requestMeta;

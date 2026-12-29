@@ -19255,6 +19255,7 @@ settingsSession: {
       ...sessionMessageAccountActorTranslations['ja'],
       sessionReferenceUnavailable: "利用できないセッション",
       sessionReferenceOpen: ({ name }: { name: string }) => `セッション ${name} を開く`,
+    savedModelFallback: ({ requested, active }: { requested: string; active: string }) => `${requested} は利用できなくなりました。${active} を使用します。`,
     switchedToMode: ({ mode }: { mode: string }) =>
       `${mode}モードに切り替えました`,
     discarded: "破棄済み",

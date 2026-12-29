@@ -3537,6 +3537,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             });
             const agentSkills = resolveSessionAgentSkills(hostRuntimeParams.skills);
             const mcpToolPolicy = hostRuntimeParams.mcpToolPolicy;
+            const restoreSavedModel = (hostRuntimeParams.restoreSavedModel && !replacementReason)
+                || replacementReason === 'runtime_recovery';
             const nativeArgs = params.sessionInput.bootstrap.nativeArgs;
             const nativeArgInput = nativeArgs?.length ? { nativeArgs } : {};
             const buildOpenRequest = (): AgentSessionOpenRequest =>
@@ -3559,6 +3561,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         cwd: agentCwd,
                         providerSessionId: resumeId,
                         ...nativeArgInput,
+                        ...(restoreSavedModel ? { restoreSavedModel: true as const } : {}),
                         ...(strictNativeResumeIdentity
                             ? { strictNativeResumeIdentity: true }
                             : {}),
@@ -3574,6 +3577,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         sessionId,
                         cwd: agentCwd,
                         ...nativeArgInput,
+                        ...(restoreSavedModel ? { restoreSavedModel: true as const } : {}),
                         ...openInputs,
                         ...(startupInstructions ? { startupInstructions } : {}),
                         ...(mcpServers ? { mcpServers } : {}),
@@ -4017,6 +4021,19 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ? null
                 : parsedAppliedTeamCredentialModel.success ? Object.freeze(parsedAppliedTeamCredentialModel.data) : undefined;
             const openedWithoutConnectedServices = (openRequest.connectedAccounts?.length ?? 0) === 0;
+            let configurationAfterSavedModelRestore = openInputs.configuration;
+            const unavailableSavedModel = session.unavailableSavedModel;
+            if (unavailableSavedModel && openRequest.configuration?.model.value === unavailableSavedModel.requestedModelId) {
+                hostRuntimeParams.onUnavailableSavedModel?.(unavailableSavedModel, openRequest.configuration.model.updatedAtMs);
+                configurationAfterSavedModelRestore = {
+                    ...configurationAfterSavedModelRestore,
+                    model: {
+                        ...configurationAfterSavedModelRestore.model,
+                        value: unavailableSavedModel.activeModelId,
+                        selectionSource: 'inherited',
+                    },
+                };
+            }
             operations = createNativeAgentSessionOperations(
                 session,
                 sessionId,
@@ -4065,7 +4082,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     resolveAccountingWitness,
                     publish: (input) => hostRuntimeParams.session.publishUsageObservation(input),
                 },
-                openInputs.configuration,
+                configurationAfterSavedModelRestore,
                 () => ownedAbortController.abort(),
                 {
                     readAppliedTeamCredentialModel: () => appliedTeamCredentialModel,

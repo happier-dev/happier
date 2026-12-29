@@ -18630,6 +18630,7 @@ settingsSession: {
       ...sessionMessageAccountActorTranslations['zh-Hans'],
       sessionReferenceUnavailable: "会话不可用",
       sessionReferenceOpen: ({ name }: { name: string }) => `打开会话 ${name}`,
+    savedModelFallback: ({ requested, active }: { requested: string; active: string }) => `${requested} 已不可用。将使用 ${active}。`,
     switchedToMode: ({ mode }: { mode: string }) => `已切换到 ${mode} 模式`,
     discarded: "已丢弃",
     recoveredHistory: "已恢复的历史记录",

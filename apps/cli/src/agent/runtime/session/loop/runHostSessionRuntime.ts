@@ -595,6 +595,11 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
   /** Actual host protocol selected while the admitted Agent opens its Session. */
   onToolNormalizationSource?: (source: ToolNormalizationSourceV3) => void;
+  restoreSavedModel?: true;
+  onUnavailableSavedModel?: (
+    model: NonNullable<AgentSessionRuntime['unavailableSavedModel']>,
+    updatedAt: number,
+  ) => void;
   deferNativeStartupFailureAttestation?: (report: () => Promise<void>, afterPending?: true) => void;
   deferNativeForkOpenAttestation?: (commit: () => Promise<void>) => void;
   /** Verified invocation placement, never reconstructed from persisted Session metadata. */
@@ -3651,6 +3656,7 @@ async function runHostedSessionRuntime(
   void capabilityApplyAgentFacts.then(read => { readCapabilityApplyAgentFacts = read; }, () => undefined);
   // The runner holds model choices whose owner envelope it cannot write.
   let heldModelIntent: Metadata | null = null;
+  let unavailableSavedModel: (NonNullable<AgentSessionRuntime['unavailableSavedModel']> & { updatedAt: number }) | undefined;
   const sessionRuntimeParams: HostSessionRuntimeFactoryParams = {
     readCapabilityApplyAgentFacts: metadata => readCapabilityApplyAgentFacts?.(metadata),
     deferNativeForkOpenAttestation: commit => { commitNativeForkOpen = commit; },
@@ -3670,6 +3676,8 @@ async function runHostedSessionRuntime(
     },
     openStopSignal: agentOpenStop.signal,
     onToolNormalizationSource: (source) => { toolNormalizationSource = source; },
+    ...(sessionIsNew === false ? { restoreSavedModel: true as const } : {}),
+    onUnavailableSavedModel: (model, updatedAt) => { unavailableSavedModel = { ...model, updatedAt }; },
     ...(hostOwnsSessionConstructionCleanup ? {
       deferNativeStartupFailureAttestation: (report, afterPending) => { nativeStartupFailure = { report, afterPending }; },
     } : {}),
@@ -4115,7 +4123,7 @@ async function runHostedSessionRuntime(
       if (intent) return intent.selection ? { v: 1, updatedAt: intent.updatedAt, ref: intent.selection } : null;
       // A protected runner receives the admitted launch selection but cannot
       // read the owner envelope where that intent was committed.
-      return currentLifecycleSession.canWriteOwnerMetadata() ? null : startupSeed.modelSelection;
+      return currentLifecycleSession.canWriteOwnerMetadata() ? null : adoptedModelSelection;
     },
     startedInTerminal: runtimeOpts.startedBy === 'terminal',
     getRuntimeLifetimeSignal: () => runtime.getRuntimeLifetimeSignal?.(),
@@ -4322,8 +4330,13 @@ async function runHostedSessionRuntime(
             handler: (currentModelId?: string | null, committedNativeSelection?: boolean) => void,
           ) =>
             {
-              const subscription = hookRuntime.models!.subscribe((snapshot) =>
-                handler(readObservedModelId(snapshot), snapshot.currentModelEvidence === 'provider_selection_committed'));
+              const observe = (snapshot: AgentSessionModelsSnapshot): void => {
+                const modelId = readObservedModelId(snapshot);
+                handler(modelId, snapshot.currentModelEvidence === 'provider_selection_committed'
+                  || (unavailableSavedModel !== undefined && modelId === unavailableSavedModel.activeModelId));
+              };
+              const subscription = hookRuntime.models!.subscribe(observe);
+              if (unavailableSavedModel) observe(hookRuntime.models!.read());
               return () => subscription.dispose();
             },
         }
@@ -4331,6 +4344,51 @@ async function runHostedSessionRuntime(
   });
   runtimeForInFlightSteer = hookRuntime;
   bindAgentRuntimeActivityProducer(session.sessionId);
+
+  const dropUnavailableSavedModel = async (
+    targetSession: ApiSessionClient,
+    selection: ProviderBoundModelRef | null | undefined,
+    updatedAt: number | undefined,
+  ): Promise<boolean> => {
+    const unavailable = unavailableSavedModel;
+    unavailableSavedModel = undefined;
+    if (!unavailable || updatedAt === undefined || unavailable.updatedAt !== updatedAt
+      || selection?.modelId !== unavailable.requestedModelId) return false;
+
+    const modelIntent = {
+      selection: null,
+      expected: { selection, updatedAt },
+      notBefore: lastAcceptedModelIntentUpdatedAt + 1,
+    };
+    const candidate = createSessionModelIntentCandidate(modelIntent, modelMutationScope);
+    let accepted = false;
+    const receipt = await writeSessionOwnerRuntimeFacts({
+      session: targetSession,
+      facts: { modelIntent },
+      writeLocally: async () => {
+        await targetSession.updateMetadataAsCurrentPublisher(candidate.update);
+        accepted = candidate.readState().accepted;
+      },
+      publishToDaemon: publishOwnerRuntimeFacts && (async facts => {
+        accepted = (await publishOwnerRuntimeFacts(facts))?.modelIntent?.accepted === true;
+      }),
+    });
+    if (!accepted && receipt !== 'not_kept') return false;
+    heldModelIntent = null;
+    adoptedModelSelection = null;
+    publishRuntimeOverrides();
+    const catalog = hookRuntime.models?.read().models ?? [];
+    const requested = resolveModelDisplayName({ id: unavailable.requestedModelId }, catalog);
+    const active = resolveModelDisplayName({ id: unavailable.activeModelId }, catalog);
+    await targetSession.enqueueSessionEventCommitted({
+      type: 'message',
+      message: `${requested} is no longer available. Using ${active}.`,
+      savedModelFallbackV1: { requested, active },
+    }, undefined, { awaitDelivery: false }).catch(() => {
+      logger.warn(`${config.uiLogPrefix} Saved model notice publication failed`);
+    });
+    return true;
+  };
 
   const completeClaimedSessionAuthorityPreparation = async (
     claimedSession: ApiSessionClient,
@@ -4350,16 +4408,19 @@ async function runHostedSessionRuntime(
           claimedSession.getMetadataSnapshot(),
           modelTargetKey,
         );
-      const freshSelection = freshTypedIntent ? resolveHostActiveModelSelection({
-        agentTargetKey: modelTargetKey, runtimeSelection: freshTypedIntent,
+      const initialSelection = unavailableSavedModel && !claimedSession.canWriteOwnerMetadata()
+        ? startupSeed.modelSelection : null;
+      const freshSelection = freshTypedIntent || initialSelection ? resolveHostActiveModelSelection({
+        agentTargetKey: modelTargetKey, runtimeSelection: freshTypedIntent ?? initialSelection,
       }) : freshLegacyIntent?.selection;
-      const freshUpdatedAt = freshTypedIntent?.updatedAt ?? freshLegacyIntent?.updatedAt;
+      const freshUpdatedAt = freshTypedIntent?.updatedAt ?? freshLegacyIntent?.updatedAt ?? initialSelection?.updatedAt;
+      const dropped = await dropUnavailableSavedModel(claimedSession, freshSelection, freshUpdatedAt);
       if (freshUpdatedAt !== undefined) {
         lastAcceptedModelIntentUpdatedAt = Math.max(
           lastAcceptedModelIntentUpdatedAt,
           freshUpdatedAt,
         );
-        if (freshSelection) {
+        if (freshSelection && !dropped) {
           const selection = freshSelection;
           adoptedModelSelection = freshTypedIntent ?? SessionModelSelectionV1Schema.parse({
             v: 1,
@@ -4574,6 +4635,18 @@ async function runHostedSessionRuntime(
     onSuccessorUsable: async () => {
       const epochId = activeRuntimeReplacementEpoch;
       if (!epochId) return;
+      if (unavailableSavedModel) {
+        const metadata = heldModelIntent ?? currentLifecycleSession.getMetadataSnapshot();
+        const typed = readSessionModelSelectionV2FromMetadata(metadata)
+          ?? (!currentLifecycleSession.canWriteOwnerMetadata() ? adoptedModelSelection : null);
+        const legacy = typed ? null : resolveModelSelectionIntentFromSessionMetadata(metadata, modelTargetKey);
+        const selection = typed ? resolveHostActiveModelSelection({
+          agentTargetKey: modelTargetKey, runtimeSelection: typed,
+        }) : legacy?.selection;
+        if (await dropUnavailableSavedModel(currentLifecycleSession, selection, typed?.updatedAt ?? legacy?.updatedAt)) {
+          await modelTransitionCoordinator?.reconcileRuntimeModel();
+        }
+      }
       await runtimeActivityProjection?.reofferCurrentSnapshot();
       const result = await clearRuntimeReplacementAdmission(epochId);
       if (result.status !== 'cleared') {
@@ -4581,6 +4654,7 @@ async function runHostedSessionRuntime(
       }
     },
     onReplacementFailed: async () => {
+      unavailableSavedModel = undefined;
       const epochId = activeRuntimeReplacementEpoch;
       if (!epochId) return;
       // Release this replacement's gate so new input can enter the loop's

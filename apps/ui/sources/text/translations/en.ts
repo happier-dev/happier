@@ -21399,6 +21399,7 @@ const enMessage = {
   ...sessionMessageAccountActorTranslations['en'],
   sessionReferenceUnavailable: 'Unavailable session',
   sessionReferenceOpen: ({ name }: { name: string }) => `Open session ${name}`,
+  savedModelFallback: ({ requested, active }: { requested: string; active: string }) => `${requested} is no longer available. Using ${active}.`,
   switchedToMode: ({ mode }: { mode: string }) => `Switched to ${mode} mode`,
   discarded: 'Discarded',
   recoveredHistory: 'Recovered history',

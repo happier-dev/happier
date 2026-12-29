@@ -173,7 +173,7 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     z.strictObject({ configuration: asHostProtocolZod(SessionRoleConfigurationV1Schema) }),
   ])),
   /** A model-intent write's input; its compare-and-set runs where the owner metadata is read. */
-  modelIntent: z.optional(z.strictObject({
+  modelIntent: z.optional(z.union([z.strictObject({
     selection: asHostProtocolZod(SessionModelRefSchema),
     expected: z.optional(z.strictObject({
       selection: asHostProtocolZod(ProviderBoundModelRefSchema),
@@ -182,7 +182,14 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     requiredBefore: z.optional(asHostProtocolZod(ProviderBoundModelRefSchema)),
     /** One past this runner's last accepted intent, so its own writes stay ordered. */
     notBefore: z.number().check(z.int(), z.nonnegative()),
-  })),
+  }), z.strictObject({
+    selection: z.null(),
+    expected: z.strictObject({
+      selection: asHostProtocolZod(ProviderBoundModelRefSchema),
+      updatedAt: z.number().check(z.nonnegative()),
+    }),
+    notBefore: z.number().check(z.int(), z.nonnegative()),
+  })])),
   /** The Off and Ask choices the person's own App or terminal sent; the daemon keeps them for all their Sessions here. */
   actionChoices: z.optional(asHostProtocolZod(RequesterActionChoicesV1Schema)),
   approvalProfile: z.optional(z.nullable(asHostProtocolZod(SessionApprovalProfilePolicyV1Schema))),
@@ -204,18 +211,21 @@ type ModelMutationScope = NonNullable<Parameters<typeof createModelIntentMetadat
 type SessionModelIntentWrite = NonNullable<SessionOwnerRuntimeFacts['modelIntent']>;
 
 export function createSessionModelIntentCandidate(
-  input: SessionModelIntentWrite | Readonly<{
-    selection: null;
-    expected: NonNullable<SessionModelIntentWrite['expected']>;
-    notBefore: number;
-    requiredBefore?: never;
-  }>,
+  input: SessionModelIntentWrite,
   ownerScope: ModelMutationScope | undefined,
 ) {
   const nowMs = () => Math.max(Date.now(), input.notBefore);
-  const { selection, expected, requiredBefore } = input;
+  const { selection, expected } = input;
+  const requiredBefore = 'requiredBefore' in input ? input.requiredBefore : undefined;
   const candidate = selection === null
-    ? { update: clearModelIntentSessionMetadata, readState: () => ({ accepted: true, updatedAt: null }) }
+    ? {
+      update: <TMetadata extends Metadata>(metadata: TMetadata): TMetadata => {
+        const cleared = clearModelIntentSessionMetadata(metadata);
+        const { modelSelectionIntentV2: _previous, ...rest } = cleared;
+        return rest as TMetadata;
+      },
+      readState: () => ({ accepted: true, updatedAt: null }),
+    }
     : 'source' in selection
     ? createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 0, ref: selection }, nowMs })
     : createModelIntentMetadataCasCandidate({

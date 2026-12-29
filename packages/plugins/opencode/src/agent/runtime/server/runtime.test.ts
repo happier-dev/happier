@@ -545,6 +545,69 @@ describe('OpenCode catalog observation', () => {
     } finally { await operations.resetOrDisposeRuntime(); }
   });
 
+  it('reopens with its configured model when the saved choice disappears', async () => {
+    const baseUrl = 'http://127.0.0.1:49196';
+    const ctx = createManagedServiceContext({ managedServerBaseUrl: baseUrl });
+    const sessionId = 'ses-saved';
+    const directory = '/repo';
+    const handle = managedServiceHandle({
+      baseUrl,
+      request: async ({ pathAndQuery }) => {
+        const path = new URL(pathAndQuery, baseUrl).pathname;
+        const payload = path === '/global/health' ? { healthy: true }
+          : path === '/config/providers' ? { providers: [{ id: 'example', models: {
+              active: { id: 'active', name: 'Active', capabilities: { input: ['text'] } },
+            } }], default: { example: 'active' } }
+          : path === '/config' || path === '/global/config' ? { model: 'example/active' }
+          : path === '/agent' || path === '/command' ? []
+          : {};
+        return { ok: true, status: 200, statusText: '', headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify(payload)).body };
+      },
+    });
+    vi.mocked(ctx.managedServices.supervise).mockResolvedValue(handle);
+    const assembly = await createOpenCodeServerRuntimeAssembly({
+      ctx, directory, happierSessionId: 'happy-resume',
+      endpoint: { mode: 'external-attach', baseUrl, credential: null },
+      request: {
+        kind: 'resume', sessionId: 'happy-resume', cwd: directory, providerSessionId: sessionId, restoreSavedModel: true,
+        configuration: { mode: { value: null, updatedAtMs: 0 },
+          model: { value: 'example/retired', updatedAtMs: 1, selectionSource: 'explicit' },
+          permissionIntent: { value: null, updatedAtMs: 0 }, options: {} },
+      },
+    });
+    try {
+      expect(assembly.runtime.unavailableSavedModel).toEqual({ requestedModelId: 'example/retired', activeModelId: 'example/active' });
+    } finally {
+      await assembly.runtime.dispose();
+      await assembly.dispose();
+    }
+  });
+
+  it('keeps the active model when a reopened Session reads its retired model in history', async () => {
+    const client = createClientFixture();
+    client.providersList = async () => [{ id: 'example', models: { active: { id: 'active' } } }];
+    client.defaultModelGet = async () => ({ providerID: 'example', modelID: 'active' });
+    client.setMessages([{
+      info: { id: 'old-answer', sessionID: 'ses-1', role: 'assistant', parentID: 'old-prompt',
+        providerID: 'example', modelID: 'retired', time: { created: 1_000, completed: 2_000 }, finish: 'stop' },
+      parts: [{ type: 'text', text: 'Earlier answer' }],
+    }]);
+    const operations = await createStartedRuntime({
+      client, dialect: 'v1', openRequest: { kind: 'resume', providerSessionId: 'ses-1' },
+    });
+    try {
+      await operations.updateSessionRuntimeConfig({ modelId: 'example/retired' }, () => {});
+      expect(operations.readModelCatalog().currentModelId).toBe('example/active');
+
+      await operations.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+
+      expect(operations.readModelCatalog().currentModelId).toBe('example/active');
+    } finally {
+      await operations.resetOrDisposeRuntime();
+    }
+  });
+
   it('publishes observed inventory separately from native assistant model readback', async () => {
     const client = createClientFixture();
     client.providersList = async () => [{ id: 'example', models: { text: { id: 'text', name: 'Text', capabilities: { input: ['text'], tools: false } } } }];

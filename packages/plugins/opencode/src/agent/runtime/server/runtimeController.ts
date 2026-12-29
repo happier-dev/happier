@@ -377,7 +377,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     return trimmed.slice(0, separatorIndex);
   };
 
-  const resolvePromptModel = async (modelId: string): Promise<OpenCodePromptModel | null> => {
+  const resolvePromptModel = async (
+    modelId: string,
+    onUnavailableSavedModel?: (model: OpenCodePromptModel) => void,
+  ): Promise<OpenCodePromptModel | null> => {
     const parsed = normalizeOpenCodePromptConfigUpdate({ modelId });
     if (!parsed.hasModel) return null;
     const trimmed = normalizeString(modelId);
@@ -396,26 +399,38 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       throw error;
     }
     if (parsed.model) {
-      return findModelForProvider(
-        providers,
-        parsed.model.providerID,
-        parsed.model.modelID,
-      );
+      const selected = findModelForProvider(providers, parsed.model.providerID, parsed.model.modelID);
+      if (selected) return selected;
+      // When the provider itself is missing, its models have not been observed.
+      if (!providers.some(provider => provider.id === parsed.model?.providerID && provider.models)) return null;
+    } else {
+      const config = await client.globalConfigGet().catch(() => ({}));
+      const defaultProviderId = readDefaultProviderIdFromModelId(asRecord(config)?.model);
+      const defaultProviderMatch = defaultProviderId
+        ? findModelForProvider(providers, defaultProviderId, trimmed)
+        : null;
+      if (defaultProviderMatch) return defaultProviderMatch;
+      const matches = providers
+        .map((provider) => findModelForProvider(providers, provider.id, trimmed))
+        .filter((candidate): candidate is OpenCodePromptModel => candidate !== null);
+      if (matches.length > 0) return matches.length === 1 ? matches[0] : null;
     }
-    const config = await client.globalConfigGet().catch(() => ({}));
-    const defaultProviderId = readDefaultProviderIdFromModelId(asRecord(config)?.model);
-    const defaultProviderMatch = defaultProviderId
-      ? findModelForProvider(providers, defaultProviderId, trimmed)
-      : null;
-    if (defaultProviderMatch) return defaultProviderMatch;
-    const matches = providers
-      .map((provider) => findModelForProvider(providers, provider.id, trimmed))
-      .filter((candidate): candidate is OpenCodePromptModel => candidate !== null);
-    return matches.length === 1 ? matches[0] : null;
+    if (!onUnavailableSavedModel) return null;
+    const current = normalizeOpenCodePromptConfigUpdate({ modelId: modelCatalog.currentModelId }).model;
+    let active = current && findModelForProvider(providers, current.providerID, current.modelID);
+    if (!active) {
+      const configured = await client.defaultModelGet(providers);
+      active = configured && findModelForProvider(providers, configured.providerID, configured.modelID);
+    }
+    if (active) onUnavailableSavedModel(active);
+    return active;
   };
 
-  const resolveRequiredPromptModel = async (modelId: string): Promise<OpenCodePromptModel> => {
-    const resolvedModel = await resolvePromptModel(modelId);
+  const resolveRequiredPromptModel = async (
+    modelId: string,
+    onUnavailableSavedModel?: (model: OpenCodePromptModel) => void,
+  ): Promise<OpenCodePromptModel> => {
+    const resolvedModel = await resolvePromptModel(modelId, onUnavailableSavedModel);
     if (!resolvedModel) {
       const failureCause = {
         code: 'provider_model_not_found',
@@ -502,6 +517,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     // Live events and the current turn still expose contradictory native models.
     if (fromHistory && !state.turnInFlight && params.providerModelId
       && currentModelId !== params.providerModelId) return true;
+    // V1 sends the chosen model with the prompt. Catch-up from before the
+    // choice took effect cannot replace it with an earlier answer's model.
+    if (dialect === 'v1' && fromHistory && !state.turnInFlight && promptModel
+      && modelCatalog.currentModelId === readNativeModelId(promptModel)
+      && currentModelId !== modelCatalog.currentModelId) return true;
     if (currentModelId !== modelCatalog.currentModelId) {
       const observedAt = Date.now();
       modelCatalog = { ...modelCatalog, currentModelId, observedAt };
@@ -3764,7 +3784,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     isHappierAuthoredProviderUserMessageId(messageId) {
       return happierAuthoredProviderUserMessageIds.has(messageId);
     },
-    async updateSessionRuntimeConfig(update) {
+    async updateSessionRuntimeConfig(update, onUnavailableSavedModel) {
       const promptConfigUpdate = normalizeOpenCodePromptConfigUpdate(update);
       const providerSessionId = state.providerSessionId;
       if (!providerSessionId) throw new Error('OpenCode session configuration requires an open provider session');
@@ -3786,9 +3806,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (params.dialect === 'v2') observeNativeMode(modeId);
       }
       let selectedModel = promptModel;
+      let restoredModel: OpenCodePromptModel | undefined;
       if (promptConfigUpdate.hasModel) {
         selectedModel = requestedModelId && requestedModelId !== 'default'
-          ? await resolveRequiredPromptModel(requestedModelId)
+          ? await resolveRequiredPromptModel(requestedModelId, onUnavailableSavedModel && (model => { restoredModel = model; }))
           : null;
       }
       const variant = promptConfigUpdate.variant;
@@ -3810,6 +3831,20 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         }
       }
       if (promptConfigUpdate.hasModel) promptModel = selectedModel;
+      if (restoredModel) {
+        const activeModelId = `${restoredModel.providerID}/${restoredModel.modelID}`;
+        if (followsNativeSelection) {
+          observeNativeSelection({ ...restoredModel, variant: variant ?? null }, true);
+        } else {
+          const observedAt = Date.now();
+          modelCatalog = { ...modelCatalog, currentModelId: activeModelId, observedAt };
+          publishRuntimeEvent({ kind: 'model-catalog-observed', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: observedAt });
+        }
+        onUnavailableSavedModel?.({
+          requestedModelId,
+          activeModelId,
+        });
+      }
       if (promptConfigUpdate.hasConfig) {
         state.promptConfig = promptConfigUpdate.config;
       }

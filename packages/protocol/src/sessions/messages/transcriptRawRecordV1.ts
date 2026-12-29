@@ -672,6 +672,8 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       // The canonical stop reader validates this presentation sidecar; stored
       // transcript reads must retain it without rejecting the fallback prose.
       sessionStopV1: z.optional(z.unknown()),
+      // Older readers can still show the plain message.
+      savedModelFallbackV1: z.optional(z.unknown()),
       /**
        * Same-Session cross-Agent transition divider. This is a strict nested
        * sidecar on the EXISTING passthrough `message` arm, never a new

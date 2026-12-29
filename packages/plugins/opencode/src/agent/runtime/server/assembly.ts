@@ -503,15 +503,24 @@ export async function createOpenCodeServerRuntimeAssembly(
     // host needs that evidence to classify a pre-input startup refusal even
     // when configuration prevents this open from returning its Session.
     runtimeDisposer = runtime;
+    let unavailableSavedModel: AgentSessionRuntime['unavailableSavedModel'];
+    const restoreSavedModel = !params.request.providerBinding
+      && 'restoreSavedModel' in params.request && params.request.restoreSavedModel;
     if (runConfiguration) {
       const projection = projectOpenCodeSessionConfiguration(runConfiguration);
       for (const update of projection.updates) {
-        await operations.updateSessionRuntimeConfig(update);
+        await operations.updateSessionRuntimeConfig(update, restoreSavedModel
+          ? fallback => { unavailableSavedModel = fallback; }
+          : undefined);
       }
     }
 
     return {
-      runtime: { ...runtime, ...(params.request.skills ? { skillsDelivered: false } : {}) },
+      runtime: {
+        ...runtime,
+        ...(unavailableSavedModel ? { unavailableSavedModel } : {}),
+        ...(params.request.skills ? { skillsDelivered: false } : {}),
+      },
       dispose,
     };
   } catch (error) {

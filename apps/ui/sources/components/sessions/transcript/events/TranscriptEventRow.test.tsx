@@ -64,6 +64,27 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
 describe('TranscriptEventRow', () => {
+    it('localizes a saved model fallback retained in the conversation', async () => {
+        const message = 'Retired is no longer available. Using Active.';
+        const raw = RawRecordSchema.parse({
+            role: 'agent', content: { type: 'event', id: 'model-fallback', data: {
+                type: 'message', message, savedModelFallbackV1: { requested: 'Retired', active: 'Active' },
+            } },
+        });
+        const event = normalizeRawMessage('model-fallback', null, 1000, raw);
+        if (event?.role !== 'event') throw new Error('Missing saved model fallback');
+        await preloadTranslationsForSettings('es');
+        setPreferredLanguageFromSettings('es');
+        try {
+            const screen = await renderScreen(<TranscriptEventRow event={event.content} />);
+            expect(screen.getTextContent()).toContain(t('message.savedModelFallback', { requested: 'Retired', active: 'Active' }));
+            expect(screen.getTextContent()).not.toContain(message);
+            await screen.unmount();
+        } finally {
+            setPreferredLanguageFromSettings(null);
+        }
+    });
+
     it('presents a retained user-stopped turn through the existing event row', async () => {
         const normalized = normalizeRawMessage('stop', null, 1000, {
             role: 'agent', content: { type: 'acp', agentId: 'opencode', data: { type: 'turn_cancelled', id: 'turn', cause: 'user' } },
