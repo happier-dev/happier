@@ -178,7 +178,7 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
                 recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
             entry: { ref: `happier:shared-secret:v1:${created.resourceId}`, source: 'shared_resource',
-                relationship: 'owner', ownerAccountId: accountId, name: created.displayName, kind: created.kind, revision: 1,
+                relationship: 'owner', ownerAccountId: accountId, name: created.displayName ?? null, kind: created.kind, revision: 1,
                 materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
         }] }).resources[0]!;
         secretMaterials.set(created.resourceId, material);
