@@ -88,6 +88,27 @@ describe('useBoardReportPdf', () => {
         expect(new TextDecoder().decode(files.saveFileBytes.mock.calls[0]![0].bytes)).toBe('%PDF-');
     });
 
+    it('downloads the stale values on the Board without reading the changed source', async () => {
+        const { renders, press } = await mount('plain');
+        const refreshed = shown({ document: { ...shown().document, root: {
+            kind: 'metric', label: 'Orders', data: { kind: 'value', value: { n: 97 } },
+            value: { path: ['n'], type: 'number' },
+        } } });
+        const slot = createWidgetSnapshotCaptureSlot();
+        let displayed = shown({ current: false, refresh: async () => { displayed = refreshed; } });
+        slot.register({ read: () => displayed, subscribe: () => () => {} });
+
+        await act(async () => { await press(slot); });
+
+        expect(displayed.current).toBe(false);
+        expect(renders).toEqual([{ shownSnapshot: expect.objectContaining({
+            widgets: [expect.objectContaining({ kind: 'snapshot', title: 'Widget 0' })],
+        }) }]);
+        expect(JSON.stringify(renders)).toContain('42');
+        expect(JSON.stringify(renders)).not.toContain('97');
+        expect(files.saveFileBytes).toHaveBeenCalledOnce();
+    });
+
     it('asks nothing more of an encrypted Account: the entry says what the press means', async () => {
         const { renders, download } = await mount('e2ee');
         await download(shown());

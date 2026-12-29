@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import tweetnacl from "tweetnacl";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createActionExecutor, type ActionExecutorDeps } from "@happier-dev/protocol/actions/actionExecutor";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
@@ -15,6 +16,7 @@ import { WorkBoardV1Schema } from "@happier-dev/protocol/boards/workBoardV1";
 import { preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalValueV1 } from "@happier-dev/protocol/plugins/data/collectionLogicalCodecV1";
 import { normalizePluginAccountCollectionContractV1 } from "@happier-dev/protocol/plugins/data/collectionsV1";
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from "@happier-dev/protocol/reports/reportDigestActionV1";
+import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderResponseV1Schema, type ReportSnapshotRenderRequestV1 } from "@happier-dev/protocol/reports/reportRenderV1";
 import { BoardReportSnapshotV1Schema } from "@happier-dev/protocol/reports/reportSnapshotV1";
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
@@ -268,6 +270,38 @@ describe("a Board digest with a Data View (SQLite integration)", () => {
             expect(digest.result).toMatchObject({ unavailableWidgets: 1 });
             expect(JSON.stringify(report.widgets[0])).toContain("4242");
             expect(JSON.stringify(report)).not.toContain("Somebody else's figures");
+            if (mode === "plain") {
+                const updatedOrders = cli.openSqliteDatabaseSync(databasePath);
+                try {
+                    updatedOrders.exec("UPDATE orders SET revenue = 7373");
+                } finally {
+                    updatedOrders.close();
+                }
+                async function renderPdfText(payload: ReportSnapshotRenderRequestV1) {
+                    const response = await app.inject({ method: "POST", url: REPORT_SNAPSHOT_RENDER_PATH_V1,
+                        headers: { authorization: `Bearer ${token}` }, payload });
+                    expect(response.statusCode).toBe(200);
+                    const rendered = ReportSnapshotRenderResponseV1Schema.parse(response.json());
+                    const pdf = rendered.attachments.find(attachment => attachment.mime === "application/pdf");
+                    if (!pdf) throw new Error("Missing report PDF");
+                    const document = getDocument({ data: Uint8Array.from(Buffer.from(pdf.bytesBase64, "base64")) });
+                    try {
+                        const text = await (await (await document.promise).getPage(1)).getTextContent();
+                        return text.items.flatMap(item => "str" in item ? [item.str] : []).join(" ");
+                    } finally {
+                        await document.destroy();
+                    }
+                }
+                const downloaded = await renderPdfText({ shownSnapshot: report });
+                expect(downloaded).toContain("4242");
+                expect(downloaded).not.toContain("7373");
+                const nextDigest = await press(REPORTS_BOARD_DIGEST_ACTION_ID_V1, { boardId, channels: [] });
+                if (!nextDigest.ok) throw new Error(`Digest failed: ${nextDigest.errorCode}`);
+                const nextArtifact = (nextDigest.result as { artifactId: string }).artifactId;
+                const digestPdf = await renderPdfText({ artifactId: nextArtifact, pdf: true });
+                expect(digestPdf).toContain("7373");
+                expect(digestPdf).not.toContain("4242");
+            }
             // An ordinary open still looks up the View's recipients. It is shared with nobody here, so no key is delivered.
             const readBefore = keyDeliveries().length;
             expect(await press("artifact.get", { artifactId: own })).toMatchObject({ ok: true, result: { artifact: { artifactId: own } } });
