@@ -52,6 +52,8 @@
   "exclude": [
     "node_modules",
     "**/*.composed.*",
+    // It imports the App's test configuration, which imports the CLI's scripts: a circle that leaves nothing checked.
+    "src/**/vitest.config.ts",
     // These suites compose real UI owners and are checked in tsconfig.test-ui.json.
     "src/rpc/handlers/daemonMachineGuard.activityStore.test.ts",
     "src/rpc/handlers/daemonMachineGuard.viewStore.test.ts",
