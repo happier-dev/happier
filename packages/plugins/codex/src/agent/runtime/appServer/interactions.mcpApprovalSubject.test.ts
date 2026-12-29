@@ -571,7 +571,7 @@ describe('Codex MCP approval subjects through real session grants', () => {
     expect(Object.keys(fixture.session.state.requests ?? {})).toHaveLength(0);
   });
 
-  it('asks for a file change in Read only and Plan after a Session answer', async () => {
+  it('refuses file changes in Read only and Plan and resumes using the Session answer on exit', async () => {
     const fixture = createFixture();
     stops.push(fixture.stop);
     const first = fixture.fileChange('change-first');
@@ -583,13 +583,13 @@ describe('Codex MCP approval subjects through real session grants', () => {
 
     for (const mode of ['read-only', 'plan'] as const) {
       fixture.setPermissionMode(mode);
-      const change = fixture.fileChange(`change-${mode}`);
-      const asked = await fixture.pending();
-      await fixture.respond(asked.id, 'denied');
-      await expect(change).resolves.toEqual({ decision: 'decline' });
+      const refused = fixture.fileChange(`change-${mode}`);
+      expect(Object.keys(fixture.session.state.requests ?? {})).toHaveLength(0);
+      await expect(refused).resolves.toEqual({ decision: 'decline' });
+
+      fixture.setPermissionMode('default');
+      await expect(fixture.fileChange(`change-after-${mode}`)).resolves.toEqual({ decision: 'accept' });
     }
-    fixture.setPermissionMode('default');
-    await expect(fixture.fileChange('change-default')).resolves.toEqual({ decision: 'accept' });
   });
 
   it('lets a Session answer for file changes cover those files only, also after a restart', async () => {
@@ -613,7 +613,7 @@ describe('Codex MCP approval subjects through real session grants', () => {
     }
   });
 
-  it.each(['default', 'read-only', 'plan'] as const)('answers an equal request that was already waiting, except in Read only and Plan (%s)', async mode => {
+  it.each(['default', 'read-only', 'plan'] as const)('applies Session answers to equal pending requests and enforces the current mode (%s)', async mode => {
     const fixture = createFixture();
     stops.push(fixture.stop);
     fixture.setPermissionMode(mode);
@@ -624,22 +624,37 @@ describe('Codex MCP approval subjects through real session grants', () => {
       await vi.waitFor(() => expect(waiting()).toHaveLength(known.size + 1));
       return { id: waiting().find(([id]) => !known.has(id))![0], result };
     };
-    const file = await ask(() => fixture.fileChange('change-1'));
-    const sameFile = await ask(() => fixture.fileChange('change-2'));
-    const otherFile = await ask(() => fixture.fileChange('change-3', ['/workspace/c.txt']));
+    const first = () => fixture.fileChange('change-1');
+    const equal = () => fixture.fileChange('change-2');
+    const different = () => fixture.fileChange('change-3', ['/workspace/c.txt']);
+    const [file, sameFile, otherFile] = mode === 'default'
+      ? [await ask(first), await ask(equal), await ask(different)]
+      : [];
+    if (mode !== 'default') {
+      for (const change of [first, equal, different]) {
+        const refused = change();
+        expect(waiting()).toEqual([]);
+        await expect(refused).resolves.toEqual({ decision: 'decline' });
+      }
+    }
     const tool = await ask(() => fixture.request('call-1', { server: 'deployment', tool: 'create' }));
     const sameTool = await ask(() => fixture.request('call-2', { server: 'deployment', tool: 'create' }));
 
-    await fixture.respond(file.id, 'approved_for_session');
+    if (file && sameFile && otherFile) {
+      await fixture.respond(file.id, 'approved_for_session');
+      await expect(file.result).resolves.toEqual({ decision: 'accept' });
+      await expect(sameFile.result).resolves.toEqual({ decision: 'accept' });
+      await fixture.respond(otherFile.id, 'denied');
+      await expect(otherFile.result).resolves.toEqual({ decision: 'decline' });
+    }
     await fixture.respond(tool.id, 'approved_for_session');
-    await expect(file.result).resolves.toEqual({ decision: 'accept' });
     await expect(tool.result).resolves.toEqual(approvedAnswer);
-    const stillAsked = mode === 'default' ? [otherFile] : [sameFile, otherFile, sameTool];
-    await vi.waitFor(() => expect(waiting().map(([id]) => id).sort()).toEqual(stillAsked.map(({ id }) => id).sort()));
-    for (const { id } of stillAsked) await fixture.respond(id, 'denied');
-    await expect(sameFile.result).resolves.toEqual({ decision: mode === 'default' ? 'accept' : 'decline' });
+    if (mode !== 'default') {
+      expect(waiting().map(([id]) => id)).toEqual([sameTool.id]);
+      await fixture.respond(sameTool.id, 'denied');
+    }
     await expect(sameTool.result).resolves.toEqual(mode === 'default' ? approvedAnswer : deniedAnswer);
-    await expect(otherFile.result).resolves.toEqual({ decision: 'decline' });
+    expect(waiting()).toEqual([]);
   });
 
   it('gives approvals without an MCP item a distinct subject for each call', async () => {
