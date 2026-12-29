@@ -10,6 +10,19 @@ import type { WorkspaceNavigationContextValue } from '@/components/appShell/work
 
 const route = { href: '/', params: {} as Record<string, string>, replace: vi.fn(), back: vi.fn() };
 const routeListeners = new Set<() => void>();
+let viewport = { width: 390, height: 844, scale: 1, fontScale: 1 };
+type ViewportChange = { window: typeof viewport; screen: typeof viewport };
+const viewportListeners = new Set<(event: ViewportChange) => void>();
+function setViewportWidth(width: number) {
+    viewport = { ...viewport, width };
+    for (const listener of viewportListeners) listener({ window: viewport, screen: viewport });
+}
+function useTestViewport() {
+    return React.useSyncExternalStore(listener => {
+        viewportListeners.add(listener);
+        return () => viewportListeners.delete(listener);
+    }, () => viewport);
+}
 let resetRouteParams = () => {};
 function isRouteHref(value: unknown): value is Parameters<typeof resolveHref>[0] {
     return typeof value === 'string' || (typeof value === 'object' && value !== null
@@ -50,8 +63,16 @@ vi.doMock('expo-router', async () => {
     return mock.module;
 });
 vi.doMock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock(
-    { platformOS: 'ios' }, { useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }),
-        Dimensions: { get: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }) } },
+    { platformOS: 'ios' }, {
+        useWindowDimensions: useTestViewport,
+        Dimensions: {
+            get: () => viewport,
+            addEventListener: (_event: 'change', onChange: (event: ViewportChange) => void) => {
+                viewportListeners.add(onChange);
+                return { remove: () => viewportListeners.delete(onChange) };
+            },
+        },
+    },
 ));
 vi.mock('@react-navigation/native', async importOriginal => {
     const navigation = await importOriginal<typeof import('@react-navigation/native')>();
@@ -74,7 +95,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'chat-reopen', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'chat-reopen', 'split-files', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -88,21 +109,28 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'chat-reopen', 'boar
 
     const rootPath = '/tmp/repo';
     const fromChat = entry === 'chat-file' || entry === 'chat-reopen';
+    const resize = entry === 'split-files';
     const fromBoard = entry === 'board-retained-files' || entry === 'board-explicit-files';
     const retainedSurface = entry === 'board-retained-files' ? 'browse' : 'chat';
     const boardHref = '/boards/release';
+    if (resize) {
+        const { installReactDomPortalBoundaryForTests } = await import('@/dev/testkit/mocks/reactDom');
+        onTestFinished(installReactDomPortalBoundaryForTests().restore);
+        setViewportWidth(1440);
+    }
     const fileName = entry === 'retained' ? 'untracked.txt' : fromChat ? 'note-a.txt' : 'README.md';
     const filePath = fromChat ? `notes/${fileName}` : fileName;
     const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
     const fileRowTestId = `repository-tree-row-${toTestIdSafeValue(filePath)}`;
-    const snapshot = fileViewSnapshot({ rootPath, ...(entry === 'stash' ? { capabilities: { readStash: true } } : {}), ...(entry === 'clean' || fromChat ? {} : { entries: [{
-        path: fileName,
+    const paths = resize ? ['note-a.txt', 'note-b.txt'] : entry === 'clean' || fromChat ? [] : [fileName];
+    const snapshot = fileViewSnapshot({ rootPath, capabilities: { readStash: entry === 'stash', readDiffFile: resize }, entries: paths.map(path => ({
+        path,
         ...(entry === 'retained'
             ? { kind: 'untracked', includeStatus: '?', pendingStatus: '?' }
             : { kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified' }),
         hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
         stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: entry === 'retained' ? 0 : 1, isBinary: false },
-    }] }) });
+    })) });
     const fixture = await createSessionFilesViewFixture({
         serverUrl: 'https://phone-intents.test',
         serverIdentityId: 'srv_phone_intents',
@@ -128,10 +156,18 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'chat-reopen', 'boar
                 'diff --git a/old.md b/README.md', 'similarity index 100%', 'rename from old.md', 'rename to README.md', '',
             ].join('\n') };
             if (request.method === 'scm.status.snapshot') return { success: true, snapshot };
+            if (resize && request.method === RPC_METHODS.SCM_DIFF_FILE) {
+                return { success: true, diff: '@@ -1 +1 @@\n-old note\n+new note\n' };
+            }
             return { success: true, exists: true, kind: 'file', sizeBytes: 16 };
         },
     });
-    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); resetRouteParams(); });
+    onTestFinished(async () => {
+        await standardCleanup();
+        await fixture.dispose();
+        resetRouteParams();
+        if (resize) setViewportWidth(390);
+    });
     fixture.setSnapshot(snapshot);
     if (fromChat) {
         fixture.storage.getState().applyMessages('s1', [{
@@ -197,9 +233,10 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'chat-reopen', 'boar
         return null;
     }
     function ResponsiveWorkspace() {
-        return <WorkspaceProvider enabled={false} phone catalog={catalog}>{navigation => {
+        const { width } = useTestViewport();
+        return <WorkspaceProvider enabled={width === 1440} phone={width === 390} catalog={catalog}>{navigation => {
             workspace = navigation;
-            return <><WorkspaceShell catalog={catalog} /><PhoneChrome />{fromBoard && <BoardSearchResult />}</>;
+            return <><WorkspaceShell catalog={catalog} />{width === 390 && <PhoneChrome />}{fromBoard && <BoardSearchResult />}</>;
         }}</WorkspaceProvider>;
     }
     const page = <InboxSummaryProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
@@ -209,7 +246,7 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'chat-reopen', 'boar
     const settle = async () => {
         await act(async () => {
             for (const host of screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')) {
-                invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } });
+                invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: viewport.width, height: viewport.height } } });
             }
         });
         await flushHookEffects({ cycles: 20 });
@@ -262,6 +299,66 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'chat-reopen', 'boar
     }
     await act(async () => { workspace.openHref(`/session/s1?${params}`); });
     await settle();
+    if (resize) {
+        const href = (path: string) => `/session/s1/details?${params}&details=file&path=${path}&view=changes`;
+        await act(async () => { workspace.openHref(href('note-a.txt'), { mode: 'newTab' }); });
+        await settle();
+        const leftGroupId = workspace.state.focusedGroupId;
+        const alphaTabId = workspace.state.groups[leftGroupId].activeTabId;
+        await act(async () => { workspace.openHref(href('note-b.txt'), { mode: 'newTab' }); });
+        await settle();
+        const betaTabId = workspace.state.groups[leftGroupId].activeTabId;
+        const { createWorkspaceSplit } = await import('@/components/appShell/workspace/workspaceSplit');
+        const split = createWorkspaceSplit(workspace.state, {
+            groupId: leftGroupId, tabId: betaTabId, direction: 'right',
+            availableSizePx: 1100, minimumExistingSizePx: 320, createId: () => 'notes-right',
+        });
+        if (!split) throw new Error('Expected the workspace to admit both file groups');
+        await act(async () => {
+            workspace.dispatch(split);
+            workspace.activateTab(leftGroupId, alphaTabId);
+            workspace.activateTab('notes-right', betaTabId);
+        });
+        await settle();
+        const presented = (testId: string) => screen.findAllHostsByTestId(testId).filter(host => isPresented([host]));
+        const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
+        const fileHeaders = () => screen.findAllByType(FilePageHeader).filter(header => isPresented([header]));
+        const views = () => fileHeaders().map(({ props }) => [props.fileName, props.displayMode]).sort();
+        await vi.waitFor(() => {
+            expect(views()).toEqual([['note-a.txt', 'diff'], ['note-b.txt', 'diff']]);
+        });
+        await act(async () => {
+            for (const header of fileHeaders()) invokeTestInstanceHandler(header, 'onDisplayMode', 'file');
+        });
+        await vi.waitFor(() => {
+            expect(views()).toEqual([['note-a.txt', 'file'], ['note-b.txt', 'file']]);
+            expect(presented('file-details-scroll')).toHaveLength(2);
+        });
+        await act(async () => { setViewportWidth(390); });
+        await settle();
+        expect(workspace.state.groups[workspace.state.focusedGroupId].activeTabId).toBe(betaTabId);
+        const { SessionFileDetailsViewForPanel } = await import('@/components/sessions/panes/SessionDetailsPanelDetailViews');
+        const phoneDetails = () => ({
+            files: screen.findAllByType(SessionFileDetailsViewForPanel).map(({ props }) => ({
+                file: props.filePath, active: props.active,
+            })),
+            visible: screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
+                && /file|details|empty/.test(node.props.testID) && isPresented([node])).map(node => node.props.testID),
+        });
+        await vi.waitFor(() => {
+            expect(views()).toEqual([['note-b.txt', 'file']]);
+            expect(presented('file-details-scroll'), JSON.stringify(phoneDetails())).toHaveLength(1);
+        });
+        await act(async () => { setViewportWidth(1440); });
+        await settle();
+        expect(workspace.state.groups[leftGroupId].activeTabId).toBe(alphaTabId);
+        expect(workspace.state.groups['notes-right'].activeTabId).toBe(betaTabId);
+        await vi.waitFor(() => {
+            expect(views()).toEqual([['note-a.txt', 'file'], ['note-b.txt', 'file']]);
+            expect(presented('file-details-scroll')).toHaveLength(2);
+        });
+        return;
+    }
     await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
 
     const openChatFiles = async (entries: readonly (readonly [string, 'app' | 'browser'])[]) => {
