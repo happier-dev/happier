@@ -84,6 +84,7 @@ it('deploys an exact reviewed commit through the inspected Railway link and obse
       sourceMethod: 'gitIntegration', preparedNative: { projectName: 'Renamed backend' },
       repositoryAccess: { status: 'ready', repository } });
     const { sourceMethod, ...linked } = link;
+    if (!sourceMethod) throw new Error('Expected a source method');
     const observation = {
       v: base.v, serverId: base.serverId, environmentId: base.environmentId, expectedRevision: base.expectedRevision,
       credentialRef: base.credentialRef, targetLinkId: lifecycle.targetLinkId, expectedTargetLinkRevision: lifecycle.expectedTargetLinkRevision,
@@ -94,6 +95,7 @@ it('deploys an exact reviewed commit through the inspected Railway link and obse
       ...observation, sourceMethod, sourceIntent: deploy.sourceIntent,
     }));
     expect(accepted).toMatchObject({ state: 'queued', providerDeploymentId: providerAttemptId });
+    if (!accepted.providerDeploymentId) throw new Error('Expected a provider deployment');
     await expect(kit.invokeAction('observe', { ...observation, operation: 'deploy', providerDeploymentId: accepted.providerDeploymentId }))
       .resolves.toMatchObject({ state: 'succeeded', builtSha: reviewedSha, providerDeploymentId: providerAttemptId,
         urls: ['https://renamed-backend.up.railway.app'] });

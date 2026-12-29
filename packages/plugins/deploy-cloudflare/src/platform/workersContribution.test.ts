@@ -129,6 +129,7 @@ it('activates native Preview preparation and lifecycle on the existing Worker ta
       sourceRevision: 1, sha: 'f'.repeat(40), compose: { path: 'compose.yaml', profiles: [], services: [] } } };
     const accepted = DeploymentTargetRoleResultV1ProtocolSchema.parse(await invoke('workers-deploy', deploy));
     expect(accepted).toMatchObject({ state: 'queued', providerDeploymentId: 'preview-build' });
+    if (!accepted.providerDeploymentId) throw new Error('Expected a provider deployment');
     const retained = { providerDeploymentId: accepted.providerDeploymentId };
     expect(await invoke('workers-observe', { ...common, ...retained })).toMatchObject({ state: 'running' });
     expect(await invoke('workers-cancel', { ...common, ...retained })).toMatchObject({ state: 'cancelled' });
