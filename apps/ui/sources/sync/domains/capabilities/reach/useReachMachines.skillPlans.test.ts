@@ -464,7 +464,7 @@ it('composes installed Machine publication and real catalog demand into passive 
         const machines = facts.getCurrent().reach.machines;
         expect(machines[0]?.agentDeclarationsById).toEqual(projection.agentsById);
         expect(skillPlanOnMachine(machines[0]!, 'codex')).toBe('session_dir');
-        expect(facts.getCurrent().skillPlaces.agentTakes('codex')).toBe('full');
+        expect(facts.getCurrent().skillPlaces.placeMachines[0]?.acceptsAgent('codex')).toBe(true);
         expect(facts.getCurrent().mcpPlaces.agentTakes('gemini')).toBe('none');
         const item = SkillListItemV1Schema.parse({ skillId: 'reaching', name: 'reaching', description: null,
             revision: '1:1', rules: [{ id: 'on', skillId: 'reaching', target: { t: 'allMachines' },
@@ -476,6 +476,93 @@ it('composes installed Machine publication and real catalog demand into passive 
         await facts.rerender();
         expect(network.requests).toHaveLength(requests);
     } finally { await facts.unmount(); }
+});
+
+it('names only the machine that can deliver the saved skill when the same Agent is on two machines', async () => {
+    const serverUrl = 'https://skill-per-machine.test';
+    const accountId = 'skill-per-machine-account';
+    await network.addHome(serverUrl, accountId);
+    const home = await adoptHomeProfile({ source: 'manual', descriptor: { v: 1,
+        homeServerIdentityId: 'srv_skill_per_machine', canonicalServerUrl: serverUrl, revision: 1,
+        endpoints: [{ kind: 'https', url: serverUrl }] } });
+    await setActiveServerId(home.id);
+    const scope = { serverId: home.serverIdentityId!, accountId };
+    const capable = '4a77a781-b978-42f3-9940-248a6ccfdf52';
+    const incapable = '7dbac8a7-b8f2-4c61-8b09-850da6cfb2cf';
+    const machines = [[capable, 'Index workstation'], [incapable, 'No-delivery workstation']].map(([id, name]) =>
+        createMachineFixture({ id, active: true, activeAt: Date.now(), metadata: {
+            ...createMachineFixture().metadata!, displayName: name!, host: name!,
+            agentInventory: { checkedAt: 2, installedAgentIds: ['codex'] },
+        } }));
+    storage.setState({ settingsScope: scope, profileScope: scope, isDataReady: true, artifactsLoaded: false });
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest(scope, machines);
+
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+    const { seedSkillsIntoBoundary } = await import('@/dev/testkit/harness/skillsSurfaceHarness');
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    await seedSkillsIntoBoundary(boundary, [{ id: 'release-notes' }]);
+    const machineRule = (machineId: string) => ({ target: { t: 'machine' as const, machineId }, enabled: true });
+    const rules = [{ target: { t: 'allMachines' as const }, enabled: false }, machineRule(incapable)];
+    const catalog = createPromptLibraryCatalogBoundary({ records: [PromptLibraryRecordV1Schema.parse({
+        key: 'skill-rules', value: { v: 1, rules: rules.map((rule, index) => ({
+            ...rule, id: `rule-${index}`, skillId: 'release-notes', createdAt: 1, updatedAt: 1,
+        })) },
+    })] });
+    network.setHttpResponder(async (url, init) => {
+        const { pathname, search } = new URL(String(url));
+        if (pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+        if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+        if (pathname === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+        return await catalog.handle(pathname, init) ?? await boundary.handle(pathname + search, init) ?? null;
+    });
+    network.setRpcResponder(async ({ targetId, method }) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            const projection = PluginProjectionV2Schema.parse({ ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {
+                codex: { id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                    capabilities: targetId === capable ? { tools: { delivery: 'shell_bridge' } } : {
+                        sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
+                        skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported' },
+                    } },
+            } });
+            return { protocolVersion: 1, projection };
+        }
+        throw new Error(`Unexpected Machine RPC ${method}`);
+    });
+
+    const credentials = await renderHook(() => useServerCredentialAccountScopeBinding(scope.serverId));
+    try {
+        await vi.waitFor(() => expect(credentials.getCurrent().binding).not.toBeNull());
+        await act(async () => {
+            for (const machineId of [capable, incapable]) {
+                const entry = await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId, serverId: scope.serverId,
+                    accountLifetime: credentials.getCurrent().binding! });
+                expect(entry, JSON.stringify({ machineId, kind: entry.kind,
+                    reason: entry.kind === 'error' ? entry.reason : null,
+                    methods: network.requests.map(request => request.method) })).toMatchObject({ kind: 'ready' });
+            }
+        });
+        const { SkillDetailScreen } = await import('@/components/settings/skills/detail/SkillDetailScreen');
+        const { t } = await import('@/text');
+        const screen = await renderScreen(React.createElement(SkillDetailScreen, { skillId: 'release-notes' }));
+        try {
+            const consequence = () => {
+                const node = screen.findByTestId('skill.detail.where:consequence');
+                return node ? screen.getTextContent(node) : '';
+            };
+            await vi.waitFor(() => expect(consequence()).not.toBe(''));
+            expect(consequence()).toContain(t('capabilities.where.availableNowhere'));
+            const where = screen.findByType(WhereItsOnControl);
+            await act(async () => {
+                expect(await where.props.onChange({ kind: 'replace', rules: [...rules, machineRule(capable)] }))
+                    .toMatchObject({ ok: true });
+            });
+            await vi.waitFor(() => expect(consequence()).toContain('Index workstation'));
+            expect(consequence()).not.toContain('No-delivery workstation');
+            expect(consequence()).not.toContain(t('capabilities.where.cantTake', { agent: 'Codex', kind: 'skill', count: 1 }));
+        } finally { await screen.unmount(); }
+    } finally { await credentials.unmount(); }
 });
 
 it('composes concrete ACP inventory and the Account catalog into distinct configured names without naming a bare carrier', async () => {
@@ -516,9 +603,9 @@ it('composes concrete ACP inventory and the Account catalog into distinct config
         const knownProjection = projectReachOnMachines([rule], hook.getCurrent().reach.machines);
         expect(knownProjection[0]?.agentInventoryComplete).toBe(false);
         const places = hook.getCurrent().skillPlaces;
-        expect(describeReach(knownProjection, places.placeMachines, places.names, places.agentTakes).availabilityUnknown).toBe(false);
+        expect(describeReach(knownProjection, places.placeMachines, places.names, () => 'full').availabilityUnknown).toBe(false);
         const emptyProjection = projectReachOnMachines([{ ...rule, enabled: false }], hook.getCurrent().reach.machines);
-        expect(describeReach(emptyProjection, places.placeMachines, places.names, places.agentTakes).availabilityUnknown).toBe(true);
+        expect(describeReach(emptyProjection, places.placeMachines, places.names, () => 'full').availabilityUnknown).toBe(true);
         const inventoryItems = record.definitions.map(definition => MachineAgentInventoryItemSchema.parse({
             agentId: 'custom-acp', definitionId: definition.id, title: 'Outdated inventory name', installed: definition.id !== 'absent',
             version: '1', latestVersion: null, update: { supported: false, command: null },
@@ -577,7 +664,6 @@ it('composes concrete ACP inventory and the Account catalog into distinct config
                 kind: 'skill', rules: [rule], status: 'ready',
                 projection: projectReachOnMachines([rule], skillPlaces.machines),
                 places: { agentIds: skillPlaces.agentIds, machines: skillPlaces.placeMachines, projects: [] },
-                agentTakes: skillPlaces.agentTakes,
                 onChange: async () => ({ ok: true as const }), presentation: 'pick', testID: 'configured-where',
             });
         }

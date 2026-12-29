@@ -15,6 +15,7 @@ import {
   type HappierReachWrite,
   type HappierWhereItsOnItemKind,
   type HappierWhereItsOnLabels,
+  type HappierWhereItsOnMachineAvailability,
   type HappierWhereItsOnNames,
   type HappierWhereItsOnProjectionRow,
   type HappierWhereItsOnSentence,
@@ -159,11 +160,7 @@ export type HappierWhereItsOnChangeResult =
 
 export type HappierWhereItsOnPlaces = Readonly<{
   agentIds: readonly string[];
-  machines: readonly Readonly<{
-    machineId: string;
-    name: string;
-    online: boolean | null;
-  }>[];
+  machines: readonly (HappierWhereItsOnMachineAvailability & Readonly<{ name: string }>)[];
   projects: readonly Readonly<{
     projectKey: string;
     name: string;

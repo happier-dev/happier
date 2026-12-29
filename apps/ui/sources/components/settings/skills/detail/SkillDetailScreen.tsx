@@ -535,7 +535,6 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
           machines: places.placeMachines,
           projects: places.projects,
         }}
-        agentTakes={places.agentTakes}
         onChange={reach.change}
         onUndo={async () => {
           await reach.undoLast();

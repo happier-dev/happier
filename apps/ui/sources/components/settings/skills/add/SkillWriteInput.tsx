@@ -165,7 +165,7 @@ function SkillWriteSections(props: Readonly<{ draft: SkillDraft; state: DraftSta
     <WhereItsOnControl testID="skill.draft.where" kind="skill" presentation="section" rules={draft.reach.rules}
       {...(held ? { readOnlyReason: state.busy ? t('capabilities.skillDetail.draft.adding') : t('capabilities.add.added') } : {})}
       status="ready" projection={projection} places={{ agentIds: places.agentIds, machines: places.placeMachines, projects: places.projects }}
-      agentTakes={places.agentTakes} onChange={draft.reach.onChange} />
+      onChange={draft.reach.onChange} />
   </>;
 }
 
