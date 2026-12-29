@@ -20,6 +20,7 @@ import { ConnectedServiceBindingsV2Schema, convertBackendTargetRefV2ToV1, Provid
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@happier-dev/protocol/providers/refusalTextV1';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -46,6 +47,7 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
+import { prepareExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { createExecutionRunManagedProviderEndpointPreparer } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
 import { createDaemonAccountConnectionManagedConsumerOpen } from '@/daemon/providers/accountConnectionManagedConsumerComposition';
@@ -58,6 +60,7 @@ import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protoc
 import { openSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { createManagedRunLaunchFixture } from './managedRunLaunch.testkit';
+import { ConnectedAccountProviderSessionAdmissionV1Schema } from './connectedAccountProviderSessionAdmission';
 import { reopenManagedPurposeSession } from './managedPurposeLaunch';
 import { prepareProviderLaunch } from './prepareLaunch';
 import { createProviderLaunchResourceScope } from './resourceScope';
@@ -277,6 +280,14 @@ async function openPoolHost(homeDir: string, alternateModel = false, promoteBefo
       }).catch(() => undefined);
       if (outcome?.accountExhausted) response.setHeader(CONNECTED_ACCOUNT_EXHAUSTED_HEADER, accountId);
     }
+    if (answer.status === 200 && body.includes('background model request')) {
+      const requestBody = JSON.parse(body);
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: requestBody.model }] }],
+      }));
+      return;
+    }
     response.writeHead(answer.status).end(refusalBody ?? answer.body);
   });
   managedGateway.listen(0, '127.0.0.1');
@@ -321,8 +332,11 @@ it.each([
   { gateway: 'direct', kind: 'session', alternate: true, third: true },
   { gateway: 'managed', kind: 'session', alternate: true, third: true, reopen: true },
   { gateway: 'direct', kind: 'session', alternate: true, third: true, reopen: true },
+  { gateway: 'direct', kind: 'session', alternate: true, third: true, reopen: 'cold' },
+  { gateway: 'managed', kind: 'execution_run', alternate: true, third: true, reopen: 'cold' },
   { gateway: 'direct', kind: 'session', alternate: true, third: true, lateMember: true },
   { gateway: 'direct', kind: 'session', alternate: true, third: true, unknown: 'unreadable' },
+  { gateway: 'direct', kind: 'session', alternate: true, third: true, reopen: 'cold', unknown: 'unreadable' },
   { gateway: 'direct', kind: 'session', alternate: true, third: true, unknown: 'empty' },
   { gateway: 'direct', kind: 'session', alternate: true, third: true, unknown: 'stale' },
   { gateway: 'managed', kind: 'session', alternate: false, third: true },
@@ -413,8 +427,8 @@ it.each([
       const backendTarget = { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } } as const;
       const connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
         'acme.shared-registry/accounts': { source: 'connected', selection: 'group', groupId: 'source-pool' } } });
-      const launch = () => prepareProviderLaunch({
-        selection: selection('example'), backendTarget, connectedServices,
+      const launch = (modelId = 'example') => prepareProviderLaunch({
+        selection: selection(modelId), backendTarget, connectedServices,
         machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null,
         featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }), createAuthorizationAttempt: unused,
         managedPurposeContext: providerContext,
@@ -426,6 +440,51 @@ it.each([
       }
       if (alternate) expect([...catalogReads].sort()).toEqual(lateMember ? ['first', 'second'] : ['first', 'second', 'third']);
       const scope = kind === 'session' ? { kind, sessionId: 'pool-session' } : { kind, executionRunId: 'pool-run' };
+      const coldReopen = 'reopen' in scenario && scenario.reopen === 'cold';
+      const reopen = (stored: boolean) => {
+        const admission = launched.sessionAdmission;
+        if (!admission) throw new Error('Expected the pool admission');
+        return reopenManagedPurposeSession({
+          ...providerContext, admission: stored
+            ? ConnectedAccountProviderSessionAdmissionV1Schema.parse(JSON.parse(JSON.stringify(admission))) : admission,
+          agentId: fixture.agentId, machineId: fixture.machineId, signal: new AbortController().signal,
+        })!;
+      };
+      if (coldReopen && scope.kind === 'execution_run') {
+        spent.clear();
+        const runRequest = {
+          selection: launched.selection, connectedServices: launched.connectedServices,
+        };
+        const prepareRun = (retained: typeof runRequest) => prepareExecutionRunProviderLaunch({
+          ...retained, backendTarget, runId: scope.executionRunId, backgroundTaskDirect: true,
+          machineId: fixture.machineId, agentId: fixture.agentId, featureEnabled: true,
+          happyHomeDir: homeDir, runtimeRegistryLease: lease, accountSettingsSnapshot: fixture.snapshot,
+          managedProviderAccountAuthority: accountAuthority,
+          resolveManagedPurposeBindingIntentSelection: providerContext.resolveManagedPurposeBindingIntentSelection,
+          readModelProjection: providerContext.readModelProjection,
+        });
+        const initialRun = await prepareRun(runRequest);
+        await initialRun.cleanupOnExit?.();
+        const readsBeforeReopen = catalogReads.length;
+        const projectionsBeforeReopen = projectionReads;
+        const reopenedRun = await prepareRun(JSON.parse(JSON.stringify(runRequest)));
+        try {
+          const generate = reopenedRun.generateBackgroundTaskText;
+          if (!generate) throw new Error('Expected background generation');
+          for (let turn = 0; turn < 2; turn += 1) {
+            await expect(generate('background model request', new AbortController().signal)).resolves.toBe('example');
+          }
+          expect(vendorKeys).toEqual(['Bearer key-second', 'Bearer key-second']);
+          expect(catalogReads.slice(readsBeforeReopen).sort()).toEqual(['first', 'second', 'third']);
+          expect(projectionReads - projectionsBeforeReopen).toBe(3);
+        } finally {
+          await reopenedRun.cleanupOnExit?.();
+        }
+        expect(await launch('missing')).toMatchObject({ ok: false, error: {
+          code: 'provider_model_not_found', failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE,
+        } });
+        return;
+      }
       const running = await (async () => {
         if (dailyLimit !== 'restored' && !('reopen' in scenario)) {
           const materialized = await launched.materialize(scope);
@@ -441,11 +500,7 @@ it.each([
         }
         const admission = launched.sessionAdmission;
         if (!admission) throw new Error('Expected the Session admission');
-        const reopened = reopenManagedPurposeSession({
-          ...providerContext, admission, agentId: fixture.agentId, machineId: fixture.machineId,
-          signal: new AbortController().signal,
-        });
-        if (!reopened) throw new Error('Expected the admitted gateway declaration');
+        const reopened = reopen(coldReopen);
         const gateway = await reopened.openGateway(scope);
         if (!gateway.ok) throw new Error(JSON.stringify(gateway.error));
         const forward = createRunnerManagedProviderHttpBindingRequest(async () => gateway.access, undefined, admission.protocol);
@@ -475,19 +530,16 @@ it.each([
           expectNoCatalogReads();
           const expected = { ok: false, error: { code: 'provider_endpoint_rate_limited', usageLimitResetAtMs: retryAt } };
           expect(await launch()).toMatchObject(expected);
-          const admission = launched.sessionAdmission!;
-          const reopen = (saved = admission) => reopenManagedPurposeSession({
-            ...providerContext, admission: saved, agentId: fixture.agentId, machineId: fixture.machineId,
-            signal: new AbortController().signal,
-          })!.openGateway(scope);
-          const beforeReopen = [...catalogReads];
+          const readsBeforeReopen = catalogReads.length;
           const projectionsBeforeReopen = projectionReads;
-          expect(await reopen()).toMatchObject(expected);
-          const cold = await reopen(structuredClone(admission));
-          expect(cold.ok).toBe(true);
-          if (cold.ok) await cold.cleanup();
-          expect(catalogReads).toEqual(beforeReopen);
+          expect(await reopen(false).openGateway(scope)).toMatchObject(expected);
+          expect(catalogReads).toHaveLength(readsBeforeReopen);
           expect(projectionReads).toBe(projectionsBeforeReopen);
+          const cold = await reopen(true).openGateway(scope);
+          if (cold.ok) await cold.cleanup();
+          expect(cold).toMatchObject(expected);
+          expect(catalogReads.slice(readsBeforeReopen).sort()).toEqual(['first', 'second', 'third']);
+          expect(projectionReads - projectionsBeforeReopen).toBe(3);
           return;
         }
         if (threeAccounts) {
@@ -498,6 +550,10 @@ it.each([
               : ['Bearer key-first', 'Bearer key-second', 'Bearer key-third'],
           });
           expect(await pool.readGroup()).toMatchObject({ activeConnectedAccountId: alternate ? 'first' : 'third' });
+          if ('reopen' in scenario) {
+            expect(catalogReads.slice(3).sort()).toEqual(coldReopen ? ['first', 'second', 'third'] : []);
+            expect(projectionReads).toBe(coldReopen ? 6 : 3);
+          }
           if (unknownList || lateMember) {
             expectNoCatalogReads();
             return;

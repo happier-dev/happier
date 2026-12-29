@@ -117,7 +117,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
     sessionId: string;
     signal: AbortSignal;
   }>): Promise<Pick<ManagedPurposeLaunchContext, 'happyHomeDir' | 'accountAuthority' | 'purposeBindings' |
-      'connectedAccountRequestAuth' | 'resolveManagedPurposeBindingIntentSelection'>>;
+      'connectedAccountRequestAuth' | 'resolveManagedPurposeBindingIntentSelection' |
+      'readModelProjection' | 'observeConnectedAccountSourceModels'>>;
   prepareProviderTransition: (input: RunnerProviderTransitionInput & Readonly<{
     sessionId: string;
     tracked: TrackedSession;

@@ -127,8 +127,32 @@ function readPoolUsageLimit(
   return refusal.failureCause?.code === 'usage_limit' ? refusal : undefined;
 }
 
-// A daemon-local admission retains the opening's model evidence until it is discarded.
-const openingPoolExclusions = new WeakMap<ConnectedAccountProviderSessionAdmissionV1, ReadonlySet<string>>();
+// A daemon-local admission retains the opening's model evidence, including an empty result.
+const openingPoolExclusions = new WeakMap<ConnectedAccountProviderSessionAdmissionV1, Promise<ReadonlySet<string>>>();
+
+function readManagedPurposeModelCatalog(
+  input: ManagedPurposeLaunchContext,
+  catalog: Omit<Parameters<typeof readConnectedAccountModelCatalog>[0], 'observeModels' | 'readModelProjection'>,
+) {
+  const { registry, provider, request, poolModelExclusions } = catalog;
+  const { suppliedModel } = input;
+  const observeModels: ObserveConnectedAccountModels | undefined = suppliedModel
+    ? async ({ source }) => source.family.catalogObservation ? { source: 'dynamic', models: [suppliedModel], stale: false } : null
+    : input.observeConnectedAccountSourceModels
+    ? createConnectedAccountModelObserver({ registry, observe: input.observeConnectedAccountSourceModels,
+      resolveContributedCatalogParsers: async identity => {
+        const acquired = await input.lease.registry.acquireProviderCatalogParsers?.(identity);
+        return acquired ? { pluginId: identity.pluginId, parsersByFormat: acquired.parsersByFormat } : null;
+      } })
+    : undefined;
+  return readConnectedAccountModelCatalog({
+    ...catalog,
+    request: { ...request, mode: 'management', includeDirectMaterialization: true, sourceCatalog: true,
+      ...(poolModelExclusions ? { forceRefresh: true } : {}) },
+    readModelProjection: input.readModelProjection,
+    observeModels: provider?.definition.managedRuntime && !suppliedModel ? undefined : observeModels,
+  });
+}
 
 /** Admits the selected Provider source through the shared catalog, purpose and broker custody. */
 export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchContext & Readonly<{
@@ -164,15 +188,6 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   const adapter = readLeasedAgentProviderBindingAdapter(input);
   if (!adapter) return refuse('provider_incompatible_with_agent');
   const { suppliedModel } = input;
-  const observeModels: ObserveConnectedAccountModels | undefined = suppliedModel
-    ? async ({ source }) => source.family.catalogObservation ? { source: 'dynamic', models: [suppliedModel], stale: false } : null
-    : input.observeConnectedAccountSourceModels
-    ? createConnectedAccountModelObserver({ registry, observe: input.observeConnectedAccountSourceModels,
-      resolveContributedCatalogParsers: async identity => {
-        const acquired = await input.lease.registry.acquireProviderCatalogParsers?.(identity);
-        return acquired ? { pluginId: identity.pluginId, parsersByFormat: acquired.parsersByFormat } : null;
-      } })
-    : undefined;
   const admitted = [];
   // The model is known to be missing only when every usable source has a list and none names it.
   let everySourceListed: boolean | undefined;
@@ -193,14 +208,12 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         if (refusal && (!poolRefusal || (refusal.retryAtMs ?? Infinity) < (poolRefusal.retryAtMs ?? Infinity))) poolRefusal = refusal;
       },
     }) : undefined;
-    const catalog = await readConnectedAccountModelCatalog({ registry, provider, purpose: binding.purpose.purpose,
+    const catalog = await readManagedPurposeModelCatalog(input, { registry, provider, purpose: binding.purpose.purpose,
       endpointTemplateId: connectedRef.endpointTemplateId,
-      request: { machineId, agentTargetKey, connectedAccountTarget: binding.target, mode: 'management',
-        includeDirectMaterialization: true, sourceCatalog: true,
-        ...(poolModelExclusions ? { forceRefresh: true } : {}) },
-      resolveSelection, readModelProjection: input.readModelProjection,
+      request: { machineId, agentTargetKey, connectedAccountTarget: target },
+      resolveSelection, signal,
       ...(pickPoolAccount ? { pickPoolAccount, poolModel: { modelId }, poolModelExclusions } : {}),
-      observeModels: provider.definition.managedRuntime && !suppliedModel ? undefined : observeModels, signal });
+    });
     if (catalog.error) { catalogError ??= catalog.error; continue; }
     for (const group of catalog.groups) {
       const { selection } = group.source;
@@ -279,7 +292,9 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
       { purpose: binding.purpose, sourceRevision: group.sourceRevision, catalogObserved: group.catalogObserved, rows: group.rows },
     ]),
   });
-  if (poolModelExclusions?.size) openingPoolExclusions.set(sessionAdmission, poolModelExclusions);
+  if (binding.target.kind === 'group') {
+    openingPoolExclusions.set(sessionAdmission, Promise.resolve(poolModelExclusions ?? new Set<string>()));
+  }
   return {
     ...createManagedPurposeLaunchEffects({
       input, machineId, signal, resolveSelection, admission: sessionAdmission, sourceDeclaration: group.source,
@@ -293,7 +308,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   };
 }
 
-/** Reopen the admitted source without re-running model discovery, compatibility, or target choice. */
+/** Reopen the admitted source and restore pool model evidence if it was lost. */
 export function reopenManagedPurposeSession(
   input: ManagedPurposeLaunchContext & Readonly<{
     machineId: string;
@@ -316,6 +331,20 @@ export function reopenManagedPurposeSession(
   if (!declaration || !endpoint) return null;
   const effects = createManagedPurposeLaunchEffects({
     input, machineId, signal, resolveSelection, admission, sourceDeclaration: { ...declaration, endpoint },
+    ...(binding.target.kind === 'group' && declaration.family.catalogObservation ? {
+      async readPoolExclusions() {
+        const exclusions = new Set<string>();
+        // Collect catalog evidence before selecting against current pool health and quota.
+        await readManagedPurposeModelCatalog(input, { registry, provider, purpose: binding.purpose.purpose,
+          endpointTemplateId: endpoint.id,
+          request: { machineId, agentTargetKey: selection.agentTargetKey, connectedAccountTarget: binding.target },
+          pickPoolAccount: async () => null, poolModel: { modelId: admission.model.id },
+          poolModelExclusions: exclusions, resolveSelection, signal,
+        });
+        signal.throwIfAborted();
+        return exclusions;
+      },
+    } : {}),
     isSourceCurrent: async () => !signal.aborted,
   });
   return {
@@ -336,6 +365,7 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
   sourceDeclaration: Pick<import('@/providers/modelManagement/connectedAccountCatalog').ConnectedAccountCatalogSource,
     'provider' | 'family' | 'endpoint' | 'requestAuthUses'>;
   selection?: Awaited<ReturnType<ResolveManagedProviderPurposeBindingIntentSelection>>;
+  readPoolExclusions?(): Promise<ReadonlySet<string>>;
   isSourceCurrent(): Promise<boolean>;
 }>) {
   const { input, machineId, signal, resolveSelection, admission, sourceDeclaration } = context;
@@ -346,7 +376,7 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
   const refuse = (code: Parameters<typeof createProviderErrorV1>[0], cause?: unknown) => ({
     ok: false as const, error: createProviderErrorV1(code, { machineId }, cause),
   });
-  const excluded = openingPoolExclusions.get(admission);
+  let excluded: ReadonlySet<string> | undefined;
   const admitsAccount = (account: { accountId: string }) => !excluded?.has(account.accountId);
   const pickPool = (target: Extract<typeof binding.target, { kind: 'group' }>, recoverIdleQuota?: true) =>
     pickConnectedPoolAccount({ modelId: model.id, admitsAccount, recoverIdleQuota, onPoolExhausted: current => {
@@ -354,13 +384,24 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
       if (refusal) throw refusal;
     } });
   const requestPoolPicker = binding.target.kind === 'group' ? pickPool(binding.target) : undefined;
-  const resolvePoolSelection = async (target: Extract<typeof binding.target, { kind: 'group' }>) => ({
-    ...(context.selection ?? await resolveSelection({
-      purpose: binding.purpose, target, serviceRefs: [target.service], signal,
-      pickPoolAccount: provider.definition.managedRuntime ? pickPool(target, true) : requestPoolPicker,
-    })),
-    pickPoolAccount: requestPoolPicker,
-  });
+  const resolvePoolSelection = async (target: Extract<typeof binding.target, { kind: 'group' }>) => {
+    let opening = openingPoolExclusions.get(admission);
+    if (!opening && context.readPoolExclusions) {
+      opening = context.readPoolExclusions().catch(error => {
+        openingPoolExclusions.delete(admission);
+        throw error;
+      });
+      openingPoolExclusions.set(admission, opening);
+    }
+    excluded = await opening;
+    return {
+      ...(context.selection ?? await resolveSelection({
+        purpose: binding.purpose, target, serviceRefs: [target.service], signal,
+        pickPoolAccount: provider.definition.managedRuntime ? pickPool(target, true) : requestPoolPicker,
+      })),
+      pickPoolAccount: requestPoolPicker,
+    };
+  };
   type Source = NonNullable<Awaited<ReturnType<ProviderConnectionHttpTransport['open']>>>;
   const withSource = async <T>(scope: ManagedPurposeScope,
     prepare: (source: Source, endpointUrl: string, resources: ProviderLaunchResourceScope) => T | Promise<T>,

@@ -2659,8 +2659,11 @@ Kilo and fx pass on the sentence of the service, which `classifyProviderLimitEvi
 as an ordinary answer whose last paragraph is its notice; Cursor shows that notice for other limits too, so
 the pool moves only when the account's usage reading confirms it, and an API key, which has none, stays.
 The same holds for a pool picked as the model source, directly or through a managed gateway,
-and for a pool shared with a Team, in Sessions and Runs. An admitted request keeps its
-account (`memberPools` names the pool it came from); the next request uses the new member. A gateway
+and for a pool shared with a Team, in Sessions and Runs. In 0.3 development,
+opening an owned pool as a model source reads each enabled account's model list once.
+A cold reopen rebuilds that evidence for the saved model. Warm Session reopens and
+later turns reuse the opening's evidence. Unreadable lists leave accounts eligible.
+An admitted request keeps its account (`memberPools` names the pool it came from); the next request uses the new member. A gateway
 started for a Team pool's previous account stays until its last answer ends. The same holds when a share
 ends: the running answer finishes and the next request is refused. An account that was removed or turned
 off ends its answers at once.

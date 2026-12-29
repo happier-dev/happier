@@ -8253,12 +8253,16 @@ export async function startDaemonSessionControlRuntime(
         throw createForegroundProviderError('provider_authorization_changed');
       }
       const activate = requester ? requester.activatePurposeBindings : params.activatePurposeBindings;
+      const projectProviderModels = params.projectProviderModels;
       return { happyHomeDir: requester?.activeServerDir ?? configuration.happyHomeDir,
         purposeBindings: activate ? { activatePurposeBindings: activate } : undefined,
         resolveManagedPurposeBindingIntentSelection: requester
           ? requester.resolveManagedPurposeBindingIntentSelection : params.resolveManagedPurposeBindingIntentSelection,
         connectedAccountRequestAuth: connectedAccountRequestAuthService,
         accountAuthority: managedProviderAccountAuthorityFor(requester),
+        readModelProjection: requester ? createRequesterLaunchModelProjectionReader(requester)
+          : projectProviderModels && ((projection, projectionSignal) => projectProviderModels(projection, projectionSignal)),
+        observeConnectedAccountSourceModels: requester ? undefined : params.observeConnectedAccountSourceModels,
       };
     },
     readLentRunAccounts: input => executionRunConnectedServicesBridge.readLentRunAccounts(input),
