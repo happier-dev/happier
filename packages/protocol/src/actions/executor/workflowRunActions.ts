@@ -45,7 +45,7 @@ import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRu
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
   readWorkflowFullReplayRequestV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
-import { materializeWorkflowAcceptedSnapshotV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
+import { materializeWorkflowAcceptedSnapshotV1, type WorkflowRolePolicyRefusalV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
@@ -763,7 +763,7 @@ export type WorkflowMissingAgentsV1 = Readonly<{
   /** Why the start can't go on without an install; null when nothing is missing. */
   refusal: () => WorkflowTargetUnavailableDetailsV1 | null;
   /** Installs them and checks the computer again. Null when the Run can start. */
-  install: (signal?: AbortSignal) => Promise<WorkflowTargetUnavailableDetailsV1 | null>;
+  install: (signal?: AbortSignal) => Promise<WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1 | null>;
 }>;
 
 export type WorkflowAccountRunActionDeps = Readonly<{
@@ -2542,7 +2542,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       context.signal?.throwIfAborted();
       if (repositoryReview || reviewedSources && !context.presentUserApproval) throw workflowError('approval_required');
       const missing = await missingAgents?.install(context.signal);
-      if (missing) throw workflowError('target_unavailable', missing);
+      if (missing) throw workflowError(missing.code, missing);
       if (replaySource) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
         replaySource.snapshot.keyCensus, () => replaySource.accepted.visibleTeamId, context.signal);
       let accepted = snapshot;

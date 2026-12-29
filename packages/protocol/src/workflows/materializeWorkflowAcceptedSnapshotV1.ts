@@ -90,7 +90,7 @@ export function resolveWorkflowRunStartedByForActionCallerV1(caller: ActionCalle
       : caller.startedBy ?? 'trigger';
   }
 }
-type WorkflowRolePolicyRefusalV1 = Readonly<{
+export type WorkflowRolePolicyRefusalV1 = Readonly<{
   code: 'role_policy_unenforceable'; blockId?: string; field?: string;
 }>;
 
