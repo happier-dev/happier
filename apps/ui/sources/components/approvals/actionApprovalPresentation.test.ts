@@ -419,7 +419,8 @@ describe('the shared Action approval presentation owner', () => {
             expect(confirmation.summary).toContain('even if those people no longer have access');
             expect(confirmation.summary).toContain('will lose access to those comments');
             expect(confirmation.summary).toContain('stay encrypted and become read-only');
-            expect(confirmation.summary).toContain('Work already running in those sessions can’t continue in the App.');
+            expect(confirmation.summary).toContain('Work already running in those sessions can’t continue in the App');
+            expect(confirmation.summary).toContain('requests waiting there can’t be answered');
             expect(confirmation.summary).toContain('Workflow triggers for these sessions stop');
         } else {
             expect(confirmation.summary).toContain('ce Home peut lire le contenu de ton compte');

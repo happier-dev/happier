@@ -774,6 +774,7 @@ it.each([
       ioMode: 'request_response', modelSelection: null, connectedServices: null,
     }, buildActionExecutorContextForRpc({ actionId: 'execution.run.start', defaultSessionId: sessionId, serverId,
       callerAuthority: 'present_user', runtimeAccountId: accountId,
+      ...(receipt === 'admitted guest' ? { actingAccountId: 'account-b' } : {}),
       ...(receipt ? { rpcSessionAuthorization: { kind: 'session.write', sessionId,
         ...(receipt === 'writer' || receipt === 'admitted guest' ? {} : { authority: 'sessionOwner' as const }) } } : {}),
       ...(receipt === 'admitted owner' || receipt === 'admitted guest' ? { machineAdmission: {
