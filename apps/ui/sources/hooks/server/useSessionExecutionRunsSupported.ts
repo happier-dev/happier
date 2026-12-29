@@ -28,7 +28,7 @@ export function useSessionExecutionRunsSupported(
         'execution.runs',
         resolvedSessionServerId ? { scopeKind: 'spawn', serverId: resolvedSessionServerId } : undefined,
     );
-    const backends = useExecutionRunsBackendsForSession(sessionId, resolvedSessionServerId, options?.useMachineCapabilities !== false);
+    const backends = useExecutionRunsBackendsForSession(sessionId, resolvedSessionServerId, executionRunsEnabled === true && options?.useMachineCapabilities !== false);
     const transcriptScopeMatches = !resolvedSessionServerId || !storedSessionServerId
         || areServerProfileIdentifiersEquivalent(storedSessionServerId, resolvedSessionServerId);
     const transcriptHasExecutionRunSignals = useSessionHasExecutionRunSignals(sessionId, transcriptScopeMatches);
