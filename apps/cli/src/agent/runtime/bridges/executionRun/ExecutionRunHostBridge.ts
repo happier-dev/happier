@@ -26,6 +26,9 @@ import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparis
 import { applyExecutionRunListRequest } from '@/session/services/applyExecutionRunListRequest';
 import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
+import { SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND } from '@happier-dev/protocol/runtime/input/imageInputV1';
+import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 
@@ -69,7 +72,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { renderSessionInputContextBlockV1, renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1, renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -1368,6 +1371,46 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     await project(event, issue ? { issue } : undefined);
   }
 
+  private bindRunStructuredInputContext(
+    host: NativeAgentSessionInteractionHostBinding,
+    signal: AbortSignal,
+    requesterAccountId: string | undefined,
+    authorization: ExecutionRunState['executionAuthorization'],
+  ): NonNullable<Parameters<typeof createRetainedExecutionRunInputDelivery>[0]['structuredInputContext']> {
+    const referenceReads = host.bindRunReferenceReads?.({ requesterAccountId, authorization });
+    return {
+      catalogs: {
+        ...(referenceReads ?? (host.readReferenceAction ? { readReferenceAction: host.readReferenceAction } : {})),
+        ...(typeof host.listSkills === 'function' ? { listSkills: host.listSkills } : {}),
+        ...(typeof host.listVendorPlugins === 'function'
+          ? { listVendorPlugins: host.listVendorPlugins }
+          : {}),
+      },
+      ...(typeof host.resolveComposerReference === 'function'
+        ? {
+            composerReferences: {
+              resolve: host.resolveComposerReference,
+              signal,
+            },
+          }
+        : {}),
+      ...(typeof host.resolveComposerAttachmentForDispatch === 'function'
+        ? {
+            composerAttachments: {
+              scope: { kind: 'session' as const, sessionId: host.session.sessionId },
+              resolve: async (input) => {
+                const { projectSessionComposerAttachmentDispatchInput } = await import('@/agent/runtime/runPermissionModePromptLoop');
+                return host.resolveComposerAttachmentForDispatch!(
+                  projectSessionComposerAttachmentDispatchInput(input, host.session.sessionId),
+                );
+              },
+              signal,
+            },
+          }
+        : {}),
+    };
+  }
+
   /**
    * Compose one exact-target pending consumer for a retained Session-owned Run.
    * The parent Session client owns custody, claim ordering and settlement.
@@ -1489,9 +1532,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       await this.commitRunCompletionMarker(runId, controller, turn.turnId, turn.finishedAtMs);
     };
     const referencingRun = this.runs.get(runId);
-    const referenceReads = referencingRun && host.bindRunReferenceReads?.({
-      requesterAccountId: resolveExecutionRunRequesterAccountId(referencingRun), authorization: referencingRun.executionAuthorization,
-    });
     const runInput = createRetainedExecutionRunInputDelivery({
       runId,
       runs: this.runs,
@@ -1556,37 +1596,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       } } } : {}),
       sessionRunContext: this.readRetainedRunSessionPromptContext(runId),
       authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId, { retainedSessionInput: !bounded }),
-      structuredInputContext: {
-        catalogs: {
-          ...(referenceReads ?? (host.readReferenceAction ? { readReferenceAction: host.readReferenceAction } : {})),
-          ...(typeof host.listSkills === 'function' ? { listSkills: host.listSkills } : {}),
-          ...(typeof host.listVendorPlugins === 'function'
-            ? { listVendorPlugins: host.listVendorPlugins }
-            : {}),
-        },
-        ...(typeof host.resolveComposerReference === 'function'
-          ? {
-              composerReferences: {
-                resolve: host.resolveComposerReference,
-                signal: controller.backend.getRuntimeLifetimeSignal(),
-              },
-            }
-          : {}),
-        ...(typeof host.resolveComposerAttachmentForDispatch === 'function'
-          ? {
-              composerAttachments: {
-                scope: { kind: 'session' as const, sessionId: host.session.sessionId },
-                resolve: async (input) => {
-                  const { projectSessionComposerAttachmentDispatchInput } = await import('@/agent/runtime/runPermissionModePromptLoop');
-                  return host.resolveComposerAttachmentForDispatch!(
-                    projectSessionComposerAttachmentDispatchInput(input, host.session.sessionId),
-                  );
-                },
-                signal: controller.backend.getRuntimeLifetimeSignal(),
-              },
-            }
-          : {}),
-      },
+      structuredInputContext: this.bindRunStructuredInputContext(
+        host, controller.backend.getRuntimeLifetimeSignal(),
+        referencingRun && resolveExecutionRunRequesterAccountId(referencingRun),
+        referencingRun?.executionAuthorization,
+      ),
     });
     const reopening = this.reopeningPendingInput.get(runId);
     const consumer = createExecutionRunPendingInputConsumer({
@@ -4955,6 +4969,38 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
       const lifecycle = resolveExecutionRunLifecycle(run, this.controllers.get(runId) ?? null);
       if (lifecycle.projection.state === 'recoverable_with_input' || continuationAfterRestart) {
+        let prompt = params.message;
+        let structuredInput = params.structuredInput;
+        const host = this.sessionInteractionHost;
+        if (run.sessionId !== null && structuredInput) {
+          if (structuredInput.imageInputs?.some(image => image.kind === 'localImage' && image.provenance?.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND)) {
+            return EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
+          }
+          if (!host || !localInputId) return EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
+          const signal = params.signal ? AbortSignal.any([params.signal, this.homeRefused.signal]) : this.homeRefused.signal;
+          const requesterAccountId = requester ? requester.requester?.accountId : resolveExecutionRunRequesterAccountId(run);
+          const referenceAuthorization = readRunRequesterAuthorization(params.projectLaunchContext?.ingress) ?? run.executionAuthorization;
+          const { composerAttachments, ...context } = this.bindRunStructuredInputContext(
+            host, signal, requesterAccountId, referenceAuthorization,
+          );
+          try {
+            const resolved = await resolveStructuredInputProviderDispatchContext({
+              ...context,
+              structuredInput,
+              signal,
+              ...(composerAttachments ? { composerAttachments: { ...composerAttachments, localId: localInputId } } : {}),
+            });
+            prompt = renderSessionInputContextPromptV1({ ...resolved.promptContext, transformedUserText: params.message });
+            structuredInput = resolved.structuredInput ?? undefined;
+          } catch (error) {
+            if (!signal.aborted) {
+              const refusal = projectExecutionRunError(error, { runId, requestId: params.actionRequestId ?? requester?.requestRef });
+              return { ok: false, errorCode: refusal.code, error: refusal.message,
+                ...(refusal.failureCause ? { failureCause: refusal.failureCause } : {}) };
+            }
+          }
+          if (signal.aborted) return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
+        }
         const ensured = await this.ensure(runId, {
           resume: true,
           inputFollowsResume: true,
@@ -5017,13 +5063,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             intent: resumedRun.intent,
             backendTarget: resumedRun.backendTarget,
             accountSettings: resumedRun.runtimeSettings?.accountSettings ?? null,
-            instructions: params.message,
+            instructions: prompt,
             ...(resumeOptions.start?.intentInput !== undefined
               ? { intentInput: resumeOptions.start.intentInput }
               : {}),
             ...(resumedInputId ? { localInputId: resumedInputId } : {}),
             ...(params.resultContract ? { resultContract: params.resultContract } : {}),
-            ...(params.structuredInput ? { structuredInput: params.structuredInput } : {}),
+            ...(structuredInput ? { structuredInput } : {}),
             ...(params.workflowObservationSink
               ? { workflowObservationSink: params.workflowObservationSink }
               : {}),
@@ -5511,14 +5557,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (readSessionAttachmentDescriptorsV1(input.meta).length
             || structuredInput?.imageInputs?.some(image => image.kind === 'localImage')
             || (structuredInput && readAdmittedSessionMediaInputForDispatchV1({ meta: input.meta, structuredInput }).status !== 'absent')) {
-            const message = 'Send the recovery message without the attachment.';
+            const { error: message, errorCode } = EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1;
             // Pending status carries the code. The Run transcript carries the explanation.
             void session.enqueueAgentMessageCommitted(this.parentProvider, { type: 'message', message, sidechainId }, {
               localId: runtimeFailureDiagnosticLocalId(input.localId),
               provenance: { kind: 'non_dependent', source: 'background' },
             }).catch(() => logger.warn('[EXECUTION RUN] The reason of a refused message could not be written', { runId }));
             return { status: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
-              diagnostic: { code: 'session_structured_input_resolution_unavailable', severity: 'error', message }, retryable: false };
+              diagnostic: { code: errorCode, severity: 'error', message }, retryable: false };
           }
           const acceptance = consumer.awaitAcceptedUserAnchor(localId);
           // Begin observation only after this input is claimed. A queued row

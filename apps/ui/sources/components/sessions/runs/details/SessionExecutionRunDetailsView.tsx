@@ -6,6 +6,8 @@ import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-de
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
+import { hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -1205,6 +1207,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const sendWithResume = promotedSideQuestion || composingResumeInput;
     const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (props.sessionId === null ? !props.workspace : !sendWithResume) throw new Error(t('common.unavailable'));
+        if (hasRawSessionAttachmentSelectionV1(submission.metaOverrides)) {
+            throw new Error(EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1.error);
+        }
         const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
         const requested = submission.requestedAction?.kind ?? requestedRunAction;
         const delivery = !busyRun || requested === 'enqueue'

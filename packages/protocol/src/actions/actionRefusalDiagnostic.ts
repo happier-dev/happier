@@ -30,6 +30,12 @@ export function describeToolPermissionRefusalV1(reasonCode: string): string | un
   return reasonCode === 'causal_permission_authority_invalid' ? REQUESTER_UNKNOWN_MESSAGE_V1 : undefined;
 }
 
+export const EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1 = {
+  ok: false,
+  errorCode: 'session_structured_input_resolution_unavailable',
+  error: 'Send the recovery message without the attachment.',
+} as const satisfies ActionExecuteResult;
+
 const EXECUTION_RUN_SEND_REFUSALS = {
   working: 'This Run is still working. Use session.message.send with this Run as its recipient, or wait until it has finished.',
   waiting: 'This Run is ready for its next message. Use session.message.send with this Run as its recipient.',

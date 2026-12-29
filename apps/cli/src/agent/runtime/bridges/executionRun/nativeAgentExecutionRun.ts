@@ -815,7 +815,9 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 v: 1 as const,
                 imageInputs: [...(existing.imageInputs ?? []), ...workflowImageInputs],
             } : envelope;
-            if (!structuredInput || (!Object.hasOwn(structuredInput, 'mentions') && !Object.hasOwn(structuredInput, 'composerAttachments'))) {
+            if (!structuredInput || (!Object.hasOwn(structuredInput, 'mentions')
+                && !Object.hasOwn(structuredInput, 'composerAttachments')
+                && !Object.hasOwn(structuredInput, 'browserContext'))) {
                 return {
                     ...input.input,
                     ...(workflowImageInputs.length ? { structuredInput: projectNativeJsonValueForTransport(structuredInput) } : {}),

@@ -811,7 +811,7 @@ function readQuestionFormAnswer(
 export async function startRun(
   engine: SimulatedEngine,
   text: string,
-  runOptions?: Readonly<{ bounded?: true; permissionMode?: Parameters<ExecutionRunHostBridge['start']>[0]['permissionMode']; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
+  runOptions?: Readonly<{ bounded?: true | 'resumable'; permissionMode?: Parameters<ExecutionRunHostBridge['start']>[0]['permissionMode']; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
     allowedTools?: Parameters<ExecutionRunHostBridge['start']>[0]['allowedTools'];
     /** The Workflow whose step started the Run. */
     workflowRunId?: string;
@@ -830,6 +830,7 @@ export async function startRun(
     delegatedByParent?: true;
     attached?: ReturnType<typeof createRunParentSession>;
     exposeDrafts?: true;
+    resolveComposerAttachmentForDispatch?: import('@/agent/runtime/turns/prepareSessionInputForProviderDispatch').ComposerAttachmentDispatchResolver;
     ioMode?: 'request_response' | 'streaming' }>,
 ) {
   const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine, runOptions?.observeMessage);
@@ -899,6 +900,7 @@ export async function startRun(
     } } : {}),
     ...(session && permissionHandler ? { getPermissionRequestStore: readAskStore, sessionInteractionHost: {
       session, machineId, permissionHandler, readOwnerAccountCredentials: async () => makeCredentials(accountId),
+      resolveComposerAttachmentForDispatch: runOptions?.resolveComposerAttachmentForDispatch,
       readAppliedChildSelection: async () => ({ status: 'applied' as const,
         backendTarget: { kind: 'builtInAgent' as const, agentId: agent.id }, modelId: engine.model, connectedServices: null }),
     } } : {}),
@@ -943,7 +945,7 @@ export async function startRun(
     }) } : {}),
     backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: runOptions?.permissionMode ?? 'default', sessionConfigOptionOverrides: options(engine),
     ...(runOptions?.bounded
-      ? { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const
+      ? { retentionPolicy: runOptions.bounded === 'resumable' ? 'resumable' : 'ephemeral', runClass: 'bounded' } as const
       : { retentionPolicy: 'resumable', runClass: 'long_lived' } as const),
     ...(startsWithPendingInput ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
     ...(runOptions?.resultContract ? { resultContract: runOptions.resultContract } : {}),
@@ -1006,7 +1008,7 @@ export async function startRun(
     },
     deleteAppRun: () => host.deleteForRequest(runId, attribution, undefined),
     takeParentWorkerUpdate: () => session ? host.takeWorkerUpdate(session.sessionId, new AbortController().signal) : null,
-    sendAppRun: (message: string, resume?: true, busy?: Pick<ExecutionRunSendRequest, 'delivery' | 'structuredInput'>) =>
+    sendAppRun: (message: string, resume?: true, busy?: Pick<ExecutionRunSendRequest, 'delivery' | 'structuredInput' | 'localInputId'>) =>
       app.detachedExecutionRunSend!(appScope, { runId, message, ...(busy ?? { localInputId: nextInput() }), ...(resume ? { resume } : {}) }, appOptions),
     stopAppResponse: (input: { runId: string; occurrenceId: string; turnId: string }) =>
       app.executionRunCancelTurn!(appScope, input, appOptions),

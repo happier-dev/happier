@@ -10,7 +10,7 @@ vi.mock('node:fs', async importOriginal => {
     return createBundledPluginPublicationFsFixture(actual);
 });
 
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { buildMentionRefForKindV1, ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, MENTION_KIND_V1 } from '@happier-dev/protocol';
 import { setActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -106,10 +106,15 @@ it("keeps an unattributed owner Agent's resumed turn separate from the last gues
             const caller = buildActionExecutorContextForRpc({ callerAuthority: 'account_automation', sessionActionOrigin,
                 rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } });
             const sent = await deps.detachedExecutionRunSend!(sessionId, {
-                runId, resume: true, message: 'Continue after the follow wake.', localInputId: 'follow-wake',
+                runId, resume: true, message: '@Release continue after the follow wake.', localInputId: 'follow-wake',
+                structuredInput: { v: 1, mentions: [{
+                    kind: MENTION_KIND_V1.session, ref: buildMentionRefForKindV1(MENTION_KIND_V1.session, 'release-thread'),
+                    token: '@Release', start: 0, end: 8,
+                }] },
             }, { authority: 'account_automation', runtimeAccountContext: caller });
             expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
             await finish(2);
+            expect(native.inputs.at(-1)?.input.text).toContain('release-thread');
             const attribution = (await readRetainedExecutionRunRecord(runId))?.state.launch?.actionRequestAttributionV1;
             expect(attribution).toMatchObject({ requestRef: 'follow-wake', requester: null });
             expect(attribution?.fromAnotherPerson).toBeUndefined();

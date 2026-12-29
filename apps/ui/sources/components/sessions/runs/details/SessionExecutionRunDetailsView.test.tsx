@@ -3603,6 +3603,20 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         });
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)).toHaveLength(0);
     });
+    it('keeps an uploaded attachment from being silently dropped when resuming an attached Run', async () => {
+        runState = createRun({ runClass: 'bounded', retentionPolicy: 'resumable', status: 'succeeded',
+            finishedAtMs: 2, lifecycle: { v: 1, state: 'recoverable_with_input' } });
+        publishMarker('succeeded');
+        await mount(); await loaded();
+        await screen.pressByTestIdAsync('session-run-details-resume');
+        const { buildSessionAttachmentIngressMeta } = await import('@/components/sessions/attachments/uploadAttachmentDraftsToSession');
+        await act(async () => screen.findByType(AgentInput).props.onSend({
+            inputTextOverride: 'Review the upload',
+            structuredInputMetaOverrides: buildSessionAttachmentIngressMeta([{ attachmentHandle: { v: 1, sessionId: 's1', id: 'upload-1' } }]),
+        }));
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(0);
+        expect(vi.mocked(Modal.alert)).toHaveBeenCalledWith('common.error', 'Send the recovery message without the attachment.');
+    });
     it('says the retained host loss once, with the localized reason above the Run result', async () => {
         const code = 'execution_run_host_lost';
         const summary = 'Execution host lost; output may be partial. Resume this run if recovery is available.';
