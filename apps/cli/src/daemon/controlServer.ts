@@ -1673,7 +1673,8 @@ export function createDaemonControlApp({
             encryptionMode: bootstrap.accountEncryptionMode }
         : undefined;
       const machineAdmission = guest ?? admittedRequester;
-      const localOwner = addressesSessionWorkspace && tracked && !bootstrap && !attribution
+      // For an attributed Session, the custody owner can admit a null requester only for this daemon's Account.
+      const localOwner = addressesSessionWorkspace && tracked && !requester && !guest
         && !tracked.scopedSessionRequester ? await readLocalOwnerCustody(lifetime.signal) : undefined;
       const context: RpcActionExecutorContext = {
         defaultSessionId: request.body.sessionId, signal: lifetime.signal, authority: 'account_automation',

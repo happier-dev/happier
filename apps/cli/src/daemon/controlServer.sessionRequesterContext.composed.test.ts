@@ -87,7 +87,7 @@ afterEach(async () => {
  * process/CDP, ffmpeg, and the sealed on-disk Session-birth store (`recoverBootstrap`)
  * plus the requester runtime factory that would open Home clients.
  */
-async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_in' | 'own_scoped_start', withWorkspaceEffects = false, isolationEnabled = false) {
+async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_in' | 'own_scoped_start', withWorkspaceEffects = false, isolationEnabled = false, ownerHasSpawnAttribution = false) {
   const root = await mkdtemp(join(tmpdir(), 'control-requester-ingress-'));
   environment.home = root;
   cleanups.push(async () => {
@@ -199,6 +199,8 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
     startedBy: 'daemon',
     pid: 4242,
     happySessionId: OWNER_SESSION,
+    // A Session created through the signed CLI spawn retains its origin, with no separate requester sign-in.
+    ...(ownerHasSpawnAttribution ? { requesterWorkAttributionV1: { ...guestAttribution, accountId: 'owner' } } : {}),
   } as unknown as TrackedSession;
   const trackedSessions = new Map([
     [ownerTracked.trackingKey, ownerTracked],
@@ -549,6 +551,24 @@ describe('Session-local Browser Workspace effects', () => {
     expect(await fixture.post(OWNER_SESSION, 'browser.har.record.save', { recordingFile: 'answers.har' }))
       .toMatchObject({ recordingFile: 'answers.har' });
     expect(JSON.parse(await readFile(join(fixture.root, 'answers.har'), 'utf8'))).toMatchObject({ log: { entries: [] } });
+    await closeView(fixture, OWNER_SESSION);
+    expect(await setRecordingRules(fixture, OWNER_SESSION, OWNER_SESSION)).toEqual({ ok: true });
+  });
+
+  it('saves and reads from a CLI-created owner Session with retained spawn attribution', async () => {
+    const fixture = await createFixture('withdrawn', true, false, true);
+    await startAndStop(fixture, OWNER_SESSION);
+    expect.soft(await fixture.post(OWNER_SESSION, 'browser.har.record.save', { recordingFile: 'answers.har' }))
+      .toMatchObject({ recordingFile: 'answers.har' });
+    const file = join(fixture.root, 'answers.har');
+    const fallback = { log: { version: '1.2', creator: { name: 'fixture', version: '1' }, entries: [] } };
+    const saved = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    expect.soft(saved && JSON.parse(saved)).toMatchObject({ log: { entries: [] } });
+    // Exercise the Workspace read even when the save regresses.
+    if (!saved) await writeFile(file, JSON.stringify(fallback));
     await closeView(fixture, OWNER_SESSION);
     expect(await setRecordingRules(fixture, OWNER_SESSION, OWNER_SESSION)).toEqual({ ok: true });
   });
