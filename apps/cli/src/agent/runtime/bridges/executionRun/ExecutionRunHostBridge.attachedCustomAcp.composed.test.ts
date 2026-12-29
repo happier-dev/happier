@@ -292,6 +292,91 @@ it.each([false, true])('enforces the narrowed Session ceiling before a person’
     });
 });
 
+it('interrupts a working Custom ACP Run once when a person promotes its waiting input', { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({
+        parentRuntime: true, directOwner: true, resume: true, verifiedRunPendingSender: 'authenticatedAccount',
+        runtimePluginIds: ['happier.agent.custom-acp'],
+        acpCatalog(directory) {
+            const script = writeAcpTestAgentScript({ dir: directory, fileName: 'interrupt-acp.mjs', source: `
+                import { appendFileSync } from 'node:fs';
+                import { createInterface } from 'node:readline';
+                const sessionId = 'interrupt-test-conversation';
+                const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+                const log = event => appendFileSync(${JSON.stringify(join(directory, 'interrupt-events.jsonl'))}, JSON.stringify(event) + '\\n');
+                const update = text => send({ method: 'session/update', params: { sessionId, update: {
+                    sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+                } } });
+                let incumbent;
+                for await (const line of createInterface({ input: process.stdin })) {
+                    const { id, method, params } = JSON.parse(line);
+                    if (method === 'initialize') send({ id, result: { protocolVersion: 1, authMethods: [] } });
+                    else if (method === 'session/new') send({ id, result: { sessionId } });
+                    else if (method === 'session/prompt') {
+                        if (params.prompt.some(block => block.text?.includes('wait-for-interrupt'))) {
+                            incumbent = id;
+                            update('working');
+                            log({ kind: 'working', sessionId: params.sessionId });
+                        } else {
+                            const followUp = params.prompt.some(block => block.text?.includes('queued-replacement'));
+                            if (followUp) log({ kind: 'replacement', sessionId: params.sessionId, incumbent: incumbent !== undefined });
+                            update(followUp ? 'replacement answer' : 'ready');
+                            send({ id, result: { stopReason: 'end_turn' } });
+                        }
+                    } else if (method === 'session/cancel') {
+                        log({ kind: 'cancel', sessionId: params.sessionId });
+                        if (params.sessionId === sessionId && incumbent !== undefined) {
+                            send({ id: incumbent, result: { stopReason: 'cancelled' } });
+                            incumbent = undefined;
+                        }
+                    } else if (id != null) send({ id, result: {} });
+                }
+            ` });
+            return AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'interrupt-acp', name: 'interrupt-acp', title: 'Interrupt ACP',
+                launch: { kind: 'command', command: process.execPath, args: [script] }, env: {}, createdAt: 1, updatedAt: 1 }] });
+        },
+        run: async fixture => {
+            const { actions, bridge, context } = admittedRunActions(fixture);
+            const sessionId = fixture.session.sessionId;
+            const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'interrupt-draft' };
+            const started = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'configuredAcpBackend', backendId: 'interrupt-acp' },
+                permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+                launchOrigin, modelSelection: null, connectedServices: null,
+            }, { surface: 'rpc', authority: 'present_user', runtimeAccountId: context.runtimeAccountId, executionRunLaunchOrigin: launchOrigin,
+                rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
+            if (!started.ok) throw new Error(JSON.stringify(started));
+            const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+            const acpSessionId = 'interrupt-test-conversation';
+            const readEvents = async () => (await readFile(join(fixture.directory, 'interrupt-events.jsonl'), 'utf8'))
+                .trim().split('\n').map(line => JSON.parse(line));
+            try {
+                await enqueuePersonMessage(fixture, runId, 'wait-for-interrupt');
+                await vi.waitFor(async () => expect(await readEvents()).toEqual([{ kind: 'working', sessionId: acpSessionId }]), { timeout: 20_000 });
+                expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: true });
+                await enqueuePersonMessage(fixture, runId, 'queued-replacement');
+                const pending = `${fixture.serverHttpBaseUrl}/v2/sessions/${sessionId}/execution-runs/${runId}/pending`;
+                const headers = { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' };
+                const waiting = await fetch(pending, { headers });
+                expect(await waiting.json()).toMatchObject({ pending: [{ localId: 'queued-replacement', deliveryStatus: { status: 'queued' } }] });
+                const promoted = await fetch(`${pending}/queued-replacement/action`, {
+                    method: 'PATCH', headers, body: JSON.stringify({ requestedAction: { v: 1, kind: 'send_now' } }),
+                });
+                expect(await promoted.json()).toMatchObject({ ok: true, didUpdate: true, recipient: { kind: 'execution_run', runId } });
+                await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ turnInFlight: false,
+                    inputTurns: { last: { state: 'completed', inputIds: ['queued-replacement'], result: { kind: 'text', value: 'replacement answer' } } },
+                }), { timeout: 5_000 });
+                expect(await readEvents()).toEqual([
+                    { kind: 'working', sessionId: acpSessionId },
+                    { kind: 'cancel', sessionId: acpSessionId },
+                    { kind: 'replacement', sessionId: acpSessionId, incumbent: false },
+                ]);
+            } finally {
+                await bridge.stop(runId);
+            }
+        },
+    });
+});
+
 it.each(['fresh', 'continued'] as const)('hands an Agent the refusal of a tool outside its Run’s list and lets the %s turn go on', { timeout: 75_000 }, async phase => {
     await withAdmittedSessionRun({
         parentRuntime: true, directOwner: true, resume: true,

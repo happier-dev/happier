@@ -478,7 +478,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       if (options?.parentRuntime) sessionChange = { cursor: (sessionChange?.cursor ?? 0) + 1, runId };
       socketHome?.emit('update', { id: randomUUID(), seq: pendingVersion, createdAt: 1,
         body: { t: 'pending-changed', sid: 'admitted-session', recipient: { kind: 'execution_run', runId },
-          pendingCount: 1, pendingBlockedCount: 0, pendingVersion } });
+          pendingCount: 0, pendingBlockedCount: 0, pendingVersion } });
     },
     commit: input => {
       const message = { localId: input.localId, content: input.content,
@@ -637,6 +637,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     home.get('/v1/auth/ping', async () => ({}));
     home.post<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request =>
       pendingHome.enqueue(request.params.runId, request.body));
+    home.patch<{ Params: { runId: string; localId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending/:localId/action', async (request, reply) =>
+      pendingHome.updateAction(request.params.runId, request.params.localId, request.body) ?? reply.code(404).send({ error: 'not-found' }));
     home.get<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request => {
       const runId = request.params.runId;
       // Materialization moves the row to delivery custody before native acceptance.

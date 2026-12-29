@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { SessionMessageContent } from '@/api/types';
 import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import {
@@ -30,7 +31,7 @@ import {
   type SessionMessageReplyProgressV1,
   type SessionMessageReplyReadResultV1,
 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { resolvePendingPriorityInvocation, type PendingForegroundState, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PendingMessageRequestedActionV1Schema, resolvePendingPriorityInvocation, type PendingForegroundState, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 
@@ -121,6 +122,17 @@ export function createRetainedPendingHome(options: Readonly<{
     enqueue(runId: string, raw: unknown) {
       const input = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(raw);
       return admit(runId, input);
+    },
+    updateAction(runId: string, localId: string, raw: unknown) {
+      const { requestedAction } = z.strictObject({ requestedAction: PendingMessageRequestedActionV1Schema }).parse(raw);
+      const state = target(runId);
+      const input = state.rows.find(row => row.localId === localId);
+      if (!input || input === state.claimed) return null;
+      input.requestedAction = requestedAction;
+      state.version += 1;
+      options.onEnqueued(runId, state.version);
+      return { ok: true, didUpdate: true, requestedAction, pendingVersion: state.version,
+        recipient: { kind: 'execution_run', runId } };
     },
     answer(event: string, raw: unknown): unknown | null {
       if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) {
