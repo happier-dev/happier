@@ -12,6 +12,7 @@ import {
     type NotificationsSettingsV1} from '@happier-dev/protocol/account/settings/accountSettings';
 import { DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { installBrowserNotificationApiStub } from '@/dev/testkit/mocks/browserNotification';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
@@ -415,7 +416,7 @@ async function openNotificationsScreen(entry: 'settings' | 'personalize' = 'sett
         storage.getState().applyReady();
         content = <><PushNotificationPermissionPrimingRuntime />{content}</>;
     }
-    const screen = await renderSettingsView(content);
+    const screen = await renderWithBoundAccountSettings(renderSettingsView, content, fixture);
     disposeScreen = screen.unmount;
     const { refreshNotificationChannelCatalog } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
     await act(async () => { await refreshNotificationChannelCatalog(fixture!.scope); });

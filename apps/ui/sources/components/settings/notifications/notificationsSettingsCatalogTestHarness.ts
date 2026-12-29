@@ -29,6 +29,7 @@ type CatalogFixture = Readonly<{ status: 'present'; record: NotificationChannelC
 
 export type NotificationsSettingsCatalogTestHarness = {
     scope: ServerAccountScope;
+    credentials: Awaited<ReturnType<typeof restoreServerAccountForTest>>['credentials'];
     storage: typeof notificationStorage;
     policy: AccountSettings['attentionDeliveryPolicyV1'];
     pairedWrites: unknown[];
@@ -219,7 +220,7 @@ export async function restoreNotificationsSettingsCatalog(params: Readonly<{
         const { localSettingsParse } = await import('@/sync/domains/settings/localSettings');
         storage.getState().applyLocalSettings(localSettingsParse(params.localSettings));
     }
-    return { scope, storage, policy: accountSettingsParse(raw).attentionDeliveryPolicyV1, pairedWrites, settingsWrites, catalogWrites, secretPromotions, requests, artifacts,
+    return { scope, credentials: home.credentials, storage, policy: accountSettingsParse(raw).attentionDeliveryPolicyV1, pairedWrites, settingsWrites, catalogWrites, secretPromotions, requests, artifacts,
         setCatalogReadAvailable: available => { catalogReadAvailable = available; },
         readRecord: () => record, readRaw: () => raw,
         refuseCatalogWrites: (reason: typeof catalogRefusal) => { catalogRefusal = reason; },

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
@@ -159,9 +160,9 @@ describe('Action policy controls through their canonical Action', () => {
                 } },
             }) });
             try {
-                const screen = await renderSettingsView(<ActionSettingsDetailContent actionId={
+                const screen = await renderWithBoundAccountSettings(renderSettingsView, <ActionSettingsDetailContent actionId={
                     control === 'spawn field' || control === 'allow list' ? 'session.spawn_new' : 'review.start'
-                } />);
+                } />, account);
                 if (control === 'allow list') await screen.pressByTestIdAsync('settings-actions:session-start-allow-lists:agents');
                 const change = (alternate = false) => {
                     if (control === 'audience') {

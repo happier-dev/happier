@@ -8,6 +8,7 @@ import {
     standardCleanup,
 } from '@/dev/testkit';
 import { createLayoutChangeEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings, readVoiceProviderSettingsConfig, voiceSettingsParse, writeLocalConversationVoiceSettings, writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
@@ -29,14 +30,12 @@ function VoiceSettingsIntentDetailsScreen(props: Readonly<{ intent: VoiceSetting
         case 'advanced': screen = <VoiceAdvancedSettingsScreen />; break;
     }
     return (
-        <InjectedAuthProvider credentials={account?.credentials ?? null}>
-            <ModalProvider>
+        <ModalProvider>
             <DestinationInstanceHost tabId="voice-support" ref={{ kind: 'settings', params }}
                 pathname={`/settings/voice/${props.intent}`} focused visible navigation={navigation}>
                 {screen}
             </DestinationInstanceHost>
-            </ModalProvider>
-        </InjectedAuthProvider>
+        </ModalProvider>
     );
 }
 
@@ -134,7 +133,7 @@ async function renderVoiceSettings(intent: VoiceSettingsIntent, happierVoiceEnab
             ...settings, ...normalizeVoiceSettingsLocalDelta({ voice: settings.voice }, settings),
         }), { features: buildServerFeaturesResponse({ voiceEnabled: true, happierVoiceEnabled }) });
     } else account.replaceVoice(voiceSettingsParse(voiceState));
-    return renderSettingsView(<VoiceSettingsIntentDetailsScreen intent={intent} />, {
+    return renderWithBoundAccountSettings(renderSettingsView, <VoiceSettingsIntentDetailsScreen intent={intent} />, account, {
         createNodeMock: (node) => {
             const top = SECTION_TOPS[String(node.props?.testID)];
             return top === undefined ? null : box(top, 320);

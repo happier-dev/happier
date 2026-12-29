@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -25,10 +26,6 @@ afterEach(() => {
     storage.setState(originalState, true);
 });
 
-const flush = () => act(async () => {
-    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setTimeout(resolve, 5));
-});
-
 // Real Home, Account and Settings Action owners; only HTTP and credential storage are synthetic.
 it('turns referral links off through the synced Account setting', async () => {
     // The setting belongs to Cloud plans: the Settings Action refuses it while `plans` is off.
@@ -42,15 +39,13 @@ it('turns referral links off through the synced Account setting', async () => {
         handleRequest: async (path) => path.startsWith('/v1/provider-offers') ? Response.json({ offers: [] }) : null,
     });
     try {
-        const screen = await renderScreen(<PlanFundingScreen />);
-        await flush();
+        const screen = await renderWithBoundAccountSettings(renderScreen, <PlanFundingScreen />, account);
         const control = screen.findByTestId('plan-funding-referral-switch')!;
         expect(control.props.value).toBe(true);
 
         await act(async () => { control.props.onValueChange(false); });
 
         await vi.waitFor(() => expect(account.persistedSettings.showReferralLinks).toBe(false));
-        await flush();
-        expect(screen.findByTestId('plan-funding-referral-switch')?.props.value).toBe(false);
+        await vi.waitFor(() => expect(screen.findByTestId('plan-funding-referral-switch')?.props.value).toBe(false));
     } finally { await account.dispose(); }
 });
