@@ -64,7 +64,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let reacting: string | null = null;
     let writing: Promise<boolean> | null = null;
     let refreshing: Promise<void> | null = null;
-    let notice: string | null = null;
+    let notice: string | { earlierPage: string } | null = null;
     let retryRead = false;
     const pinListeners = new Set<(pins: readonly ArtifactReviewPinV1[]) => void>();
     let listRenderAbort: AbortController | null = null;
@@ -207,10 +207,11 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     function closeReactorList() {
         panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.close();
     }
-    function fail(failure: PublicShareReviewFailure, offerReadRetry = false) {
-        notice = FAILURE_COPY[failure];
+    function fail(failure: PublicShareReviewFailure, read?: 'newest' | 'earlier') {
         const reviewEnded = failure === 'comments_disabled' || failure === 'unavailable';
-        retryRead = offerReadRetry && !reviewEnded;
+        const copy = FAILURE_COPY[failure];
+        notice = read === 'earlier' && !reviewEnded ? { earlierPage: copy } : copy;
+        retryRead = read === 'newest' && !reviewEnded;
         if (!reviewEnded) return;
         closeReactorList();
         review = null;
@@ -248,7 +249,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     ...lastReview,
                     commentMode: failure === 'comments_disabled' ? 'view_only' : lastReview.commentMode,
                 };
-                fail(result.failure, true);
+                fail(result.failure, 'newest');
             }
         }
     }
@@ -599,8 +600,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         } else if (review) footer.replaceChildren(element('p', { 'data-comments-note': '' }, `${modeLine(review)} Ask the owner if you want to add one.`));
         else footer.replaceChildren();
         anchors?.setPickingEnabled?.(canPost());
-        const retryHint = notice === FAILURE_COPY.network_error || notice === FAILURE_COPY.invalid || notice === FAILURE_COPY.rate_limited;
-        statusText.textContent = notice ? notice + (retryRead ? ' ' : retryHint ? ' Try again.' : '') : '';
+        const copy = typeof notice === 'string' ? notice : notice?.earlierPage;
+        const retryHint = copy === FAILURE_COPY.network_error || copy === FAILURE_COPY.invalid || copy === FAILURE_COPY.rate_limited;
+        statusText.textContent = copy ? copy + (retryRead ? ' ' : retryHint ? ' Try again.' : '') : '';
         if (retryRead && retry.parentNode !== status) status.append(retry);
         else if (!retryRead && retry.parentNode === status) retry.remove();
         status.hidden = !notice;
@@ -619,19 +621,21 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const reviewAtRequest = review;
         const result = await client.list(beforeSeq);
         if (signal.aborted || review !== reviewAtRequest || (beforeSeq !== undefined && beforeSeq !== nextBeforeSeq)) return;
-        if (!result.ok) fail(result.failure, beforeSeq === undefined);
+        if (!result.ok) fail(result.failure, beforeSeq === undefined ? 'newest' : 'earlier');
         else if (beforeSeq === undefined) acceptNewest(result.value, reviewAtRequest);
-        else if (sameReviewPolicy(reviewAtRequest, result.value.review)) {
+        else {
+            if (typeof notice === 'object') notice = null;
+            if (!sameReviewPolicy(reviewAtRequest, result.value.review)) {
+                applyNarrowerAudience(result.value);
+                // Start from the first page Home admits under the changed policy.
+                await refresh(true);
+                return;
+            }
             // Paging extends the rows and cursor. Only the newest page replaces the review policy.
             const known = new Set(comments.map(comment => comment.id));
             comments = [...comments, ...result.value.comments.filter(comment => !known.has(comment.id))];
             nextBeforeSeq = result.value.nextBeforeSeq;
             if (nextBeforeSeq === null) discardMissingDrafts();
-        } else {
-            applyNarrowerAudience(result.value);
-            // Start from the first page Home admits under the changed policy.
-            await refresh(true);
-            return;
         }
         loaded = true;
         render();
@@ -684,7 +688,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (!comments.some(comment => comment.id === selected)) selected = null;
         }
         review = newest.review;
-        if (retryRead || notice === FAILURE_COPY.network_error || notice === FAILURE_COPY.comment_missing
+        if (retryRead || typeof notice === 'object' || notice === FAILURE_COPY.network_error || notice === FAILURE_COPY.comment_missing
             || notice === FAILURE_COPY.comments_disabled || notice === FAILURE_COPY.unavailable) notice = null;
         retryRead = false;
     }
@@ -708,7 +712,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, restart) : first;
             if (!result || !isCurrent()) return;
             if (!result.ok) {
-                fail(result.failure, true);
+                fail(result.failure, 'newest');
             } else {
                 acceptNewest(result.value, previous);
             }

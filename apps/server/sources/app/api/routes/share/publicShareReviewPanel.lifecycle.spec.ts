@@ -1617,6 +1617,58 @@ it("retries the first comments read without clearing the guest's draft", async (
   }
 });
 
+it.each([false, true])("clears a recovered earlier page's outage (independent write outage: %s)", async writeFailed => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const newest = plainComment("newest", "Newest comment", 3);
+  const earlier = plainComment("earlier", "Earlier comment", 2);
+  const oldest = plainComment("oldest", "Oldest comment", 1);
+  const recoveredPage = createDeferred<Response>();
+  const earlierPage = vi.fn()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockReturnValueOnce(recoveredPage.promise);
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    if (init?.method === "POST") return new Response(null, { status: 503 });
+    switch (new URL(String(url)).searchParams.get("beforeSeq")) {
+      case null: return Response.json({ ...openReview, nextBeforeSeq: 3, comments: [newest] });
+      case "3": return earlierPage();
+      case "2": return Response.json({ ...openReview, nextBeforeSeq: null, comments: [oldest] });
+      default: throw new Error("Unexpected comments cursor");
+    }
+  });
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Newest comment"));
+    const status = panel.querySelector<HTMLElement>("[data-comments-status]")!;
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(status.hidden).toBe(false));
+
+    clickButton(panel, "Load earlier comments");
+    const name = panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!;
+    name.value = "Guest";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    const draft = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+    draft.value = "Keep this draft";
+    draft.dispatchEvent(new Event("input", { bubbles: true }));
+    if (writeFailed) {
+      panel.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      await vi.waitFor(() => expect(status.hidden).toBe(false));
+    }
+    recoveredPage.resolve(Response.json({ ...openReview, nextBeforeSeq: 2, comments: [earlier] }));
+    await vi.waitFor(() => expect(panel.textContent).toContain("Earlier comment"));
+    expect(panel.textContent).toContain("Newest comment");
+    expect(draft.value).toBe("Keep this draft");
+    expect(status.hidden).toBe(!writeFailed);
+    clickButton(panel, "Load earlier comments");
+    await vi.waitFor(() => expect(panel.textContent).toContain("Oldest comment"));
+    expect(panel.querySelector("[data-comments-more]")).toBeNull();
+    expect(status.hidden).toBe(!writeFailed);
+  } finally {
+    controller.abort();
+  }
+});
+
 it("offers a guest a retry after a refused tab refresh and keeps their reply", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
