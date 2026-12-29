@@ -221,7 +221,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                 if (path === '/v1/features' || path === '/v1/features/authenticated') {
                     const features = createRootLayoutFeaturesResponse({
                         features: { bots: { enabled: true }, ...(sessionPluginUiEnabled
-                            ? { plugins: { enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true } } } }
+                            ? { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } }
                             : {}) },
                         capabilities: { serverIdentity: { serverIdentityId: url.hostname === 'projection.home.test' ? SERVER_IDENTITY_ID : null } },
                     });
