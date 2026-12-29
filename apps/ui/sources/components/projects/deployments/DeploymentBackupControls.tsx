@@ -75,6 +75,7 @@ import { BackupVaultPreviewConsentSchema } from '@happier-dev/protocol/auth/host
 import { prepareHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { tLoose } from '@/text';
 import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
+import { BackupReceiverEndpointV1Schema } from '@happier-dev/protocol/machines/setup/backupReceiverV1';
 import { MachineSetupV1Schema } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { useMachineListForServer } from '@/sync/store/hooks';
 import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
@@ -588,6 +589,7 @@ const STORE_BACKUP_QUERY = 'backup';
 const BACKUP_DESTINATION_SECTIONS = Object.freeze(['familiesById.backupDestinations']);
 const BACKUP_RECEIVER_SECTIONS = Object.freeze(['familiesById.machineRecipes']);
 const BACKUP_RECEIVER_SUPPLIED_INPUTS = Object.freeze(['senderPublicKey']);
+const BACKUP_RECEIVER_REQUIRED_INPUTS = Object.freeze(['endpoint']);
 const destinationFieldOptions = buildSessionActionFieldOptionsResolver({});
 
 type BackupDestination = NonNullable<NonNullable<ReturnType<typeof usePluginUiProjectionCurrentness>['pluginUiProjection']>['backupDestinationsById']>[string];
@@ -868,7 +870,9 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       occurrenceId: destination.definition.id, descriptor: destination.definition },
     bindings,
   }), [anotherMachine, candidate, destination, bindings, props.detail.environment.id]);
-  const configuration = anotherMachine ? destinationSetup && receiverProjection.interactionEnabled
+  const receiverEndpoint = React.useMemo(() => BackupReceiverEndpointV1Schema.safeParse(destinationSetup?.receiverInputs.endpoint),
+    [destinationSetup?.receiverInputs.endpoint]);
+  const configuration = anotherMachine ? destinationSetup && receiverProjection.interactionEnabled && receiverEndpoint.success
     && receiverInputState.rows.length > 0 && receiverInputState.valid && candidate?.success ? candidate.data : null
     : prepared?.ok ? prepared.configuration : null;
   // A required credential that is neither chosen here nor already bound makes Save fail: say so before it is pressed.
@@ -879,6 +883,8 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   // Why Save waits, in the order the sheet asks: where, what, then the credential.
   const incompleteReason = complete ? null
     : !sources.length && sourceChoices.length ? t('projects.deployments.settingsSections.setupNeedsSource')
+    : anotherMachine && destinationSetup && receiverProjection.interactionEnabled && !receiverEndpoint.success
+      ? t('projects.deployments.settingsSections.setupNeedsReceiverEndpoint')
     : configuration === null && !anotherMachine && !config ? t('projects.deployments.settingsSections.setupNeedsDestination')
     : prepared?.ok === false ? readDeploymentRefusalRecovery(prepared.code)?.remedy
     : missingRole ? t('projects.deployments.settingsSections.setupNeedsCredential', { credential: credentialLabel(missingRole.role) })
@@ -1038,7 +1044,8 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         }} />
       {destinationSetup && receiverProjection.interactionEnabled ? <MachineSetupRecipeInputs setup={receiverSetup}
         projection={receiverProjection.pluginUiProjection} scope={props.lifetime?.scope}
-        suppliedInputKeys={BACKUP_RECEIVER_SUPPLIED_INPUTS} testID={`${id}.receiver.inputs`}
+        suppliedInputKeys={BACKUP_RECEIVER_SUPPLIED_INPUTS} requiredInputKeys={BACKUP_RECEIVER_REQUIRED_INPUTS}
+        testID={`${id}.receiver.inputs`}
         onChange={setup => {
           const item = setup.items?.[0];
           if (item?.kind !== 'setupRecipe') return;
@@ -1132,6 +1139,19 @@ function BackupCredentialRoleItem(props: Readonly<{
       title={t('projects.deployments.settingsSections.credentialChoose')} disabled={props.locked} onPress={props.onChoose} /> : undefined} />;
 }
 
+function describeBackupSetupIncomplete(code: string): string {
+  switch (code) {
+    case 'backup_receiver_endpoint_required':
+      return t('projects.deployments.settingsSections.setupNeedsReceiverEndpoint');
+    case 'backup_receiver_same_machine':
+      return t('projects.deployments.settingsSections.setupNeedsDifferentReceiver');
+    case 'no_shared_private_network':
+      return t('projects.deployments.settingsSections.setupNeedsSharedReceiverNetwork');
+    default:
+      return t('projects.deployments.settingsSections.setupIncomplete');
+  }
+}
+
 /** The typed Configure result is shared by first setup and edits of a saved configuration. */
 export function DeploymentBackupConfigurationResult(props: Readonly<{
   result: DeploymentBackupConfigureResultV1 | null; machine: string; testID: string; capacity?: StoragePathCapacityV1;
@@ -1145,7 +1165,7 @@ export function DeploymentBackupConfigurationResult(props: Readonly<{
     {result?.kind === 'needsBinding' ? <Item testID={`${id}.needsBinding`} title={t('projects.deployments.settingsSections.credentialMissing')}
       subtitle={result.missingRoles.map(credentialLabel).join(', ')} mode="info" /> : null}
     {result?.kind === 'setupIncomplete' ? <SurfaceStateCard testID={`${id}.setupIncomplete`} kind="error" size="line"
-      title={t('projects.deployments.settingsSections.setupIncomplete')} diagnosticCode={result.errorCode} /> : null}
+      title={describeBackupSetupIncomplete(result.errorCode)} diagnosticCode={result.errorCode} /> : null}
   </>;
 }
 

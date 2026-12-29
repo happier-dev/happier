@@ -600,7 +600,14 @@ it('sets up another Machine through its receiver recipe and retains settled cred
     expect(capacityReads).toEqual([]);
     const recipe = screen.findAllByType(MachineSetupRecipeInputs)[0]!;
     expect(recipe.props.suppliedInputKeys).toEqual(['senderPublicKey']);
-    await act(async () => recipe.props.onChange({ items: [{ kind: 'setupRecipe', selection: { ref: recipeRef, inputs: receiverInputs } }] }));
+    const { endpoint, ...inputsWithoutEndpoint } = receiverInputs;
+    await act(async () => recipe.props.onChange({ items: [{ kind: 'setupRecipe', selection: { ref: recipeRef, inputs: inputsWithoutEndpoint } }] }));
+    const testDisabled = () => screen.findAll(node => node.props.testID === 'receiver-setup.test' && node.props.disabled !== undefined)[0]?.props.disabled;
+    expect(testDisabled()).toBe(true);
+    expect(screen.getTextContent()).toContain(t('projects.deployments.settingsSections.setupNeedsReceiverEndpoint'));
+    expect(screen.findAllByType(HappierInputField).find(field => field.props.field.path === 'endpoint')?.props.field.required).toBe(true);
+    expect(configure).not.toHaveBeenCalled();
+    await act(async () => recipe.props.onChange({ items: [{ kind: 'setupRecipe', selection: { ref: recipeRef, inputs: { ...inputsWithoutEndpoint, endpoint } } }] }));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(formatMachineBytes(16384, 'storage')));
     expect(capacityReads).toEqual([{ machineId: receiver.id, path: receiverInputs.repositoryPath }]);
     await act(async () => recipe.props.onChange({ items: [{ kind: 'setupRecipe', selection: { ref: recipeRef,
@@ -609,8 +616,13 @@ it('sets up another Machine through its receiver recipe and retains settled cred
     expect(screen.getTextContent()).not.toContain(formatMachineBytes(16384, 'storage'));
     await act(async () => recipe.props.onChange({ items: [{ kind: 'setupRecipe', selection: { ref: recipeRef, inputs: receiverInputs } }] }));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(formatMachineBytes(16384, 'storage')));
+    configure.mockImplementationOnce(async input => ({
+      kind: 'setupIncomplete', errorCode: 'no_shared_private_network', destinationSetup: input.destinationSetup!,
+    }));
     await screen.pressByTestIdAsync('receiver-setup.test');
-    expect(configure).toHaveBeenCalledWith(expect.objectContaining({ intent: 'test', destinationSetup: {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.deployments.settingsSections.setupNeedsSharedReceiverNetwork')));
+    await screen.pressByTestIdAsync('receiver-setup.test');
+    expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'test', destinationSetup: {
       kind: 'anotherMachine', machineId: receiver.id, expectedInstallationId: receiver.installationId, receiverInputs },
       configuration: expect.objectContaining({ destinationRef: SFTP_BACKUP_DESTINATION_REF_V1 }) }));
     await screen.pressByTestIdAsync('receiver-setup.save');

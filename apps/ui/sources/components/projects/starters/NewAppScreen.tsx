@@ -266,12 +266,14 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const userInteractedRef = React.useRef(false);
   const [restoredFromClosed, setRestoredFromClosed] = React.useState(initialSessionDraft !== null);
   // The step's one search (lab f1src): Your code narrows its repositories, starters and the catalog ask their
-  // registry read with the same query (the Store's search owner). A repository link is no search term: it asks the
-  // catalog alone, for the app that repository is.
+  // registry read with the same query (the Store's search owner). A repository address asks the catalog for that app.
   const [query, setQuery] = React.useState(initialSessionDraft?.query ?? '');
   const [settledQuery, setSettledQuery] = React.useState(initialSessionDraft?.query.trim() ?? '');
-  const search = isRepositoryAddressCandidate(query) || isRepositoryAddressCandidate(settledQuery) ? '' : settledQuery;
-  const addressedRepository = (isRepositoryAddressCandidate(query) ? readRepositoryAddressName(settledQuery) : null) ?? '';
+  const typedRepositoryName = readRepositoryAddressName(query);
+  const settledRepositoryName = readRepositoryAddressName(settledQuery);
+  const search = typedRepositoryName || settledRepositoryName || isRepositoryAddressCandidate(query)
+    || isRepositoryAddressCandidate(settledQuery) ? '' : settledQuery;
+  const addressedRepository = typedRepositoryName ? settledRepositoryName ?? '' : '';
   const registrySearch = React.useMemo(() => createAdvancedDebounce(setSettledQuery,
     { delay: REGISTRY_SEARCH_PAUSE_MS, immediateCount: 0 }), []);
   React.useEffect(() => registrySearch.cancel, [registrySearch]);

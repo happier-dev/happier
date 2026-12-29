@@ -290,7 +290,7 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
         }
     });
 
-    it('projects custodian-discovered PostgreSQL on a granted own-server runtime Link when Environment content is redacted', async () => {
+    it.each(['discovered', 'unavailable'] as const)('presents %s database discovery on a granted own-server runtime Link with redacted content', async discovery => {
         const { DeploymentEnvironmentDetail } = await import('./DeploymentEnvironmentDetail');
         const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
         const runtimeLink = {
@@ -348,7 +348,9 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
                             environment: redactedEnv,
                             title: 'Shared environment',
                             content: null,
-                            databaseTargets: [grantedDescriptor, siblingDescriptor],
+                            ...(discovery === 'discovered' ? { databaseTargets: [grantedDescriptor, siblingDescriptor] } : {
+                                databaseSubjectFailure: { code: 'plugin_activation_failed', retryable: false },
+                            }),
                             ...(query.database === 'database' ? {
                                 selected: { detail, address: { kind: 'selfHosted' as const, data: { service: 'database', engine: 'postgres' as const } } },
                                 workbenchTarget: { ok: true as const, value: grantedDescriptor },
@@ -378,16 +380,25 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
             );
             await vi.waitFor(() => {
                 expect(screen.findByTestId('project-deployments.environment.redacted')).toBeTruthy();
-                expect(screen.findByTestId('project-deployments.environment.data.database.database')).toBeTruthy();
+                if (discovery === 'discovered') {
+                    expect(screen.findByTestId('project-deployments.environment.data.database.database')).toBeTruthy();
+                } else {
+                    expect(screen.getTextContent()).toContain('Database details aren’t available in this shared environment.');
+                }
             });
             expect(screen.findByTestId('project-deployments.environment.data.empty')).toBeNull();
             expect(screen.findByTestId('project-deployments.environment.data.database.secret-db')).toBeNull();
             expect(screen.findByTestId('project-deployments.environment.data.add')).toBeNull();
             expect(screen.findByTestId('project-deployments.environment.deploy')).toBeNull();
-            await act(async () => {
-                screen.pressByTestId('project-deployments.environment.data.database.database');
-            });
-            expect(openedDatabases).toEqual(['database']);
+            if (discovery === 'discovered') {
+                await act(async () => {
+                    screen.pressByTestId('project-deployments.environment.data.database.database');
+                });
+                expect(openedDatabases).toEqual(['database']);
+            } else {
+                expect(screen.getTextContent()).not.toContain('plugin_activation_failed');
+                expect(screen.getTextContent()).not.toContain('Couldn’t open this environment');
+            }
         } finally {
             controller.retire();
         }

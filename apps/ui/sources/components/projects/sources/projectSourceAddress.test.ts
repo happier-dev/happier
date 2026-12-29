@@ -9,6 +9,7 @@ describe('Source address presentation', () => {
         ['github.com/sissbruecker/linkding/tree/master', 'linkding'],
         ['git@github.com:sissbruecker/linkding.git', 'linkding'],
         ['git.acme.test:3000/tools/linkding', 'linkding'],
+        ['sissbruecker/linkding', 'linkding'],
         ['linkding', null],
     ])('reads the repository name out of a pasted address (%s)', (address, name) => {
         expect(readRepositoryAddressName(address)).toBe(name);

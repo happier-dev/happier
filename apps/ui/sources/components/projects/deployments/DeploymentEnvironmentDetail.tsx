@@ -772,9 +772,9 @@ export const DeploymentEnvironmentDetail = React.memo(
         ?? (redactedDataRead.snapshot.status === 'unavailable' ? redactedDataRead.snapshot.failure : null);
       const discoveredState = redactedOwnServer
         ? redactedDataRead.snapshot.status === 'loading' && !redactedItem
-          ? ({ kind: 'loading' as const })
+          ? 'loading' as const
           : discoveredFailure && (discoveredDatabases?.length ?? 0) === 0
-            ? ({ kind: 'failed' as const, code: discoveredFailure.code, onRetry: () => { redactedDataRead.refresh(); } })
+            ? 'unavailable' as const
             : undefined
         : undefined;
       return (

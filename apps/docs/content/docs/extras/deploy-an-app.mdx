@@ -109,7 +109,8 @@ repository in **New app**, then choose a hosted platform in **Where it
 runs**. Connect the deployment provider, choose the target and branch, and
 review the deployment. Happier saves the new Project Source when you confirm.
 If the catalog has an app with the repository's name, it comes first under
-**From the catalog**.
+**From the catalog**. You can also find this suggestion by entering the
+repository as `owner/name`.
 The deployment provider must have access to the repository. If your private
 repository uses a Happier Broker connection, choose its saved Project Source
 before starting the deployment.
@@ -924,8 +925,10 @@ if your storage requires one.
 
 Other destination options can include a folder on the deployment Machine,
 an SFTP server or **Another Machine**. The setup form shows the fields and
-credentials for the selected destination. A backup on the deployment Machine's
-own disk shares that disk's failure risk.
+credentials for the selected destination. For **Another Machine**, enter the
+destination's SSH port and its address on the private network both Machines
+share. A backup on the deployment Machine's own disk shares that disk's
+failure risk.
 
 In 0.3 development builds, an Environment manager can choose **Change…** beside
 the destination to back up to another place. Backups made so far stay in the old

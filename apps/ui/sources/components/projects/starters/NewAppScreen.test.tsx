@@ -276,6 +276,10 @@ it('leads the catalog tiles with the app whose repository was pasted, and keeps 
       expect(text.indexOf('Linkding')).toBeLessThan(text.indexOf('9router'));
       await paste('https://github.com/acme/ops-tools');
       await waitForHomeGovernance(() => expect(tiles()).toEqual(['9router', 'activepieces']));
+      await paste('sissbruecker/linkding');
+      await waitForHomeGovernance(() => expect(tiles()).toEqual(['9router', 'linkding']));
+      const shortAddressText = screen.getTextContent();
+      expect(shortAddressText.indexOf('Linkding')).toBeLessThan(shortAddressText.indexOf('9router'));
     } finally { await screen.unmount(); }
   } finally {
     await standardCleanup();

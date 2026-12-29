@@ -106,7 +106,7 @@ export function DeploymentDataCard(props: Readonly<{
   onOpen?: (database: string, environmentId?: string) => void;
   /** Custodian-discovered native data services when Environment content is redacted (Q020). */
   discoveredDatabases?: DeploymentDataServiceReadItemV1['databaseTargets'];
-  discoveredState?: Readonly<{ kind: 'loading' } | { kind: 'failed'; code: string; onRetry: () => void }>;
+  discoveredState?: 'loading' | 'unavailable';
 }>) {
   const databases = props.detail.content?.template?.data;
   const referenced = useReferencedDatabases(props.detail, props.controller, props.presented !== false);
@@ -124,11 +124,11 @@ export function DeploymentDataCard(props: Readonly<{
     || (openedById.get(link.targetLink.id)?.content ?? link.content)?.providerResourceOrigin !== undefined);
   const id = 'project-deployments.environment.data';
   const hasRows = hasData || shown.length > 0 || (referenced?.items.length ?? 0) > 0;
-  const loading = (targets.length > 0 && choices.kind === 'loading') || props.discoveredState?.kind === 'loading'
+  const loading = (targets.length > 0 && choices.kind === 'loading') || props.discoveredState === 'loading'
     || referenced?.status === 'loading';
-  const discoveredFailed = props.discoveredState?.kind === 'failed' ? props.discoveredState : null;
-  // A guest who can't read what the app runs is told nothing about databases rather than that they are unavailable.
-  if (redacted && !hasRows && composePending && !loading && !discoveredFailed && referenced?.status !== 'unavailable'
+  const discoveryUnavailable = props.discoveredState === 'unavailable';
+  // A redacted environment with an empty discovery has no data to show.
+  if (redacted && !hasRows && composePending && !loading && !discoveryUnavailable && referenced?.status !== 'unavailable'
     && (targets.length === 0 || choices.kind === 'ready')) return null;
   return (
     <ItemGroup testID={id} title={t('projects.deployments.dataTitle')}
@@ -176,14 +176,13 @@ export function DeploymentDataCard(props: Readonly<{
       {choices.kind === 'failed' ? <SurfaceStateCard testID={`${id}.failed`} size="line" kind="error"
         title={t('projects.deployments.environmentErrorTitle')} diagnosticCode={choices.code}
         action={{ label: t('common.retry'), onPress: retry }} /> : null}
-      {discoveredFailed ? <SurfaceStateCard testID={`${id}.failed`} size="line" kind="error"
-        title={t('projects.deployments.environmentErrorTitle')} diagnosticCode={discoveredFailed.code}
-        action={{ label: t('common.retry'), onPress: discoveredFailed.onRetry }} /> : null}
+      {discoveryUnavailable ? <SurfaceStateCard testID={`${id}.discoveryUnavailable`} size="line" kind="unavailable"
+        title={t('projects.deployments.overviewStatus.dataDiscoveryUnavailable')} /> : null}
       {referenced?.status === 'unavailable' ? <SurfaceStateCard testID={`${id}.referenceFailed`} size="line" kind="error"
         title={t('projects.deployments.environmentErrorTitle')} diagnosticCode={referenced.reason}
         action={referenced.retryable ? { label: t('common.retry'), onPress: referenced.retry } : undefined} /> : null}
       {!hasRows && !(composePending && props.detail.content?.definition.kind === 'stored') && (targets.length === 0 || choices.kind === 'ready')
-        && !loading && !discoveredFailed && referenced?.status !== 'unavailable' ? <SurfaceStateCard testID={`${id}.empty`} size="line" kind="empty"
+        && !loading && !discoveryUnavailable && referenced?.status !== 'unavailable' ? <SurfaceStateCard testID={`${id}.empty`} size="line" kind="empty"
         title={t(composePending ? 'projects.deployments.overviewStatus.dataComposePending' : 'projects.deployments.dataEmptyShort')}
         {...(props.onAdd ? { action: { label: t('projects.deployments.dataAdd'), onPress: props.onAdd } } : {})} /> : null}
       {hasData && props.detail.content?.backup && props.onBackups ? <Item testID={`${id}.backups`}

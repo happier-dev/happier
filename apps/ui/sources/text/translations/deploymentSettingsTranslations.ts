@@ -303,6 +303,9 @@ export type DeploymentSettingsTranslations = Readonly<{
   setupCreatingRepository: string;
   setupAnotherMachine: string;
   setupReceiverMachine: string;
+  setupNeedsReceiverEndpoint: string;
+  setupNeedsDifferentReceiver: string;
+  setupNeedsSharedReceiverNetwork: string;
   setupLocalWarning: string;
   setupLocalGrowth: string;
   vaultPhraseTitle: string;
@@ -540,6 +543,9 @@ export const deploymentSettingsTranslations = {
     setupCreatingRepository: "Creating the repository…",
     setupAnotherMachine: "Another Machine",
     setupReceiverMachine: "Destination Machine",
+    setupNeedsReceiverEndpoint: "Enter the destination Machine’s private SSH address and port.",
+    setupNeedsDifferentReceiver: "Choose a destination Machine other than the backup source.",
+    setupNeedsSharedReceiverNetwork: "Enter the destination’s address on a private network shared by both Machines.",
     setupLocalWarning: "On this Machine · not an off-site copy",
     setupLocalGrowth: "This disk can fill up.",
     vaultPhraseTitle: "Recovery phrase",
