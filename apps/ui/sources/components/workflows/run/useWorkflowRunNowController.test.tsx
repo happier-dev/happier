@@ -318,6 +318,34 @@ describe('useWorkflowRunNowController', () => {
     await waitForHomeGovernance(() => expect(modals.some(entry => entry.type === 'alert')).toBe(true));
     expect(executeMock).toHaveBeenCalledTimes(1);
   });
+  it('shows the saved Workflow title in the sheet for its assigned key', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { resetWorkflowLibraryReadsForTests } = await import('../library/workflowLibraryReads');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { ShortcutsSheet } = await import('@/keyboard/shortcutsSheet/ShortcutsSheet');
+    const { renderScreen } = await import('@/dev/testkit');
+    const definitionId = '00000000-0000-4000-8000-000000001131';
+    const title = 'Review the staging rollout';
+    await createWorkflowDefinition({ definitionId, metadata: { title },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      }, inputs: [] }) });
+    resetWorkflowLibraryReadsForTests();
+    const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+    homes.answer(homeA, '/v1/features', { body: features });
+    homes.answer(homeA, '/v1/features/authenticated', { body: features });
+    primeServerFeaturesSnapshot({ serverId: homeA, snapshot: { status: 'ready', features } });
+    const commandId = `workflow:${definitionId}`;
+    const screen = await renderScreen(<ShortcutsSheet onClose={() => {}} platform="macos" host="browser"
+      singleKeyShortcutsEnabled disabledCommandIds={[]} overrides={{ [commandId]: [{ binding: 'Ctrl+J' }] }} />);
+    try {
+      expect(screen.findByTestId(`shortcuts-sheet-row-${commandId}`)).not.toBeNull();
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(title));
+      expect(screen.getTextContent()).not.toContain(definitionId);
+    } finally { await screen.unmount(); }
+  });
+
   it('defers workflow definition fetches when useSavedWorkflowCommands is enabled with demanded=false, then loads on demanded=true', async () => {
     savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
     const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
