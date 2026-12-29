@@ -6,7 +6,7 @@ import type { PrincipalRefV1 } from '../teams/principal.js';
 import type { ResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 import { TodoItemV1StoredSchema, type TodoItemV1, type TodoSessionLinkJsonPortV1 } from './todoSessionLinkV1.js';
 import {
-  buildTaskAddressKeyV1, TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantsListResponseV1Schema,
+  TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, buildTaskAddressKeyV1, TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantsListResponseV1Schema,
   TaskAccessGrantMutationResponseV1Schema, TaskAccessRecipientCensusResponseV1Schema,
   TaskRecipientKeyEnvelopeCommitResponseV1Schema, TaskResourceErrorResponseV1Schema, TaskOwedRecipientCensusPageV1Schema,
   type TaskResourceV1, type TaskResourceAddressV1, type TaskAccessGrantSetRequestV1, type TaskResourceContentV1, type TaskResourceSelectionV1,
@@ -19,6 +19,8 @@ export class TaskResourceClientErrorV1 extends Error {
 /** HTTP and platform crypto are the only adapters; task semantics remain in the Todo owner. */
 export type TaskResourceClientOptionsV1 = Readonly<{
   accountId: string;
+  /** This invocation's admitted sign-in has no local content key. Only the exact read can report presence using a Home row. */
+  contentKeyWithheld?: boolean;
   admitPlainItem?: (own: boolean) => void;
   readHomeId?: () => string | null | undefined | Promise<string | null | undefined>;
   requireCurrent: () => void;
@@ -40,7 +42,9 @@ export type TaskRecipientAdmissionsV1 = (taskAddressKey: string) => ItemRecipien
 export type OpenedTaskResourceV1 = Readonly<{ resource: TaskResourceV1; todo: TodoItemV1; dataKey: Uint8Array | null }>;
 function fail(code: string): never { throw new TaskResourceClientErrorV1(code); }
 export async function openTaskResourceContentV1(resource: TaskResourceV1,
-  options: Pick<TaskResourceClientOptionsV1, 'accountId' | 'admitPlainItem' | 'crypto' | 'requireCurrent'>): Promise<OpenedTaskResourceV1> {
+  options: Pick<TaskResourceClientOptionsV1, 'accountId' | 'admitPlainItem' | 'crypto' | 'requireCurrent'>,
+  contentKeyWithheld = false,
+): Promise<OpenedTaskResourceV1> {
   let value: unknown;
   let dataKey: Uint8Array | null = null;
   if (resource.encryptionMode === 'plain') {
@@ -51,11 +55,13 @@ export async function openTaskResourceContentV1(resource: TaskResourceV1,
     if (resource.content.t !== 'encrypted') fail('task_encryption_mode_mismatch');
     if ('k' in resource.content) {
       if (!resource.encryptedDataKey) fail('recipient_key_pending');
+      if (contentKeyWithheld) fail(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1);
       dataKey = await options.crypto.openKey(resource.encryptedDataKey);
-      if (!dataKey || dataKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES) fail('resource_encryption_material_unavailable');
+      if (!dataKey || dataKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES) fail(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1);
       value = await options.crypto.open(resource.content.c, dataKey);
     } else {
       if (resource.ownerAccountId !== options.accountId || resource.encryptedDataKey !== null) fail('task_encryption_mode_mismatch');
+      if (contentKeyWithheld) fail(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1);
       value = (await options.crypto.openAccount(resource.content.c)).value;
     }
   }
@@ -99,10 +105,23 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     return response.body;
   };
   const open = (resource: TaskResourceV1) => openTaskResourceContentV1(resource, options);
-  const read = async (address: TaskResourceAddressV1) => {
+  const readResource = async (address: TaskResourceAddressV1) => {
     const resource = TaskResourceV1Schema.parse(await request('GET', bindTaskResourcePathV1(address)));
     if (resource.ownerAccountId !== address.ownerAccountId || resource.taskId !== address.taskId) fail('task_content_invalid');
-    return open(resource);
+    return resource;
+  };
+  const read = async (address: TaskResourceAddressV1) => open(await readResource(address));
+  const readExact = async (address: TaskResourceAddressV1) => {
+    const resource = await readResource(address);
+    try {
+      const task = await openTaskResourceContentV1(resource, options, options.contentKeyWithheld);
+      return { kind: 'opened' as const, task };
+    } catch (error) {
+      if (!options.contentKeyWithheld || resource.encryptionMode !== 'e2ee' || !(error instanceof TaskResourceClientErrorV1)
+        || error.code !== TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1) throw error;
+      options.requireCurrent();
+      return { kind: 'present_content_withheld' as const, address, reason: TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 };
+    }
   };
   const list = async (filter?: Readonly<{ ownerAccountId?: string; selection?: TaskResourceSelectionV1 }>) => {
     const selection = filter?.selection;
@@ -122,7 +141,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       else {
         const resource = resources[index]!;
         const code = readRecord(outcome.reason).code;
-        const reason = code === 'resource_encryption_material_unavailable' ? code : 'task_content_invalid';
+        const reason = code === TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 ? code : 'task_content_invalid';
         unavailableTasks.push({ ownerAccountId: resource.ownerAccountId, taskId: resource.taskId,
           error: 'task_content_unavailable', reason });
       }
@@ -288,7 +307,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     if (!result.success) throw new TaskResourceClientErrorV1('task_receipt_incomplete', 'uncertain');
     return result.data;
   };
-  return { read, list, save, remove, grants, census, share, unshare, prepareOwed, preparePromotion,
+  return { read, readExact, list, save, remove, grants, census, share, unshare, prepareOwed, preparePromotion,
     prepare: async (address: TaskResourceAddressV1, admissions: TaskRecipientAdmissionsV1) =>
       prepareOpened(await read(address), admissions(buildTaskAddressKeyV1(address))) };
 }

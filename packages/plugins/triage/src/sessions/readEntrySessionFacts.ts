@@ -12,6 +12,7 @@ import type { TriageBulkEntrySelectionV1 } from '../ui/list/bulkSessionPlan.js';
 import type { TriageHandoffStartInputV1 } from '../actions/configuredActionRunProtocol.js';
 import type { TriageReviewWorkspacePreparationV1 } from '../ui/header/newSessionDestination.js';
 import type { TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
+import { triageExactReadContentWithheldError } from '../sourceResourceFailure.js';
 import { projectTriageEntrySessionLinkDisplay } from './entrySessionLinks.js';
 import { observedReviewWorkspacePreparationFor } from './entrySessionWorkspace.js';
 
@@ -88,6 +89,7 @@ export async function readTriageEntrySessionFactsV1(
     ]);
     if (signal.aborted) return null;
     const observed = TriageReobserveEntryResultV1Schema.parse(rawObserved);
+    if (observed.kind === 'present_content_withheld') throw triageExactReadContentWithheldError(observed.reason);
     if (observed.kind !== 'observed' || observed.observation.outcome.kind !== 'present') return null;
     const detail = TriageReadEntryDetailResultV1Schema.parse(rawDetail);
     if (detail.kind !== 'read') return null;

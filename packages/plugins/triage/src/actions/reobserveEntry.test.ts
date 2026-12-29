@@ -298,7 +298,7 @@ describe('reobserveTriageEntry', () => {
     });
   });
 
-  it('rejects a source answer about a different entry instead of folding it', async () => {
+  it.each(['present', 'withheldMismatch', 'withheldMatch'] as const)('qualifies the exact source reference for %s', async mode => {
     const result = await reobserveTriageEntry({
       entryRef: fixture.detailInput.observation.entryRef,
       sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
@@ -316,14 +316,18 @@ describe('reobserveTriageEntry', () => {
         operations: { get: {} as never },
         surfaces: {},
       }] }),
-      executeGet: async () => ({
-        ...fixture.getResult,
-        localRef: { ...fixture.getResult.localRef, entryId: '18' },
-      }),
+      executeGet: async () => mode === 'present'
+        ? { ...fixture.getResult, localRef: { ...fixture.getResult.localRef, entryId: '18' } }
+        : { kind: 'present_content_withheld', localRef: mode === 'withheldMatch'
+          ? fixture.getResult.localRef : { ...fixture.getResult.localRef, entryId: '18' },
+          reason: 'resource_encryption_material_unavailable' },
       nowMs: () => 1_760_000_800_000,
     });
 
-    expect(result).toEqual({ kind: 'rejected', reason: 'refMismatch' });
+    expect(result).toEqual(mode === 'withheldMatch'
+      ? { kind: 'present_content_withheld', entryRef: fixture.detailInput.observation.entryRef,
+        reason: 'resource_encryption_material_unavailable' }
+      : { kind: 'rejected', reason: 'refMismatch' });
   });
 
   it('cancels a held source get when its caller aborts and ignores its late answer', async () => {

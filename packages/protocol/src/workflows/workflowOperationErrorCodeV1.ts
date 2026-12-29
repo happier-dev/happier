@@ -48,7 +48,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'placement_cannot_install_setup_apps',
   // This Home has no capacity set for scheduled database queries.
   'hosted_sql_concurrency_unavailable',
-  'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'requester_account_material_unavailable',
+  'ineligible_state', 'custody_pending', 'requester_custody_unavailable',
   'access_denied',
   'source_unavailable',
   PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE,
@@ -64,6 +64,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   ...INSTALLATION_KEY_REFUSAL_CODES_V1,
   'recipient_key_unavailable',
   'recipient_changed',
+  'requester_account_material_unavailable',
   ...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1,
   ...AGENT_START_REFUSAL_CODES_V1,
   'invalid_input', 'currentness_conflict', 'workflow_http_error', 'feature_disabled',

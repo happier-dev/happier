@@ -427,6 +427,8 @@ export function createTriagePreparePullRequestReviewActionHandler(): ActionHandl
             sourceInstanceId: input.request.instance.instance.sourceInstanceId,
             lastKnownLocator: target.lastKnownLocator, includeComparisonSource: true,
             ...(comparisonHeadSha === undefined ? {} : { comparisonHeadSha }) }, { signal: context.signal }));
+        if (reread.kind === 'present_content_withheld') return { v: 1, status: 'unavailable', reason: 'sourceUnavailable',
+            failure: { codes: [reread.reason] } };
         if (reread.kind !== 'observed') return { v: 1, status: 'unavailable', reason: 'sourceUnavailable',
             ...(reread.kind !== 'unavailable' || reread.failure === undefined ? {} : { failure: projectTriageNewSessionFailureV1(reread.failure) }) };
         const retained = reread.comparisonRevision;

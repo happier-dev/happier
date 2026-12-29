@@ -271,6 +271,7 @@ export { TRANSCRIPT_ANNOTATION_ATTACHMENT_IDENTITY_V1 } from './transcriptAnnota
 export { TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1 } from './triageEntryRef.js';
 export { TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from './triageEntryRef.js';
 export { TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 } from './triageEntryRef.js';
+export { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from './taskClaims.js';
 export { TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1 } from './triageEntryRef.js';
 export { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from './triageEntryRef.js';
 export { TodoAssigneeV1ProtocolSchema } from './taskClaims.js';

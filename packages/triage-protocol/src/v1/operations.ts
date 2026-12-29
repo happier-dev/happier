@@ -9,6 +9,7 @@ import {
     type ProtocolComposableSchema,
     type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { ScmComparisonSourceSchema } from '@happier-dev/plugin-sdk/scm';
 import { AgentPermissionIntentV1Schema, SessionInputForgeEvidenceV1Schema } from '@happier-dev/plugin-sdk/sessions';
 
@@ -149,7 +150,7 @@ export type TriageGetInputV1 = ReturnType<typeof TriageGetInputV1Schema.parse>;
 
 /**
  * `get` is the only operation that may conclude absence, so its result is the
- * complete four-arm observation union. A present read may also return a
+ * full observation union, with a separate exact-only presence result when content is withheld. A present read may also return a
  * transient comparison source for this exact invocation. It is not part of
  * the durable observation: source configuration and executable routing remain
  * current read inputs, rather than duplicated in the corpus snapshot.
@@ -183,8 +184,15 @@ const getPresent = defineProtocolObject({
 export interface TriageGetPresentV1 extends ProtocolSchemaOutput<typeof getPresent> {}
 const getPresentSchema: ProtocolComposableSchema<TriageGetPresentV1> = getPresent;
 
+export const TriageExactReadContentWithheldReasonV1Schema = defineProtocolLiteral(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1);
+
 export const TriageGetResultV1Schema = defineProtocolUnion([
     getPresentSchema,
+    defineProtocolObject({
+        kind: defineProtocolLiteral('present_content_withheld'),
+        localRef: TriageSourceEntryLocalRefV1Schema,
+        reason: TriageExactReadContentWithheldReasonV1Schema,
+    }, { policy: 'closed' }),
     TriageSourceAbsentObservationV1ProtocolSchema,
     TriageSourceMergedObservationV1ProtocolSchema,
     TriageSourceUnresolvedObservationV1ProtocolSchema,

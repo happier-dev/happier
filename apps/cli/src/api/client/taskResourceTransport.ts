@@ -47,7 +47,8 @@ export function createCliTaskResourceOptions(params: Readonly<{
     return createCliAccountKvCipher(admitted, usage === 'identity' ? accountHistory : null);
   };
   return {
-    accountId: params.accountId, requireCurrent: params.requireCurrent, signal: params.signal,
+    accountId: params.accountId, contentKeyWithheld: !params.credentials.encryption,
+    requireCurrent: params.requireCurrent, signal: params.signal,
     admitPlainItem: own => {
       try { admitOwnItemPlainMode({ own: own && params.accountId === readAccountIdFromToken(params.credentials.token),
         custody: readAccountE2eeCustody(params.credentials) }); }

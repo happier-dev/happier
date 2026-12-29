@@ -52,6 +52,8 @@ import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js'
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
+import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import { readTriageComparisonSource } from './readComparison.js';
 import type { PluginUiActionControlController, OpenAutomationEventRequest, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } from '../../actions/configuredActionRunProtocol.js';
@@ -819,7 +821,9 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         labelKey="plugins.triage.surface.comparisonUnavailable"
         label="This source cannot open a comparison for this pull request." /> : <ActionFailureDetails
         requestId={comparisonFailure.requestId} inline={{
-          fallback: text('plugins.triage.surface.comparisonUnavailable', 'This source cannot open a comparison for this pull request.'),
+          fallback: comparisonFailure.codes.includes(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1)
+            ? text('plugins.triage.internal.contentWithheld', TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1)
+            : text('plugins.triage.surface.comparisonUnavailable', 'This source cannot open a comparison for this pull request.'),
           diagnostics: comparisonFailure.codes,
         }} />}
     </Stack>

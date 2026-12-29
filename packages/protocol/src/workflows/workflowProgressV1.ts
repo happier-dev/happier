@@ -19,7 +19,7 @@ import { WorkflowDiscussionOriginV1Schema } from './workflowDestinationsV1.js';
 import { SessionMessageReplyOutcomeV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionCompletionStateV1Schema } from '../actions/actionCompletion.js';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema } from '../actions/actionExecutionResult.js';
 import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -1538,6 +1538,10 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     // A schedule for another person's computer uses a saved secret that can't go there. The sentence names it.
     errorCode: z.literal('saved_secret_unavailable'),
     details: z.strictObject({ name: z.string(), reason: z.string() }),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('requester_account_material_unavailable'),
+    details: z.optional(RequesterAccountMaterialUnavailableDetailsV1Schema),
   }),
   z.extend(envelope, {
     errorCode: z.literal('artifact_encryption_material_unavailable'),

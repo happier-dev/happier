@@ -1557,6 +1557,15 @@ The shared task-list client reports an unopenable row in `unavailableTasks`
 without failing other readable rows. This includes malformed Plain content and
 unreadable E2EE content; Account/currentness withdrawal still refuses the invocation.
 
+In 0.3 development, an exact Task read may return `present_content_withheld` when
+the Home returned the matching encrypted row to the admitted requester and
+this computer has no content key. The result carries the reference and reason.
+A Workflow can keep that reference as its subject, and the requester's own App
+can open the Task with its key. A reader that needs the content reports that it
+is unavailable on this computer. Missing and refused reads keep their existing
+outcomes. Scans and lists continue to report unreadable content through the
+existing list state.
+
 Personal task blockers stay in that same Todo record. `blockedBy` retains
 personal task ids and accepts complete source-qualified `TriageEntryRefV1`
 values for external blockers; equal provider ids from different sources or

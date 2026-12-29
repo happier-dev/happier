@@ -3897,7 +3897,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const accountCredentials = requester?.credentials ?? localAccountCredentials ?? (tokenRootAdmitted ? sessionCredentials : null);
 
         const accountOperation = requester ?? (localAccountCredentials ? savedSecretOperationContext : undefined);
-        if (definition && requester?.prepareSettings) await requester.prepareSettings(request.signal);
+        // An unconditional Account read can use the admitted requester's Home transport.
+        // Services that need withheld Settings still demand them at their own boundary.
+        if (definition && requester?.prepareSettings && !(accountTarget && definition.readOnly === true && requester.settingsWithheld)) {
+            await requester.prepareSettings(request.signal);
+        }
         const accountServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
         const accountAttempt = !params?.accountExecution && accountTarget && accountCredentials
             && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting

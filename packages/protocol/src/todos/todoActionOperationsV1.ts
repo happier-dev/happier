@@ -326,9 +326,14 @@ export async function executeInternalTaskAction(args: Readonly<{
         if (unshare) { writing = true; const result = await resources.unshare(address, unshare.principal); writing = false; return { status: 'access', ...result }; }
         if (prepare) { writing = true; const result = await resources.prepare(address, admissions); writing = false; return { status: 'prepared', ...result }; }
         if (share) { writing = true; const result = await resources.share(address, share.principal, share.accessLevel, admissions); writing = false; return { status: 'applied', scope: args.scope, todo: projectResource(result) }; }
+        if (read) {
+          const result = await resources.readExact(address);
+          if (result.kind === 'present_content_withheld') return { status: result.kind, address: result.address, reason: result.reason };
+          const current = result.task;
+          return { status: 'applied', scope: args.scope, todo: { ...projectResource(current), ...await observeReadiness(current.todo, true),
+            labelColors: projectTodoLabelColorsV1(current.todo.labels ?? [], (await readLabelCatalog()).value) } };
+        }
         const current = await resources.read(address);
-        if (read) return { status: 'applied', scope: args.scope, todo: { ...projectResource(current), ...await observeReadiness(current.todo, true),
-          labelColors: projectTodoLabelColorsV1(current.todo.labels ?? [], (await readLabelCatalog()).value) } };
         if (expectedVersion !== undefined && expectedVersion !== current.resource.version) {
           if (alreadySettled(current.todo, current.resource.version)) return { status: 'applied', scope: args.scope, todo: projectResource(current) };
           return { status: 'refused', reason: 'task_version_conflict' };

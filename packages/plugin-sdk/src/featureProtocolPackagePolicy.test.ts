@@ -114,6 +114,7 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     ScmHostingProjectReadinessSourceFactV1ProtocolSchema: 'feature-protocol',
     FileDownloadDestinationV1ProtocolSchema: 'feature-protocol',
     FileDownloadResultV1ProtocolSchema: 'feature-protocol',
+    TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1: 'feature-protocol',
     TriageSourceInstanceIdV1Schema: 'feature-protocol',
     TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1: 'feature-protocol',
     TriageSourceInstanceIdV1: 'feature-protocol',

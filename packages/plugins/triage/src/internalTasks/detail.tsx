@@ -45,7 +45,7 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
     };
     void host.executeAction('tasks.internal.read', { taskId, ...(ownerAccountId === undefined ? {} : { ownerAccountId }) }, { signal: controller.signal }).then(result => {
       if (controller.signal.aborted) return;
-      if (result.status === 'refused') { setRead({ host, taskKey, task: null, failed: true, reason: result.reason }); return; }
+      if (result.status === 'refused' || result.status === 'present_content_withheld') { setRead({ host, taskKey, task: null, failed: true, reason: result.reason }); return; }
       if (result.status !== 'applied') { fail(); return; }
       setRead({ host, taskKey, task: result.todo, failed: false });
     }).catch(async (error: unknown) => {
@@ -59,7 +59,7 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
   const currentRead = read?.host === host && read.taskKey === taskKey ? read : null;
   if (taskId === null || (admittedDetail === null && currentRead !== null && currentRead.task === null)) {
     // A shared task says which of its two refusals this is; missing and revoked look identical by design.
-    const reason = ownerAccountId === undefined ? undefined : currentRead?.reason;
+    const reason = currentRead?.reason === 'task_not_found' && ownerAccountId === undefined ? undefined : currentRead?.reason;
     return <ErrorState title={presentInternalTaskReadFailure(reason, text)
       ?? text('plugins.triage.internal.unavailable', 'This task could not be read')} />;
   }

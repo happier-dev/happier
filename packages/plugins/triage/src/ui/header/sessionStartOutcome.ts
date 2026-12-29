@@ -1,7 +1,9 @@
 import { defineProtocolJsonValue, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
+import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import type { TriageEntrySessionStartPhaseV1 } from '../../sessions/entrySessionStartController.js';
 import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
 
@@ -383,6 +385,9 @@ export function describeTriageEntrySessionPhaseV1(
 }
 
 function unavailableNotice(reason: string, failure?: Extract<TriageEntrySessionStartPhaseV1, { kind: 'unavailable' }>['failure']): TriageEntrySessionNoticeV1 {
+  if (failure?.codes.includes(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1)) {
+    return notice('warning', 'plugins.triage.internal.contentWithheld', TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1);
+  }
   switch (reason) {
     case 'priorHandoffOutcomeUnknown':
       return notice('warning', 'plugins.triage.surface.session.priorHandoffOutcomeUnknown',

@@ -14,6 +14,7 @@ import { useTriageListWindow } from './window/useTriageListWindow.js';
 import { readTriageSelectedObservationV1 } from './window/selectedObservation.js';
 import { useTriageRefreshEligibilityNowV1 } from './window/refreshEligibilityClock.js';
 import { readTriageSourceGetOperationV1, resolveTriageSourceWorkflowSubjectV1 } from './detail/sourceSurface.js';
+import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryResultV1Schema } from '../actions/reobserveEntryProtocol.js';
 import { TriagePickerHead, TriagePickerRow, resolvePickerStateLabel, resolvePacingReasonDescription, useTriagePickerSnapshot } from '../composer/entryPicker.js';
 import { bindTriageMountedUiActions } from './mountedActions.js';
@@ -25,7 +26,7 @@ function useComparisonSelection() {
   const host = usePluginHostApi();
   const context = useSurfaceContext();
   const [busy, setBusy] = React.useState(false);
-  const [failed, setFailed] = React.useState(false);
+  const [failed, setFailed] = React.useState<boolean | 'contentWithheld'>(false);
   const attempt = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => { attempt.current?.abort(); }, []);
   const reset = () => {
@@ -59,6 +60,10 @@ function useComparisonSelection() {
       ));
       if (controller.signal.aborted) return { status: 'unavailable' };
       if (!reobserved.success) { setFailed(true); return { status: 'rejected' }; }
+      if (reobserved.data.kind === 'present_content_withheld') {
+        setFailed('contentWithheld');
+        return { status: 'unavailable' };
+      }
       if (reobserved.data.kind === 'unavailable' || reobserved.data.kind === 'invalidCaller') {
         setFailed(true);
         return { status: 'unavailable' };
@@ -160,7 +165,8 @@ function TriageComparisonPicker(context: RenderContext) {
   const choice = row ? <Stack gap="small">
     <Button titleKey="plugins.triage.comparison.choose" title="Choose comparison" variant="primary" busy={selection.busy}
       disabled={!choiceAvailable || selection.busy} onPress={async () => { await selection.choose(row); }} />
-    {selection.failed || !choiceAvailable ? <Status tone="warning"
+    {selection.failed === 'contentWithheld' ? <Status tone="warning"
+      labelKey="plugins.triage.internal.contentWithheld" label={TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1} /> : selection.failed || !choiceAvailable ? <Status tone="warning"
       labelKey="plugins.triage.surface.comparisonUnavailable" label="This source cannot open a comparison for this pull request." /> : null}
   </Stack> : null;
   if (launch?.inputType.pluginId !== TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1

@@ -155,16 +155,18 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
   if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  const taskTitle = `Guest Task ${randomUUID()}`;
   const createGuestTaskSubject = async () => {
     const task = InternalTaskMutationOutputSchema.parse(await accept(guest, 'tasks.internal.create', {
-      fields: { title: 'Review the guest’s Triage task' },
+      fields: { title: taskTitle },
     }));
     if (task.status !== 'applied') throw new Error(`Guest Task creation: ${task.status}`);
     const taskInstance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance;
     return { entryRef: { source: taskInstance.source, ...internalTaskLocalRefV1(task.todo.id, accountIdOf(guest)) },
       sourceInstanceId: taskInstance.sourceInstanceId, sourceInstanceRowId: INTERNAL_TASK_SOURCE_RECORD_V1.rowId };
   };
-  const subject = mode === 'plain' ? await createGuestTaskSubject() : undefined;
+  const subject = await createGuestTaskSubject();
+  const taskAddress = { taskId: subject.entryRef.entryId, ownerAccountId: accountIdOf(guest) };
   // Everybody has accounts at the same AI service, and the guest has two, so a mix-up shows.
   const [guestAccount, otherGuestAccount, ownerAccount] = [await connectAccount(guest), await connectAccount(guest), await connectAccount(owner)];
   const { machineId } = machine.target;
@@ -223,6 +225,7 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
 
     // The guest looks at the step's Session while the Run waits. Their App then takes over its folder and computer, and the computer goes on with the same Session.
     expect(JSON.stringify(await act(execute, 'session.transcript.get', { sessionId }))).toContain(first);
+    expect(await echoed(first)).not.toContain(taskTitle);
     await waitFor(async () => JSON.stringify(await guest.readSessionMetadata(sessionId)).includes(machine.workspaceDir), { context: 'the App takes over the folder' });
     // The computer made this key and still has it, so it never counts as one the guest's Account made.
     if (mode === 'encrypted') expect(storedSession(sessionId).keyCopy).toBe(2);
@@ -298,13 +301,16 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   await part('a restart half way', async () => {
     // The computer restarts with a Run half done. It still holds what the guest's device gave this Run, with the account its last step uses.
     await guest.withPersonActionClient(async execute => {
-      const run = await startToPause(execute, [step('before', before, fresh, guestAccount.choice), pause, step('after', after, fresh, otherGuestAccount.choice)], before);
+      const run = await startToPause(execute, [step('before', before, fresh, guestAccount.choice), pause, step('after', after, fresh, otherGuestAccount.choice)], before, subject);
       await machine.restart();
+      const reopened = WorkflowRunGetResultV1Schema.parse(await act(execute, 'workflow.run.get', { runId: run.runId }));
+      expect(reopened.acceptedContext?.subject).toEqual(subject.entryRef);
       const sessionIds = await run.finish(after);
       expect(sessionIds).toHaveLength(2);
       for (const id of sessionIds) expect(storedSession(id).accountId).toBe(accountIdOf(guest));
       expect(JSON.stringify(await Promise.all(sessionIds.map(async id => await act(execute, 'session.transcript.get', { sessionId: id }))))).toContain(after);
     });
+    expect(await accept(guest, 'tasks.internal.read', taskAddress)).toMatchObject({ status: 'applied', todo: { title: taskTitle } });
   });
 
   await part('a background Agent across a restart', async () => {
@@ -337,11 +343,19 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
     for (const person of [owner, stranger]) {
       expect(await person.executeAsPerson('workflow.run.get', { runId }, onMachine)).toMatchObject({ ok: false });
       expect(await person.executeAsPerson('session.transcript.get', { sessionId })).toMatchObject({ ok: false });
+      expect(await accept(person, 'tasks.internal.read', taskAddress)).toMatchObject({ status: 'refused' });
     }
     expect(await stranger.executeAsPerson('workflow.run.start', {
       ...startInput([{ kind: 'step', id: 'stranger', document: document('No access'), input: [], result: { kind: 'text' } }]),
-      ...(subject === undefined ? {} : { subject }),
+      subject,
     }, onMachine)).toMatchObject({ ok: false });
+  });
+
+  await part('a deleted Task cannot start another Workflow', async () => {
+    expect(await accept(guest, 'tasks.internal.delete', taskAddress)).toMatchObject({ status: 'deleted' });
+    expect(await guest.executeAsPerson('workflow.run.start', {
+      ...startInput([step('deleted', 'Open deleted Task', fresh, guestAccount.choice)]), subject,
+    }, onMachine)).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
   });
 
   await part('accounts and keys', async () => {

@@ -2,9 +2,11 @@ import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import { triageTaskWriteInvocationFailureV1 } from '../actions/taskWriteFailure.js';
 
+import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type PluginActionInputById, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import {
   projectTriageDisplayTextV1,
+  type TriageGetPresentV1,
   type TriageConfiguredSourceInstanceV1, type TriageEntryRefV1, type TriageEntryStateV1,
   type TriageGetInputV1, type TriageGetResultV1, type TriageScanInputV1, type TriageScanResultV1,
   type TriageSourceEntryLocalRefV1, type TriageTaskFieldsV1,
@@ -21,7 +23,7 @@ import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from './failure.js';
 export { INTERNAL_TASK_DRAFT_V1, isInternalTaskConfiguredInstanceV1 } from './configuration.js';
 
 export type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>;
-type TaskRead = Extract<PluginActionResultById['tasks.internal.read'], { status: 'applied' | 'refused' }>;
+type TaskRead = Extract<PluginActionResultById['tasks.internal.read'], { status: 'applied' | 'refused' | 'present_content_withheld' }>;
 type Task = TaskList['todos'][number];
 type TaskFields = PluginActionInputById['tasks.internal.edit']['fields'];
 type TaskReadContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
@@ -108,7 +110,7 @@ async function readTask(localRef: TriageSourceEntryLocalRefV1, context: TaskRead
     const ownerAccountId = localRef.collisionScope === 'personal' ? undefined : internalTaskOwnerAccountIdV1(localRef, '')!;
     const result = await context.services.actions.execute('tasks.internal.read', { taskId: localRef.entryId,
       ...(ownerAccountId === undefined ? {} : { ownerAccountId }) }, { signal: context.signal });
-    return !isPluginActionApprovalRequestCreated(result) && (result.status === 'applied' || result.status === 'refused') ? result : null;
+    return !isPluginActionApprovalRequestCreated(result) && (result.status === 'applied' || result.status === 'refused' || result.status === 'present_content_withheld') ? result : null;
   } catch (error) { if (context.signal.aborted || isPluginError(error)) throw error; return null; }
 }
 
@@ -260,6 +262,10 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
     ? await Promise.all([readTask(input.localRef, context), readChildren(knownOwner, input.localRef.entryId)])
     : [await readTask(input.localRef, context), undefined];
   if (result === null) return { kind: 'unresolved', localRef: input.localRef, failure: UNAVAILABLE };
+  if (result.status === 'present_content_withheld') {
+    return { kind: result.status, localRef: internalTaskLocalRefV1(result.address.taskId,
+      input.localRef.collisionScope === 'personal' ? undefined : result.address.ownerAccountId), reason: result.reason };
+  }
   if (result.status === 'refused') return result.reason === 'task_not_found'
     ? { kind: 'absent', localRef: input.localRef }
     : { kind: 'unresolved', localRef: input.localRef, failure: { class: 'permission', code: result.reason } };
@@ -276,7 +282,7 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
 }
 
 function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: TriageSourceEntryLocalRefV1,
-  children?: readonly Task[], sessionLinks?: InternalTaskDetailDataV1['sessionLinks']): TriageGetResultV1 {
+  children?: readonly Task[], sessionLinks?: InternalTaskDetailDataV1['sessionLinks']): TriageGetPresentV1 {
   const owner = ownerOf(task, list);
   const assignee = personAssigneeOf(task);
   return { ...observation(task, list, children), localRef, taskFields: {
@@ -299,7 +305,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
 }
 
 export type InternalTaskBatchResultV1 = Readonly<{
-  observation: TriageGetResultV1;
+  observation: Exclude<TriageGetResultV1, { kind: 'present_content_withheld' }>;
   sessionLinks: TriageSourceReadSessionLinksResultV1;
 }>;
 
@@ -443,7 +449,8 @@ export async function readInternalTaskSessionLinks(input: TriageSourceReadSessio
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'failed', failure: INVALID_ADDRESS };
   const read = await readTask(input.localRef, context);
   if (read === null) return { kind: 'failed', failure: UNAVAILABLE };
-  if (read.status === 'refused') return { kind: 'failed', failure: { class: 'permission', code: read.reason } };
+  if (read.status !== 'applied') return { kind: 'failed', failure: { class: 'permission', code: read.reason,
+    ...(read.status === 'present_content_withheld' ? { detail: TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } : {}) } };
   return projectInternalTaskSessionLinks(input, { scope: read.scope, todos: [read.todo] });
 }
 

@@ -1,5 +1,6 @@
 import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { ResourceCallerAccessV1Schema, type ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+export { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { ProtocolComposableSchema } from './protocolFacade.js';
 
 export const ResourceCallerAccessV1ProtocolSchema: ProtocolComposableSchema<ResourceCallerAccessV1> =

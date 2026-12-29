@@ -27,6 +27,11 @@ export const SAVED_CONTENT_AUTHORSHIP_REQUIRED = 'saved_content_authorship_requi
 export const SavedContentAuthorshipKindSchema = lazyZodSchema(() => z.enum(['workflow', 'environment', 'domain', 'preset', 'pluginArchive']));
 export type SavedContentAuthorshipKind = z.infer<typeof SavedContentAuthorshipKindSchema>;
 
+export const RequesterAccountMaterialUnavailableDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  requirement: z.enum(['requester_actions_policy', 'requester_account_settings', 'saved_secret']),
+}));
+export type RequesterAccountMaterialUnavailableDetailsV1 = z.infer<typeof RequesterAccountMaterialUnavailableDetailsV1Schema>;
+
 /** Approval conflicts expose only the compared subject's fixed field names. */
 export const ApprovalRequestConflictFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   mismatches: z.array(z.enum(['v', 'actionId', 'requestInputDigest', 'actionArgs',

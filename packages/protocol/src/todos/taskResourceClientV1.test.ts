@@ -115,6 +115,27 @@ const chosen = (audience: Partial<ItemShareAudienceV1> = { accountIds: ['peer'] 
 };
 
 describe('resource-aware task operations', () => {
+  it('reports an admitted encrypted row without its content only on the exact read', async () => {
+    const state = fixture('e2ee');
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const options = state.options('owner');
+    const exactOptions: TaskResourceClientOptionsV1 = { ...options, contentKeyWithheld: true, crypto: {
+      ...options.crypto, openAccount: async () => { throw Object.assign(new Error('No local key'), { code: 'resource_encryption_material_unavailable' }); },
+    } };
+    const withoutKey = createTaskResourceClientV1(exactOptions);
+    await expect(withoutKey.readExact(address)).resolves.toEqual({
+      kind: 'present_content_withheld', address, reason: 'resource_encryption_material_unavailable',
+    });
+    await expect(withoutKey.list()).resolves.toMatchObject({
+      tasks: [], unavailableTasks: [{ ...address, reason: 'resource_encryption_material_unavailable' }],
+    });
+    await expect(withoutKey.readExact({ ...address, taskId: 'another-task' })).rejects.toMatchObject({ code: 'task_content_invalid' });
+    for (const [status, error] of [[404, 'task_not_found'], [403, 'task_access_forbidden']] as const) {
+      const refusal = createTaskResourceClientV1({ ...exactOptions, request: async () => ({ status, body: { error } }) });
+      await expect(refusal.readExact(address)).rejects.toMatchObject({ code: error });
+    }
+  });
+
   it('gives a Task key to the people the owner chose, not to an Account that only the Home lists', async () => {
     const state = fixture('e2ee'), owner = createTaskResourceClientV1(state.options('owner'));
     const address = { ownerAccountId: 'owner', taskId: 'task' };

@@ -8,7 +8,7 @@ import { TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPat
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
-import { TaskResourceUnavailableV1Schema, TaskResourceV1Schema, TaskAccessGrantRowV1Schema, TaskResourceAddressV1Schema, TaskResourceSelectionV1Schema } from '../todos/taskResourceV1.js';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TaskResourceUnavailableV1Schema, TaskResourceV1Schema, TaskAccessGrantRowV1Schema, TaskResourceAddressV1Schema, TaskResourceSelectionV1Schema } from '../todos/taskResourceV1.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
@@ -85,7 +85,10 @@ export type InternalTaskListOutput = z.infer<typeof InternalTaskListOutputSchema
 export type InternalTaskMutationOutput = z.infer<typeof InternalTaskMutationOutputSchema>;
 export type InternalTaskScope = z.infer<typeof InternalTaskScopeSchema>;
 export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema }), unavailable, failed, refused,
+  z.strictObject({ status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema }),
+  z.strictObject({ status: z.literal('present_content_withheld'), address: TaskResourceAddressV1Schema,
+    reason: z.literal(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1) }),
+  unavailable, failed, refused,
 ]));
 export const InternalTaskAccessOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('access'), ownerAccountId: z.string(), taskId: z.string(), access: z.nullable(ResourceCallerAccessV1Schema),

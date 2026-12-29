@@ -498,8 +498,9 @@ function ownerDeps(storage: WorkflowAccountRunActionDeps['storage']): WorkflowAc
   };
 }
 
-it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'available', 'personal-task'] as const)('admits a manual Run subject only for an exact Triage result (%s)', async (result) => {
-  const entryRef = result === 'personal-task' ? { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-exact') }
+it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'settings-withheld', 'available', 'personal-task', 'withheld', 'withheld-foreign-ref'] as const)('admits a manual Run subject only for an exact Triage result (%s)', async (result) => {
+  const withheld = result === 'withheld' || result === 'withheld-foreign-ref';
+  const entryRef = result === 'personal-task' || withheld ? { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-exact') }
     : { source: { pluginId: 'happier.scm.github', localId: 'github-forge' }, kindId: 'pull-request', collisionScope: 'github:42', entryId: '17' };
   const sourceInstanceId = 'c0bf104e-a7f3-490e-ab44-e92f352e9531';
   const start = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition }, subject: { entryRef, sourceInstanceId } });
@@ -522,12 +523,22 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'a
   });
   // The retargeted Account Action is the cross-process Triage read boundary;
   // the Run owner, strict DTO and accepted snapshot encryption remain real.
+  const settingsRefusal = {
+    ok: false as const, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable',
+    details: { requirement: 'requester_account_settings' }, effectAttempted: false,
+    failureCause: { phase: 'requester.settings', errorClass: 'Error', errorCode: 'requester_account_material_unavailable',
+      httpStatus: null, nativeErrorReason: 'requester_settings_withheld' },
+  };
   const observe: NonNullable<ActionExecutorContext['executeOrdinaryChildAction']> = async (_actionId, request) => {
     expect(request).toMatchObject({ input: { v: 1, entryRef, sourceInstanceId } });
+    if (result === 'settings-withheld') return settingsRefusal;
     if (result === 'placement-unavailable') {
       return { ok: false, errorCode: 'plugin_action_execution_placement_unavailable',
         error: 'plugin_action_execution_placement_unavailable', effectAttempted: false };
     }
+    if (withheld) return { ok: true, result: { kind: 'present_content_withheld',
+      entryRef: result === 'withheld-foreign-ref' ? { ...entryRef, entryId: 'other-task' } : entryRef,
+      reason: 'resource_encryption_material_unavailable' } };
     const failure = { class: 'authentication', code: 'source-disconnected' };
     return { ok: true, result: result === 'unavailable'
       ? { kind: 'unavailable', failure } : {
@@ -540,21 +551,25 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'a
     externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
   const args = { actionId: 'workflow.run.start' as const, input: start, context };
   const execute = () => owner.execute(args);
-  if (result === 'placement-unavailable') {
+  if (result === 'placement-unavailable' || result === 'settings-withheld') {
     const unexpected = (): never => { throw new Error('unexpected_definition_operation'); };
     const definitions = createWorkflowDefinitionActions({
       artifactStore: { read: unexpected, list: unexpected, create: unexpected, update: unexpected, delete: unexpected },
       encodeListCursor: unexpected,
     });
     const dispatch = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions, runs: owner });
-    await expect(dispatch(args)).resolves.toMatchObject({
+    const dispatched = await dispatch(args);
+    if (result === 'settings-withheld') {
+      const { error: _code, ...expected } = settingsRefusal;
+      expect(dispatched).toMatchObject(expected);
+    } else expect(dispatched).toMatchObject({
       ok: false, errorCode: 'target_unavailable', effectAttempted: false,
       details: { code: 'target_unavailable', reason: 'action_unavailable', errorCode: 'plugin_action_execution_placement_unavailable' },
     });
     expect(admitted).toBeUndefined();
     return;
   }
-  if (result !== 'available' && result !== 'personal-task') {
+  if (result !== 'available' && result !== 'personal-task' && result !== 'withheld') {
     await expect(execute()).rejects.toMatchObject({ code: 'source_unavailable', ...(result === 'unavailable' || result === 'unresolved'
       ? { failureCause: { nativeErrorCode: 'source-disconnected', nativeErrorReason: 'authentication' } } : {}) });
     expect(admitted).toBeUndefined();
@@ -571,7 +586,7 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'a
     actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context,
   }));
   expect(detail.acceptedContext).toMatchObject({
-    subject: result === 'personal-task' ? { ...entryRef, collisionScope: 'account:account-1' } : entryRef,
+    subject: result === 'personal-task' || withheld ? { ...entryRef, collisionScope: 'account:account-1' } : entryRef,
   });
 });
 

@@ -289,8 +289,10 @@ async function admitRunTriageSubject(input: NonNullable<WorkflowActionExecuteArg
   const observed = await context.executeOrdinaryChildAction(ACTION_INVOKE_ACTION_ID_V1, { action, input: { v: 1, ...input } });
   if (!observed.ok) throw createActionExecuteFailureError(observed);
   const result = record(observed.result);
-  const outcome = result.kind === 'observed' && sameStrictJsonValue(result.entryRef, input.entryRef)
-    ? record(record(result.observation).outcome) : {};
+  const matchingRead = (result.kind === 'observed' || result.kind === 'present_content_withheld')
+    && sameStrictJsonValue(result.entryRef, input.entryRef);
+  if (result.kind === 'present_content_withheld' && matchingRead) return input.entryRef;
+  const outcome = result.kind === 'observed' && matchingRead ? record(record(result.observation).outcome) : {};
   if (outcome.kind === 'present') return input.entryRef;
   const sourceFailure = result.kind === 'unavailable' ? result.failure : outcome.kind === 'unresolved' ? outcome.failure : undefined;
   if (sourceFailure !== undefined) {

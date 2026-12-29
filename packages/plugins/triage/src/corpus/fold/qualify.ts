@@ -67,11 +67,14 @@ export function qualifyEntryLocalRef(input: Readonly<{
     /** The kinds the invoked source descriptor declares. */
     declaredKindIds: ReadonlySet<string> | readonly string[];
     localRef: TriageSourceEntryLocalRefV1;
+    requestedEntryRef?: TriageEntryRefV1;
 }>): CorpusQualifiedEntryRefResultV1 {
     const entryRef = qualifyLocalRef(input.source, toDeclaredKindIdSet(input.declaredKindIds), input.localRef);
-    return typeof entryRef === 'string'
-        ? { status: 'rejected', reason: entryRef }
-        : { status: 'qualified', entryRef };
+    if (typeof entryRef === 'string') return { status: 'rejected', reason: entryRef };
+    if (input.requestedEntryRef && !sameTriageEntryReference(entryRef, input.requestedEntryRef)) {
+        return { status: 'rejected', reason: 'refMismatch' };
+    }
+    return { status: 'qualified', entryRef };
 }
 
 function qualifyLocalRef(
@@ -106,14 +109,14 @@ export function qualifySourceObservation(input: Readonly<{
     requestedEntryRef?: TriageEntryRefV1;
 }>): CorpusQualificationResultV1 {
     const declaredKindIds = toDeclaredKindIdSet(input.declaredKindIds);
-    const entryRef = qualifyLocalRef(input.source, declaredKindIds, input.observation.localRef);
-    if (typeof entryRef === 'string') return { status: 'rejected', reason: entryRef };
-    if (input.requestedEntryRef && !sameTriageEntryReference(entryRef, input.requestedEntryRef)) {
-        return { status: 'rejected', reason: 'refMismatch' };
-    }
+    const qualified = qualifyEntryLocalRef({
+        source: input.source, declaredKindIds, localRef: input.observation.localRef,
+        requestedEntryRef: input.requestedEntryRef,
+    });
+    if (qualified.status === 'rejected') return qualified;
 
     const common = {
-        entryRef,
+        entryRef: qualified.entryRef,
         sourceInstanceId: input.sourceInstanceId,
         observedAtMs: input.observedAtMs,
     } as const;

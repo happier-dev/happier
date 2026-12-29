@@ -1,5 +1,6 @@
 import { PluginError, type JsonValue, type PluginCancellationOptions, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 
+import { triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
 import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js';
 import {
   foldTriagePostMutationObservation,
@@ -108,6 +109,10 @@ export async function reobserveTriagePostMutationRow(
     }
   } catch (error) {
     onReadFailure?.(error);
+    return null;
+  }
+  if (result.kind === 'present_content_withheld') {
+    onReadFailure?.(triageExactReadContentWithheldError(result.reason));
     return null;
   }
   if (result.kind !== 'observed' || result.observation.outcome.kind === 'unresolved') {

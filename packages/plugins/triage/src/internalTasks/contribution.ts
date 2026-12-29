@@ -65,6 +65,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
     resultSchema: protocol.operations.scan.declaration.resultSchema, run: scanInternalTasks },
   [TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1]: { ...read, title: { key: 'plugins.triage.text.readAHappierTask', fallback: 'Read a Happier task' }, inputSchema: protocol.operations.get.declaration.input.schema,
     description: 'Read one exact Happier task, including editable fields and task relationships, using its source-local reference.',
+    readOnly: true,
     resultSchema: protocol.operations.get.declaration.resultSchema, run: getInternalTask },
   [INTERNAL_TASK_CREATE_ACTION_ID_V1]: { ...taskWrite, dangerLevel: protocol.operations.create.declaration.dangerLevel, title: { key: 'plugins.triage.text.createAHappierTask', fallback: 'Create a Happier task' },
     confirmation: {

@@ -299,6 +299,7 @@ export type {
 } from './observations.js';
 
 export {
+    TriageExactReadContentWithheldReasonV1Schema,
     TriageGetInputV1Schema,
     triageGetInputFieldsV1,
     TriageGetResultV1Schema,
