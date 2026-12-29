@@ -13,7 +13,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -1320,6 +1320,8 @@ export function registerExternalActionRoutes(
                 actionId: actionId.data, accountId: principal.accountId, serverIdentityId: homeId, requestId,
             }, workflowConfirmation.runId) === workflowConfirmation.runId;
             const continuesRun = isKeptRunContinuationActionIdV1(actionId.data);
+            const fullRunRequest = isBackgroundRunRequestV1(actionId.data)
+                && (requesterMode?.mode === 'e2ee' || requesterMode?.mode === 'plain' && (continuesRun || runTeamSelection));
             const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = (personRootStart || scopedSessionOriginStart)
                 && (body.data.envelope.v === 2 || body.data.startsWithoutSignIn) && (startSignIn === 'account' || startSignIn === 'terminal')
                 ? { kind: 'session' as const, signIn: startSignIn, ...(body.data.startsWithoutSignIn ? { startsWithoutSignIn: true as const } : {}) }
@@ -1329,12 +1331,11 @@ export function registerExternalActionRoutes(
                     ? { kind: 'workflow_review' as const, ...workflowDisclosure }
                 // An Agent's call from inside a Session seals nothing for that computer, so it stays refused.
                 : directMachineRoot && !body.data.sessionActionOrigin && signIn !== undefined
-                    && (requesterMode?.mode === 'e2ee' || (continuesRun || runTeamSelection) && requesterMode?.mode === 'plain')
-                    && isBackgroundRunRequestV1(actionId.data)
+                    && (fullRunRequest || isScopedDetachedRunActionIdV1(actionId.data) && requesterMode?.mode !== undefined)
                     && (!continuesRun || !body.data.sessionActionSource
                         && (signIn === 'account' && principal.authority === 'present_user'
                             || signIn === 'terminal' && isMachineCliSignIn(request)))
-                    ? { kind: 'background_run' as const }
+                    ? { kind: 'background_run' as const, ...(fullRunRequest ? {} : { restrictedOnly: true as const }) }
                     : undefined;
             const recapPeer = recapRoot && await readAdmittedExternalActionHandoffMachineInTx(db, recapRoot, receivingMachineId);
             const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = recapRoot
@@ -1448,20 +1449,23 @@ export function registerExternalActionRoutes(
                 const scopedPersonStart = (scopedSessionOriginStart
                     || requesterStart?.kind === 'session' && requesterStart.signIn === 'account')
                     && !admission.sessionPresetAcquisition;
-                const fullRequesterStart = admission.requesterStart?.placement === 'full';
+                const fullRequesterStart = actionId.data !== REVIEW_START_ACTION_ID_V1 && admission.requesterStart?.placement === 'full';
                 // Another person's computer never holds this Account's key, and neither does the person's own Restricted one.
                 const withoutAccountKey = principal.accountId !== admission.custodianAccountId || machine?.accessClass === 'restricted';
                 // Home decided a person's own start placement once at admission; other starts keep the custody class.
                 const restrictedReviewStartCodec = actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
-                    && requesterMode?.mode === 'e2ee' && principal.accountId !== admission.custodianAccountId;
+                    && requesterMode?.mode === 'e2ee' && withoutAccountKey;
+                const scopedDetachedRun = requesterStart?.kind === 'background_run'
+                    && admission.requesterStart?.placement === 'scoped' && isScopedDetachedRunActionIdV1(actionId.data);
+                const scopedReview = restrictedReviewStartCodec && admission.requesterStart?.placement === 'scoped';
                 const enrolledStepSession = enrolledWorkflowRunStep !== undefined && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
                     && requesterMode?.mode === 'e2ee';
                 const scopedStartCodec = restrictedReviewStartCodec || enrolledStepSession || isScopedStartAction && requesterMode?.mode === 'e2ee'
                     && withoutAccountKey
                     && (scopedPersonStart ? admission.requesterStart?.placement === 'scoped'
                         : readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true);
-                // An encrypted Workflow carries its Run key, scoped to the admitted installation.
-                const sealedRunStart = (fullRequesterStart || restrictedWorkflowStart) && requesterMode?.mode === 'e2ee';
+                // Encrypted Runs carry their requester inputs sealed to the admitted installation.
+                const sealedRunStart = (fullRequesterStart || restrictedWorkflowStart || scopedDetachedRun) && requesterMode?.mode === 'e2ee';
                 const sealsStartKey = scopedStartCodec || sealedRunStart;
                 const restrictedSessionSpawnCodec = scopedStartCodec && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1;
                 if (sealsStartKey && machine && !machine.installationXWingPublicKey) {
@@ -1490,6 +1494,8 @@ export function registerExternalActionRoutes(
                         binding: { actionId: actionId.data, accountEncryptionMode: 'e2ee', accountId: principal.accountId,
                             custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
                             machineId: receivingMachineId, installationId: installationRecipient.installationId,
+                            ...(scopedDetachedRun || scopedReview ? { restrictedTarget: true } : {}),
+                            ...(scopedReview ? { restrictedReviewStartCodec: true } : {}),
                             ...(fullRequesterStart && workflowConfirmation ? { fullRequesterStart: true, workflowRequesterConfirmation: workflowConfirmation } : {}),
                             ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                             ...(restrictedWorkflowStart ? { restrictedWorkflowStart: true } : {}) },

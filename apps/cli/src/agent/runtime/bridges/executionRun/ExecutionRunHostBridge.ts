@@ -18,7 +18,7 @@ import { findReasoningEffortOption } from '@happier-dev/protocol/providers/catal
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { hasExplicitReviewRunnerBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
-import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
+import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isScopedDetachedRunAuthorization, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { hasUnstoredReviewFindings, materializeReviewFindings, readReviewFindingsMaterializationError, writesOwnReviewResult } from './materializeReviewFindings';
@@ -118,7 +118,7 @@ import { readBackgroundRunTaskChoice, readLlmTaskRunnerCandidatesOnThisMachine, 
 import { projectLlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { createUsageObservationPublisher } from '@/usage/createUsageObservationPublisher';
 import type { EphemeralExecutionRunTextPromptStartAction } from './runtime/textPrompt';
-import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext, readRequesterReviewKey, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import {
@@ -708,13 +708,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const signal = controller.backend.getRuntimeLifetimeSignal();
     const isCurrent = () => this.controllers.get(runId) === controller && !controller.cancelled && !signal.aborted;
     if (!isCurrent()) return null;
+    if (isScopedDetachedRunAuthorization(run.executionAuthorization)) {
+      const attribution = run.requesterWorkAttributionV1;
+      const runSignIns = readScopedRunSignIns(run.executionAuthorization);
+      return attribution ? Object.freeze({ attribution, ...(runSignIns ? { runSignIns } : {}), isCurrent }) : null;
+    }
     if (controller.workflowRunId) {
       const bootstrap = controller.requesterSessionBootstrap;
-      return bootstrap ? Object.freeze({ bootstrap, workflowRunId: controller.workflowRunId, isCurrent }) : null;
-    }
-    const reviewSignIns = readRequesterReviewKey(run.executionAuthorization)?.runSignIns;
-    if (reviewSignIns && run.requesterWorkAttributionV1) {
-      return Object.freeze({ attribution: run.requesterWorkAttributionV1, runSignIns: reviewSignIns, isCurrent });
+      const runSignIns = readRequesterAccountActionContext(run.executionAuthorization)?.runSignIns;
+      return bootstrap ? Object.freeze({ bootstrap, workflowRunId: controller.workflowRunId,
+        ...(runSignIns ? { runSignIns } : {}), isCurrent }) : null;
     }
     const preparation = controller.requesterAccountBootstrap ??= this.prepareDetachedRequesterBootstrap(run, signal, isCurrent);
     let bootstrap: Awaited<typeof preparation> | undefined;
@@ -2207,7 +2210,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     requesterAccountId = authorization?.binding.accountId,
   ) {
     return readRequesterAccountActionContext(authorization)?.savedSecretOperationContext
-      ?? (requesterAccountId === undefined || requesterAccountId === this.runtimeAccountId
+      ?? (!isScopedDetachedRunAuthorization(authorization)
+        && (requesterAccountId === undefined || requesterAccountId === this.runtimeAccountId)
         ? accountSnapshotResolver?.readOperationContext?.() ?? undefined : undefined);
   }
 
@@ -2432,7 +2436,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const workflow = requesterIngress?.requesterSessionBootstrap;
     const starterAuthorization = run?.executionAuthorization ?? readRunRequesterAuthorization(requesterIngress);
     const starter = readRequesterAccountActionContext(starterAuthorization);
-    const runSignIns = starter?.runSignIns ?? readRequesterReviewKey(starterAuthorization)?.runSignIns;
+    const scopedRequester = scope === 'detached' && isScopedDetachedRunAuthorization(starterAuthorization);
+    const runSignIns = starter?.runSignIns ?? readScopedRunSignIns(starterAuthorization);
     const broughtAgents = workflow?.credentials.heldWorkflowRun
       ? { accountId: workflow.attribution.accountId, agents: workflow.credentials.heldWorkflowRun.birth.signIns?.ownAgents }
       : starterAuthorization && runSignIns && { accountId: starterAuthorization.binding.accountId, agents: runSignIns.ownAgents };
@@ -2460,7 +2465,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // The Machine's purpose resolver selects from its installed Account. The
     // admitted requester must own that Account before a detached Run can use it.
     const canUseInstalledAccount = usesSessionAccount && (scope === 'session_owned'
-        || (run && this.runtimeAccountId && resolveExecutionRunRequesterAccountId(run) === this.runtimeAccountId));
+        || (!scopedRequester && run && this.runtimeAccountId && resolveExecutionRunRequesterAccountId(run) === this.runtimeAccountId));
     const resolveManagedPurposeBindingIntentSelection = canUseInstalledAccount ? this.resolveManagedPurposeBindingIntentSelection : undefined;
     const start = opts.start;
     for (const value of Object.values(broughtContent?.toolKeys ?? {})) registerSessionTranscriptSecret(value);
@@ -2481,7 +2486,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (ownsSession) return undefined;
       const bootstrap = ingress?.requesterSessionBootstrap ?? opts.projectLaunchContext?.requester?.bootstrap;
       const transport = requester ?? (bootstrap?.attribution.accountId === requesterAccountId ? bootstrap : undefined)
-        ?? (requesterAccountId !== undefined && requesterAccountId === this.runtimeAccountId
+        ?? (!scopedRequester && requesterAccountId !== undefined && requesterAccountId === this.runtimeAccountId
           ? sessionAccountSnapshotResolver?.readOperationContext?.() : undefined);
       if (!transport || workflowUsageBound) return {};
       const { token } = transport.credentials;
@@ -4025,7 +4030,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
     } else if (ingress.sessionId === null) {
       const authorization = ingress.requesterExecutionAuthorization ?? readRunRequesterAuthorization(launchIngress);
-      const signIns = readRequesterAccountActionContext(authorization)?.runSignIns ?? readRequesterReviewKey(authorization)?.runSignIns;
+      const signIns = readRequesterAccountActionContext(authorization)?.runSignIns ?? readScopedRunSignIns(authorization);
       environments = signIns?.startEnvironments;
       if (signIns?.startContent?.kind === 'direct') broughtContent = signIns.startContent.content;
       startContentOmissions = signIns?.startContentOmissions;
@@ -4153,21 +4158,26 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           }).catch((error: unknown) => {
             throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
           });
-          connectedServicesDefaultWarning = defaults?.connectedServicesDefaultWarning;
-          if (defaults) params = { ...params,
-            childSelection: defaults.childSelection,
-            approvalProfileId: defaults.approvalProfileId,
-            approvalProfileTeamOrGroupDerived: params.approvalProfileId === undefined
-              ? defaults.approvalProfileTeamOrGroupDerived : params.approvalProfileTeamOrGroupDerived === true,
-            permissionMode: usesBackgroundTaskRunner ? params.permissionMode : defaults.permissionMode ?? params.permissionMode,
-            connectedServices: defaults.connectedServices,
-            ...(usesBackgroundTaskRunner ? {} : {
-              teamCredentialModel: defaults.teamCredentialModel,
-              modelSelection: defaults.modelSelection,
-              modelId: defaults.modelSelection?.modelId,
-            }),
-          };
-          const agentSandbox = defaults?.agentSandbox ?? resolveManagedAgentSandbox({
+          const managedDefaults = defaults && !defaults.scoped ? defaults : undefined;
+          if (managedDefaults) {
+            connectedServicesDefaultWarning = managedDefaults.connectedServicesDefaultWarning;
+            params = { ...params,
+              childSelection: managedDefaults.childSelection,
+              approvalProfileId: managedDefaults.approvalProfileId,
+              approvalProfileTeamOrGroupDerived: params.approvalProfileId === undefined
+                ? managedDefaults.approvalProfileTeamOrGroupDerived : params.approvalProfileTeamOrGroupDerived === true,
+              permissionMode: usesBackgroundTaskRunner ? params.permissionMode : managedDefaults.permissionMode ?? params.permissionMode,
+              connectedServices: managedDefaults.connectedServices,
+              ...(usesBackgroundTaskRunner ? {} : {
+                teamCredentialModel: managedDefaults.teamCredentialModel,
+                modelSelection: managedDefaults.modelSelection,
+                modelId: managedDefaults.modelSelection?.modelId,
+              }),
+            };
+          } else if (defaults?.connectedServices !== undefined) {
+            params = { ...params, connectedServices: defaults.connectedServices };
+          }
+          const agentSandbox = managedDefaults?.agentSandbox ?? resolveManagedAgentSandbox({
             ...agentSandboxContext, explicitAgentSandbox: params.nativeSandbox,
           });
           if (agentSandbox.availability?.status === 'unavailable') {

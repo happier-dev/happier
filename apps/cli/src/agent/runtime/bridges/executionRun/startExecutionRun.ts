@@ -45,6 +45,7 @@ import { readAgentExecutionRunCapabilities } from '@/plugins/projection/registry
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
 import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { isScopedDetachedRunAuthorization } from './requesterScope';
 import { readRequesterAccountActionContext, readRequesterReviewKey, readRequesterReviewRoles, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readExecutionRunPresets } from './runtime/presetEnvironment';
@@ -548,6 +549,7 @@ async function startAdmittedExecutionRunInWorkspace(
     ?? args.params.requesterWorkAttributionV1?.accountId;
   // The captured Session/Machine reader is the local requester's source only
   // when the admission did not identify a different Account.
+  const scoped = args.params.sessionId === null && isScopedDetachedRunAuthorization(executionAuthorization);
   const foreign = requesterAccountId !== undefined && requesterAccountId !== args.runtimeAccountId;
   const resolveSnapshot = args.resolveAccountSettingsSnapshot;
   const bootstrap = ingress?.requesterSessionBootstrap ?? args.params.projectLaunchContext?.requester?.bootstrap;
@@ -562,7 +564,7 @@ async function startAdmittedExecutionRunInWorkspace(
     const frozenRole = args.params.resolvedRole ?? (roleId
       ? readSessionRolesV1(args.params.roleSessionMetadata)?.sessionRoles[roleId] : undefined);
     const readRequesterOperation = async () => {
-      if (requesterOperation || foreign || !resolveSnapshot?.readOperationContext) return requesterOperation;
+      if (requesterOperation || foreign || scoped || !resolveSnapshot?.readOperationContext) return requesterOperation;
       await resolveSnapshot({ signal: args.params.signal });
       return resolveSnapshot.readOperationContext() ?? undefined;
     };
@@ -576,14 +578,17 @@ async function startAdmittedExecutionRunInWorkspace(
       const operation = await readRequesterOperation();
       // Withheld Settings hold stand-in rows, never this person's own changes: only what their start brought counts.
       const readableOperation = operation?.settingsWithheld ? undefined : operation;
-      const readAdmittedFacts = readableOperation || heldRun || heldReviewRoles ? undefined : resolveSnapshot?.readAdmittedFacts;
+      const readAdmittedFacts = readableOperation || heldRun || heldReviewRoles || scoped ? undefined : resolveSnapshot?.readAdmittedFacts;
       const admittedOverrides = readAdmittedFacts
         ? await demandAdmittedRoleOverrides(readAdmittedFacts, requesterAccountId, args.params.signal) : undefined;
       accountRoleOverrides = heldReviewRoles
         ? readRequesterRoleOverridesV1(heldReviewRoles.own.status === 'ready' ? heldReviewRoles : undefined)
         : readableOperation ? await prepareActiveAccountRoleOverrides({ operationContext: readableOperation, signal: args.params.signal })
         : heldRun ? readRequesterRoleOverridesV1(heldRoles)
-        : admittedOverrides ?? { status: 'unavailable', reason: foreign ? 'credentials-unavailable' : 'source-unavailable' };
+        : scoped && executionAuthorization?.binding.accountEncryptionMode === 'plain'
+          && roleId === resolveExecutionRunImplicitRoleIdV1('review') && !args.params.roleId
+          ? { status: 'ready', overrides: {} }
+        : admittedOverrides ?? { status: 'unavailable', reason: foreign || scoped ? 'credentials-unavailable' : 'source-unavailable' };
     }
     const role = resolveExecutionRunRoleV1({
       roleId,
@@ -845,7 +850,7 @@ async function startAdmittedExecutionRunInWorkspace(
     }
     try {
       initialSecretReferenceEnvironment =
-        await args.admitSecretReferenceOverlay({ foreign, operation: requesterOperation });
+        await args.admitSecretReferenceOverlay({ foreign: foreign || scoped, operation: requesterOperation });
     } catch (error) {
       if ((error instanceof LaunchSecretReferenceOverlayError || error instanceof SavedSecretOperationAdmissionError)
         && error.reason === 'reference_unavailable'

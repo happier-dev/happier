@@ -108,14 +108,14 @@ function createRequesterReviewRunPorts(requester: Readonly<{
 export function bindAdmittedDetachedReviewRunPorts(authorization: ExternalActionExecutionAuthorizationV1): RequesterReviewRunPorts {
   const { binding, requesterHttpProjection } = authorization;
   const key = readRequesterReviewKey(authorization);
-  if (!key || !requesterHttpProjection) throw createReviewRunCustodyRefusal();
+  if (!requesterHttpProjection || !key && binding.accountEncryptionMode !== 'plain') throw createReviewRunCustodyRefusal();
   const authorizationHeaders = reviewRunAuthorizationHeaders(authorization);
   const invoke = <T>(operation: () => T): T => runWithServerHttpBaseUrl(requesterHttpProjection.serverHttpBaseUrl, operation);
   const store = createAccountArtifactStore({
     accountContent: { accountId: binding.accountId, encryption: null },
     getAccountEncryptionMode: async () => binding.accountEncryptionMode ?? 'unknown',
     serverIdentityId: binding.serverIdentityId,
-    reviewKey: { dataKey: key.dataKey, dataEncryptionKey: key.dataEncryptionKey, artifactId: deriveAdmittedDetachedReviewIdV1(binding) },
+    ...(key ? { reviewKey: { dataKey: key.dataKey, dataEncryptionKey: key.dataEncryptionKey, artifactId: deriveAdmittedDetachedReviewIdV1(binding) } } : {}),
   });
   const comments = createCliReviewCommentActionExecutorForReview({
     accountId: binding.accountId, store,
@@ -128,7 +128,7 @@ export function bindAdmittedDetachedReviewRunPorts(authorization: ExternalAction
     update: input => invoke(() => store.update({ ...input, authorizationHeaders })),
   }));
   return {
-    holdsReviewKey: true,
+    ...(key ? { holdsReviewKey: true as const } : {}),
     execute: Object.assign<ReviewCommentActionExecutor, Pick<ReviewCommentActionExecutor, 'createBatch'>>(
       (action, input, options) => invoke(() => comments(action, input, { ...options, authorizationHeaders })),
       { createBatch: (items, options) => invoke(() => comments.createBatch!(items, { ...options, authorizationHeaders })) },

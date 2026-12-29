@@ -7,7 +7,7 @@ import { isHomeKeptRunStartV1, isApiTokenSessionInputInvocationCoveredV1 } from 
 import { openInstalledControllerCodec, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
-import { projectRequesterReviewKey, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectRequesterReviewKey, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows, retainScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readReviewRunKeyRefusal } from './reviewRunKeyRefusal';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
@@ -39,7 +39,7 @@ import { isFleetVitalsSummaryChildRootV1, isReviewedMachineSetupChildRootV1 } fr
 import { isManagedCreatorLifecycleInvocationV1, isSessionAgentReadinessRootActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 
-import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, isRestrictedWorkflowStartBindingV1, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, projectExternalActionExecutionResultV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, projectExternalActionExecutionResultV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRunNowIdempotencyKeyV1, projectExternalActionApprovalDecisionAdmissionV1,
   projectRegistryAppUpdateAdmissionV1, projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1,
@@ -446,6 +446,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const rootBinding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
   const requesterConfirmation = rootBinding?.workflowRequesterConfirmation;
   const pressedWorkflowStart = rootBinding !== undefined && isRestrictedWorkflowStartBindingV1(rootBinding);
+  const scopedDetachedRun = rootBinding !== undefined && isScopedDetachedRunBindingV1(rootBinding);
   if (pressedWorkflowStart && input.receivingFullMachine) {
     return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
   }
@@ -503,8 +504,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (opened && pressedWorkflowStart && !restrictedWorkflowBirth) {
       return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
     }
+    // The managed codec admits sign-ins only on the exact Run or Review start.
     if (opened?.runSignIns) {
-      if (!input.receivingFullMachine) return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
+      if (!input.receivingFullMachine && !scopedDetachedRun && !isScopedReviewStartBindingV1(authorization.binding)
+        && !(authorization.binding.restrictedTarget && authorization.binding.restrictedReviewStartCodec)) {
+        return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
+      }
       reviewRunner = { runSignIns: opened.runSignIns, reviewRoles: opened.reviewRoles };
     }
     restrictedSessionStart = opened?.restrictedSessionBirth && { birth: opened.restrictedSessionBirth,
@@ -579,7 +584,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   };
   const prepareOwnAccount = executionAuthorization?.success && input.prepareRequesterAccountContext !== undefined
     // A Restricted computer holds nobody's sign-in, its owner's included: their start runs without one, like a guest's.
-    && !pressedWorkflowStart && !matchesInstalledRestrictedSpawnScope(undefined, executionAuthorization.data)
+    && !pressedWorkflowStart && !scopedDetachedRun && !matchesInstalledRestrictedSpawnScope(undefined, executionAuthorization.data)
     && (externalSessionCloudPat || isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
       || isRetainedSessionAccountActionCustody(executionAuthorization.data.binding)
       || isGuestApiTokenActionCustody(executionAuthorization.data.binding)
@@ -1517,6 +1522,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ...projectRequesterReviewKey(restrictedReviewBirth),
     ...reviewRunner,
   });
+  else if (admittedAuthorization && scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1) {
+    if (reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
+    else if (rootBinding.accountEncryptionMode === 'plain' && envelope.data.v === 1 && envelope.data.runManagedDefaults) {
+      retainScopedRunSignIns(admittedAuthorization, {
+        defaultsByAgentTargetKey: {}, accounts: [], managedDefaults: envelope.data.runManagedDefaults,
+      });
+    }
+  }
   // The signed spawn child continues the approved start. An own assistant or
   // API key releasing a delivery uses the Account's regular approval policy.
   const admittedBinding = admittedAuthorization?.binding;
@@ -1627,7 +1640,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const guestDeploymentRead = actionId.data === ACTION_INVOKE_ACTION_ID_V1 && admittedBinding
     && admittedBinding.accountId !== admittedBinding.custodianAccountId
     && isDeploymentReadOnlyCarrierAdmissionV1(admittedBinding.deploymentReadAdmission);
-  const requesterPolicy = savedDescribeCodec || restrictedReviewBirth || delegatedPresetStart || restrictedDeploymentCarrier || requesterContext?.recipientTransport
+  const requesterPolicy = savedDescribeCodec || scopedDetachedRun || restrictedReviewBirth || delegatedPresetStart || restrictedDeploymentCarrier || requesterContext?.recipientTransport
     ? invocation?.requesterPolicy
     : controllerInvocation?.requesterPolicy && getActionSpec(actionId.data).originalExecution?.requesterCredentials === 'none'
       ? controllerInvocation.requesterPolicy : undefined;

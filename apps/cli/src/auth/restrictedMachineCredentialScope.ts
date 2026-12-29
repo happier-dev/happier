@@ -1,7 +1,7 @@
 import { readAuthTokenProvenance, RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
 
 import { decodeJwtPayload, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -51,14 +51,27 @@ export function matchesInstalledRestrictedWorkflowStartScope(
 }
 
 /**
- * What a Restricted computer takes from outside: a start that brings no sign-in, and its own person's follow-up on it.
- * That read or stop carries a one-use codec, and the operation's owner answers only the Account that started it.
+ * A direct Run uses the signed scope of this installation. The Run owner resolves
+ * every follow-up against the requester recorded at start.
  */
+export function matchesInstalledScopedDetachedRun(
+  scope: RestrictedMachineCredentialScopeV1 | null | undefined,
+  authorization: ExternalActionExecutionAuthorizationV1,
+): boolean {
+  const { binding, requesterAccountContext } = authorization;
+  const restrictedDestination = scope === undefined ? binding.restrictedTarget === true
+    : scope !== null && isInstalledRestrictedDestination(scope, binding);
+  return Boolean(restrictedDestination && isScopedDetachedRunBindingV1(binding)
+    && (binding.accountEncryptionMode === 'e2ee' ? requesterAccountContext?.installationId === binding.installationId
+      : !requesterAccountContext));
+}
+
 export function matchesInstalledRestrictedActionScope(
   scope: RestrictedMachineCredentialScopeV1 | null | undefined,
   authorization: ExternalActionExecutionAuthorizationV1,
 ): boolean {
   return matchesInstalledRestrictedSpawnScope(scope, authorization)
+    || matchesInstalledScopedDetachedRun(scope, authorization)
     || matchesInstalledRestrictedWorkflowStartScope(scope, authorization)
     || authorization.binding.requesterOperationRead === true && Boolean(scope && isInstalledRestrictedDestination(scope, authorization.binding));
 }
@@ -77,7 +90,9 @@ export function matchesInstalledRestrictedSpawnBinding(
   return Boolean(restrictedDestination && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
     // From whichever of the person's sign-ins it was made: this start brings none of them here.
     && 'authentication' in binding
-    && (binding.actionId === REVIEW_START_ACTION_ID_V1 ? binding.accountId !== binding.custodianAccountId : startsWithoutRequesterAccountKeyV1(binding))
+    && (binding.actionId === REVIEW_START_ACTION_ID_V1
+      ? binding.accountId !== binding.custodianAccountId || binding.restrictedTarget === true
+      : startsWithoutRequesterAccountKeyV1(binding))
     && (!binding.enrolledWorkflowRunStep || (binding.enrolledWorkflowRunStep.pressed
       ? scope !== undefined && scope !== null && !scope.managedEnrollment
       : scope?.managedEnrollment?.requestId === binding.enrolledWorkflowRunStep.runId))

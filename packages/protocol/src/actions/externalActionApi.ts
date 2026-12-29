@@ -1,12 +1,13 @@
 import { WorkflowRunSavedSourceV1Schema } from '../workflows/workflowRunSourcesV1.js';
 import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
 import { SessionApprovalProfilePolicyV1Schema } from './approvalProfileActionRowV1.js';
 import { isWorkflowMachineVitalsReadActionIdV1 } from './specs/machineVitalsActionIdsV1.js';
 import { ExternalActionActionIdV1Schema, type ExternalActionActionIdV1 } from './externalActionRequestId.js';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
 import { AutomationRunNowSocialTargetSchema } from '../automations/automationApiV3.js';
-import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1 } from './actionIds.js';
+import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, REVIEW_START_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1 } from './actionIds.js';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../providers/providerActionIdsV1.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
@@ -996,6 +997,7 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     startValues: z.ZodMiniOptional<typeof ReadableRestrictedSessionStartValuesV1Schema>;
     workflowRunSources: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowRunSavedSourceV1Schema>>;
     workflowRunActionChoices: z.ZodMiniOptional<typeof ActionsSettingsV1Schema>;
+    runManagedDefaults: z.ZodMiniOptional<typeof ManagedSessionDefaultsContextV1Schema>;
     workflowRunApprovalProfiles: z.ZodMiniOptional<z.ZodMiniArray<typeof SessionApprovalProfilePolicyV1Schema>>;
     workflowRunProviderSignIns: z.ZodMiniOptional<typeof WorkflowRunProviderSignInsV1Schema>;
     selectedActionInputDigest: z.ZodMiniOptional<z.ZodMiniString<string>>;
@@ -1021,6 +1023,7 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
   /** Named sources read by a plain requester starting on a Restricted installation. */
   workflowRunSources: z.optional(z.array(WorkflowRunSavedSourceV1Schema)),
   workflowRunActionChoices: z.optional(ActionsSettingsV1Schema),
+  runManagedDefaults: z.optional(ManagedSessionDefaultsContextV1Schema),
   workflowRunApprovalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
   workflowRunProviderSignIns: z.optional(WorkflowRunProviderSignInsV1Schema),
   /** Commitment only. The selected input opens from the installation-sealed requester context. */
@@ -1918,7 +1921,7 @@ export function startsEncryptedForeignRunV1(binding: Readonly<{ actionId: string
   return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee' && isBackgroundRunRequestV1(binding.actionId);
 }
 
-export { isRestrictedWorkflowStartBindingV1 } from '../auth/restrictedMachineCredentialScope.js';
+export { isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1 } from '../auth/restrictedMachineCredentialScope.js';
 
 /** Home stamps `restrictedTarget` for Restricted access or a Restricted installation. */
 export function readAdmittedRequesterAccessClassV1(binding: Readonly<{ restrictedTarget?: true }>): 'full' | 'restricted' {
@@ -2167,13 +2170,13 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   if (value.restrictedReviewStartCodec && (!('authentication' in value)
     || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'
-    || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
+    || value.accountId === value.custodianAccountId && !value.restrictedTarget || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.restrictedSessionSpawnCodec
     || value.workflowActionOrigin
     || value.managedAdmission || value.managedContinuation || value.sessionPresetAcquisition
     || value.nativeCredentialSpawnChild || value.handoffAdmission || value.handoffContinuation
     || value.handoffPreflight)) {
-    context.addIssue({ code: 'custom', path: ['restrictedReviewStartCodec'], message: 'Restricted Review start requires an exact foreign E2EE Account review.start' });
+    context.addIssue({ code: 'custom', path: ['restrictedReviewStartCodec'], message: 'Restricted Review start requires exact E2EE requester and installation custody' });
   }
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value, value.workflowRequesterConfirmation.runId)
     || !('authentication' in value) || !value.restrictedWorkflowStart && value.authentication.kind !== 'account'

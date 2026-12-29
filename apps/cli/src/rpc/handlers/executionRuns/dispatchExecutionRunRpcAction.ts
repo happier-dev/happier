@@ -9,7 +9,7 @@ import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, Execution
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
-import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -31,7 +31,7 @@ import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema
 import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -788,8 +788,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         localActionContext: { externalActionExecutionAuthorization: actionOptions?.externalActionExecutionAuthorization },
       });
       const runRequester = readRequesterAccountActionContext(runAuthorization);
+      const callerAuthorization = caller?.callerInputAuthorization;
+      const plainScopedReview = callerAuthorization && callerAuthorization.binding.accountEncryptionMode === 'plain'
+        && isScopedReviewStartBindingV1(callerAuthorization.binding);
       const reviewAuthorization = sessionId === null && parsed.data.intent === 'review'
-        && readRequesterReviewKey(caller?.callerInputAuthorization)?.runSignIns ? caller?.callerInputAuthorization : undefined;
+        && (plainScopedReview || readRequesterReviewKey(callerAuthorization)?.runSignIns) ? callerAuthorization : undefined;
       const detachedRequesterAuthorization = runRequester?.authorization ?? reviewAuthorization;
       const requesterExecutionAuthorization = attachedRequesterAuthorization ?? reviewAuthorization;
       const requesterWorkAttributionV1 = admittedRequester ? admittedRequester.requesterWorkAttributionV1 : sessionId === null ? actionOptions?.requesterWorkAttributionV1
@@ -911,7 +914,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const reviewCaller = actionOptions?.runtimeAccountContext
         ?? { ...actionOptions, serverId: actionOptions?.serverId ?? params.context.serverId };
       const reviewAccountId = params.context.runtimeAccountId ?? null;
-      const installedReviewCustodyRefused = reviewBound && (callingRunRequester !== undefined
+      const installedReviewCustodyRefused = reviewBound && (plainScopedReview || callingRunRequester !== undefined
         || !await canUseLocalRuntimeReviewAccount(reviewCaller, reviewAccountId, params.context.serverId)
         && !await canSaveOwnTokenReview(reviewCaller, reviewAccountId, params.context.serverId,
           isRecord(reviewRound) ? reviewRound : undefined));
@@ -929,7 +932,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         persona: { serverId: homeIdentity, sessionId }, origin: null,
       } : undefined;
       const startCaller = usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined;
-      const detachedStartEnvironments = (runRequester?.runSignIns ?? readRequesterReviewKey(reviewAuthorization)?.runSignIns)?.startEnvironments;
+      const detachedStartEnvironments = (runRequester?.runSignIns ?? readScopedRunSignIns(reviewAuthorization ?? runAuthorization))?.startEnvironments;
       const hasStartEnvironmentReceipt = invocation?.heldStartEnvironment?.receipt !== undefined
         || (Array.isArray(detachedStartEnvironments) && detachedStartEnvironments.some(environment => environment.receipt !== undefined));
       const workflowStep = actionOptions?.actionCaller?.kind === 'workflowRun';

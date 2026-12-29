@@ -8,7 +8,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { StoredCredentials } from '@/persistence';
@@ -101,7 +101,7 @@ export type RequesterReviewKey = Readonly<{
   dataKey: Uint8Array;
   dataEncryptionKey: string;
   recipientFingerprint: string;
-  /** Present only on the admitted, initial Review start on a Full Machine. */
+  /** Present only on the admitted, initial Review start. */
   runSignIns?: WorkflowRunSignInsV1;
   reviewRoles?: RequesterRolesV1;
 }>;
@@ -109,12 +109,22 @@ export function projectRequesterReviewKey(birth: RestrictedReviewBirthV1): Reque
   return { dataKey: decodeBase64(birth.reviewDataKey), dataEncryptionKey: birth.dataEncryptionKey,
     recipientFingerprint: birth.recipientFingerprint };
 }
-const requesterReviewKeys = new WeakMap<ExternalActionExecutionAuthorizationV1, RequesterReviewKey>();
+type ScopedRunStartValues = Readonly<{ runSignIns: WorkflowRunSignInsV1 }>;
+const requesterRunStartValues = new WeakMap<ExternalActionExecutionAuthorizationV1, RequesterReviewKey | ScopedRunStartValues>();
 export function retainRequesterReviewKey(authorization: ExternalActionExecutionAuthorizationV1, key: RequesterReviewKey): void {
-  requesterReviewKeys.set(authorization, key);
+  requesterRunStartValues.set(authorization, key);
 }
 export function readRequesterReviewKey(authorization?: ExternalActionExecutionAuthorizationV1): RequesterReviewKey | undefined {
-  return authorization ? requesterReviewKeys.get(authorization) : undefined;
+  const values = authorization && requesterRunStartValues.get(authorization);
+  return values && 'dataKey' in values ? values : undefined;
+}
+
+export function retainScopedRunSignIns(authorization: ExternalActionExecutionAuthorizationV1, runSignIns: WorkflowRunSignInsV1): void {
+  requesterRunStartValues.set(authorization, { runSignIns });
+}
+
+export function readScopedRunSignIns(authorization?: ExternalActionExecutionAuthorizationV1): WorkflowRunSignInsV1 | undefined {
+  return authorization && requesterRunStartValues.get(authorization)?.runSignIns;
 }
 
 export function readRequesterReviewRoles(authorization?: ExternalActionExecutionAuthorizationV1): RequesterRolesV1 | undefined {
@@ -231,6 +241,10 @@ export function resolvePluginInvocationSecretCustody(context?: Pick<RpcActionExe
 ): Readonly<{ requesterAccount?: SavedSecretOperationContextV1; requesterSavedSecretCustodyWithheld?: true }> {
   const signedAccount = readRequesterAccountActionContext(authorization)?.savedSecretOperationContext;
   if (signedAccount) return { requesterAccount: signedAccount };
+  const binding = authorization?.binding;
+  if (binding && (isScopedDetachedRunBindingV1(binding) || isScopedReviewStartBindingV1(binding))) {
+    return { requesterSavedSecretCustodyWithheld: true };
+  }
   const requester = resolveReceivedSessionRequester({
     requesterSessionBootstrap: context?.requesterSessionBootstrap,
     machineAdmission: context?.machineAdmission,

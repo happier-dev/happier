@@ -1,4 +1,4 @@
-import { isBackgroundRunRequestV1 } from '../../actions/actionIds.js';
+import { isBackgroundRunRequestV1, isScopedDetachedRunActionIdV1 } from '../../actions/actionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { WorkspaceSyncSourceExecutionV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../../rpc/socket.js';
@@ -224,7 +224,8 @@ export async function verifyGuestSessionInstallationRecipientV1(input: GuestSess
 type RestrictedSpawnRecipientInput = Readonly<{
   binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
     'actionId' | 'accountEncryptionMode' | 'accountId' | 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId'
-    | 'fullRequesterStart' | 'workflowRequesterConfirmation' | 'enrolledWorkflowRunStep' | 'restrictedWorkflowStart'>;
+    | 'fullRequesterStart' | 'workflowRequesterConfirmation' | 'enrolledWorkflowRunStep' | 'restrictedWorkflowStart'
+    | 'restrictedTarget' | 'restrictedReviewStartCodec'>;
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** The allocation a cold computer's sign-in was enrolled with; its binding is signed for exactly this one. */
   managedId?: string;
@@ -232,8 +233,8 @@ type RestrictedSpawnRecipientInput = Readonly<{
 
 /**
  * The invocation, the Session or Workflow Run key and a background Run's accounts and Review key all use the same direct installation recipient.
- * A Restricted Machine needs its custodian's signature over these keys. A Full Machine may
- * have none; one the custodian's current key can check must still match.
+ * A Restricted Machine or a scoped Run needs its custodian's signature over these keys.
+ * Full placement may have none; one the custodian's current key can check must still match.
  * The requester's own computer gets one only when it is Restricted or starts a step of its enrolled Run, and always with that signature.
  */
 export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation, managedId }: RestrictedSpawnRecipientInput) {
@@ -241,12 +242,15 @@ export async function verifyRestrictedSpawnSessionRecipientV1({ binding, install
   const step = binding.enrolledWorkflowRunStep;
   // A signed Run birth already identifies the exact start. Check the recipient of its handover.
   const fullGuestRunBirth = !sameAccount && installation.accessClass === 'full' && requiresWorkflowRunBirthV1(binding);
+  const scopedRun = binding.restrictedTarget === true && isScopedDetachedRunActionIdV1(binding.actionId);
+  const scopedReview = binding.restrictedTarget === true && binding.restrictedReviewStartCodec === true;
   if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start'
-    && !isBackgroundRunRequestV1(binding.actionId) && !fullGuestRunBirth)
+    && !isBackgroundRunRequestV1(binding.actionId) && !fullGuestRunBirth
+    && !scopedRun)
     || binding.accountEncryptionMode !== 'e2ee'
     || step && (binding.actionId !== 'session.spawn_new' || !sameAccount && !step.pressed)) return null;
   const recipient = { binding, installation, ...(managedId ? { managedId } : {}) };
-  if (binding.restrictedWorkflowStart || step?.pressed) {
+  if (binding.restrictedWorkflowStart || step?.pressed || scopedRun || scopedReview) {
     if (!installation.custodianRecipient || !installation.installationBinding) return null;
     return verifyInstallationRecipientV1(recipient);
   }

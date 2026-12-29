@@ -40,7 +40,7 @@ import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/b
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { isSessionMachineNotSharedV1, readSessionAccessProjectionRoleV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readBackgroundRunAccountsV1, selectRunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExecutionRunMachineAdmissionFailure, readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { describeExecutionRunProtocolV2 } from './preflight';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -466,34 +466,51 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ? { details: withExecutionRunStartFailureDetails(reason ? { reason } : undefined, runCreation) }
         : {}),
     });
-    if (!params.credentials) {
-      return failure('not_authenticated', 'noRunCreated');
-    }
-    // This Machine keeps the Run's conversation in the clear, so no key would refuse it.
-    const { encryptionUnavailable } = params.credentials;
+    const direct = params.machineActionDirectTargetTransport;
     const directBackgroundRun = sessionId === null;
+    const verifiedAuthorization = directBackgroundRun
+      ? readRetainedVerifiedExternalActionRequester(opts?.externalActionExecutionAuthorization)?.authorization
+      : undefined;
+    const verifiedBinding = verifiedAuthorization?.binding;
+    const scopedReview = verifiedBinding && isScopedReviewStartBindingV1(verifiedBinding);
+    const scopedRequester = verifiedBinding && (isScopedDetachedRunBindingV1(verifiedBinding) || scopedReview);
+    if (scopedRequester && (verifiedBinding.machineId !== direct?.machineId
+      || verifiedBinding.installationId !== params.externalActionMachineInstallationId)) {
+      return failure('execution_run_target_unavailable', 'noRunCreated', undefined, undefined, 'direct_machine_mismatch');
+    }
+    const reviewRound = scopedReview && isStart && readRecord(request).intent === 'review'
+      ? ReviewRoundBindingV1Schema.safeParse(readRecord(readRecord(request).intentInput).reviewRound) : undefined;
+    const reviewAdmitted = scopedReview && reviewRound?.success && reviewRound.data.roundOrdinal === 1
+      && reviewRound.data.reviewId === deriveAdmittedDetachedReviewIdV1(verifiedBinding)
+      && (verifiedBinding.accountEncryptionMode === 'plain' || readRequesterReviewKey(verifiedAuthorization)?.runSignIns);
+    const admittedScopedRequester = scopedRequester && (!scopedReview || reviewAdmitted) ? verifiedAuthorization : undefined;
+    const credentials = params.credentials;
+    if (!credentials && !admittedScopedRequester) return failure('not_authenticated', 'noRunCreated');
+    const encryptionUnavailable = credentials?.encryptionUnavailable;
     // A limited token's proven call gets no Account keys. This computer's own sign-in carries its Run.
     const provenSignIn = directBackgroundRun && readProvenLimitedApiToken(opts?.externalActionExecutionAuthorization)
       ? params.installedCredentials : undefined;
-    if (encryptionUnavailable && !provenSignIn) return failure(encryptionUnavailable.errorCode, 'noRunCreated');
+    if (encryptionUnavailable && !provenSignIn && !admittedScopedRequester) return failure(encryptionUnavailable.errorCode, 'noRunCreated');
     // A limited token's rules bind the Run also when the call goes on without the token.
     const limitedGrant = opts?.externalActionCredential && isApiTokenGrantRestrictedV1(opts.externalActionCredential.grant)
       ? opts.externalActionCredential.grant : undefined;
     const target = await resolveExecutionRunMachineTarget(sessionId, opts);
     if (!target.ok) return failure(target.errorCode, 'noRunCreated', describeExecutionRunTransportNextStep(target.errorCode));
+    if (admittedScopedRequester && direct?.machineId !== target.machineId) {
+      return failure('execution_run_target_unavailable', 'noRunCreated', undefined, undefined, 'direct_machine_mismatch');
+    }
     const isAction = method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION;
     const signed = isStart || isAction ? await sendRunWithItsContent(isStart ? 'execution.run.start' : 'execution.run.action',
       target.machineId, sessionId, authored, opts) : null;
     if (signed) return signed.result;
-    const direct = params.machineActionDirectTargetTransport;
     let ownAdmission: ActionExecutorContext['machineAdmission'];
     let ownRequester: Awaited<ReturnType<NonNullable<NonNullable<typeof direct>['acquireInstalledRequester']>>> = null;
-    if (opts?.runtimeAccountContext && direct?.machineId === target.machineId) {
+    if (credentials && !admittedScopedRequester && opts?.runtimeAccountContext && direct?.machineId === target.machineId) {
       try {
         const carried = await resolveTokenStartContext(opts.runtimeAccountContext, { machineId: target.machineId,
           installation: params.externalActionMachineInstallationId && params.externalActionMachineRequestPrivateKey ? {
             installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey } : undefined,
-          serverHttpBaseUrl: resolveServerHttpBaseUrl(), credentials: provenSignIn ?? params.credentials, directBackgroundRun,
+          serverHttpBaseUrl: resolveServerHttpBaseUrl(), credentials: provenSignIn ?? credentials, directBackgroundRun,
           ...(opts.signal ? { signal: opts.signal } : {}) });
         if (!carried.ok) {
           return { ok: false as const, code: carried.errorCode, message: carried.error,
@@ -516,7 +533,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       }
     }
     // The token's rules didn't let this computer carry the call, so the refusal of the Account's keys stands.
-    if (encryptionUnavailable && opts?.externalActionExecutionAuthorization) return failure(encryptionUnavailable.errorCode, 'noRunCreated');
+    if (encryptionUnavailable && opts?.externalActionExecutionAuthorization && !admittedScopedRequester) {
+      return failure(encryptionUnavailable.errorCode, 'noRunCreated');
+    }
     let result: unknown;
     try {
       if (requiresDirectExecutionRunTransport(opts) && direct?.machineId !== target.machineId) {
@@ -546,16 +565,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           && (oauthBinding.actionId === requesterActionId
             || (requesterActionId === EXECUTION_RUN_GET_ACTION_ID_V1 && oauthBinding.actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1))
           ? oauthAuthorization : undefined;
-        const reviewRoot = opts?.externalActionExecutionAuthorization;
-        const reviewBinding = reviewRoot?.binding;
-        const reviewRound = isStart && sessionId === null && readRecord(request).intent === 'review'
-          ? ReviewRoundBindingV1Schema.safeParse(readRecord(readRecord(request).intentInput).reviewRound) : undefined;
-        const admittedReviewRequester = reviewBinding?.restrictedTarget && reviewBinding.restrictedReviewStartCodec
-          && readRequesterReviewKey(reviewRoot)?.runSignIns
-          && reviewBinding.machineId === direct.machineId && reviewBinding.installationId === params.externalActionMachineInstallationId
-          && reviewRound?.success && reviewRound.data.roundOrdinal === 1
-          && reviewRound.data.reviewId === deriveAdmittedDetachedReviewIdV1(reviewBinding) ? reviewRoot : undefined;
-        const admittedRequesterAuthorization = admittedReviewRequester ?? admittedOAuthRequester;
+        const admittedRequesterAuthorization = admittedScopedRequester ?? admittedOAuthRequester;
         const localActionContext = hasRequesterCustody || hasWorkflowCustody || admittedRequesterAuthorization
           ? projectExecutionRunContext(opts) : await admitExecutionRunContext(opts);
         // A Workflow caller's contextual Session is its accepted origin; it travels with that Run's identity.
@@ -628,9 +638,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         const getRequest = method === SESSION_RPC_METHODS.EXECUTION_RUN_GET
           ? ExecutionRunGetRequestSchema.safeParse(request)
           : null;
+        if (!credentials) return failure('not_authenticated', 'noRunCreated');
         const { callMachineRpc } = await import("@/session/transport/rpc/machineRpc");
         result = await callMachineRpc({
-          credentials: params.credentials,
+          credentials,
           machineId: target.machineId,
           method,
           request,
@@ -1254,8 +1265,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       if (!await isMachineActionServerScopeCurrent({ serverId: context.serverId, machineId: context.executionRunTargetMachineId, context, signal: context.signal })) {
         return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
       }
-      // A token's answer goes the way of its other calls to a background Run, so the computer decides whose Run it is.
-      if (context.externalActionCredential) {
+      // Signed answers use the same requester's native transport as the other detached Run calls.
+      const binding = context.externalActionExecutionAuthorization?.binding;
+      if (context.externalActionCredential || binding && isScopedDetachedRunBindingV1(binding)) {
         return await callDetachedExecutionRunRpc(null, RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND, request,
           buildExecutionRunCallOptions(context.authority, context.serverId ?? null, context.signal, context.defaultSessionId,
             context.executionRunTargetMachineId, undefined, undefined, context));

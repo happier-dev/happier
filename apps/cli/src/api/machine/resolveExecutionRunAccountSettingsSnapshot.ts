@@ -4,6 +4,7 @@ import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/provi
 import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
+import { isScopedDetachedRunAuthorization } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isAxiosError } from 'axios';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -20,7 +21,7 @@ import { projectMcpServerCatalogRefreshFailure } from '@/settings/mcp/hydrateMcp
 import { refreshActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { readRequesterAccountActionContext, readRequesterReviewKey, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { bindDetachedMcpRequestAuth } from '@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
@@ -164,8 +165,8 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
             ...(source.openMcpRequestAuth ? { openMcpRequestAuth: source.openMcpRequestAuth } : {}),
             ...(source.readAgentExecutionContext ? { readAgentExecutionContext: source.readAgentExecutionContext } : {}) });
     };
-    const createScopedReviewProviderReader = (
-        signIns: WorkflowRunSignInsV1,
+    const createScopedRunProviderReader = (
+        signIns: WorkflowRunSignInsV1 | undefined,
         accountId: string,
         isCurrent: (signal?: AbortSignal) => Promise<boolean>,
     ): NonNullable<AccountSettingsSnapshotResolver['readScopedRunProvider']> => async (ref, signal) => {
@@ -208,9 +209,9 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
         const binding = authorization?.binding;
         const refuseRequester = async () => { throw authorizationChanged('requester_snapshot_unavailable'); };
         if (!requester || !ingress) {
-            const reviewSignIns = readRequesterReviewKey(authorization)?.runSignIns;
-            if (binding?.machineId === machineId && reviewSignIns) {
-                const readScopedRunProvider = createScopedReviewProviderReader(reviewSignIns, binding.accountId,
+            const runSignIns = readScopedRunSignIns(authorization);
+            if (binding?.machineId === machineId && (runSignIns || isScopedDetachedRunAuthorization(authorization))) {
+                const readScopedRunProvider = createScopedRunProviderReader(runSignIns, binding.accountId,
                     async () => !disposed && input.isOwnerCurrent());
                 return Object.assign(() => refuseRequester(), { readScopedRunProvider });
             }
@@ -300,7 +301,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
                         openMcpRequestAuth: input.bindMcpRequestAuth?.(custody),
                     }) : Object.assign(readWithoutPrivateSettings, {
                         readAgentExecutionContext: readAgentContext,
-                        ...(reviewSignIns ? { readScopedRunProvider: createScopedReviewProviderReader(
+                        ...(reviewSignIns ? { readScopedRunProvider: createScopedRunProviderReader(
                             reviewSignIns, requesterBinding.accountId, current) } : {}),
                     }),
                     authorization: retained.authorization,

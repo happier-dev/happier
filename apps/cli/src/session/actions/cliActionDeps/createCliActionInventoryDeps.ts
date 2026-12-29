@@ -34,6 +34,7 @@ import type { ProbedAgentModesResult } from '@/capabilities/probes/agentModesPro
 import type { ProbedAgentConfigOptionsResult } from '@/capabilities/probes/agentConfigOptionsProbe';
 import type { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { isScopedReviewStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { AcpCatalogUnavailableError, requireReadyAcpCatalog } from '@/agent/acp/catalog/configured/resolveBackend';
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -699,7 +700,10 @@ export function createCliActionInventoryDeps(params: Readonly<{
           return ReviewEngineInventorySchema.parse(answer.result);
         }
       }
-      const captured = await readAcpCatalogSnapshot(context.signal);
+      const binding = context.externalActionExecutionAuthorization?.binding;
+      const scoped = binding && isScopedReviewStartBindingV1(binding);
+      // The signed start carries requester choices. The installed catalog supplies the available engines.
+      const captured = scoped ? undefined : await readAcpCatalogSnapshot(context.signal);
       const selectedMachineId = machineId ?? params.localMachineId;
       const { resolveCliEngineRegistry } = await import('@/agent/runtime/registry/engineRegistry');
       const registry = await resolveCliEngineRegistry();
@@ -711,11 +715,11 @@ export function createCliActionInventoryDeps(params: Readonly<{
         requireNativeStartReadiness,
         scope,
         profileSelections,
-        accountSettings: captured.account.settings,
-        acpCatalogSnapshot: captured.catalog,
+        accountSettings: captured?.account.settings,
+        acpCatalogSnapshot: captured?.catalog,
         registrySnapshot: registry.contributions,
         profileCatalog,
-        ...(selectedMachineId && params.getReviewReadinessDeps ? {
+        ...(captured && selectedMachineId && params.getReviewReadinessDeps ? {
           readReadiness: targets => readAgentTargetReadinessV1(params.getReviewReadinessDeps!(captured.catalog), selectedMachineId,
             targets.map(target => parseBackendTargetKeyV2(target)), context),
         } : {}),
@@ -724,7 +728,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
         ? (await import('@/agent/executionRuns/profiles/projectExecutionRunProfileDescriptors'))
           .projectExecutionRunProfileDescriptors(profileCatalog, sessionId)
         : undefined;
-      await captured.assertCurrent();
+      await captured?.assertCurrent();
       return { sessionId, ...inventory, ...(executionRunProfiles ? { executionRunProfiles } : {}) };
     },
     agentsBackendsList: async (args) => {

@@ -43,7 +43,7 @@ import { isValidEd25519PublicKey } from '../../crypto/ed25519.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { SessionHandoffPrepareTargetPrivateRequestV1Schema, SessionHandoffExistingStateCheckRequestV3Schema } from '../control/handoff/handoffSchemas.js';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionManagedContinuationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionTargetV1Schema,
-  isExternalActionRequestVersionAllowedForAccountModeV1, externalActionTargetsEqualV1, isForeignProviderDescribeBindingV1, isRestrictedWorkflowStartBindingV1, startsEncryptedForeignRunV1,
+  isExternalActionRequestVersionAllowedForAccountModeV1, externalActionTargetsEqualV1, isForeignProviderDescribeBindingV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, startsEncryptedForeignRunV1,
   type ExternalActionExecutionAuthorizationV1, type ExternalActionManagedAdmissionV1, type ReviewedActionChildHttpProofV1,
   type ExternalActionRequestEnvelope, type ExternalActionRequestEnvelopeV2 } from '../../actions/externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
@@ -79,7 +79,7 @@ import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.
 import { isBackupReceiverSetupChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { HostReviewedParentV1Schema, type HostReviewedParentV1 } from '../../actions/approvedOperationV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1 } from '../../machines/managed/actionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
 import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
@@ -593,7 +593,8 @@ function admitsWorkspaceSyncRowsV1({ authorization: { binding }, workspaceSyncRo
       || isProjectWorkspaceSyncOpenActionV1(binding.actionId) && binding.workspaceSyncAdmission !== undefined);
 }
 function admitsScopedReviewRunnerV1(binding: ExternalActionExecutionAuthorizationV1['binding'], roles: RequesterRolesV1): boolean {
-  return binding.target.kind === 'machine' && binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId
+  return binding.target.kind === 'machine' && binding.accountEncryptionMode === 'e2ee'
+    && (binding.accountId !== binding.custodianAccountId || binding.restrictedTarget === true && binding.restrictedReviewStartCodec === true)
     && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
     && listRequesterRoleIdsV1(roles).every(id => id === resolveExecutionRunImplicitRoleIdV1('review'));
 }
@@ -717,6 +718,8 @@ z.refine(({ authorization, restrictedReviewBirth }) =>
   (authorization.binding.restrictedReviewStartCodec === true) === (restrictedReviewBirth !== undefined)),
 z.refine(({ authorization: { binding }, restrictedReviewBirth, runSignIns, reviewRoles }) =>
   runSignIns === undefined && reviewRoles === undefined
+  || reviewRoles === undefined && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+    && binding.accountEncryptionMode === 'e2ee' && isScopedDetachedRunBindingV1(binding)
   || runSignIns !== undefined && reviewRoles !== undefined && restrictedReviewBirth !== undefined
     && binding.actionId === REVIEW_START_ACTION_ID_V1 && admitsScopedReviewRunnerV1(binding, reviewRoles)),
 z.refine(({ authorization, restrictedSessionBirth }) =>
@@ -1089,7 +1092,7 @@ export function readRestrictedDeploymentDatabaseWriteRefusalV1(binding: External
 /** Account roots and reviewed Setup leaves carry this codec; ordinary PAT roots use their own transport. */
 export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true || binding.telemetryCollectorCodec === true
-    || isRestrictedWorkflowStartBindingV1(binding) && binding.accountEncryptionMode === 'e2ee'
+    || (isRestrictedWorkflowStartBindingV1(binding) || isScopedDetachedRunBindingV1(binding)) && binding.accountEncryptionMode === 'e2ee'
     || binding.requesterOperationRead === true || isDelegatedPresetStartV1(binding) || isRestrictedDeploymentCarrierCodecV1(binding)
     || readSessionTargetForInstalledControllerCodecV1(binding) !== undefined
     || isManagedControllerCodecActionV1(binding)
@@ -1098,9 +1101,12 @@ export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionA
 
 /** The authenticated routing facts that select an invocation codec at the Action receiver. */
 export function usesManagedControllerExternalActionCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  // Plain scoped Runs use the same direct transport as plain Session starts.
+  if (isScopedDetachedRunBindingV1(binding)) return binding.accountEncryptionMode === 'e2ee';
   return (binding.accountId !== binding.custodianAccountId
     // A Restricted computer opens its own person's start with this codec too. A step it starts itself was never sealed.
     || binding.restrictedSessionSpawnCodec === true && !binding.enrolledWorkflowRunStep
+    || binding.restrictedReviewStartCodec === true
     || isRestrictedWorkflowStartBindingV1(binding)
     || isRestrictedDeploymentReadCodecV1(binding)
     || binding.requesterOperationRead === true

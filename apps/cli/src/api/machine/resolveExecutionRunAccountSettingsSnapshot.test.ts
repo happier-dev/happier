@@ -327,6 +327,33 @@ describe('Machine Execution Run owner account snapshot', () => {
         }
     });
 
+    it('launches a scoped plaintext Run with a native model without reading Account Settings', async () => {
+        const machineId = 'machine';
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-scope', binding: {
+            accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+            accountEncryptionMode: 'plain', restrictedTarget: true, serverIdentityId: 'srv_session_home',
+            machineId, installationId: 'installation', actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+            admittedMachineRole: 'manage', requestId: 'scoped-plain', requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine', machineId },
+        } });
+        const readInstalledCredentials = vi.fn(async () => credentials);
+        const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId,
+            serverHttpBaseUrl: 'https://session-home.test', readCredentials: readInstalledCredentials,
+            isOwnerCurrent: () => true, onSettings() {} });
+        const signal = new AbortController().signal;
+        try {
+            const read = resolver.forInvocation({ signal, callerInputAuthorization: authorization });
+            await expect(prepareExecutionRunRuntimeProviderLaunch({ scope: 'detached',
+                runId: 'scoped-plain', agentId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                selection: { modelId: 'fixture-native-model', agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null },
+                happyHomeDir: configuration.happyHomeDir, resolveAccountSettingsSnapshot: read,
+            })).resolves.toMatchObject({ environment: {} });
+            await expect(read()).rejects.toMatchObject({ code: 'provider_authorization_changed',
+                failureCause: { phase: 'account_snapshot.requester_snapshot_unavailable' } });
+            expect(readInstalledCredentials).not.toHaveBeenCalled();
+        } finally { await resolver.dispose(); }
+    });
+
     it('reads an admitted detached Machine Action Run’s requester settings and refuses after ingress retires', async () => {
         const f = await createProjectSessionRuntimeFixture({ serverId: 'session-home', serverUrl: 'https://session-home.test',
             homeServerIdentityId: 'srv_session_home', accountSettings: { preferredLanguage: 'fr' },

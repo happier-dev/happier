@@ -55,14 +55,15 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
           if (processIdentity?.processStartTimeMs === undefined
             || !processGenerationMatches(record.ownerProcessStartTimeMs, processIdentity.processStartTimeMs)) return null;
         }
-        // An empty home carries no Account custody, so it needs none.
+        if (attribution && (attribution.serverId !== params.serverId || attribution.machineId !== params.machineId)) return null;
+        // An empty home carries no Account custody. A live scoped Run can lend only what its start brought.
         const foreign = !requesterHome && attribution !== undefined && attribution.accountId !== params.externalActionAccountId;
-        if (attribution && (attribution.serverId !== params.serverId || attribution.machineId !== params.machineId
-          || (foreign && attribution.installationId !== readInstallationIdentityIfExistsSync()?.installationId))) return null;
-        // Only the installed live controller can lend Account custody for a detached Run.
-        const requester = foreign
-          ? await params.getApiMachineForSessions()?.captureExecutionRunRequester(runId) : null;
-        if (foreign && (!requester
+        const liveRequester = !requesterHome && attribution
+          ? await params.getApiMachineForSessions()?.captureExecutionRunRequester?.(runId) : null;
+        const scoped = liveRequester?.attribution !== undefined;
+        const requester = foreign || scoped ? liveRequester : null;
+        if ((foreign || scoped) && (!requester
+          || attribution?.installationId !== readInstallationIdentityIfExistsSync()?.installationId
           || record.state.originWorkflowRunId !== requester.workflowRunId
           || !isDeepStrictEqual(attribution, requester.bootstrap?.attribution ?? requester.attribution)
           || !requester.isCurrent() || (requester.bootstrap && !await requester.bootstrap.isCurrent()))) return null;

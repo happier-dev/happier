@@ -22,7 +22,7 @@ import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { matchesInstalledRestrictedActionScope, matchesInstalledRestrictedSpawnScope, matchesInstalledRestrictedWorkflowStartScope } from '@/auth/restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedActionScope, matchesInstalledRestrictedSpawnScope, matchesInstalledScopedDetachedRun, matchesInstalledRestrictedWorkflowStartScope } from '@/auth/restrictedMachineCredentialScope';
 
 /** Receiving custody is host-private and never replaces the approved origin. */
 export type ExternalActionApprovalReplay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];
@@ -161,6 +161,8 @@ export function registerExternalActionRpcHandler(
     const installationId = options.resolveInstallationId();
     const binding = request.executionAuthorization.binding;
     const restrictedMachineScope = options.resolveRestrictedMachineScope?.();
+    const installedScopedDetachedRun = options.sessionId === undefined
+      && matchesInstalledScopedDetachedRun(restrictedMachineScope, request.executionAuthorization);
     const installedRestrictedSpawn = options.sessionId === undefined && matchesInstalledRestrictedSpawnScope(
       restrictedMachineScope, request.executionAuthorization,
     );
@@ -192,7 +194,7 @@ export function registerExternalActionRpcHandler(
       // effects instead open their exact invocation-only controller codec in
       // the execution owner below; they must not require requester Account keys.
       : (accountId !== request.principal.accountId
-        && !installedRestrictedSpawn && !installedRestrictedWorkflowStart
+        && !installedRestrictedSpawn && !installedRestrictedWorkflowStart && !installedScopedDetachedRun
         && !delegatedPresetStart
         && !tokenLocalHistoryRead
         && !guestApiToken

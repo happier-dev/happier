@@ -1,4 +1,5 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
+import { REVIEW_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
@@ -82,6 +83,26 @@ export function isRestrictedWorkflowStartBindingV1(binding: ExternalActionExecut
     workflowRequesterConfirmation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation']>;
   } {
   return binding.restrictedWorkflowStart === true;
+}
+
+function isDirectScopedRunTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return binding.restrictedTarget === true && 'authentication' in binding && !binding.fullRequesterStart
+    && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+    && (binding.accountEncryptionMode === 'plain' || binding.accountEncryptionMode === 'e2ee')
+    && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin && !binding.enrolledWorkflowRunStep
+    && !binding.managedAdmission && !binding.managedContinuation && !binding.sessionPresetAcquisition
+    && !binding.nativeCredentialSpawnChild && !binding.handoffAdmission && !binding.handoffContinuation && !binding.handoffPreflight;
+}
+
+/** An exact machine-targeted Run invocation admitted without Account custody. */
+export function isScopedDetachedRunBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return isDirectScopedRunTargetV1(binding) && isScopedDetachedRunActionIdV1(binding.actionId);
+}
+
+/** A direct Review start whose children inherit the requester's scoped admission. */
+export function isScopedReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return isDirectScopedRunTargetV1(binding) && binding.actionId === REVIEW_START_ACTION_ID_V1
+    && (binding.accountEncryptionMode === 'plain' || binding.restrictedReviewStartCodec === true);
 }
 
 /** Signed scoped codecs carry only installation-specific Action material. */

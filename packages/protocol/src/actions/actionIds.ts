@@ -193,6 +193,12 @@ export function isBackgroundRunRequestV1(actionId: string): boolean {
     || isKeptRunContinuationActionIdV1(actionId);
 }
 
+export function isScopedDetachedRunActionIdV1(actionId: string): boolean {
+  return actionId === EXECUTION_RUN_START_ACTION_ID_V1 || isKeptRunContinuationActionIdV1(actionId)
+    || actionId === EXECUTION_RUN_STOP_ACTION_ID_V1 || actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
+    || isExecutionRunObservationActionIdV1(actionId);
+}
+
 export function isKeptRunContinuationActionIdV1(actionId: string): actionId is
   typeof EXECUTION_RUN_SEND_ACTION_ID_V1 | typeof EXECUTION_RUN_ENSURE_ACTION_ID_V1 {
   return actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 || actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1;

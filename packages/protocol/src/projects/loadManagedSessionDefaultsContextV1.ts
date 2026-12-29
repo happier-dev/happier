@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ProjectSourceIdentityV1Schema, type ProjectSourceIdentityV1 } from './sources/projectSourceIdentityV1.js';
 import { ProjectCrewAttachmentV1Schema, ProjectSourceGrantV1Schema, type ProjectSourceV1 } from './sources/projectSourceV1.js';
-import type { ProjectSessionDefaultsContextSelectionV1 } from './projectSessionDefaultsSelectionV1.js';
+import { ProjectSessionDefaultsContextSelectionV1Schema, type ProjectSessionDefaultsContextSelectionV1 } from './projectSessionDefaultsSelectionV1.js';
 export { ProjectSessionDefaultsContextSelectionV1Schema, type ProjectSessionDefaultsContextSelectionV1 } from './projectSessionDefaultsSelectionV1.js';
 import { ProjectSessionDefaultsLeafV1Schema } from './projectSessionDefaultsStorageV1.js';
 import { ManagedSessionDefaultsContextV1Schema, buildManagedSessionDefaultsContext, resolveManagedSessionDefaultsTeamId,
@@ -50,6 +50,31 @@ export type ManagedSessionDefaultsContextLoaderV1 = Readonly<{
   readTeam?(teamId: string): Promise<TeamRead | z.infer<typeof ActionExecuteFailureSchema>>;
   readHome?(): Promise<Readonly<{ homeDefaults: ManagedSessionDefaultsV1 | null }>>;
 }>;
+
+export const SCOPED_RUN_DEFAULTS_UNAVAILABLE = Object.freeze({
+  ok: false as const, effectAttempted: false as const,
+  errorCode: 'project_requester_credentials_unavailable',
+  error: 'Project defaults requester is unavailable',
+});
+
+/** Scoped detached starts require the requester's original defaults read to settle. */
+export async function loadScopedRunManagedDefaultsV1(input: Readonly<{
+  projectContext: unknown;
+  memberDefaults: ManagedSessionDefaultsV1;
+  creationMachineApprovalProfileId?: string | null;
+}>, deps: ManagedSessionDefaultsContextLoaderV1): Promise<ManagedSessionDefaultsContext> {
+  const selection = ProjectSessionDefaultsContextSelectionV1Schema.parse(input.projectContext ?? {});
+  if (!deps.readTeam || !deps.readHome || selection?.projectRef && !deps.readPersonalDefaults) {
+    throw createActionExecuteFailureError(SCOPED_RUN_DEFAULTS_UNAVAILABLE);
+  }
+  const loaded = await loadManagedSessionDefaultsContextV1({
+    ...selection, memberDefaults: input.memberDefaults, creationMachineApprovalProfileId: input.creationMachineApprovalProfileId,
+  }, deps);
+  if (loaded.repairRequired || loaded.unavailableDefaults?.length) {
+    throw createActionExecuteFailureError(SCOPED_RUN_DEFAULTS_UNAVAILABLE);
+  }
+  return loaded.context;
+}
 
 /** Unattended starts select the same Project and Source that own defaults for this checkout. */
 export async function loadWorkspaceManagedSessionDefaultsContextV1(input: Readonly<{

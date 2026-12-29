@@ -153,7 +153,7 @@ import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/pro
 import { isProjectAccountRowActionIdV1, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
 import { deriveWorkspaceSyncRelationshipId, readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isExternalActionSessionBatchBodyBoundV1, isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionSessionBatchBodyBoundV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isDeploymentActionIdV1,
@@ -967,7 +967,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     // A replay consumes the signed start; only the mint decides it.
     const signedPlacement = native && native.actionId === input.actionId && native.accountId === input.actorAccountId
         && native.machineId === input.machineId
-        ? native.restrictedSessionSpawnCodec || native.restrictedReviewStartCodec ? 'scoped'
+        ? native.restrictedSessionSpawnCodec || native.restrictedReviewStartCodec || isScopedDetachedRunBindingV1(native)
+            || isScopedReviewStartBindingV1(native) ? 'scoped'
             : native.fullRequesterStart ? 'full' : undefined
         : undefined;
     const requesterStart: MachineAdmissionInput['requesterStart'] = native ? signedPlacement ? { kind: 'signed', placement: signedPlacement,
@@ -2608,11 +2609,10 @@ function isSpawnTeamCredentialCatalogRead(
         && request.data.resourceId === undefined;
 }
 
-/** The installed Review owner consumes selected visibility consent before detaching reviewers. */
-// A Review on another person's Restricted placement reaches only its own Review, sealed or plain.
+/** A detached Review on a Restricted placement reaches only the Review it starts. */
 function isRestrictedDetachedReviewStart(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
     return binding.actionId === REVIEW_START_ACTION_ID_V1 && binding.restrictedTarget === true
-        && binding.accountId !== binding.custodianAccountId;
+        && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId;
 }
 
 function isReviewedReviewTeamVisibilityPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,

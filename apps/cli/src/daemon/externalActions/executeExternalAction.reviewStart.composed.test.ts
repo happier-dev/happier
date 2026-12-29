@@ -148,6 +148,7 @@ type ReviewRequest = Readonly<{
   /** Asks for a new round of a finished Run this Machine keeps, started by this Account, instead of a new Review. */
   newRoundOf?: Readonly<{ startedBy: string; sessionId?: string }>;
   restricted?: boolean;
+  restrictedInstallation?: boolean;
   /** An agent Session, not the person, asks for the Review. */
   agentSession?: boolean;
   /** That Session runs on the sign-in the Home made for this Machine. */
@@ -209,7 +210,7 @@ async function startReview(request: ReviewRequest = {}) {
     const mode = request.encrypted ? 'e2ee' as const : 'plain' as const;
     const credentials: StoredCredentials = { token, encryption: request.encrypted
       ? { type: 'legacy', secret: new Uint8Array(32).fill(41) } : null };
-    const installed: StoredCredentials = { token: tokenFor(custodianAccountId), encryption: request.encrypted
+    const installed: StoredCredentials = { token: tokenFor(custodianAccountId), encryption: request.encrypted && !request.restrictedInstallation
       ? { type: 'legacy', secret: new Uint8Array(32).fill(79) } : null };
     const currentness = { ...await createAccountSealCurrentnessFixture(credentials, homeId), accountScopedWriteV2At: null };
     const settings = { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {},
@@ -218,7 +219,8 @@ async function startReview(request: ReviewRequest = {}) {
       envelopeKind: request.encrypted ? 'encrypted' : 'plain', writePolicy: admitAccountWritePolicy(currentness), randomBytes });
     const installedSettingsContent = prepareAccountSettingsV2Content({ credentials: installed,
       raw: { ...settings, rolesV1: { overrides: { reviewer: ownerReviewer } } },
-      envelopeKind: request.encrypted ? 'encrypted' : 'plain', writePolicy: admitAccountWritePolicy(currentness), randomBytes });
+      envelopeKind: installed.encryption ? 'encrypted' : 'plain',
+      writePolicy: installed.encryption ? admitAccountWritePolicy(currentness) : admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), randomBytes });
     const material = resolveCliAccountScopedCryptoMaterial(credentials);
     const inspectRunner = request.detachedEngine && request.encrypted && !request.restricted && !request.newRoundOf
       && !request.agentSession && custodianAccountId !== requesterId;
@@ -265,7 +267,7 @@ async function startReview(request: ReviewRequest = {}) {
         sessionActionSource: { machineId, installationId: installation.installationId } } : {}),
     } });
     const recipient = await readOwnInstallationRecipient(installation);
-    const accountAuthorization = request.encrypted ? rootAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
+    const accountAuthorization = request.encrypted || request.restrictedInstallation ? rootAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
       credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' }, ...recipient, randomBytes,
       ...(request.agentSession ? {} : {
         invocation: request.unsignedForeignCaller ? {
@@ -294,7 +296,7 @@ async function startReview(request: ReviewRequest = {}) {
         restrictedReviewStartCodec: true, admittedMachineRole: 'manage' } },
       material: invocationMaterial!, restrictedReviewBirth, invocation,
       ...(request.detachedEngine && !request.restricted && !request.newRoundOf && !request.agentSession
-        && custodianAccountId !== requesterId ? {
+        && (custodianAccountId !== requesterId || request.restrictedInstallation) ? {
           runSignIns: { ...request.provider?.signIns, ...(reviewChoicesReceipt ? { reviewChoicesReceipt } : {}),
             defaultsByAgentTargetKey: {}, accounts: [{ account: reviewSignInAccount, content: {
             kind: 'connectedService' as const, authenticationModeId: 'oauth', credentialRevision: `csr_${'a'.repeat(22)}`,
@@ -308,7 +310,7 @@ async function startReview(request: ReviewRequest = {}) {
       executorKeyPin: request.executorKeyPin === 'missing' ? null : { machineId,
         installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(request.executorKeyPin === 'mismatched'
           ? randomBytes(32) : installationKey) },
-    }) : request.restricted ? { v: 1 as const, token: 'review-root', binding: {
+    }) : request.restricted || request.restrictedInstallation ? { v: 1 as const, token: 'review-root', binding: {
       ...accountAuthorization.binding, restrictedTarget: true as const, admittedMachineRole: 'manage' as const,
     } } : accountAuthorization;
     // Validate the actual sender-produced payload, including the sealed context, at the wire schema.
@@ -576,7 +578,7 @@ async function startReview(request: ReviewRequest = {}) {
       receivingCustody: testAccountActionCustody,
       currentServerId: homeId, currentServerHttpBaseUrl: homeUrl,
       machineId, resolveAccountId: async () => custodianAccountId,
-      ...(request.restricted ? { resolveRestrictedMachineScope: () => ({ v: 1 as const, homeId, machineId,
+      ...(request.restricted || request.restrictedInstallation ? { resolveRestrictedMachineScope: () => ({ v: 1 as const, homeId, machineId,
         installationId: installation.installationId }) } : request.detachedEngine
         ? { resolveRestrictedMachineScope: () => undefined } : {}),
       resolveInstallationId: () => installation.installationId,
@@ -584,7 +586,7 @@ async function startReview(request: ReviewRequest = {}) {
       verifyExecutionAuthorization: current => verifyExternalActionExecutionAuthorizationCurrent({ ...current,
         privateKey: installationPrivateKey, installationId: installation.installationId, serverHttpBaseUrl: homeUrl }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: request.encrypted ? installed : credentials }),
-      executor: request.restricted || request.encrypted ? createNativeExecutor() : createActionExecutor(createUnavailableActionTransportDeps()),
+      executor: request.restricted || request.restrictedInstallation || request.encrypted ? createNativeExecutor() : createActionExecutor(createUnavailableActionTransportDeps()),
       prepareRequesterAccountContext: preparation => prepareInstalledRequesterAccountActionContext({ ...preparation,
         purpose: { kind: 'external_action' }, machineId, serverId: homeId, serverHttpBaseUrl: homeUrl,
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
@@ -598,7 +600,8 @@ async function startReview(request: ReviewRequest = {}) {
         authentication, ...(request.agentSession ? { sessionActionOrigin } : {}) },
       placement: { machineId, target },
     }, { authorization: ACTION_API_SERVER_ORIGIN,
-      ...(request.detachedEngine && request.encrypted ? { signal: new AbortController().signal, machineAdmission } : {}),
+      ...(request.detachedEngine && (request.encrypted || request.restrictedInstallation)
+        ? { signal: new AbortController().signal, machineAdmission } : {}),
     });
     receiverStages.push('signed action returned');
     const result = parseExternalActionDaemonDispatchResult(raw);
@@ -777,6 +780,32 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.reviewInstructions[0]).toContain(requesterReviewer.instructionsOverride[0]!.text);
     expect(review.reviewInstructions[0]).not.toContain(ownerReviewer.instructionsOverride[0]!.text);
     expect(reviewRuntimeOptions).toEqual(expect.arrayContaining([expect.objectContaining({ workspaceWrites: 'deny' })]));
+  });
+
+  it('starts the guest’s detached Review with requester material on a Restricted installation', async () => {
+    const review = await startReview({ detachedEngine: true, encrypted: true, restrictedInstallation: true,
+      installedAccountId: 'machine-custodian' });
+
+    expect(review.execution, JSON.stringify(review.execution)).toMatchObject({
+      ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] },
+    });
+    expect(review.runs).toEqual([{ runId: expect.any(String),
+      requester: expect.objectContaining({ accountId: requesterId, machineId, serverId: homeId }) }]);
+    expect(review.reviewInstructions[0]).toContain(requesterReviewer.instructionsOverride[0]!.text);
+  });
+
+  it.each([
+    { encrypted: true, installedAccountId: undefined },
+    { encrypted: false, installedAccountId: 'machine-custodian' },
+    { encrypted: false, installedAccountId: undefined },
+  ])('starts a detached Review on a Restricted installation ($encrypted, $installedAccountId)', async request => {
+    const review = await startReview({ ...request, detachedEngine: true, restrictedInstallation: true });
+
+    expect(review.execution, JSON.stringify(review.execution)).toMatchObject({
+      ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] },
+    });
+    expect(review.runs).toEqual([{ runId: expect.any(String),
+      requester: expect.objectContaining({ accountId: requesterId, machineId, serverId: homeId }) }]);
   });
 
   it('carries the reviewer from the first detached Run read into New round', async () => {

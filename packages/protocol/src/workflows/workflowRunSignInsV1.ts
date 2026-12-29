@@ -16,6 +16,7 @@ import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../dep
 import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../connect/pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
 import { RestrictedRunStartContentV1Schema, RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
@@ -137,6 +138,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
     ]),
   })),
   teamConnectedAccount: z.optional(RunTeamConnectedAccountV1Schema),
+  /** Defaults read by the requester for this scoped detached start. */
+  managedDefaults: z.optional(ManagedSessionDefaultsContextV1Schema),
   /** The person's own Agents this Run names, for a start they make themselves. A saved start holds none. */
   ownAgents: z.optional(z.array(RunOwnAgentV1Schema)),
   /** A detached Review keeps the requesting App's opaque runner choice for the next press. */

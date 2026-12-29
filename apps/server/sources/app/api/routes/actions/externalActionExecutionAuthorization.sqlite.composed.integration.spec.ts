@@ -4921,7 +4921,23 @@ describe("external Action execution authorization", () => {
                 app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                     headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope,
                         ...(selection === undefined ? {} : { restrictedSpawnBeforeActionSelection: selection }) } });
-            // Only a physically Restricted installation must be signed before anyone seals to it.
+            const mintRunAction = (actionId: 'execution.run.start' | 'execution.run.send' | 'execution.run.get'
+                | 'execution.run.permission.respond' | 'execution.run.stop' | 'review.start', input: unknown) => {
+                const runEnvelope = sealExternalActionRequestV2({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material, randomBytes,
+                    binding: { serverIdentityId: homeId, accountId: requester.id, authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch },
+                        actionId, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId } },
+                    input,
+                });
+                return app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope: runEnvelope } });
+            };
+            const mintRun = () => mintRunAction('execution.run.start', {
+                intent: 'plan', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                instructions: 'Plan the change',
+            });
+            expect((await mintRun()).json()).toMatchObject({ code: 'requester_account_material_unavailable' });
             const unbound = await mint([]);
             expect(unbound.json()).toMatchObject(restrictedBy === 'physical machine'
                 ? { code: 'requester_account_material_unavailable' } : { binding: { restrictedSessionSpawnCodec: true } });
@@ -4936,6 +4952,41 @@ describe("external Action execution authorization", () => {
             });
             if (!installationBinding) throw new Error('Expected the direct Account-signed installation');
             await db.machine.update({ where: { id: machineId }, data: { installationBinding } });
+            {
+                const verifyScopedRun = async (admittedRun: Awaited<ReturnType<typeof mintRun>>) => {
+                    expect(admittedRun.statusCode, admittedRun.body).toBe(200);
+                    expect(admittedRun.json()).toMatchObject({ binding: { restrictedTarget: true, accountId: requester.id,
+                        custodianAccountId: custodian.accountId }, installationRecipient: {
+                        installationId, installationBinding, accessClass: physicallyRestricted ? 'restricted' : 'full',
+                    } });
+                    const runAuthorization = admittedRun.json();
+                    authorizationRequests.set(runAuthorization.token, { target: runAuthorization.binding.target,
+                        installationId: installationId!, requestId: runAuthorization.binding.requestId });
+                    expect(runAuthorization.binding).not.toHaveProperty('fullRequesterStart');
+                    const effectActionId = runAuthorization.binding.actionId;
+                    const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(effectActionId);
+                    const body = { v: 1, binding: runAuthorization.binding,
+                        admittedMachineRole: runAuthorization.binding.admittedMachineRole };
+                    const verified = await app.inject({ method: 'POST', url: path, payload: body, headers: machineHeaders({
+                        authorizationToken: runAuthorization.token, effectActionId, method: 'POST', path, body,
+                        privateKey: fixture.keyPair.secretKey,
+                    }) });
+                    expect(verified.statusCode, verified.body).toBe(200);
+                    expect(verified.json()).toEqual({ ok: true });
+                };
+                await verifyScopedRun(await mintRun());
+                if (end === 'the member leaves' || end === 'the share widens') {
+                    await verifyScopedRun(await mintRunAction('review.start', {
+                        target: { kind: 'detached' }, instructions: 'Review the change',
+                        reviewers: [{ kind: 'engine', engineId: 'codex' }],
+                    }));
+                    const runId = crypto.randomUUID();
+                    await verifyScopedRun(await mintRunAction('execution.run.send', { runId, sessionId: null, message: 'Continue the plan' }));
+                    await verifyScopedRun(await mintRunAction('execution.run.permission.respond', { runId, requestId: 'approval-1', approved: true }));
+                    await verifyScopedRun(await mintRunAction('execution.run.get', { runId, sessionId: null }));
+                    await verifyScopedRun(await mintRunAction('execution.run.stop', { runId, sessionId: null }));
+                }
+            }
             const missingSelection = await mint();
             expect(missingSelection.statusCode).toBe(403);
             expect(missingSelection.json()).toMatchObject({ error: 'credential_scope_denied' });
@@ -6575,8 +6626,8 @@ describe("external Action execution authorization", () => {
                         installationXWingPublicKey: Buffer.from(shared.installation.publicKey).toString('base64url') });
                 }
 
-                // An Agent's call from inside a Session seals nothing. An Account that was never upgraded, a person without access
-                // and Restricted access on either side start nothing there.
+                // An Agent's call from inside a Session seals nothing. An Account that was never upgraded and
+                // a person without access cannot start there. A scoped start needs a verified installation binding.
                 expect((await start({ agent: true })).json()).toMatchObject(refused);
                 // Only the plain start brings the accounts a Run needs.
                 expect((await ensureOrStart()).json()).toMatchObject(refused);
@@ -6584,10 +6635,10 @@ describe("external Action execution authorization", () => {
                 const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
                 expect((await start({ accountId: outsider.id })).json()).toMatchObject({ code: 'target_unavailable' });
                 await db.machine.update({ where: { id: machineId }, data: { accessClass: 'restricted' } });
-                expect((await start()).json()).toMatchObject(refused);
+                expect((await start()).json()).toMatchObject({ code: 'requester_account_material_unavailable' });
                 await db.machine.update({ where: { id: machineId }, data: { accessClass: 'full' } });
                 await db.machineGrant.updateMany({ where: { machineId, accountId: requester.accountId }, data: { accessClass: 'restricted' } });
-                expect((await start()).json()).toMatchObject(refused);
+                expect((await start()).json()).toMatchObject({ code: 'requester_account_material_unavailable' });
             } finally { await app.close(); }
         });
 

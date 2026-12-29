@@ -820,6 +820,44 @@ describe('registerExternalActionRpcHandler', () => {
     expect(sessionSpawnNew).toHaveBeenCalledTimes(1);
   });
 
+  it('admits the signed requester of a plain Run with a Restricted grant on a Full installation', async () => {
+    const { handlers, registrar } = registerHandlerForTest();
+    const target = { kind: 'machine', machineId: 'machine-1' } as const;
+    const run = { runId: 'guest-run', callId: 'call', sidechainId: 'sidechain', status: 'succeeded',
+      intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', startedAtMs: 1 } as const;
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      executionRunGet: async () => ({ run }),
+    });
+    let homeVerification = true;
+    registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
+      machineId: target.machineId, currentServerId: 'server-reserved-rpc',
+      resolveAccountId: async () => 'custodian', resolveInstallationId: () => 'installation-1',
+      resolveRestrictedMachineScope: () => undefined,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'custodian-daemon-token', encryption: null } }),
+      executor, externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+      verifyExecutionAuthorization: async () => homeVerification,
+    });
+    const request = authorizedDispatch({ actionId: 'execution.run.get', envelope: { v: 1, requestId: 'guest-read',
+      target, input: { sessionId: null, runId: run.runId } },
+      principal: { accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },
+      placement: { machineId: target.machineId, target } });
+    const send = () => handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({ ...request, executionAuthorization: {
+      ...request.executionAuthorization, binding: { ...request.executionAuthorization.binding, custodianAccountId: 'custodian',
+        restrictedTarget: true },
+    } }, { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal });
+    const admitted = parseExternalActionDaemonDispatchResultV1(await send());
+    expect(admitted, JSON.stringify(admitted)).toMatchObject({
+      kind: 'response', prepared: { response: { execution: { ok: true, result: { run } } } },
+    });
+    homeVerification = false;
+    expect(parseExternalActionDaemonDispatchResultV1(await send())).toMatchObject({
+      kind: 'response', prepared: { response: { execution: { ok: false, errorCode: 'not_authenticated' } } },
+    });
+  });
+
   it('admits only the server-stamped exact-machine dispatch into the canonical ingress', async () => {
     const { handlers, registrar } = registerHandlerForTest();
     // Session creation is the process boundary. Target selection, public input

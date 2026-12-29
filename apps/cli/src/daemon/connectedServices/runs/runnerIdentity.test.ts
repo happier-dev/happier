@@ -191,6 +191,36 @@ it.each([
   expect(read('of-the-owner')).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
 });
 
+it("uses the owner’s lent accounts for their scoped Run and refuses their other stored accounts", async () => {
+  const installation = await readOrCreateInstallationIdentity();
+  const attribution = { ...run("running").requesterWorkAttributionV1!, installationId: installation.installationId };
+  await retainExecutionRunState({ ...run("running"), requesterWorkAttributionV1: attribution });
+  const service = { pluginId: "happier.agent.codex", localId: "openai-codex" };
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{
+    account: { service, accountId: "lent-account" },
+    content: { kind: "connectedService", authenticationModeId: "oauth", credentialRevision: `csr_${"a".repeat(22)}`,
+      payload: { v: 1, values: { accessToken: "lent-fixture-token" } } },
+  }] });
+  let active = true;
+  const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: attribution.machineId,
+    serverId: attribution.serverId, externalActionAccountId: attribution.accountId, trackedSessionsByKey: new Map(),
+    isCurrent: () => true,
+    // This adapter represents the live controller port on the Machine API.
+    getApiMachineForSessions: () => ({ captureExecutionRunRequester: async () => ({
+      attribution, runSignIns: signIns, isCurrent: () => active,
+    }) }) as unknown as ApiMachineClient });
+  const request = { runnerPid: process.pid, runId: "run-b" };
+  const identity = await capture(request);
+  if (!identity || !("identity" in identity)) throw new Error("The scoped Run was not captured");
+  const read = (profileId: string) => identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
+    "happier.agent.codex/openai-codex": { source: "connected", selection: "profile", profileId },
+  } });
+  expect(read("lent-account")).toMatchObject({ ok: true });
+  expect(read("stored-account")).toMatchObject({ ok: false, code: "connected_account_not_lent" });
+  active = false;
+  await expect(capture(request)).resolves.toBeNull();
+});
+
 it.each([
   { starter: 'a guest', accountId: 'guest', ownersAccounts: false },
   { starter: 'the owner', accountId: 'owner', ownersAccounts: true },
