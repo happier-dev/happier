@@ -5,7 +5,7 @@ import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { auditIssues, fixCriticalIntent, projectSearchCardHistory, type SeoAgentIntent, type SeoAuditRead, type SeoReport } from './model.js';
 import { SearchSummary } from './Overview.js';
-import { latestSuccessfulSeoCrawl, parseSeoHistory, useSeoHistory, useSeoHomeCrawls, useSeoHomeRevision } from './historyReads.js';
+import { latestSuccessfulSeoCrawl, parseSeoHistory, useSeoHomeCrawls, useSeoHomeRevision, useSeoPlacedHistory } from './historyReads.js';
 import { useSeoSitePlacement } from './SiteMove.js';
 import { useSeoSites } from './siteReads.js';
 import { useSeoRead } from './useSeoRead.js';
@@ -30,7 +30,7 @@ export function SeoEnvironmentSearch() {
   if (target.kind !== 'deploymentEnvironment' || inventory.error) return null;
   const site = inventory.value?.find(candidate =>
     candidate.serverId === target.serverId && candidate.environmentId === target.environmentId);
-  return site ? <LinkedSearchCard key={site.id} site={site} /> : null;
+  return site ? <LinkedSearchCard key={JSON.stringify([site.serverId, site.id])} site={site} /> : null;
 }
 
 function LinkedSearchCard({ site }: Readonly<{ site: Site }>) {
@@ -41,26 +41,32 @@ function LinkedSearchCard({ site }: Readonly<{ site: Site }>) {
   const { read: placement } = useSeoSitePlacement(site.id, homeRevision);
   const placed = placement.kind !== 'loading';
   const cloud = placement.kind === 'ready' && growthPlacementHasCloudHistory(placement.value.placement);
-  const { resource: history, machineUnavailable } = useSeoHistory(site.id, !placed || cloud, undefined);
-  const readFromHome = cloud || machineUnavailable;
+  const placementRevision = placement.kind === 'ready' ? placement.value.placement?.revision : undefined;
+  const { resource: history, refresh: refreshHistory } = useSeoPlacedHistory(site.id, placementRevision, placed && !cloud);
+  const readFromHome = cloud;
   const machineCrawls = useMemo(() => parseSeoHistory(history.value), [history.value]);
   const homeCrawls = useSeoHomeCrawls(placed && readFromHome ? site.id : undefined, homeRevision);
   const latestCrawlId = latestSuccessfulSeoCrawl(readFromHome
     ? homeCrawls.kind === 'ready' ? homeCrawls.value : null
     : machineCrawls)?.crawlId;
   const searchRevision = readFromHome ? homeRevision : machineCrawls?.searchSyncedAt ?? null;
-  const canRead = placed && (readFromHome || history.value !== undefined);
-  const [report, retryReport] = useSeoRead(canRead ? signal => host.executeAction(
+  const [report, retryReport] = useSeoRead(placed ? signal => host.executeAction(
     { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.gscReport }, { siteId: site.id }, { signal },
   ) as Promise<SeoReport> : null, [host, site.id, readFromHome, searchRevision]);
-  const canReadAudit = canRead && (!readFromHome || homeCrawls.kind !== 'loading');
-  const [audit] = useSeoRead(canReadAudit ? signal => host.executeAction(
+  const canReadAudit = placed && (!readFromHome || homeCrawls.kind !== 'loading');
+  const [audit, retryAudit] = useSeoRead(canReadAudit ? signal => host.executeAction(
     { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.audit },
     { siteId: site.id, ...(latestCrawlId === undefined ? {} : { crawlId: latestCrawlId }) }, { signal },
   ) as Promise<SeoAuditRead> : null, [host, site.id, readFromHome, latestCrawlId], true);
 
   const critical = canReadAudit && audit.kind === 'ready'
     ? auditIssues(audit.value, words).filter(issue => issue.severity === 'Critical') : [];
+
+  function retry() {
+    if (!readFromHome) void refreshHistory();
+    retryReport();
+    retryAudit();
+  }
 
   function fixWithAgent() {
     const intent = fixCriticalIntent({ name: site.displayName }, critical, words);
@@ -75,7 +81,7 @@ function LinkedSearchCard({ site }: Readonly<{ site: Site }>) {
       kind: 'failed',
       title: text('plugins.seo.ui.searchHistoryCouldNotBe', 'Search history could not be read'),
       failure: report.failure,
-      onRetry: retryReport,
+      onRetry: retry,
     } : report}
     action={<Row gap="small" wrap>
       <Button title={text('plugins.seo.ui.openInSeo', 'Open in SEO')} size="small" variant="plain"

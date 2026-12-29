@@ -45,6 +45,16 @@ const listeners = new Map<string, Set<() => void>>();
 function publish(siteId: string) {
     for (const invalidate of listeners.get(siteId) ?? []) invalidate();
 }
+function observeSiteHistory(siteId: string, invalidate: () => void) {
+    let set = listeners.get(siteId);
+    if (!set) { set = new Set(); listeners.set(siteId, set); }
+    set.add(invalidate);
+    return { dispose() {
+        set.delete(invalidate);
+        if (set.size === 0) listeners.delete(siteId);
+    } };
+}
+
 async function history(siteId: string, context: PluginInvocationContext) {
     const { value: site } = await readSite(siteId, context, true);
     return { db: await openSeoDatabase(context), site };
@@ -147,6 +157,10 @@ const actions = {
     [ids.crawlsList]: accountDefinition.actions[ids.crawlsList],
     // The history Resource below also reads Home's crawls here while this Machine is online.
     [ids.crawlsListLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read SEO crawls on the Site Machine', inputSchema: siteInput,
+        async observeRead({ siteId }: ReturnType<typeof siteInput.parse>, invalidate: () => void, context: PluginInvocationContext) {
+            await readSite(siteId, context, true);
+            return observeSiteHistory(siteId, invalidate);
+        },
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
             const { site, service, placement } = await readSiteAndPlacement(siteId, context);
             if (growthPlacementHasCloudHistory(placement)) return listCloudCrawls(service, siteId, context.signal);
@@ -316,15 +330,7 @@ export const plugin = definePlugin({
                             { siteId, ...speed }, { signal: invocation.signal });
                         return JSON.stringify(metrics.ok ? { ...outcome.result, speed: metrics.result } : outcome.result);
                     },
-                    observe(invalidate) {
-                        let set = listeners.get(siteId);
-                        if (!set) { set = new Set(); listeners.set(siteId, set); }
-                        set.add(invalidate);
-                        return { dispose() {
-                            set.delete(invalidate);
-                            if (set.size === 0) listeners.delete(siteId);
-                        } };
-                    },
+                    observe: invalidate => observeSiteHistory(siteId, invalidate),
                     dispose() {},
                 };
             },

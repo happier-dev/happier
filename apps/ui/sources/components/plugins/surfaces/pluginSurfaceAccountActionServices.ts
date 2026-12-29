@@ -190,6 +190,8 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
                     }
                     return input.execute(action, value, {
                         signal, isCurrent, requiredReadOnly: true, readObservation: observation,
+                        machineAvailability: options?.machineAvailability,
+                        ...(options?.machineId === undefined ? {} : { machineId: options.machineId }),
                     });
                 },
             });

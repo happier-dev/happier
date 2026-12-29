@@ -2399,6 +2399,14 @@ const bundledChannelsGraph = PluginUiArtifactsManifestEntryV2Schema.parse({ arti
         byteSize: bundledChannelsFile.bytes.byteLength }],
     digest: computePluginUiArtifactFileSetSha256DigestV1([bundledChannelsFile]), builtWith: { bundler: 'esbuild', version: '0.27.2' },
     executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
+const bundledSeoManifest = PluginPortableReleaseManifestV1Schema.parse(
+    (await import('../../../../../../packages/plugins/seo/src/manifest')).PLUGIN_MANIFEST);
+const bundledSeoFile = { relativePath: 'react-native/seo-site-page-native/entry.cjs.bundle', bytes: new TextEncoder().encode('module.exports = {};') };
+const bundledSeoGraph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'seo-site-page-native', tier: 'reactNative', entry: bundledSeoFile.relativePath,
+    files: [{ relativePath: bundledSeoFile.relativePath, digest: computePluginUiArtifactSha256DigestV1(bundledSeoFile.bytes),
+        byteSize: bundledSeoFile.bytes.byteLength }],
+    digest: computePluginUiArtifactFileSetSha256DigestV1([bundledSeoFile]), builtWith: { bundler: 'esbuild', version: '0.27.2' },
+    executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
 const bundledHostedWebFixture = createHostedWebFixturePackage({ pluginId: 'happier.hosted-fixture',
     bundleMarker: 'verified-release-less-bundled-hosted-fixture' });
 afterAll(installBundledPluginUiDeclarationsForTests([{ pluginId: bundledHostedWebFixture.pluginId,
@@ -2409,7 +2417,10 @@ afterAll(installBundledPluginUiDeclarationsForTests([{ pluginId: bundledHostedWe
 { pluginId: bundledChannelsManifest.id, pluginVersion: bundledChannelsManifest.version, packageName: '@happier-dev/plugins-channels',
     displayName: 'Channels', normalizedManifest: bundledChannelsManifest, artifactGraphs: [bundledChannelsGraph],
     declaredExecution: { daemonActions: true, contributionPoints: true },
-    entriesById: projectPluginPortableUiDeclarationsV1(bundledChannelsManifest, [bundledChannelsGraph]) }]));
+    entriesById: projectPluginPortableUiDeclarationsV1(bundledChannelsManifest, [bundledChannelsGraph]) },
+{ pluginId: bundledSeoManifest.id, pluginVersion: bundledSeoManifest.version, packageName: '@happier-dev/plugins-seo',
+    displayName: 'SEO & Growth', normalizedManifest: bundledSeoManifest, artifactGraphs: [bundledSeoGraph],
+    entriesById: projectPluginPortableUiDeclarationsV1(bundledSeoManifest, [bundledSeoGraph]) }]));
 
 async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     accountId?: 'account-a' | 'account-b';
@@ -4663,6 +4674,124 @@ describe('PluginSurfacePlacementHost', () => {
             }
             expect(retry).not.toHaveBeenCalled();
         } finally { await screen.unmount(); }
+    });
+
+    it('updates Search on the Environment Overview without a Machine supply', async () => {
+        const { DeploymentEnvironmentPluginPages } = await import('@/components/projects/deployments/DeploymentEnvironmentPluginPages');
+        const { selectDeploymentEnvironmentSearchPlacement } = await import('@/components/projects/deployments/deploymentEnvironmentPluginPageNavigation');
+        const { renderSurface } = await import('../../../../../../packages/plugins/seo/src/ui/SeoSurface');
+        const { SEO_ACTION_IDS, SEO_PLACED_HISTORY_RESOURCE_ID, SEO_SITES_RESOURCE_ID } = await import('../../../../../../packages/plugins/seo/src/seoActionIds');
+        const { FATHOM, AUDIT, REPORT } = await import('../../../../../../packages/plugins/seo/src/ui/fixtures.testSupport');
+        const { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider } = await import('./pluginSurfaceDestinationNavigation');
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' },
+            path => path === '/v1/machines' ? Response.json([]) : undefined);
+        const lifetime = pluginSurfaceAccountLifetime.value!;
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        await act(async () => publishMachineInventoryForTest(lifetime.scope, []));
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], inventoryComplete: true, intentReads: [],
+        } });
+        const projection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const searchPlacement = selectDeploymentEnvironmentSearchPlacement(projection);
+        if (!projection || !searchPlacement) throw new Error('Expected the bundled Environment Search placement');
+        const target = { kind: 'deploymentEnvironment', serverId: lifetime.scope.serverId,
+            environmentId: FATHOM.environmentId!, controllerMachineId: 'deployment-controller', projectSourceId: 'project-source' } as const;
+        const site = { ...FATHOM, serverId: target.serverId };
+        let audit = AUDIT;
+        const snapshot = (value: unknown) => {
+            const bytes = new TextEncoder().encode(JSON.stringify(value));
+            return { bytes, contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes) };
+        };
+        const inventory = snapshot({ items: [site] });
+        const crawls = () => ({ items: [audit.crawl], searchSyncedAt: null });
+        const history = () => snapshot(crawls());
+        type HistoryListener = Parameters<PluginUiHostApi['watchResource']>[1];
+        const histories = new Set<HistoryListener>();
+        const historyAvailable = Promise.withResolvers<void>();
+        const localId = (reference: unknown) => reference && typeof reference === 'object' && 'localId' in reference
+            ? reference.localId : undefined;
+        const readResource: PluginUiHostApi['readResource'] = async reference => {
+            if (localId(reference) === SEO_SITES_RESOURCE_ID) return inventory;
+            if (localId(reference) === SEO_PLACED_HISTORY_RESOURCE_ID) {
+                await historyAvailable.promise;
+                return history();
+            }
+            throw new Error('No Machine Resource on this page');
+        };
+        const watchResource: PluginUiHostApi['watchResource'] = async (reference, listener) => {
+            if (localId(reference) === SEO_SITES_RESOURCE_ID) {
+                return { subscriptionId: 'inventory', admittedDigest: inventory.digest, dispose() {} };
+            }
+            if (localId(reference) !== SEO_PLACED_HISTORY_RESOURCE_ID) throw new Error('No Machine Resource on this page');
+            await historyAvailable.promise;
+            histories.add(listener);
+            return { subscriptionId: 'history', admittedDigest: history().digest, dispose: () => { histories.delete(listener); } };
+        };
+        const executeAction: PluginUiHostApi['executeAction'] = async reference => {
+            switch (localId(reference)) {
+                case SEO_ACTION_IDS.sitePlacement:
+                    return JSON.parse(JSON.stringify({ placement: { revision: 1, placement: { kind: 'machine', machineId: site.homeMachineId } } }));
+                case SEO_ACTION_IDS.gscReport: return JSON.parse(JSON.stringify(REPORT));
+                case SEO_ACTION_IDS.audit: return JSON.parse(JSON.stringify(audit));
+                case SEO_ACTION_IDS.crawlsList: return JSON.parse(JSON.stringify(crawls()));
+                default: throw new Error('Unexpected SEO Action');
+            }
+        };
+        const resourceStore = {
+            ...createPluginUiResourceStore({ client: { readResource, watchResource }, pluginId: bundledSeoManifest.id }),
+            requiresMachine: (reference: Parameters<PluginUiHostApi['readResource']>[0]) => localId(reference) !== SEO_SITES_RESOURCE_ID,
+        };
+        const WithSeoTransport = ({ element, ...host }: Readonly<{ element: React.ReactElement }>) =>
+            React.cloneElement(element as React.ReactElement<Record<string, unknown>>, { ...host, resourceStore });
+        Object.assign(WithSeoTransport, { [PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY]: true });
+        const boundHosts = new WeakMap<PluginUiHostApi, PluginUiHostApi>();
+        let surface: SurfaceContext | undefined;
+        reactNativeSurfaceRuntime.enabled = true;
+        // Only the loaded artifact and remote replies are fixtures. The Overview owns its actual host and readiness.
+        reactNativeSurfaceRuntime.module = {
+            renderSurface: (context: RenderContext) => {
+                surface = context.surface;
+                let hostApi = boundHosts.get(context.hostApi);
+                if (!hostApi) {
+                    hostApi = { ...context.hostApi, readResource, watchResource, executeAction };
+                    boundHosts.set(context.hostApi, hostApi);
+                }
+                return <WithSeoTransport element={renderSurface({ ...context, hostApi }) as React.ReactElement} />;
+            },
+        };
+        const shell = { pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current' as const, interactionEnabled: true,
+            machineId: null, serverId: target.serverId, platform: 'web' as const, accountLifetime: lifetime,
+            reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables() {} };
+        const navigation = createPluginSurfaceDestinationNavigationBinding({
+            targetKind: 'deploymentEnvironment', placements: [searchPlacement], accountLifetime: lifetime, projection,
+        });
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={shell}>
+            <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
+                <DeploymentEnvironmentPluginPages target={target} lifetime={lifetime}
+                    catalog={{ projection: shell, pages: [], binding: navigation, hasWorkbenchPage: false, searchPlacement }} />
+            </PluginSurfaceDestinationNavigationBindingProvider>
+        </AppShellPluginUiProjectionValueProvider>);
+        try {
+            await vi.waitFor(() => expect(surface?.target, surfaceFixtureDiagnostics(screen, bundledSeoManifest.id)).toMatchObject(target));
+            expect(surface?.machineExecutionReady).toBe(false);
+            await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, bundledSeoManifest.id)).toContain('Open in SEO'));
+            await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, bundledSeoManifest.id)).toContain('Fix with agent'));
+            await act(async () => historyAvailable.resolve());
+            async function publish(next: typeof audit) {
+                audit = next;
+                await act(async () => {
+                    for (const listener of histories) listener({ version: 1, kind: 'invalidated', subscriptionId: 'history', digest: history().digest });
+                });
+            }
+            await publish({ ...AUDIT, crawl: { ...AUDIT.crawl!, crawlId: 'clean-crawl' }, findings: [], extensions: [] });
+            await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Fix with agent'));
+            expect(screen.getTextContent()).toContain('Open in SEO');
+            await publish({ ...AUDIT, crawl: { ...AUDIT.crawl!, crawlId: 'next-fault' } });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Fix with agent'));
+        } finally {
+            historyAvailable.resolve();
+            await act(async () => screen.unmount());
+        }
     });
 
     it.each([['appPage', 'none', false], ['appPage', 'beingMade', false], ['appPage', 'off', false], ['appPage', 'withoutPlugin', false],

@@ -31,7 +31,7 @@ import { validateWorkflowDefinition } from '../../../protocol/src/workflows/work
 import { plugin } from './manifest.js';
 import { activateAccount } from './accountRuntime.js';
 import { activate as activateBing, bingAccount } from './bing.js';
-import { SEO_ACTION_IDS, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
+import { SEO_ACTION_IDS, SEO_PLACED_HISTORY_RESOURCE_ID, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
 import { crawlMemberPrefix, readAuditSnapshot, seoHistoryRowId, transferPrefix } from './crawlRepository.js';
 import { exportSiteHistoryPage } from './growthHistoryTransfer.js';
 import { hostedIndexNowReceiptRow } from './indexNowHistory.js';
@@ -600,6 +600,44 @@ it('tells an open Site list when a Site changes', async () => {
     await collection.put(site, { expectedRevision: 'absent' });
     expect(changed).toHaveBeenCalled();
     await watch.dispose();
+});
+
+it('observes new crawls from the Site’s own computer through the Account history Resource', async () => {
+    const baseUrl = 'https://placed-history.example/';
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const { host: machine, site, action, hostServices } = await hostFixture(baseUrl, {
+        request: async ({ url }) => url === baseUrl ? webResponse(url, '<title>Garden</title>') : webResponse(url, '', 404),
+    });
+    const input = { siteId: site.id };
+    const account = await createSeoTestHost({
+        ...hostServices,
+        actions: {
+            ...hostServices.actions,
+            async observe(ref, value, invalidate, options) {
+                if (options?.machineId !== 'history') throw new PluginError({ code: 'machine_target_unavailable' });
+                if (typeof ref === 'string' || ref.pluginId !== SEO_PLUGIN_ID) throw new Error('Expected the SEO Action');
+                return machine.observeAction(ref.localId, value, invalidate, { ...placement, surface: 'plugin', signal: options.signal });
+            },
+        },
+    }, false);
+    const resource = account.registration('resources', SEO_PLACED_HISTORY_RESOURCE_ID);
+    if (!resource?.observe) throw new Error('Expected the Account history Resource and its observer');
+    const ui = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' } };
+    const context = createTestResourceInvocationContext({
+        context: { kind: 'surface', mountInstanceKey: 'environment-overview', launchInput: input },
+        readAction: async (ref, value) => ({ ok: true, result: await account.invokeAction(ref.localId, value, ui) as JsonValue }),
+        observeAction: (ref, value, invalidate, options) =>
+            account.observeAction(ref.localId, value, invalidate, { ...ui, signal: options?.signal }),
+    });
+    const history = async () => JSON.parse(await resource.read(context) as string);
+    expect(await history()).toMatchObject({ items: [] });
+    const changed = vi.fn();
+    const watch = await resource.observe(changed, context);
+    try {
+        const { crawlId } = await action(SEO_ACTION_IDS.crawlRun, input) as { crawlId: string };
+        expect(changed).toHaveBeenCalled();
+        expect(await history()).toMatchObject({ items: [{ crawlId }] });
+    } finally { await watch.dispose(); }
 });
 
 it('looks up only the selected Site and avoids recency paging for a publication', async () => {

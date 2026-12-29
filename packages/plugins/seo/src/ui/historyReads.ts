@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import { createPluginUiHostApiResourceClient, createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { SEO_ACTION_IDS, SEO_PLACED_HISTORY_RESOURCE_ID, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { keywordLists } from '../keywords.js';
 import type { SeoKeywordList } from './keywordModel.js';
 import { shortSha, type SeoCrawl, type SeoCrawlList, type SeoDeployLabel, type SeoDiff } from './model.js';
@@ -10,7 +10,7 @@ import type { SeoFormFactor } from './Speed.js';
 import type { SeoCwvRead } from './speedModel.js';
 
 export type SeoSpeedDemand = Readonly<{ url: string; formFactor: SeoFormFactor }>;
-type SeoHistoryInput = Readonly<{ siteId: string; speed?: SeoSpeedDemand }>;
+type SeoHistoryInput = Readonly<{ siteId: string; speed?: SeoSpeedDemand; placementRevision?: number }>;
 
 export function parseSeoHistory(content: Readonly<{ bytes: Uint8Array }> | undefined) {
   if (!content) return null;
@@ -93,10 +93,16 @@ export function useSeoHomeRevision(siteId: string | undefined) {
   return revision;
 }
 
+export const SEO_PLACED_HISTORY_RESOURCE = { pluginId: SEO_PLUGIN_ID, localId: SEO_PLACED_HISTORY_RESOURCE_ID } as const;
 export const SEO_HISTORY_RESOURCE = { pluginId: SEO_PLUGIN_ID, localId: 'history' } as const;
 
 // A bound host can survive keyed Site views changing. Resource entries are keyed by the exact Site operand.
 const historyStores = new WeakMap<ReturnType<typeof usePluginHostApi>, ReturnType<typeof createPluginUiResourceStore>>();
+
+function historyResource(reference: Parameters<ReturnType<typeof usePluginHostApi>['readResource']>[0]) {
+  return typeof reference === 'object' && 'localId' in reference && reference.localId === SEO_PLACED_HISTORY_RESOURCE_ID
+    ? SEO_PLACED_HISTORY_RESOURCE : SEO_HISTORY_RESOURCE;
+}
 
 function historyStore(host: ReturnType<typeof usePluginHostApi>) {
   const current = historyStores.get(host);
@@ -111,28 +117,38 @@ function historyStore(host: ReturnType<typeof usePluginHostApi>) {
     ...client,
     resourceKey: reference => {
       const input = siteInput(reference);
-      return input ? JSON.stringify(input) : '';
+      return input ? JSON.stringify(reference) : '';
     },
-    readResource: (reference, options) => host.readResource(SEO_HISTORY_RESOURCE, { ...options, input: siteInput(reference) }),
-    watchResource: (reference, listener, options) => host.watchResource(SEO_HISTORY_RESOURCE, listener, { ...options, input: siteInput(reference) }),
+    readResource: (reference, options) => host.readResource(historyResource(reference), { ...options, input: siteInput(reference) }),
+    watchResource: (reference, listener, options) => host.watchResource(historyResource(reference), listener, { ...options, input: siteInput(reference) }),
   } });
   historyStores.set(host, store);
   return store;
 }
 
 export function useSeoHistory(siteId: string, cloud: boolean, speed: SeoSpeedDemand | undefined) {
-  const host = usePluginHostApi();
-  const { active } = usePluginSurfaceActivity();
-  const { pending, ready, revision } = usePluginHostReadiness();
-  const reference = { ...SEO_HISTORY_RESOURCE, siteId, ...(speed ? { speed } : {}) };
-  const entry = historyStore(host).getEntry(reference);
-  const subscribe = useCallback((listener: () => void) => active && !cloud && !pending && ready !== false
-    ? entry.subscribe(listener, true) : () => {}, [active, cloud, pending, ready, revision, entry]);
-  const resource = useSyncExternalStore(subscribe, entry.getSnapshot, entry.getSnapshot);
+  const { resource, refresh, pending, ready } = useBoundSeoHistory(
+    { ...SEO_HISTORY_RESOURCE, siteId, ...(speed ? { speed } : {}) }, !cloud, true);
   // Without its Machine the Resource never starts, so a Cloud Site's crawls have to be read from Home instead.
   const machineUnavailable = !pending && (ready === false || resource.error !== undefined);
   // What the page already read stays; the App says when the computer behind it went away.
-  return { resource, refresh: entry.refresh, machineUnavailable, machineOffline: !pending && ready === false };
+  return { resource, refresh, machineUnavailable, machineOffline: !pending && ready === false };
+}
+
+export function useSeoPlacedHistory(siteId: string, placementRevision: number | undefined, enabled: boolean) {
+  return useBoundSeoHistory({ ...SEO_PLACED_HISTORY_RESOURCE, siteId, placementRevision }, enabled, false);
+}
+
+function useBoundSeoHistory(reference: SeoHistoryInput & typeof SEO_HISTORY_RESOURCE | SeoHistoryInput & typeof SEO_PLACED_HISTORY_RESOURCE,
+  enabled: boolean, requiresMachine: boolean) {
+  const host = usePluginHostApi();
+  const { active } = usePluginSurfaceActivity();
+  const { pending, ready, revision } = usePluginHostReadiness(requiresMachine);
+  const entry = historyStore(host).getEntry(reference);
+  const subscribe = useCallback((listener: () => void) => active && enabled && !pending && ready !== false
+    ? entry.subscribe(listener, true) : () => {}, [active, enabled, pending, ready, revision, entry]);
+  const resource = useSyncExternalStore(subscribe, entry.getSnapshot, entry.getSnapshot);
+  return { resource, refresh: entry.refresh, pending, ready };
 }
 
 /** The App opens private deploy receipts through the Account that can read them. A receipt doesn't change, so each is read once. */

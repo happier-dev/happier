@@ -9,6 +9,7 @@ export const gscServiceRef = { pluginId: SEO_PLUGIN_ID, localId: GSC_SERVICE } a
 export const bingServiceRef = { pluginId: SEO_PLUGIN_ID, localId: BING_SERVICE } as const;
 export const PRODUCT_CONTEXT_PATH = '.agents/product-marketing.md';
 export const SEO_SITES_RESOURCE_ID = 'site-list';
+export const SEO_PLACED_HISTORY_RESOURCE_ID = 'placed-history';
 export const SEO_ENVIRONMENT_SEARCH_VIEW_ID = 'environment-search';
 export const socialPostsView = { pluginId: 'happier.social', localId: 'posts' } as const;
 export const socialScheduledList = { pluginId: socialPostsView.pluginId, localId: 'scheduled-list' } as const;

@@ -10,7 +10,7 @@ import type { Site } from '../sites.js';
 import { FATHOM, AUDIT, CRAWLS, REPORT } from './fixtures.testSupport.js';
 import { mountSeoSurface, type MountedSeo } from './mount.test-support.js';
 import { renderSurface } from './SeoSurface.js';
-import { SEO_HISTORY_RESOURCE } from './historyReads.js';
+import { SEO_PLACED_HISTORY_RESOURCE } from './historyReads.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
 
 const target = {
@@ -112,6 +112,51 @@ describe('Search on the Environment Overview', () => {
     expect(host.executeAction).not.toHaveBeenCalled();
   });
 
+  it('opens the Site from the Environment’s Home when two Homes have the same Environment ID', async () => {
+    const otherSite = { ...FATHOM, serverId: 'other-home', id: 'other-home-site', homeMachineId: 'other-computer' };
+    const host = await open(inventory([FATHOM, otherSite]), otherSite.serverId);
+    await vi.waitFor(() => expect(screen?.text()).toContain('Fix with agent'));
+    await screen!.pressByName('Open in SEO');
+    expect(host.openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { siteId: otherSite.id } }));
+    await screen!.pressByName('Fix with agent');
+    expect(host.openNewSession).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ placement: { kind: 'exactTarget', serverId: otherSite.serverId,
+        machineId: otherSite.homeMachineId } }),
+    }));
+  });
+
+  it('recovers the open card through Retry when the Site’s computer returns', async () => {
+    const source = inventory([FATHOM]);
+    const unavailable = new PluginError({ code: 'plugin_daemon_unavailable' });
+    let away = true;
+    const history = () => {
+      if (away) throw unavailable;
+      const bytes = new TextEncoder().encode(JSON.stringify({ items: CRAWLS, searchSyncedAt: null }));
+      return { bytes, contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    };
+    await open(source, target.serverId, () => {
+      if (away) throw unavailable;
+      return JSON.parse(JSON.stringify(REPORT));
+    }, renderSurface, {
+      readResource: async () => history(),
+      watchResource: ({ resource }) => typeof resource === 'object' && 'localId' in resource && resource.localId === SEO_SITES_RESOURCE.localId
+        ? { digest: source.digest() } : { digest: history().digest },
+    }, {
+      audit: () => {
+        if (away) throw unavailable;
+        return AUDIT;
+      },
+      crawls: () => ({ items: CRAWLS, searchSyncedAt: null }),
+    });
+    await vi.waitFor(() => expect(screen?.text()).toContain('Search history could not be read'));
+    expect(screen!.text()).toContain('Open in SEO');
+    expect(screen!.text()).not.toContain('Fix with agent');
+    away = false;
+    await screen!.pressByName('Retry');
+    await vi.waitFor(() => expect(screen?.text()).toContain('Fix with agent'));
+    expect(screen!.text()).toContain('Clicks');
+  });
+
   it('removes the card when the Account inventory publishes an unlink', async () => {
     const source = inventory([FATHOM]);
     await open(source);
@@ -149,7 +194,7 @@ describe('Search on the Environment Overview', () => {
     report = REPORT;
     searchSyncedAt = Date.now();
     await act(async () => {
-      if (placement === 'machine') await screen!.kit.invalidateResource(SEO_HISTORY_RESOURCE, history().digest);
+      if (placement === 'machine') await screen!.kit.invalidateResource(SEO_PLACED_HISTORY_RESOURCE, history().digest);
       else publishHistoryChange?.();
     });
     await vi.waitFor(() => expect(screen?.byTestId('seo-search-card')?.textContent).toContain('Clicks'));
@@ -183,7 +228,7 @@ describe('Search on the Environment Overview', () => {
         ? { digest: source.digest() } : { digest: history().digest },
     } : undefined, { audit: () => audit, crawls });
     const publish = async () => act(async () => {
-      if (placement === 'machine') await screen!.kit.invalidateResource(SEO_HISTORY_RESOURCE, history().digest);
+      if (placement === 'machine') await screen!.kit.invalidateResource(SEO_PLACED_HISTORY_RESOURCE, history().digest);
       else publishHistoryChange!();
     });
 
