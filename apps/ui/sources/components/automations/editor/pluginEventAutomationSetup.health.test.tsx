@@ -710,9 +710,7 @@ it.each([
         subject: { kind: 'environment', environmentId: 'environment-production' } },
     { label: 'Machine-service Investigate when health fails', starter: 'healthFailed', triggerSubject: { kind: 'service', machineId: 'service-machine', serviceId: 'service-production' },
         subject: { kind: 'machineService', machineId: 'service-machine', serviceId: 'service-production' } },
-    // Add a check opens the New trigger editor straight at the service's bound Health form (O-MACH 11-07).
-    { label: 'Machine-service Add a check', starter: 'addCheck', triggerSubject: { kind: 'service', machineId: 'service-machine', serviceId: 'service-production' },
-        subject: { kind: 'machineService', machineId: 'service-machine', serviceId: 'service-production' } },
+    // Machine-service Add check opens the native surface via useMachineServiceActions, covered by its Health setup test.
 ] as const)('$label through the rendered Event editor', async ({ starter, triggerSubject, subject }) => {
     const { SubjectTriggersSection } = await import('@/components/workflows/triggers/SubjectTriggersSection');
     const { Item } = await import('@/components/ui/lists/Item');
@@ -919,14 +917,9 @@ it.each([
         await Promise.race([surfaceReady, setup.then(outcome => { throw new Error(`Health form did not open: ${JSON.stringify(outcome)}`); })]);
         expect(await mounted!.getByRole('textbox', { label: 'Endpoint' })).toBeDefined();
         expect(initialSetupSeed).toMatchObject({ eventRef: event.event.identity, setupInput: { v: 1, subject } });
-        if (triggerSubject.kind === 'environment') {
-            // The Environment controller owns this guided watcher placement, not its runtime Machine.
-            expect(editor.props.authoringMachineId).toBe(machineId);
-            expect(initialSetupSeed).toHaveProperty('monitoringMachineId', machineId);
-        } else {
-            expect(editor.props.authoringMachineId).toBe(triggerSubject.machineId);
-            expect(initialSetupSeed).not.toHaveProperty('monitoringMachineId');
-        }
+        // The Environment controller owns this guided watcher placement, not its runtime Machine.
+        expect(editor.props.authoringMachineId).toBe(machineId);
+        expect(initialSetupSeed).toHaveProperty('monitoringMachineId', machineId);
         const field = document.querySelector('input[aria-label="Endpoint"]');
         if (!(field instanceof HTMLInputElement)) throw new Error('Expected native Health Endpoint field');
         const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
