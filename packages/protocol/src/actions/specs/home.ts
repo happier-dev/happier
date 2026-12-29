@@ -498,8 +498,8 @@ function createHomeOperationsActionSpecs() {
   }),
   homeDomainActionRow({
     id: 'home.billing.plan.set', approval: {result: 'required'},
-    title: 'Set Billing Plan', description: 'Change one person’s plan through its payer or a Home grant.',
-    inputHints: { description: 'Change one person’s plan through its payer or a Home grant.', fields: [], },
+    title: 'Set Billing Plan', description: 'Set endsAt (null for no end) for a grant. For a paid change set effectiveAt and carry reviewedSource from home.billing.people.get: polarSubscriptionId as subscriptionId, and planId, interval (month if absent), endsAt and renews from the Polar payer in providerPlans.',
+    inputHints: { description: 'Grant a plan or change a confirmed Polar plan.', fields: [], },
     safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     cliPath: ['home', 'billing', 'plan', 'set'], path: '/v1/home/billing/plan/set',
     inputSchema: HomeBillingPlanSetInputV1Schema, outputSchema: HomeBillingPlanSetResultV1Schema,

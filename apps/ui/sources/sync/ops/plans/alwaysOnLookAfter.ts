@@ -13,7 +13,7 @@ import {
 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { HealthCheckSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, BillingCheckoutOpenResultV1Schema, resolveAccountPlanStandingV1, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, BillingCheckoutOpenResultV1Schema, billingPlanChangeSourceV1, resolveAccountPlanStandingV1, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { resolveCloudCheckUsage, resolveManagedServerBilling, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
@@ -118,9 +118,12 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
     if (!data?.offers) return refused(null);
     const standing = resolveAccountPlanStandingV1(data.plan);
     const currentPlan = standing.state === 'current' ? standing.plan : null;
+    const payer = hosted ? data.personalSubscriptions?.find(plan => plan.source === 'polar')
+        ?? (currentPlan?.source === 'polar' ? currentPlan : null) : null;
+    const reviewedSource = payer ? billingPlanChangeSourceV1({ ...payer, planId: payer.id }) : undefined;
     const ladder = buildPlanLadder({
-        baseLimits: data.offers.baseLimits, plans: data.offers.plans, currentPlanId: currentPlan?.id ?? null,
-        canChangeSubscription: hosted,
+        baseLimits: data.offers.baseLimits, plans: data.offers.plans,
+        currentPlanId: (hosted ? payer?.id : currentPlan?.id) ?? null, canChangeSubscription: hosted,
     });
     const target = ladder.find(column => column.id === definition.id);
     if (!target?.price) return refused(null);
@@ -135,9 +138,8 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
                 current: ladder.find(column => column.current) ?? null,
                 target: { ...target, yearlyPrice: null },
                 interval: 'month',
-                billedInterval: currentPlan?.interval ?? 'month',
-                // Under a Team plan the person's own web subscription is the one that changes.
-                ending: (data.personalSubscriptions?.find(plan => plan.source === 'polar') ?? currentPlan)?.renews === false,
+                billedInterval: payer?.interval ?? 'month',
+                ending: payer?.renews === false,
                 billedBy: hosted ? HOSTED_CHECKOUT_SELLER : billedByLabel(readNativePurchaseStore() === 'play_store' ? 'play' : 'app_store'),
                 ...(hosted ? {
                     requireSwitchEstimate: true,
@@ -148,14 +150,18 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
                 }),
                 onConfirm: async (_period, expectedStorePrice, renewalShown) => {
                     if (!active.isCurrent()) return 'unavailable';
+                    if (hosted && !reviewedSource) {
+                        cancel();
+                        return 'plan_changed';
+                    }
                     const result = hosted
                         ? await execute.confirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
-                            offerId: definition.id, ...(renewalShown ? { renewalShown } : {}),
+                            offerId: definition.id, ...(renewalShown ? { renewalShown } : {}), reviewedSource,
+                            ...(payer?.id === definition.id && payer.interval === 'year' ? { intervalChange: 'reviewed' } : {}),
                         }, context)
                         : await execute.confirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { ...checkoutInput, expectedStorePrice }, context);
                     if (!result.ok) {
-                        // The sheet closes and says that the plan is ending; nothing was enrolled.
-                        if (result.errorCode === 'plan_ending') cancel();
+                        if (result.errorCode === 'plan_ending' || result.errorCode === 'plan_changed') cancel();
                         return planCheckoutReviewFailure(result.errorCode, result.details);
                     }
                     if (hosted) {

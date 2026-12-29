@@ -7,7 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, normalizePlanBillingSource, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1, type BillingPlanChangeInputV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, billingPlanChangeSourceV1, normalizePlanBillingSource, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1, type BillingPlanChangeInputV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
@@ -254,7 +254,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     const startCheckout = React.useCallback(async (
         chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false, expectedStorePrice?: string, renewalShown?: true,
-        intervalChange?: BillingPlanChangeInputV1['intervalChange'],
+        intervalChange?: BillingPlanChangeInputV1['intervalChange'], reviewedSource?: BillingPlanChangeInputV1['reviewedSource'],
     ): Promise<PlanUpgradeConfirmation> => {
         if (!scope?.isCurrent()) return 'unavailable';
         setBusyPlanId(chosenId);
@@ -263,9 +263,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             const context = { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId } as const;
             const editionLabel = data?.offers?.plans.find(plan => plan.id === chosenId)?.name ?? chosenId;
             if (changeSubscription) {
+                if (!reviewedSource && intervalChange !== 'keep') return 'plan_changed';
                 const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
                     offerId: chosenId, ...(interval === 'year' ? { interval } : {}), ...(renewalShown ? { renewalShown } : {}),
-                    ...(intervalChange && { intervalChange }),
+                    ...(intervalChange && { intervalChange }), ...(reviewedSource && { reviewedSource }),
                 }, context);
                 if (!scope.isCurrent()) return 'unavailable';
                 if (!result.ok) return planCheckoutActionFailure(result.errorCode);
@@ -615,6 +616,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         }
         const loadEstimate = props.loadSwitchEstimate;
         const checkoutScope = captureActiveServerAccountScopeLifetime();
+        const reviewedSource = changeSubscription && data.plan
+            ? billingPlanChangeSourceV1({ ...data.plan, planId: data.plan.id })
+            : undefined;
         upgradeSheet.current = showPlanUpgradeSheet({
             intent: changeSubscription ? 'change' : 'purchase',
             current: currentColumn,
@@ -638,6 +642,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             onConfirm: (period, expectedStorePrice, renewalShown) => startCheckout(
                 chosenId, period, checkoutScope, changeSubscription, expectedStorePrice, renewalShown,
                 changeSubscription && chosenId === planId && period !== billedInterval ? 'reviewed' : undefined,
+                reviewedSource,
             ),
             checkout: sheetCheckout,
         });

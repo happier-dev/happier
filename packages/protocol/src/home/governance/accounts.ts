@@ -6,7 +6,7 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
-import { AccountPlanQuotaV1Schema, PlanIntervalV1Schema } from '../../plans/accountPlanV1.js';
+import { AccountPlanQuotaV1Schema, BillingPlanChangeSourceV1Schema, PlanIntervalV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamRoleV1Schema } from '../../teams/team.js';
 import { TeamArtifactCustodyLossV1Schema } from '../../artifacts/artifactOwnerV1.js';
 import { HomeAdministrationEventV1Schema, HomeBillingRefundRefusalReasonV1Schema } from './audit.js';
@@ -242,11 +242,12 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
   quota: z.nullable(AccountPlanQuotaV1Schema),
 }));
 
-/** A Home grant changes an Account's effective plan through Billing reconciliation. */
+/** A Home grant supplies endsAt; a confirmed paid change supplies effectiveAt and the payer shown. */
 export const HomeBillingPlanSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
   planId: z.string().check(z.minLength(1)),
   effectiveAt: z.optional(z.enum(['now', 'renewal'])),
+  reviewedSource: z.optional(BillingPlanChangeSourceV1Schema),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   endsAt: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0)))),
 }));

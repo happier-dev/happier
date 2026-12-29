@@ -281,6 +281,7 @@ describe('a person’s Plan & usage', () => {
     const home = await addHome({
       person: {
         ...polarPerson(),
+        polarSubscriptionId: 'sub-yearly-plus',
         effective: { planId: 'plus', source: 'polar', endsAt: null },
         providerPlans: [
           { planId: 'plus', source: 'polar', endsAt: RENEWS_AT, renews: true, interval: 'year' },
@@ -298,7 +299,9 @@ describe('a person’s Plan & usage', () => {
     harness.answer(home, PLAN_SET_PATH, { body: { kind: 'polar', subscriptionId: 'polar-test', providerRecoveryNeeded: false } });
     await pressPrimary(screen);
     expect(harness.requestsFor(PLAN_SET_PATH).map((request) => request.input)).toEqual([
-      { accountId: 'ada', planId: 'plus', effectiveAt: 'renewal' },
+      { accountId: 'ada', planId: 'plus', effectiveAt: 'renewal', reviewedSource: {
+        subscriptionId: 'sub-yearly-plus', planId: 'plus', interval: 'year', endsAt: RENEWS_AT, renews: true,
+      } },
     ]);
   });
 
@@ -419,7 +422,7 @@ describe('a person’s Plan & usage', () => {
 
 describe('the billing sheets', () => {
   it('changes a Polar payer’s plan at renewal with the note, and re-reads the person', async () => {
-    const home = await addHome();
+    const home = await addHome({ person: { ...polarPerson(), polarSubscriptionId: 'sub-1' } });
     harness.answer(home, PLAN_SET_PATH, {
       body: {
         kind: 'polar',
@@ -455,6 +458,7 @@ describe('the billing sheets', () => {
         planId: 'plus',
         effectiveAt: 'renewal',
         reason: 'Asked by email',
+        reviewedSource: { subscriptionId: 'sub-1', planId: 'pro', interval: 'month', endsAt: RENEWS_AT, renews: true },
       },
     ]);
     await waitForHomeGovernance(() =>
@@ -520,7 +524,7 @@ describe('the billing sheets', () => {
   });
 
   it('shows the Home’s typed refusal in the sheet and keeps the choice', async () => {
-    const home = await addHome();
+    const home = await addHome({ person: { ...polarPerson(), polarSubscriptionId: 'sub-1' } });
     harness.answer(home, PLAN_SET_PATH, {
       status: 409,
       body: { error: 'home_billing_provider_managed' },

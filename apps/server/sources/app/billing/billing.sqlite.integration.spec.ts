@@ -173,7 +173,7 @@ describe("Polar billing end to end on a real database", () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const polar = createFakePolar();
         const other = interval === "year" ? "month" : "year";
-        const products = { month: randomUUID(), year: randomUUID() };
+        const products = { month: randomUUID(), year: randomUUID(), pro: randomUUID() };
         const amounts = { month: 699, year: 6900 };
         const prices = (["month", "year"] as const).map(period => ({
             interval: period, amountMinor: amounts[period], currency: "usd", polarProductId: products[period],
@@ -185,9 +185,13 @@ describe("Polar billing end to end on a real database", () => {
         });
         polar.state.subscriptions.push(sub);
         const writes: unknown[] = [];
+        const providerMethods: string[] = [];
         const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
-            v: 1, graceDays: 0, plans: [{ ...PLUS, prices }], teams: null, supporter: null,
+            v: 1, graceDays: 0, teams: null, supporter: null,
+            plans: [{ ...PLUS, prices }, { ...PLUS, id: "pro", name: "Pro",
+                prices: [{ interval: "month", amountMinor: 1900, currency: "usd", polarProductId: products.pro }] }],
         }) }, async (input, init) => {
+            providerMethods.push(init?.method ?? "GET");
             if (new URL(String(input)).pathname === '/v1/subscriptions/' + sub.id && init?.method === "PATCH") {
                 const change = JSON.parse(String(init.body));
                 writes.push(change);
@@ -197,9 +201,9 @@ describe("Polar billing end to end on a real database", () => {
             return polar.fetchImpl(input, init);
         });
         const headers = { "x-test-user-id": account.id };
-        const change = (intervalChange?: "keep" | "reviewed") => app.inject({
+        const change = (intervalChange?: "keep" | "reviewed", reviewedSource?: object) => app.inject({
             method: "POST", url: "/v1/billing/plan-switch", headers,
-            payload: { offerId: "plus", ...(interval === "year" && { interval }), ...(intervalChange && { intervalChange }) },
+            payload: { offerId: "plus", interval, intervalChange, reviewedSource },
         });
         const read = async () => AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json());
         try {
@@ -214,7 +218,28 @@ describe("Polar billing end to end on a real database", () => {
             const plan = (await read()).plan;
             expect(plan).toMatchObject({ id: "plus", source: "polar" });
             expect(plan?.interval ?? "month").toBe(other);
-            expect((await change("reviewed")).json()).toEqual({ status: "changed" });
+            const reviewedSource = { subscriptionId: plan?.subscriptionId, planId: plan?.id,
+                interval: other, endsAt: plan?.endsAt, renews: plan?.renews };
+            const original = { ...sub };
+            const expectChangedSource = async (source?: object) => {
+                providerMethods.length = 0;
+                const refused = await change("reviewed", source);
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toEqual({ error: "plan_changed" });
+                expect(new Set(providerMethods)).toEqual(new Set(["GET"]));
+            };
+            Object.assign(sub, { product_id: products.pro, recurring_interval: "month", amount: 1900,
+                product: { metadata: { happier_kind: "pro" } } });
+            await expectChangedSource();
+            // The refusal also catches up on the missed notice, so the next review shows the real plan.
+            expect((await read()).plan?.id).toBe("pro");
+            await expectChangedSource(reviewedSource);
+            Object.assign(sub, original, { current_period_end: new Date(Date.now() + 2 * DAY_MS).toISOString() });
+            await expectChangedSource(reviewedSource);
+            Object.assign(sub, original, { id: randomUUID() });
+            await expectChangedSource(reviewedSource);
+            Object.assign(sub, original);
+            expect((await change("reviewed", reviewedSource)).json()).toEqual({ status: "changed" });
             expect(writes.splice(0)).toEqual([{ product_id: products[interval], proration_behavior: interval === "year" ? "invoice" : "next_period" }]);
 
             Object.assign(sub, {
@@ -304,7 +329,12 @@ describe("Polar billing end to end on a real database", () => {
             product: "plan:plus:year", returnUrl: "https://app.happier.dev/settings/plan",
         });
         const check = () => post("/v1/billing/refresh", { checkoutId });
-        const switchTo = (interval: "month" | "year", yes: object = {}) => post("/v1/billing/plan-switch", { offerId: "plus", interval, intervalChange: "reviewed", ...yes });
+        const switchTo = (interval: "month" | "year", yes: object = {}) => post("/v1/billing/plan-switch", {
+            offerId: "plus", interval, intervalChange: "reviewed",
+            reviewedSource: { subscriptionId: sub.id, planId: "plus", interval: sub.recurring_interval,
+                endsAt: Date.parse(String(sub.current_period_end)), renews: sub.cancel_at_period_end !== true },
+            ...yes,
+        });
         const estimate = (interval: "month" | "year") => app.inject({
             method: "GET", url: `/v1/billing/plan-switch/estimate?product=plan:plus:${interval}`, headers,
         });

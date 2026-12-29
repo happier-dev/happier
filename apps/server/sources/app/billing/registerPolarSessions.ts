@@ -288,7 +288,7 @@ export function registerPolarSessions(
                 409: z.union([
                     z.object({ error: z.literal("store_subscription_active"), store: z.enum(["app_store", "play_store"]) }),
                     z.object({ error: z.literal("polar_subscription_active") }),
-                    z.object({ error: z.literal("plan_ending") }),
+                    z.object({ error: z.enum(["plan_ending", "plan_changed"]) }),
                     PlanCapacityReachedV1Schema,
                 ]),
                 503: z.object({ error: z.enum(["provider_unavailable", "plan_change_unconfirmed"]) }),
@@ -299,7 +299,7 @@ export function registerPolarSessions(
         if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
         const unavailable = () => reply.code(404).send({ error: "plan_change_unavailable" });
         const requestEnv = env ?? await readRequestHomeEnv(request);
-        const { offerId, interval = "month", intervalChange, renewalShown } = request.body;
+        const { offerId, interval = "month", intervalChange, renewalShown, reviewedSource } = request.body;
         const ending = async () => {
             await reconcilePlanChange(request.userId, request);
             return reply.code(409).send({ error: "plan_ending" });
@@ -340,12 +340,15 @@ export function registerPolarSessions(
             if (storeBlock?.error === "provider_unavailable") return reply.code(503).send(storeBlock);
             if (storeBlock) return reply.code(409).send(storeBlock);
             const result = await changePolarAccountPlanSubscription(polar, request.userId, config.config, productId, requestEnv,
-                { intervalChange, mayRenew: renewalShown === true, admitIntake: makeAccountSubscriberAdmission(env, plan.id, productId) });
+                { intervalChange, reviewedSource, mayRenew: renewalShown === true, admitIntake: makeAccountSubscriberAdmission(env, plan.id, productId) });
             switch (result.status) {
                 case "none": return unavailable();
                 case "interval_review_required":
                     await reconcilePlanChange(request.userId, request);
                     return unavailable();
+                case "plan_changed":
+                    await reconcilePlanChange(request.userId, request);
+                    return reply.code(409).send({ error: "plan_changed" });
                 case "renewal_not_agreed": return await ending();
                 case "ambiguous": return reply.code(503).send({ error: "provider_unavailable" });
                 case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });

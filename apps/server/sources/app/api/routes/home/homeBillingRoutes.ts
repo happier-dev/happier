@@ -269,7 +269,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
         }));
         if (outcome.status === 'rejected') return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
         if (outcome.result.kind === 'polar') {
-            const { accountId } = outcome.result;
+            const { accountId, effectiveAt } = outcome.result;
             const config = readPlansConfig(env);
             const plan = config.ok ? config.config?.plans.find((item) => item.id === request.body.planId) : null;
             const productId = plan?.prices.find((price) => price.interval === 'month')?.polarProductId;
@@ -282,13 +282,16 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             let mutation: Awaited<ReturnType<typeof changePolarAccountPlanSubscription>>;
             try {
                 mutation = await changePolarAccountPlanSubscription(polar, accountId, config.config, productId, env,
-                    { effectiveAt: request.body.effectiveAt ?? 'now', mayRenew: true });
+                    { effectiveAt, reviewedSource: request.body.reviewedSource, mayRenew: true });
             } catch (error) {
                 if (error instanceof PolarRequestError) {
                     const refusal = polarMutationError(error);
                     return await reply.code(refusal.statusCode).send(refusal.body);
                 }
                 throw error;
+            }
+            if (mutation.status === 'plan_changed' || mutation.status === 'none') {
+                return await reply.code(409).send({ error: 'home_billing_plan_changed' as const });
             }
             if (mutation.status !== 'changed' && mutation.status !== 'unchanged') {
                 return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
@@ -307,7 +310,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 target: { kind: 'account', id: accountId },
                 detail: { action: 'billing.plan.set', summary: {
                     planId: request.body.planId, reason: request.body.reason, subscriptionId: mutation.subscriptionId,
-                    effectiveAt: request.body.effectiveAt ?? 'now',
+                    effectiveAt,
                 } },
             }));
             return await reply.send({ kind: 'polar' as const, subscriptionId: mutation.subscriptionId, providerRecoveryNeeded });

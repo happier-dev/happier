@@ -9875,7 +9875,7 @@ const es: typeof en = {
             copied: 'Copiado',
             refused: {
                 providerManaged: 'Su proveedor de facturación gestiona este plan, así que no se puede cambiar desde aquí.',
-                planChanged: 'Es posible que su plan haya cambiado desde que abriste esto, así que no se ha cancelado nada. Comprueba el plan en la página y vuelve a intentarlo.',
+                planChanged: 'Es posible que su plan haya cambiado desde que abriste esto, así que no se ha hecho ningún cambio. Comprueba el plan en la página y vuelve a intentarlo.',
                 providerUnavailable: 'El proveedor de facturación no respondió. Inténtalo de nuevo en un momento.',
                 providerRejected: 'El proveedor de facturación rechazó el cambio.',
                 invalidPlan: 'Ese plan o esa fecha de fin no se acepta.',

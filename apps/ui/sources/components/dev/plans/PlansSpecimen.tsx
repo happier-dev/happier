@@ -221,7 +221,10 @@ export function PlansSpecimen(props: Readonly<{ state: PlansSpecimenState }>) {
     const { state } = props;
     const { entry, loadSwitchEstimate } = React.useMemo(() => {
         const nowMs = Date.now();
-        const data = response(state, nowMs);
+        const fixture = response(state, nowMs);
+        const data = fixture.plan?.source === 'polar'
+            ? { ...fixture, plan: { ...fixture.plan, subscriptionId: 'sample-subscription' } }
+            : fixture;
         return { entry: { data, status: 'ready', readAtMs: nowMs } satisfies AccountPlanEntry, loadSwitchEstimate: estimate(state, data) };
     }, [state]);
     // Sample prices must not start a change of the signed-in Account's own plan.

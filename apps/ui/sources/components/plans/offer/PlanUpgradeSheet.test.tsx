@@ -113,12 +113,15 @@ describe('PlanUpgradeSheet', () => {
         expect(screen.getTextContent()).toContain('Couldn’t open the checkout page.');
     });
 
-    it('closes and says so when the plan was set to end meanwhile', async () => {
+    it.each([
+        ['plan_ending', 'planSurface.planEnding'],
+        ['plan_changed', 'planInterval.planChanged'],
+    ] as const)('closes the confirmation after %s', async (outcome, message) => {
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
-        const { screen, onClose } = await open('plus', vi.fn(async (): Promise<CheckoutOpenResult> => 'plan_ending'));
+        const { screen, onClose } = await open('plus', vi.fn(async (): Promise<CheckoutOpenResult> => outcome));
         await screen.pressByTestIdAsync('plan-upgrade-confirm');
         expect(onClose).toHaveBeenCalledTimes(1);
-        expect(alert).toHaveBeenCalledWith(t('planSurface.planEnding'));
+        expect(alert).toHaveBeenCalledWith(t(message));
         alert.mockRestore();
         await screen.unmount();
     });

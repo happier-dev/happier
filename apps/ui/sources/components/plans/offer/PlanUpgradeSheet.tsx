@@ -259,7 +259,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
       if (checkout) setPending(result === 'opened' ? 'browser' : 'store');
       else onClose();
     } else if (result === 'changed') onClose();
-    else if (result === 'plan_ending') {
+    else if (result === 'plan_ending' || result === 'plan_changed') {
       onClose();
       Modal.alert(formatPlanCheckoutError(result));
     } else setError(formatPlanCheckoutError(result));

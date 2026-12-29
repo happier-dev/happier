@@ -3,7 +3,7 @@ import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1, HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 import { HomeBillingBulkApplyResultV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingQueueListResultV1Schema } from "@happier-dev/protocol/home/governance";
 
 import { auth } from "@/app/auth/auth";
@@ -735,11 +735,14 @@ describe("Home billing mutations", () => {
         const yearlyPlusProduct = "897b5f06-d925-45a8-8de7-af2815372d13";
         const proProduct = "897b5f06-d925-45a8-8de7-af2815372d12";
         const orderId = "billing-polar-last-order";
+        const { planId: yearlyPlanId, ...yearlyPrice } = HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1;
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
             plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map((plan) => ({ ...plan,
-                prices: plan.prices.map((price) => ({ ...price,
-                    polarProductId: plan.id === "plus" ? plusProduct : proProduct,
-                })),
+                prices: [
+                    ...plan.prices.map((price) => ({ ...price, polarProductId: plan.id === "plus" ? plusProduct : proProduct })),
+                    // The payer still holds the previous yearly product, which Polar identifies by its tag.
+                    ...(plan.id === yearlyPlanId ? [{ ...yearlyPrice, polarProductId: "897b5f06-d925-45a8-8de7-af2815372d14" }] : []),
+                ],
             })),
         });
         process.env.POLAR_ACCESS_TOKEN = "test-token";
@@ -810,39 +813,67 @@ describe("Home billing mutations", () => {
                 kind: "account", authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
             });
-            const post = (bearer: string) => app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
+            const post = (bearer: string, input: object = {}) => app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                 headers: { authorization: `Bearer ${bearer}` },
-                payload: { accountId: target.id, planId: "pro", reason: "Owner correction" },
+                payload: { accountId: target.id, planId: "pro", reason: "Owner correction", ...input },
             });
+            const ownerToken = await token(owner.id);
+            const reviewedPayer = async () => {
+                const result = await app.inject({ method: "POST", url: "/v1/home/billing/people/get",
+                    headers: { authorization: `Bearer ${ownerToken}` }, payload: { accountId: target.id } });
+                expect(result.statusCode, result.body).toBe(200);
+                const { polarSubscriptionId, providerPlans } = result.json();
+                const { planId, interval = "month", endsAt, renews } = providerPlans.find(
+                    (plan: { source: string }) => plan.source === "polar");
+                return { subscriptionId: polarSubscriptionId, planId, interval, endsAt, renews };
+            };
             expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
             expect(fetchImpl).not.toHaveBeenCalled();
             // The stored effective projection still says Polar, but verified provider facts only name a store payer.
             await inTx(tx => writeProviderPlanCandidatesInTx(tx, target.id, [{
                 planId: "pro", source: "app_store", endsAt: null, renews: true, voiceBillingBlocked: false,
             }], true));
-            const storeRefusal = await post(await token(owner.id));
+            const storeRefusal = await post(ownerToken);
             expect(storeRefusal.statusCode).toBe(409);
             expect(storeRefusal.json()).toEqual({ error: "home_billing_provider_managed" });
             expect(liveProduct).toBe(yearlyPlusProduct);
+            const formerPayer = await post(ownerToken, { effectiveAt: "now" });
+            expect(formerPayer.statusCode, formerPayer.body).toBe(409);
+            expect(formerPayer.json()).toEqual({ error: "home_billing_plan_changed" });
             expect(fetchImpl).not.toHaveBeenCalled();
             await inTx(tx => writeProviderPlanCandidatesInTx(tx, target.id, [{
-                planId: "plus", source: "polar", endsAt: null, renews: true, voiceBillingBlocked: false,
+                planId: "plus", source: "polar", interval: "year", subscriptionId: "polar-live",
+                endsAt: null, renews: true, voiceBillingBlocked: false,
             }], true));
+            const shown = await reviewedPayer();
+            const staleGrant = await post(ownerToken, { endsAt: null });
+            expect(staleGrant.statusCode, staleGrant.body).toBe(409);
+            expect(staleGrant.json()).toEqual({ error: "home_billing_plan_changed" });
+            expect(fetchImpl).not.toHaveBeenCalled();
+            liveProduct = proProduct;
+            liveKind = "pro";
+            const stalePaid = await post(ownerToken, { planId: "plus", effectiveAt: "now", reviewedSource: shown });
+            expect(stalePaid.statusCode, stalePaid.body).toBe(409);
+            expect(stalePaid.json()).toEqual({ error: "home_billing_plan_changed" });
+            expect(fetchImpl.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET"]);
+            expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);
+            liveProduct = yearlyPlusProduct;
+            liveKind = "plus";
             const samePlan = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
-                payload: { accountId: target.id, planId: "plus" },
+                payload: { accountId: target.id, planId: "plus", effectiveAt: "now", reviewedSource: shown },
             });
             expect(samePlan.statusCode, samePlan.body).toBe(200);
             const firstPatch = fetchImpl.mock.calls.find(([input, init]) =>
                 new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "PATCH");
             expect(JSON.parse(String(firstPatch?.[1]?.body))).toMatchObject({ product_id: plusProduct });
             expect(liveProduct).toBe(plusProduct);
-            expect((await post(await token(owner.id))).statusCode).toBe(200);
+            expect((await post(ownerToken, { effectiveAt: "now", reviewedSource: await reviewedPayer() })).statusCode).toBe(200);
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "PATCH")).toBe(true);
             expect(await db.planGrant.count({ where: { accountId: target.id } })).toBe(0);
             const renewal = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
-                payload: { accountId: target.id, planId: "plus", effectiveAt: "renewal" },
+                payload: { accountId: target.id, planId: "plus", effectiveAt: "renewal", reviewedSource: await reviewedPayer() },
             });
             expect(renewal.statusCode).toBe(200);
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live"
@@ -876,7 +907,7 @@ describe("Home billing mutations", () => {
                 rejectNextPatch = providerStatus;
                 const rejected = await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                     headers: { authorization: `Bearer ${await token(owner.id)}` },
-                    payload: { accountId: target.id, planId: "plus" },
+                    payload: { accountId: target.id, planId: "plus", effectiveAt: "now", reviewedSource: await reviewedPayer() },
                 });
                 expect(rejected.statusCode).toBe(providerStatus === 402 ? 402 : 409);
                 expect(rejected.json()).toEqual({ error: "home_billing_provider_rejected", providerStatus });

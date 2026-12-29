@@ -4,7 +4,7 @@ import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 import { log } from '@/utils/logging/log';
 
-import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
+import { LIVE_SUBSCRIPTION_STATUSES, readPolarPlanSubscriptionState } from './billingFacts';
 import { PolarChangeUnconfirmedError, PolarRequestError, type PolarAccountSessionClient, type PolarClient, type PolarSubscription } from './polarClient';
 import { listMappedPolarAccountPlanProducts, readPolarAccountPlanFacts, readRemainingPolarPeriodShare } from './polarProductFacts';
 
@@ -168,18 +168,21 @@ export async function changePolarAccountPlanSubscription(
     config: PlansConfigV1,
     productId: string,
     env: NodeJS.ProcessEnv,
-    { effectiveAt, admitIntake, intervalChange, mayRenew }: Readonly<{
+    { effectiveAt, admitIntake, intervalChange, mayRenew, reviewedSource }: Readonly<{
         effectiveAt?: 'now' | 'renewal';
         intervalChange?: BillingPlanChangeInputV1['intervalChange'];
+        reviewedSource?: BillingPlanChangeInputV1['reviewedSource'];
         admitIntake?: (currentPlanId: string | undefined) => Promise<boolean>;
         mayRenew: boolean;
     }>,
 ): Promise<PolarPlanRefusal
     | Readonly<{ status: 'capacity_reached' }> | Readonly<{ status: 'renewal_not_agreed' }> | Readonly<{ status: 'interval_review_required' }>
+    | Readonly<{ status: 'plan_changed' }>
     | Readonly<{ status: 'changed'; subscriptionId: string }> | Readonly<{ status: 'unchanged'; subscriptionId: string }>> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config, env);
     if (found.status === 'ambiguous' || found.status === 'unrecognized') return found;
     if (found.status === 'none') {
+        if (reviewedSource) return { status: 'plan_changed' };
         if (intervalChange !== 'keep' && admitIntake && !await admitIntake(undefined)) return { status: 'capacity_reached' };
         return found;
     }
@@ -188,21 +191,33 @@ export async function changePolarAccountPlanSubscription(
     if (!current) return { status: 'unrecognized' };
     const holdsProduct = subscription.product_id === productId;
     const keepsInterval = holdsProduct && effectiveAt === undefined && current.nextInterval !== undefined;
-    if (intervalChange === 'keep') {
-        if (keepsInterval) await polar.clearPendingSubscriptionUpdate(subscription.id);
-        return { status: keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
-    }
     const targetPlan = config.plans.find(plan => plan.prices.some(price => price.polarProductId === productId));
     const targetPrice = targetPlan?.prices.find(price => price.polarProductId === productId);
     const alreadyPending = subscription.pending_update?.product_id === productId && effectiveAt === undefined;
     const changesInterval = !holdsProduct && targetPlan?.id === current.planId && targetPrice?.interval !== current.interval;
+    const { renews } = readPolarPlanSubscriptionState(subscription);
+    if (reviewedSource) {
+        const periodEnd = Date.parse(subscription.current_period_end ?? '');
+        if (reviewedSource.subscriptionId !== subscription.id || reviewedSource.planId !== current.planId
+            || reviewedSource.interval !== current.interval
+            || reviewedSource.endsAt !== (Number.isNaN(periodEnd) ? null : periodEnd) || reviewedSource.renews !== renews) {
+            return { status: 'plan_changed' };
+        }
+    }
+    if (intervalChange === 'keep') {
+        if (keepsInterval) await polar.clearPendingSubscriptionUpdate(subscription.id);
+        return { status: keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
+    }
+    if (intervalChange === 'reviewed' && targetPlan?.id !== current.planId) return { status: 'plan_changed' };
     // Older Apps send the same request for Keep and for a confirmed interval switch.
     if (changesInterval && !alreadyPending && effectiveAt === undefined && intervalChange !== 'reviewed') {
         return { status: 'interval_review_required' };
     }
-    if (subscription.cancel_at_period_end === true && !mayRenew) return { status: 'renewal_not_agreed' };
+    if (!renews && !mayRenew) return { status: 'renewal_not_agreed' };
+    // Without the shown payer and term, only Keep and a request that leaves billing as it is can settle.
+    if (!reviewedSource && (!renews || (!holdsProduct && !alreadyPending))) return { status: 'plan_changed' };
     if (holdsProduct || alreadyPending) {
-        const resumes = subscription.cancel_at_period_end === true;
+        const resumes = !renews;
         if (resumes) await polar.resumeSubscription(subscription.id);
         if (keepsInterval) await polar.clearPendingSubscriptionUpdate(subscription.id);
         return { status: resumes || keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };

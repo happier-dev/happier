@@ -177,12 +177,13 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         } else {
             return [];
         }
-        const { planId: id, renews, subscriptionId } = candidate;
+        const { planId: id, renews, subscriptionId, interval } = candidate;
         const endsAt = candidate.endsAt?.getTime() ?? null;
         return [{
             id, name: table.ok ? table.plans.get(id)?.name ?? id : id, source, endsAt, renews,
             overdue: candidate.voiceBillingBlocked || (renews && endsAt !== null && endsAt < now.getTime()),
             ...(source === "polar" && subscriptionId && { subscriptionId }),
+            ...(source === "polar" && interval && { interval }),
         }];
     });
     const polarPlan = planCandidates?.verified ? effectivePolarContract : undefined;

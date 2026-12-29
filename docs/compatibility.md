@@ -1091,23 +1091,27 @@ migration, wire epoch or compatibility adapter changes.
 
 ## Home billing and Team seat reads (unreleased 0.3)
 
-Account plan changes may carry `renewalShown: true` on the existing strict
-`billing.plan.change` Action and signed Home route. When the current Polar
-plan or Backup Vault subscription is ending, a change without that confirmation returns `409 plan_ending`
-and reconciles the plan. Older clients omit
-the confirmation and cannot resume an ending plan through a change. Reload
-matching 0.3 clients and Home before sending the new field.
+The strict `billing.plan.change` Action and signed Home route carry the approved
+payer in `reviewedSource`: subscription ID, tier, billing interval (monthly when
+omitted on the read), period end and renewal state. The subscription owner compares
+those facts with its live provider read before changing paid terms. The Action
+keeps the same input through approval replay. The Account read's optional interval
+on personal subscriptions is additive.
 
-`intervalChange: keep` can clear a pending Polar interval change for the
-currently billed offer. A stale Keep returns `unchanged`, and the App reloads
-the plan before offering another change. Same-plan changes to the other
-billing period use `intervalChange: reviewed` after price confirmation. An
-older App can still clear a pending switch, but an unmarked request that
-would switch periods receives `404 plan_change_unavailable`. Older Homes
-reject the new field through strict request validation. During the existing
-yearly notice window, the daily Home sweep verifies with Polar even when its
-last snapshot shows a monthly switch. Notice delivery uses the switch state
-from that read.
+A changed payer or term returns `409 plan_changed`. When the approved payer is
+still ending, `renewalShown: true` is required to renew it. Backup Vault keeps its
+existing renewal confirmation. `intervalChange: keep` can clear a pending interval
+change for the currently billed offer. An older App can still clear a pending switch
+or receive an unchanged result. An older request without the payer binding cannot
+change paid terms. An unmarked request that would switch periods receives
+`404 plan_change_unavailable`. During the yearly notice window, the daily Home
+sweep still verifies the pending switch with Polar before sending the notice.
+
+Home Billing uses `endsAt` (including null) for grants and `effectiveAt` with
+`reviewedSource` for a paid change. A stale grant form and a stale paid confirmation
+both receive `409 home_billing_plan_changed`. The new Home accepts legacy grant
+requests when the target can receive a grant. Older strict Homes reject the new
+payer field. Upgrade the Home and its Apps or Action clients together.
 
 Home Billing reset preview and apply accept the People `nearLimit` filter.
 Cancellation accepts an explicit `grant` or `polar` target. When a caller omits

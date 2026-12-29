@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
-import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeBillingPlanCancelInputV1, type HomeBillingPlanCancelResultV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeBillingPlanCancelInputV1, type HomeBillingPlanCancelResultV1, type HomeBillingPlanSetInputV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HomeBillingQueueIssueV1Schema, homeBillingIssueResyncs, isHomeBillingEvidenceIssue, type HomeBillingQueueCountsV1, type HomeBillingQueueIssueV1, type HomeBillingQueueListResultV1 } from '@happier-dev/protocol/home/governance';
@@ -568,17 +568,12 @@ export async function grantHomeBillingResetInTx(tx: Tx, input: Readonly<{
 }
 
 /** Admit the Polar change or apply a local grant and its effective billing state in one transaction. */
-export async function prepareHomeBillingPlanSetInTx(tx: Tx, input: Readonly<{
+export async function prepareHomeBillingPlanSetInTx(tx: Tx, input: HomeBillingPlanSetInputV1 & Readonly<{
     actorAccountId: string;
-    accountId: string;
-    planId: string;
-    effectiveAt?: "now" | "renewal";
-    reason?: string;
-    endsAt?: number | null;
     env: NodeJS.ProcessEnv;
     now: Date;
 }>): Promise<HomeGovernanceResult<Readonly<{ kind: "grant"; grantId: string; providerRecoveryNeeded: boolean }>
-    | Readonly<{ kind: "polar"; accountId: string }>>> {
+    | Readonly<{ kind: "polar"; accountId: string; effectiveAt: NonNullable<HomeBillingPlanSetInputV1["effectiveAt"]> }>>> {
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
         return { status: "rejected", code: "home_governance_forbidden" };
@@ -592,15 +587,14 @@ export async function prepareHomeBillingPlanSetInTx(tx: Tx, input: Readonly<{
         select: { id: true, ...providerPlanProjectionSelect } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
     const provider = await readProviderPlanCandidatesInTx(tx, target.id, input.now, target);
-    if (provider.candidates.some((candidate) => candidate.source === "polar")
-        || (!provider.verified && target.planSource === "polar")) {
-        return input.endsAt == null
-            ? { status: "ok", result: { kind: "polar", accountId: target.id } }
-            : { status: "rejected", code: "home_billing_provider_managed" };
+    const hasPolar = provider.candidates.some((candidate) => candidate.source === "polar")
+        || (!provider.verified && target.planSource === "polar");
+    if (input.effectiveAt !== undefined || input.reviewedSource !== undefined) {
+        return hasPolar && input.effectiveAt !== undefined && input.endsAt === undefined
+            ? { status: "ok", result: { kind: "polar", accountId: target.id, effectiveAt: input.effectiveAt } }
+            : { status: "rejected", code: "home_billing_plan_changed" };
     }
-    if (input.effectiveAt === "renewal") {
-        return { status: "rejected", code: "home_billing_provider_managed" };
-    }
+    if (hasPolar) return { status: "rejected", code: "home_billing_plan_changed" };
     if (!provider.verified && (target.planSource === "app_store" || target.planSource === "play"
         || provider.candidates.some((candidate) => candidate.source === "app_store" || candidate.source === "play"))) {
         return { status: "rejected", code: "home_billing_provider_unavailable" };

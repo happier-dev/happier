@@ -1715,7 +1715,7 @@ describe('PlanSupporterScreen', () => {
             ...freeOnCloud([plus, pro]),
             supporter: { active: true, since: 1, number: 7, recurringSince: null },
             supporterRing: false,
-            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', subscriptionId: 'sub-plus', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
         }), changeRequests, undefined, [], { ringRequests });
         openBrowser.mockClear();
         try {
@@ -1730,7 +1730,9 @@ describe('PlanSupporterScreen', () => {
             let result: unknown;
             await act(async () => { result = await (sheet!.onConfirm as (interval: string) => Promise<unknown>)('month'); });
             expect(result).toBe('changed');
-            expect(changeRequests).toEqual([{ offerId: 'pro' }]);
+            expect(changeRequests).toEqual([{ offerId: 'pro', reviewedSource: {
+                subscriptionId: 'sub-plus', planId: 'plus', interval: 'month', endsAt: null, renews: true,
+            } }]);
             expect(openBrowser).not.toHaveBeenCalled();
             const thankYou = modal.show!.mock.calls.slice(before).map(([config]) => config)
                 .find(config => config.props?.editionLabel === 'Pro');
@@ -1930,7 +1932,8 @@ describe('PlanSupporterScreen', () => {
         const estimates: string[] = [];
         const cleanup = await bindPlanCheckout(() => ({
             ...freeOnCloud([yearlyPlus]),
-            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 11, 12), renews, graceEndsAt: null, overdue: false, interval: 'month' },
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', subscriptionId: 'sub-plus',
+                endsAt: Date.UTC(2027, 11, 12), renews, graceEndsAt: null, overdue: false, interval: 'month' },
         }), changeRequests, undefined, [], { checkoutPrice: (url) => {
             estimates.push(url.searchParams.get('product') ?? '');
             return { estimate: estimates.length === 1 ? null : { amountMinor: 350, currency: 'usd' } };
@@ -1954,7 +1957,10 @@ describe('PlanSupporterScreen', () => {
                 expect(estimates).toEqual(['plan:plus:year', 'plan:plus:year']);
                 const opened = modal.show!.mock.calls.length;
                 await review.pressByTestIdAsync('plan-upgrade-confirm');
-                await vi.waitFor(() => expect(changeRequests).toEqual([{ offerId: 'plus', interval: 'year', intervalChange: 'reviewed', ...(renews ? {} : { renewalShown: true }) }]));
+                await vi.waitFor(() => expect(changeRequests).toEqual([{
+                    offerId: 'plus', interval: 'year', intervalChange: 'reviewed', ...(renews ? {} : { renewalShown: true }),
+                    reviewedSource: { subscriptionId: 'sub-plus', planId: 'plus', interval: 'month', endsAt: Date.UTC(2027, 11, 12), renews },
+                }]));
                 expect(modal.show!.mock.calls.length).toBe(opened);
                 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
                 await act(async () => { retireActiveServerAccountScopeLifetime(); });

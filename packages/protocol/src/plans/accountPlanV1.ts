@@ -49,11 +49,32 @@ export type PlanIntervalV1 = z.infer<typeof PlanIntervalV1Schema>;
 
 export const BILLING_PLAN_CHANGE_PATH_V1 = '/v1/billing/plan-switch';
 
+/** The payer and paid term presented when a plan change was confirmed. */
+export const BillingPlanChangeSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  subscriptionId: z.string().check(z.trim(), z.minLength(1)),
+  planId: z.string().check(z.trim(), z.minLength(1)),
+  interval: PlanIntervalV1Schema,
+  endsAt: z.nullable(z.int()),
+  renews: z.boolean(),
+}));
+export type BillingPlanChangeSourceV1 = z.infer<typeof BillingPlanChangeSourceV1Schema>;
+
+export function billingPlanChangeSourceV1(
+  source: Omit<BillingPlanChangeSourceV1, 'subscriptionId' | 'interval'> & Readonly<{
+    subscriptionId?: string;
+    interval?: PlanIntervalV1;
+  }>,
+): BillingPlanChangeSourceV1 | undefined {
+  const { subscriptionId, planId, interval = 'month', endsAt, renews } = source;
+  return subscriptionId ? { subscriptionId, planId, interval, endsAt, renews } : undefined;
+}
+
 export const BillingPlanChangeInputV1Schema = lazyZodSchema(() => z.strictObject({
   offerId: z.string().check(z.trim(), z.minLength(1)),
   interval: z.optional(PlanIntervalV1Schema),
   /** Keep clears a pending interval change. Reviewed confirms the price of changing periods. */
   intervalChange: z.optional(z.enum(['keep', 'reviewed'])),
+  reviewedSource: z.optional(BillingPlanChangeSourceV1Schema),
   /** The confirmation explicitly said the ending plan would renew again. */
   renewalShown: z.optional(z.boolean()),
 }));
@@ -619,6 +640,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     id: z.string(),
     name: z.string(),
     source: z.enum(['app_store', 'play', 'polar']),
+    interval: z.optional(PlanIntervalV1Schema),
     endsAt: z.nullable(z.int()),
     renews: z.boolean(),
     overdue: z.boolean(),
