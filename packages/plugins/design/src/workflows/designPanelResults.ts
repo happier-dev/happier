@@ -99,6 +99,12 @@ const designPanelImproveReviewProjection = DesignPanelImproveReviewSchema.extend
 });
 export type DesignPanelImproveReviewBasis = z.output<typeof designPanelImproveReviewProjection.shape.basis>;
 
+export const designPanelReviewBasisDisclosure = {
+    structure: ['plugins.design.ui.noRendererWasAvailableSo', 'No renderer was available, so it read the markup, not the rendering.'],
+    'draft-rendered': ['plugins.design.ui.draftRenderedBestStructure', 'It saw this round as a picture, but only the structure of the best design before it.'],
+    'best-rendered': ['plugins.design.ui.bestRenderedDraftStructure', 'It saw the best design before this round as a picture, but only the structure of this round.'],
+} as const satisfies Record<Exclude<DesignPanelImproveReviewBasis, 'rendered'>, readonly [string, string]>;
+
 export const DesignPanelImproveEvaluationSchema = designPanelImproveReviewProjection.extend({
     best: DesignPanelImproveBestSchema,
     notePublications: z.array(notePublication).optional(),

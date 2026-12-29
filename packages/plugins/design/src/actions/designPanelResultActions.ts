@@ -29,6 +29,8 @@ import {
     DesignPanelVariantOutcomesSchema,
     DesignPanelVariantRefSchema,
     designPanelVariantRevisionKey,
+    designPanelReviewBasisDisclosure,
+    type DesignPanelImproveReviewBasis,
     designPanelJsonSchema,
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
@@ -123,14 +125,15 @@ const judgeCapturesInput = z.strictObject({
 type ReviewFrame = Pick<DesignWorkV1['frames'][string], 'frameId' | 'frameRevision' | 'layerTree'>;
 
 function projectNotePublications({ revision: baseRevision, ...ref }: DesignPanelVariantRef,
-    frames: readonly ReviewFrame[], notes: z.infer<typeof DesignPanelNoteSchema>[]) {
+    frames: readonly ReviewFrame[], notes: z.infer<typeof DesignPanelNoteSchema>[], basis: DesignPanelImproveReviewBasis) {
+    const disclosure = basis === 'rendered' ? undefined : designPanelReviewBasisDisclosure[basis][1];
     return notes.map(({ text, anchor }) => {
         const frame = anchor && frames.find(candidate => candidate.frameId === anchor.frameId);
         const pin = frame && anchor && Object.hasOwn(frame.layerTree.nodes, anchor.nodeId)
             ? { ...anchor, frameRevision: frame.frameRevision } : undefined;
         return prepareCanvasDiscussionMutationV1({
             target: { v: 1, ref, baseRevision, ...pin },
-            content: { v: 1, parts: [{ t: 'text', text }] },
+            content: { v: 1, parts: [{ t: 'text', text: disclosure ? `${text}\n\n${disclosure}` : text }] },
         }, ref.serverId).input;
     });
 }
@@ -167,7 +170,7 @@ export const designPanelResultActions = {
                         frameRevision: z.number().int().positive() }).parse(saved);
                     const ref = { serverId: source.ref.serverId, artifactId };
                     return { ...decision, basis, best: { ref, revision, ...(draftImage ? { image: draftImage } : {}) },
-                        notePublications: projectNotePublications({ ...ref, revision }, [{ ...frame, frameRevision }], decision.notes),
+                        notePublications: projectNotePublications({ ...ref, revision }, [{ ...frame, frameRevision }], decision.notes, basis),
                     };
                 }
                 const { title, html, hypothesis, target } = input;
@@ -355,8 +358,9 @@ export const designPanelResultActions = {
                 if (!remaining.delete(key) || !frames || variantIndex === undefined) {
                     return { variants, critique: { status: 'failed', reason: 'invalid_candidate_reference' } };
                 }
-                reviews.push({ variant, variantIndex, basis: rendered.has(key) ? 'rendered' : 'structure',
-                    notes: projectNotePublications(variant, frames, notes).map(note => ({ note, variantIndex })) });
+                const basis = rendered.has(key) ? 'rendered' : 'structure';
+                reviews.push({ variant, variantIndex, basis,
+                    notes: projectNotePublications(variant, frames, notes, basis).map(note => ({ note, variantIndex })) });
             }
             if (unreviewed.length) {
                 const missing = new Set(unreviewed);

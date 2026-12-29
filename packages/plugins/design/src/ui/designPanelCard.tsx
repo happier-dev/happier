@@ -41,7 +41,7 @@ import { designFrameViewports, designViewports } from './editor/designWorkProjec
 import { resolveDesignFrameModeId } from '../render/resolveDesignRenderScene.js';
 import { say, sayCount, inSentence } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
-import type { DesignPanelImproveReviewBasis } from '../workflows/designPanelResults.js';
+import { designPanelReviewBasisDisclosure, type DesignPanelImproveReviewBasis } from '../workflows/designPanelResults.js';
 
 export type DesignPanelPreview = Readonly<{
   work: DesignWorkV1;
@@ -843,11 +843,11 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
       const line = review.verdict ?? (review.basis === 'structure'
         ? review.machine
           ? say('plugins.design.ui.noRendererWasAvailableOn', 'No renderer was available on {machine}, so it read the markup, not the rendering.', { machine: review.machine })
-          : say('plugins.design.ui.noRendererWasAvailableSo', 'No renderer was available, so it read the markup, not the rendering.') : null);
+          : say(...designPanelReviewBasisDisclosure.structure) : null);
       const coverage = review.basis === 'draft-rendered'
-        ? say('plugins.design.ui.draftRenderedBestStructure', 'It saw this round as a picture, but only the structure of the best design before it.')
+        ? say(...designPanelReviewBasisDisclosure['draft-rendered'])
         : review.basis === 'best-rendered'
-          ? say('plugins.design.ui.bestRenderedDraftStructure', 'It saw the best design before this round as a picture, but only the structure of this round.') : null;
+          ? say(...designPanelReviewBasisDisclosure['best-rendered']) : null;
       const more = notes.length - 1;
       reviewBlock = (
         <div className={`dpc-rvw${notesOpen ? ' open' : ''}`} role="group" aria-label={say('plugins.design.ui.designReview', 'Design review')}>

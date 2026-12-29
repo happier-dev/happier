@@ -1588,17 +1588,30 @@ it.each([
         const anchor = { kind: 'canvas', canvas };
         const replyTarget = { kind: 'canvas_node', canvas };
         expect(evaluations[0]?.progress.result).not.toHaveProperty('notePublications');
+        const disclosure = draftOnly ? 'It saw this round as a picture, but only the structure of the best design before it.'
+            : structureReview ? 'No renderer was available, so it read the markup, not the rendering.' : '';
+        const publishedText = (text: string) => disclosure ? `${text}
+
+${disclosure}` : text;
         expect(evaluations[1]?.progress.result).toEqual(expect.objectContaining({
             best: expect.objectContaining(canvas),
             notePublications: [
                 { title: expect.any(String), anchor, firstMessage: { replyTarget, content: { kind: 'canvas_node_comment',
                     node: { v: 1, ref: canvas.ref, baseRevision: canvas.revision,
                         frameId: 'hero', frameRevision: 4, nodeId: updatedWork!.frames.hero!.layerTree.roots[0] },
-                    content: { v: 1, parts: [{ t: 'text', text: 'Round 2 heading' }] } } } },
+                    content: { v: 1, parts: [{ t: 'text', text: publishedText('Round 2 heading') }] } } } },
                 { title: expect.any(String), anchor,
-                    firstMessage: { replyTarget, content: { v: 1, parts: [{ t: 'text', text: 'Consider the overall flow' }] } } },
+                    firstMessage: { replyTarget, content: { v: 1, parts: [{ t: 'text', text: publishedText('Consider the overall flow') }] } } },
             ],
         }));
+        if (disclosure) {
+            const published = discussions.list(target.ref.artifactId).discussions
+                .find(row => row.firstMessage?.discussionId === noteThreads[0])?.firstMessage;
+            if (!published || !updatedWork) throw new Error('Expected the saved Judge note');
+            const messages = [projectDesignDiscussionMessage(published, accountId)];
+            expect(projectDesignDiscussionRead(published, messages, target.ref, updatedWork, afterSaveRevision).thread)
+                .toMatchObject({ reviewNote: publishedText('Round 2 heading'), messages: [{ text: publishedText('Round 2 heading') }] });
+        }
         const rounds = projectDesignImprovementRounds({ runId, revision: target.revision, invocations: invocationDetails });
         expect(rounds).toMatchObject({
             bestRevision: afterSaveRevision,
@@ -1824,6 +1837,9 @@ it.each([
                 ? { status: 'failed', reviews, unreviewed: [summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === candidates[0]!.variant.artifactId)?.index] }
                 : { status: 'completed', reviews });
         } else if (rendered || retained || arriving) {
+            const publishedText = (text: string) => retained ? `${text}
+
+No renderer was available, so it read the markup, not the rendering.` : text;
             expect(summary.critique).toEqual({ status: 'completed', reviews: candidates.map(({ variant, frameIds: [frameId] }) => {
                 const { serverId, artifactId, revision } = variant;
                 const canvas = { ref: { serverId, artifactId }, revision };
@@ -1836,9 +1852,9 @@ it.each([
                     { title: expect.any(String), anchor, firstMessage: { replyTarget, content: { kind: 'canvas_node_comment',
                         node: { v: 1, ref: canvas.ref, baseRevision: revision, frameId, frameRevision: 1,
                             nodeId: saved.get(artifactId)!.body.frames[frameId!]!.layerTree.roots[0] },
-                        content: { v: 1, parts: [{ t: 'text', text: 'Clearer contrast' }] } } } },
+                        content: { v: 1, parts: [{ t: 'text', text: publishedText('Clearer contrast') }] } } } },
                     { title: expect.any(String), anchor,
-                        firstMessage: { replyTarget, content: { v: 1, parts: [{ t: 'text', text: 'Consider the overall flow' }] } } },
+                        firstMessage: { replyTarget, content: { v: 1, parts: [{ t: 'text', text: publishedText('Consider the overall flow') }] } } },
                 ];
                 return { variant, variantIndex, basis: judge === 'retained' ? 'structure' : 'rendered',
                     notes: notes.map(note => ({ note, variantIndex })) };
@@ -1864,7 +1880,8 @@ it.each([
         expect(noteThreads).toHaveLength(2 * candidates.length);
         const card = await openFinishedPanel(summary);
         await vi.waitFor(() => expect(card.notes().map(note => [note.tagName, note.textContent])).toEqual([
-            ['BUTTON', expect.stringContaining('Clearer contrast')], ['SPAN', 'Consider the overall flow'],
+            ['BUTTON', expect.stringContaining('Clearer contrast')], ['SPAN', retained
+                ? 'Consider the overall flow\n\nNo renderer was available, so it read the markup, not the rendering.' : 'Consider the overall flow'],
         ]));
         expect(card.reads).toEqual([candidates[0]!.variant.artifactId]);
         if (signedHome) {
@@ -1900,7 +1917,8 @@ it.each([
             expect(retryReview()).toBeDefined();
             expect(recovery.reads).toEqual([firstArtifactId, secondArtifactId, firstArtifactId]);
             await recovery.close();
-
+        }
+        if (judge === 'rendered' || retained) {
             vi.stubGlobal('AbortController', browser.window.AbortController);
             vi.stubGlobal('AbortSignal', browser.window.AbortSignal);
             vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -1965,7 +1983,8 @@ it.each([
             await vi.waitFor(() => expect(openSideChat).toHaveBeenCalledOnce());
             const request = openSideChat.mock.calls[0]?.[0];
             const detail = request?.kind === 'seed' ? request.seed.currentUiContext?.detail : undefined;
-            expect(request).toMatchObject({ kind: 'seed', seed: { prompt: 'Clearer contrast' } });
+            expect(request).toMatchObject({ kind: 'seed', seed: { prompt: retained
+                ? 'Clearer contrast\n\nNo renderer was available, so it read the markup, not the rendering.' : 'Clearer contrast' } });
             expect(detail).toMatchObject({ parentMessageRef: first.messageRef, target: {
                 ...first.content.node, baseRevision: headRevision, frameRevision: newFrame.frameRevision,
             } });
