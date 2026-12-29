@@ -140,6 +140,9 @@ it.each([
     { judge: 'improve_older_version', allFailed: false },
     { judge: 'improve_structure', allFailed: false },
     { judge: 'improve_oversized_scene', allFailed: false },
+    { judge: 'improve_brief_fits', allFailed: false },
+    { judge: 'improve_brief_overflow', allFailed: false },
+    { judge: 'improve_guidance_overflow', allFailed: false },
     { judge: 'improve_draft_only', allFailed: false },
     { judge: 'improve_sandbox_unavailable', allFailed: false },
     { judge: 'improve_replay_refused', allFailed: false },
@@ -206,7 +209,11 @@ it.each([
     const savedRevision = { headerVersion: signedHome || largeSeed ? 1 : 2, bodyVersion: 1 };
     const sandboxUnavailable = judge === 'improve_sandbox_unavailable';
     const oversizedScene = judge === 'improve_oversized_scene';
-    const structureReview = judge === 'improve_structure' || oversizedScene || sandboxUnavailable;
+    const briefBoundary = judge === 'improve_brief_fits' || judge === 'improve_brief_overflow';
+    const guidanceOverflow = judge === 'improve_guidance_overflow';
+    const structureReview = judge === 'improve_structure' || oversizedScene || sandboxUnavailable || briefBoundary || guidanceOverflow;
+    const brief = briefBoundary ? `LEAVE THE PRICE UNCHANGED. ${'Review the hierarchy. '.repeat(225)} KEEP THE TERMS.` : 'Create a clearer hero';
+    const guidance = `RETAIN THE FIRST LOGO. ${'Align the call to action. '.repeat(500)} CHECK THE FOOTER.`;
     const draftOnly = judge === 'improve_draft_only';
     const improving = signedImprovement || judge === 'improve' || judge === 'improve_stopped' || judge === 'improve_save_failed'
         || judge === 'improve_concurrent_edit_after_rejection' || judge === 'improve_capture_denied' || judge === 'improve_note_failed' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
@@ -217,6 +224,7 @@ it.each([
     const cancelledWhileFollowed = judge === 'cancelled_while_followed';
     const arriving = judge === 'arriving' || cancelledWhileFollowed;
     const originalText = oversizedScene ? 'Compare plans and limits. '.repeat(11_000)
+        : briefBoundary || guidanceOverflow ? '界'.repeat(83_500)
         : largeSeed ? 'Original pinned hero '.repeat(11_500) : 'Original hero';
     const seed = work(originalText, { ...pinned('artifact'), frameId: 'hero', frameRevision: 3 });
     seed.themeModes = [
@@ -830,7 +838,9 @@ it.each([
                         return { kind: 'cancelled', code: 'workflow_cancel_requested' };
                     }
                     return { kind: 'completed', resultEncoding: 'typed', result: {
-                        title: `Round ${round}`, hypothesis: 'Lead with the most important control.', html: judge === 'improve_saves_twice'
+                        title: `Round ${round}`, hypothesis: 'Lead with the most important control.', html: judge === 'improve_brief_overflow'
+                            ? `<h1>${'新'.repeat(2_200)}</h1>`
+                            : judge === 'improve_saves_twice'
                             ? `<div data-design-repo-frame="">${round === 1 ? '<button>Join</button>' : '<p>Refund policy</p>'}<h2 data-node-id="retained"><!--design-text:"retained-text"-->Terms</h2></div>`
                             : `<h1>Improved hero ${round}</h1>`,
                     } };
@@ -842,6 +852,10 @@ it.each([
                     expect(params.input.text.includes('Unselected navigation')).toBe(false);
                     expect(params.input.text.includes('--sc-brand')).toBe(true);
                 }
+                if (judge === 'improve_brief_fits') {
+                    expect(params.input.text).toContain(brief);
+                    expect(params.input.text).toContain(originalText);
+                }
                 improvementReviews.push(round);
                 if (judge === 'improve_concurrent_edit_after_rejection' && round === 1) {
                     const colleagueWork = structuredClone(seed);
@@ -852,17 +866,17 @@ it.each([
                 const { invocationDetails } = await readInvocations();
                 roundsAtJudgeAdmission.push(projectDesignImprovementRounds({ runId, revision: target.revision,
                     invocations: invocationDetails }));
-                const better = judge === 'improve_keeps_first' ? round === 1
+                const better = briefBoundary ? true : judge === 'improve_keeps_first' ? round === 1
                     : judge === 'improve_stopped' || judge === 'improve_save_failed' || judge === 'improve_saves_twice' || round === 2;
                 const prepared = invocationDetails.find(({ progress }) => progress.invocationPath.blockId === DESIGN_PANEL_PREPARE_DRAFT_ID
                     && progress.invocationPath.scope[0]?.kind === 'iteration' && progress.invocationPath.scope[0].index === round - 1);
                 const draft = DesignWorkV1Schema.parse((prepared?.progress.result as { draft?: unknown })?.draft);
                 const nodeId = draft.frames.hero!.layerTree.roots[0]!;
                 judgeResult = {
-                    decision: round === 2 ? 'done' : 'continue', better,
+                    decision: briefBoundary || round === 2 ? 'done' : 'continue', better,
                     reason: better ? 'The new hierarchy works.' : 'The original is clearer.',
                     notes: [{ text: `Round ${round} heading`, anchor: { frameId: 'hero', nodeId } },
-                        { text: 'Consider the overall flow', anchor: { frameId: 'hero', nodeId: 'not-in-the-draft' } }],
+                        { text: guidanceOverflow ? guidance : 'Consider the overall flow', anchor: { frameId: 'hero', nodeId: 'not-in-the-draft' } }],
                 };
                 return detachedJudge(params);
             }
@@ -1018,7 +1032,7 @@ it.each([
             return resumeAdmittedRun();
         } } },
     } as unknown as PluginAccountActionContext;
-    const start = { runId, sessionId: originSessionId, brief: 'Create a clearer hero', ...(improving ? {} : { note: 'Calmer' }), target, engines };
+    const start = { runId, sessionId: originSessionId, brief, ...(improving ? {} : { note: 'Calmer' }), target, engines };
     async function openFinishedPanel(result?: unknown, following = false, failFirstNoteRead = false,
         failFirstPreviewRevision?: number) {
         const source = result === undefined ? undefined : (await readInvocations()).invocationDetails.find(({ index, progress }) =>
@@ -1222,6 +1236,20 @@ it.each([
             judgeEngine: { agentTarget: judgeAgent }, improve: { ref: target.ref, revision: target.revision, frameId: 'hero', rounds: 3 },
             ...(judge === 'improve' ? { engineLabels: { improve: 'Author at Start', judge: 'Judge at Start' } } : {}),
         }, context));
+        if (judge === 'improve_brief_fits') {
+            await expect(outcome).resolves.toMatchObject({ state: 'succeeded' });
+            expect(improvementLaunches[0]?.values).toContain(brief);
+            expect(improvementReviews).toEqual([1]);
+            expect(improvementSaves).toHaveLength(1);
+            return;
+        }
+        if (judge === 'improve_brief_overflow' || guidanceOverflow) {
+            await expect(outcome).resolves.toMatchObject({ state: 'failed', reason: 'workflow_input_too_large' });
+            expect(improvementLaunches).toHaveLength(1);
+            expect(improvementReviews).toEqual(guidanceOverflow ? [1] : []);
+            expect(improvementSaves).toEqual([]);
+            return;
+        }
         if (oversizedScene) {
             await expect(outcome).resolves.toMatchObject({ state: 'failed', reason: 'workflow_input_too_large' });
             expect(improvementLaunches).toEqual([]);

@@ -94,6 +94,11 @@ export function designPanelRegenerationInput(accepted: unknown, sessionId: strin
     return projectNativeJsonValueForTransport(next);
 }
 
+function readImprovementBrief(accepted: Record<string, unknown>): string | undefined {
+    if (typeof accepted.request === 'string') return accepted.request;
+    return typeof accepted.brief === 'string' ? accepted.brief : undefined;
+}
+
 /** What the next round takes from an improved design: its brief, reference system and engines, and the design as it is saved now. */
 async function readImprovedDesignInput(context: PluginAccountActionContext, accepted: Record<string, unknown>,
     { ref, frameId }: z.output<typeof DesignPanelImproveInputSchema>, designs: number): Promise<ReturnType<typeof readDesignPanelAcceptedInput>> {
@@ -102,7 +107,7 @@ async function readImprovedDesignInput(context: PluginAccountActionContext, acce
     if (!frame) throw new PluginError({ code: 'design_frame_not_found', message: 'The selected frame is unavailable.' });
     // One engine improved it. A new round draws several designs with that engine.
     const [engine] = Array.isArray(accepted.engines) ? accepted.engines : [];
-    const brief = typeof accepted.brief === 'string' ? accepted.brief.trim() : '';
+    const brief = readImprovementBrief(accepted)?.trim();
     return { brief: brief || (typeof artifact.header.title === 'string' ? artifact.header.title : ''),
         target: { ref, revision: artifact.revision, frames: [{ frameId, frameRevision: frame.frameRevision }] },
         ...(accepted.system == null ? {} : { system: accepted.system }),
@@ -156,12 +161,10 @@ export const designPanelStartAction = {
                         { runId: previous.runId, includeUsage: false }, { signal: context.signal });
                     const { acceptedContext } = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
                     system ??= panelInputs.shape.system.parse(acceptedContext.inputs.system ?? undefined);
+                    brief ??= readImprovementBrief(acceptedContext.inputs);
                     if (brief === undefined) {
-                        if (typeof acceptedContext.inputs.brief === 'string') brief = acceptedContext.inputs.brief;
-                        else {
-                            const round = readDesignPanelAcceptedInput(acceptedContext.inputs);
-                            brief = [round.brief, round.note].filter(Boolean).join('\n\n');
-                        }
+                        const round = readDesignPanelAcceptedInput(acceptedContext.inputs);
+                        brief = [round.brief, round.note].filter(Boolean).join('\n\n');
                     }
                 }
                 if (note?.trim()) brief = [brief, note].filter(Boolean).join('\n\n');
@@ -169,7 +172,7 @@ export const designPanelStartAction = {
                     runId,
                     source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id, DESIGN_PANEL_IMPROVE_WORKFLOW),
                         pluginVersion: context.plugin.version },
-                    inputs: { improve, rounds: improve.rounds, brief: brief ?? '', engines: explicit.engines.map(selectEngine),
+                    inputs: { improve, rounds: improve.rounds, request: brief ?? '', engines: explicit.engines.map(selectEngine),
                         judgeEngine: selectEngine(explicit.judgeEngine), ...(engineLabels ? { engineLabels } : {}),
                         ...(system ? { system } : {}),
                         publication: await publishDesignPanel(context, runId, session) },

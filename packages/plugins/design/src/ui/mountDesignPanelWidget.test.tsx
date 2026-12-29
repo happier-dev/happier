@@ -231,6 +231,14 @@ it.each([
     const start = (input: Record<string, unknown>) => designPanelStartAction.run({ runId: globalThis.crypto.randomUUID(), sessionId: session.sessionId, ...input }, context);
     const previous = { runId, round: 1 };
     await start({ ...(brief === undefined ? {} : { brief }), improve, engines: [engine], judgeEngine: judge });
+    const originalImprovement = accepted;
+    const { request, ...legacyImprovement } = originalImprovement ?? {};
+    for (const retained of [originalImprovement, { ...legacyImprovement, brief: request }]) {
+        accepted = retained;
+        await start({ previous, improve, engines: [engine], judgeEngine: judge, note: 'Retain the logo' });
+        expect(accepted).toMatchObject({ request: [brief, 'Retain the logo'].filter(Boolean).join('\n\n') });
+    }
+    accepted = originalImprovement;
     const exploreRunId = globalThis.crypto.randomUUID();
     await start({ runId: exploreRunId, previous, mode: 'approaches', note, ...(note === '' ? { designs: 6 } : {}) });
     // The design as it is saved now, with the note separate from the goal.
@@ -254,7 +262,7 @@ it.each([
     }
     // Keep improving a design of that round still follows its note.
     await start({ previous, improve, engines: [engine], judgeEngine: judge });
-    expect(accepted).toMatchObject({ brief: [expectedBrief, note].filter(Boolean).join('\n\n') });
+    expect(accepted).toMatchObject({ request: [expectedBrief, note].filter(Boolean).join('\n\n') });
 });
 
 it('carries Styles into the admitted request and retains it when exploring again', async () => {

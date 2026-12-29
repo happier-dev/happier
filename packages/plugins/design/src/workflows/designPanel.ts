@@ -274,7 +274,7 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
         version: 1,
         defaults: {},
         inputs: [
-            { name: 'brief', valueType: 'string', required: false, default: '' },
+            { name: 'request', valueType: 'string', required: false, default: '' },
             { name: 'system', valueType: 'json', required: false },
             { name: 'improve', valueType: 'json', required: true },
             { name: 'rounds', valueType: 'number', required: true },
@@ -323,8 +323,8 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                             `To preserve identities, wrap the fragment in <div ${designRepoMarkup.repoFrameAttribute}="">, add ${designRepoMarkup.layerIdAttribute}="LAYER_ID" to existing elements, and prefix existing text with <!--${designRepoMarkup.repoTextPrefix}"TEXT_LAYER_ID"-->.`,
                             'Return only JSON with a short title, a one-sentence hypothesis, and one self-contained HTML fragment with inline styles.',
                         ].join('\n')),
-                        input: [input('brief'), completeResult('improveBest', ['source']), completeResult('improveBest', ['best', 'scene']),
-                            previousEvaluation(['notes'])],
+                        input: [input('request'), completeResult('improveBest', ['source']), completeResult('improveBest', ['best', 'scene']),
+                            { ...previousEvaluation(['notes']), preserveInPrompt: true }],
                         result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelVariantDraftSchema) },
                     },
                     {
@@ -352,7 +352,7 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                             'Set better to true only if the draft improves on the best. Decide continue if another round would help, otherwise done.',
                             'Return only JSON and do not call tools.',
                         ].join('\n')),
-                        input: [input('brief'), completeResult('improveBest', ['source']), completeResult('improveBest', ['best', 'scene']),
+                        input: [input('request'), completeResult('improveBest', ['source']), completeResult('improveBest', ['best', 'scene']),
                             completeResult(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']), { ...result('improveBest', ['best', 'image']), optional: true },
                             { ...result('captureDraft', ['artifactRef']), optional: true }],
                         imageInputs: [{ ...result('improveBest', ['best', 'image']), optional: true },
