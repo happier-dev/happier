@@ -15,7 +15,7 @@ import {
     resolveStoryDeckImageMediaForSurface,
     resolveStoryDeckImageSources,
 } from './StoryDeckMediaSources';
-import type { StoryDeckCardLayout } from './storyDeckPresentation';
+import { resolveStoryDeckCardTitleKey, type StoryDeckCardLayout } from './storyDeckPresentation';
 import {
     STORY_DECK_WIDE_CONTENT_BOTTOM_PADDING,
     STORY_DECK_WIDE_CONTENT_HORIZONTAL_PADDING,
@@ -143,7 +143,7 @@ export function StoryDeckImageCard(props: StoryDeckImageCardProps) {
     const [failed, setFailed] = React.useState(false);
 
     const isWide = props.layout === 'wide';
-    const titleKey = isWide && props.card.wideTitleKey ? props.card.wideTitleKey : props.card.titleKey;
+    const titleKey = resolveStoryDeckCardTitleKey(props.card, props.layout);
     const media = React.useMemo(
         () => resolveStoryDeckImageMediaForSurface(props.card.media, props.mediaSurface),
         [props.card.media, props.mediaSurface],

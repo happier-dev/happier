@@ -2,12 +2,15 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
+import { tLoose } from '@/text';
 import { renderScreen } from '@/dev/testkit';
 import type { StoryDeckCard, StoryDeckImageCard } from '@/changelog/releaseNotes/types';
 
 const shared = vi.hoisted(() => ({
     reducedMotion: false,
     windowWidth: 360,
+    platform: 'web' as 'web' | 'ios',
+    announce: vi.fn<(message: string) => void>(),
     scrollTo: vi.fn(),
 }));
 
@@ -20,6 +23,12 @@ vi.mock('react-native', async () => {
     const ReactModule = await import('react');
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
+        Platform: {
+            get OS() { return shared.platform; },
+            select: <T,>(values: Partial<Record<'web' | 'ios' | 'native' | 'default', T>>) =>
+                values[shared.platform] ?? values.default,
+        },
+        AccessibilityInfo: { announceForAccessibility: shared.announce },
         PanResponder: {
             create: (config: Record<string, unknown>) => ({
                 panHandlers: {
@@ -91,6 +100,30 @@ function createImageCard(key: string): StoryDeckImageCard {
 }
 
 describe('StoryDeckSurface', () => {
+    it.each([360, 1200])('announces the active image heading at width %s', async (width) => {
+        shared.platform = 'ios';
+        shared.windowWidth = width;
+        shared.announce.mockClear();
+        const card = {
+            ...createImageCard('heading'),
+            titleKey: 'webCryptoGate.copyDetails',
+            wideTitleKey: 'webCryptoGate.title',
+        };
+        try {
+            const { StoryDeckSurface } = await import('./StoryDeckSurface');
+            const screen = await renderScreen(
+                <StoryDeckSurface cards={[cards[0]!, card]} onComplete={() => {}} testID="story" />,
+            );
+            await screen.pressByTestIdAsync('story-footer-primary');
+
+            const title = tLoose(width === 1200 ? card.wideTitleKey : card.titleKey);
+            expect(screen.getTextContent()).toContain(title);
+            expect(shared.announce).toHaveBeenLastCalledWith(expect.stringContaining(title));
+        } finally {
+            shared.platform = 'web';
+        }
+    });
+
     it('advances the horizontal pager by one page width', async () => {
         shared.reducedMotion = false;
         shared.windowWidth = 360;

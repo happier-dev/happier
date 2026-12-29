@@ -12,7 +12,7 @@ import { tLoose } from '@/text';
 import type { StoryDeckListCard as ListCardData } from '@/changelog/releaseNotes/types';
 
 import { resolveStoryDeckIconName } from './storyDeckIconRegistry';
-import type { StoryDeckCardLayout } from './storyDeckPresentation';
+import { resolveStoryDeckCardTitleKey, type StoryDeckCardLayout } from './storyDeckPresentation';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
     STORY_DECK_WIDE_CONTENT_BOTTOM_PADDING,
@@ -119,7 +119,7 @@ export function StoryDeckListCard(props: StoryDeckListCardProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const isWide = props.layout === 'wide';
-    const titleKey = isWide && props.card.wideTitleKey ? props.card.wideTitleKey : props.card.titleKey;
+    const titleKey = resolveStoryDeckCardTitleKey(props.card, props.layout);
     const shouldScrollRows = props.card.rows.length > STORY_DECK_LIST_CARD_SCROLL_ROW_THRESHOLD;
     const scrollFades = useScrollEdgeFades({
         enabledEdges: { top: true, bottom: true },
