@@ -28,7 +28,7 @@ import * as stairs from '../scenes/servers/stairs.js';
 import * as tunnel from '../scenes/servers/tunnel.js';
 import * as wave from '../scenes/servers/wave.js';
 
-const SETUP = { lab: 'servers/setup-review', size: [2880, 3162] };
+const SETUP = { lab: 'servers/setup-review-ok', size: [2880, 3162] };
 const APPROVALS = { lab: 'servers/approvals-setting', size: [2880, 2006] };
 const CONNECT = { r11: 'servers/connect-app', size: [1118, 852] };
 const HOMESRV = { r11: 'servers/home-server', size: [2880, 1880] };

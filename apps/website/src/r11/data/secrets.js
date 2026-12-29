@@ -68,12 +68,12 @@ const CLOUD_SHEET = sheet('Cloud and deploy accounts', 'Used by the Action that 
 
 // Verified 2x lab assets already in r11/assets/lab/
 // The secret's own page: hidden value, what uses it, who has it.
-const SECRET_DETAIL = { lab: 'secrets/secret-detail', size: [2880, 3000], crop: [1350, 60, 1330, 1580] };
-const SHARE_SECRET = { lab: 'secrets/share-token', size: [2880, 1880], crop: [890, 145, 1100, 1036] };
+const SECRET_DETAIL = { lab: 'secrets/secret-detail-ok', size: [2880, 3000], crop: [1350, 60, 1330, 1580] };
+const SHARE_SECRET = { lab: 'secrets/share-token-ok', size: [2880, 1880], crop: [890, 145, 1100, 1036] };
 
 // Round 11's own 2x WebP exports in r11/media/
 const D6_SECRETS = { r11: 'secrets/d6-secrets', size: [2880, 1880], crop: [1370, 270, 1370, 1190], mcrop: [1396, 655, 772, 790] };
-const DETAIL_RECIP = { r11: 'secrets/crDetail-recip', size: [2880, 1880], crop: [1330, 50, 1370, 810] };
+const DETAIL_RECIP = { r11: 'secrets/crDetail-recip-ok', size: [2880, 1880], crop: [1330, 50, 1370, 810] };
 const TEAM_USAGE = { real: 'team.credential-usage', crop: [806, 425, 1268, 1083] };
 const ACCOUNT_VIEW = { r11: 'providers/account', size: [2880, 1880], crop: [1310, 50, 1390, 930] };
 

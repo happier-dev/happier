@@ -15,7 +15,7 @@ const TABS_SHOT = { lab: 'terminal/tabs', size: [2880, 1880] };
 const AGENT_SHOT = { lab: 'terminal/agent-terminal', size: [2882, 1880] };
 const PHONE_SHOT = { lab: 'terminal/phone-390', size: [782, 1688] };
 
-const SPLITS_SHOT = { r11: 'terminal/terminal-splits', size: [2882, 1880] };
+const SPLITS_SHOT = { r11: 'terminal/terminal-splits-ok', size: [2882, 1880] };
 const STATES_SHOT = { r11: 'terminal/terminal-states', size: [2882, 2650] };
 const MACHINE_SHELL_SHOT = { r11: 'terminal/machine-shell', size: [2882, 1880] };
 const ATTACH_DESK_SHOT = { r11: 'terminal/attach-desk', size: [1840, 1200] };

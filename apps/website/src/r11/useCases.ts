@@ -977,7 +977,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureLabel: 'Remote workspaces',
                 shot: {
                     kind: 'lab',
-                    id: 'remote-workspaces/add-menu',
+                    id: 'remote-workspaces/add-menu-ok',
                     size: [2880, 1880],
                     crop: [40, 80, 1420, 1130],
                     mcrop: [700, 280, 720, 900],
@@ -1526,7 +1526,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 disc: '0.7,0.2,0.96',
                 shot: {
                     kind: 'lab',
-                    id: 'secrets/share-token',
+                    id: 'secrets/share-token-ok',
                     size: [2880, 1880],
                     crop: [880, 130, 1120, 1000],
                     alt: 'Happier credentials settings sharing an end-to-end encrypted token with a team.',
@@ -2347,7 +2347,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 disc: '0.7,0.24,0.95',
                 shot: {
                     kind: 'media',
-                    id: 'voice/setup-tryit',
+                    id: 'voice/setup-tryit-ok',
                     size: [1440, 940],
                     density: 1,
                     mcrop: [700, 230, 480, 560],
@@ -2822,7 +2822,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureLabel: 'Remote workspaces',
                 shot: {
                     kind: 'lab',
-                    id: 'remote-workspaces/browse-tree',
+                    id: 'remote-workspaces/browse-tree-ok',
                     size: [2880, 1880],
                     crop: [790, 150, 1310, 1180],
                     mcrop: [800, 160, 1300, 1160],
@@ -3164,7 +3164,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureLabel: 'Servers',
                 shot: {
                     kind: 'lab',
-                    id: 'servers/add-ready',
+                    id: 'servers/add-ready-ok',
                     size: [2880, 1880],
                     crop: [900, 120, 1800, 1200],
                     mcrop: [940, 140, 1300, 880],
@@ -3567,7 +3567,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureLabel: 'Plugins',
                 shot: {
                     kind: 'media',
-                    id: 'plugins/k-updates',
+                    id: 'plugins/k-updates-ok',
                     size: [2880, 2000],
                     crop: [1340, 100, 1490, 1470],
                     mcrop: [1360, 520, 1440, 820],

@@ -18,8 +18,8 @@ import * as twins from '../scenes/remote-workspaces/twins.js';
 /** A part of a real capture (source px of a 2x frame); `mcrop` is what a phone shows of it. */
 const lab = (id, crop, mcrop = crop) => ({ lab: `remote-workspaces/${id}`, size: [2880, 1880], crop, mcrop });
 const media = (id, crop, mcrop = crop) => ({ r11: `remote-workspaces/${id}`, size: [2880, 1880], crop, mcrop });
-const PROJECT_LIST = lab('project-ok', [953, 232, 1690, 838], [953, 232, 1150, 838]);
-const BROWSE_DIALOG = lab('browse-tree', [801, 160, 1280, 1155], [801, 160, 820, 900]);
+const PROJECT_LIST = lab('project-ok-ok', [953, 232, 1690, 838], [953, 232, 1150, 838]);
+const BROWSE_DIALOG = lab('browse-tree-ok', [801, 160, 1280, 1155], [801, 160, 820, 900]);
 const WHERE_COPY = lab('where-copy', [770, 725, 1440, 890], [1060, 845, 850, 760]);
 const WHERE_IN_PLACE = lab('where-open', [770, 725, 1440, 890], [1060, 845, 850, 760]);
 const BACK_REVIEW = lab('back-review-2', [592, 110, 1690, 900], [598, 330, 1020, 660]);
@@ -27,9 +27,9 @@ const BACK_APPLY = lab('back-review-2', [592, 1006, 1690, 774], [1180, 1240, 110
 const BACK_CONFLICT = media('back-conflict-2', [592, 110, 1690, 936], [600, 97, 1200, 940]);
 const PROJECT_OFFLINE = media('project-offline-2', [920, 230, 1715, 1040], [940, 240, 900, 620]);
 /** Below the address line, down to the host's actions. */
-const HOSTS_HOST = media('hosts-host', [950, 345, 1670, 556], [955, 350, 1000, 300]);
+const HOSTS_HOST = media('hosts-host-ok', [950, 345, 1670, 556], [955, 350, 1000, 300]);
 
-const ADD_MENU = { lab: 'remote-workspaces/add-menu', size: [2880, 1880] };
+const ADD_MENU = { lab: 'remote-workspaces/add-menu-ok', size: [2880, 1880] };
 
 const scene = (s, list, more = '') => ({ html: `${s.html}${facts(list)}${more}`, mount: s.mount, bleed: true });
 

@@ -30,7 +30,7 @@ const FILEBACK_REVIEW = { lab: 'machines/fileback-review', size: [2880, 1920] };
 // Focused crops (source px, 2x frames). `mcrop` is the tighter crop phones use, so the text stays readable at 390px.
 const ISOLATION_FOCUS = { ...ISOLATION_PAGE, crop: [727, 274, 1707, 900], mcrop: [740, 560, 840, 500] };
 const FILEBACK_SHEET = { ...FILEBACK_REVIEW, crop: [628, 334, 1720, 1474], mcrop: [640, 176, 820, 930] };
-const BROWSE_DIALOG = { lab: 'remote-workspaces/browse-tree', size: [2880, 1880], crop: [800, 160, 1280, 1155], mcrop: [800, 160, 820, 900] };
+const BROWSE_DIALOG = { lab: 'remote-workspaces/browse-tree-ok', size: [2880, 1880], crop: [800, 160, 1280, 1155], mcrop: [800, 160, 820, 900] };
 // Real 0.3 capture (1x, laid out in 2880 space): the Machines page with its table and the Machine health card.
 const MACHINES_HEALTH = { real: 'machines-settings.hero', crop: [612, 318, 1656, 1244], mcrop: [640, 990, 830, 560] };
 
@@ -40,7 +40,7 @@ const MACHINES_HEALTH = { real: 'machines-settings.hero', crop: [612, 318, 1656,
 const PRESET_READY = { r11: 'machines/preset-ready', size: [1440, 1080], density: 1, crop: [468, 52, 840, 500] };
 const WORKFLOW_CARD = { r11: 'machines/workflow-card', size: [1440, 720], density: 1, crop: [330, 60, 830, 420] };
 // The top of the Isolation page's own column: who may change where work runs, and where each kind of session runs.
-const TEAMS_MEMBER = { r11: 'machines/teams-member', size: [1440, 1037], density: 1, crop: [362, 160, 846, 476] };
+const TEAMS_MEMBER = { r11: 'machines/teams-member-ok', size: [1440, 1037], density: 1, crop: [362, 160, 846, 476] };
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const dotMark = (id, size) => `<canvas data-mark="${id}" data-size="${size}" aria-hidden="true"></canvas>`;

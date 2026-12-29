@@ -24,9 +24,9 @@ const ANNOTATOR_TOOLS = {
   size: [2880, 1880],
 };
 const BLUR_WARNING = { r11: 'computer-use/blur-warning', size: [2880, 1880] };
-const COMPUTER_HC = { r11: 'computer-use/computer-hc', size: [2880, 1880] };
-const COMPUTER_OG = { r11: 'computer-use/computer-og', size: [2880, 1880] };
-const COMPUTER_UN = { r11: 'computer-use/computer-un', size: [2880, 1880] };
+const COMPUTER_HC = { r11: 'computer-use/computer-hc-ok', size: [2880, 1880] };
+const COMPUTER_OG = { r11: 'computer-use/computer-og-ok', size: [2880, 1880] };
+const COMPUTER_UN = { r11: 'computer-use/computer-un-ok', size: [2880, 1880] };
 const CAPTURE_WINDOW = {
   lab: 'computer-use/capture-window',
   size: [2880, 1880],

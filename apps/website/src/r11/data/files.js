@@ -15,13 +15,13 @@ const FILES_TREE = { lab: 'files/files-tree', size: [2880, 1880] };
 const EDITOR = { lab: 'files/editor', size: [2880, 1880] };
 const CONFLICT = { lab: 'files/conflict', size: [2880, 1880] };
 const GIT = 'git-panel';
-const REMOTE_TREE = { lab: 'remote-workspaces/browse-tree', size: [2880, 1880] };
+const REMOTE_TREE = { lab: 'remote-workspaces/browse-tree-ok', size: [2880, 1880] };
 
 // Round 11's own 2x WebP exports in r11/media/files/
 const EDITOR_FIRST = { r11: 'files/editor-first', size: [2880, 1880] };
 const HIDE_SESSION = { r11: 'files/hide-session', size: [2880, 1880] };
 const LSP_DIAGNOSTICS = { r11: 'files/lsp-diagnostics', size: [2880, 1880] };
-const WALKTHROUGH = { r11: 'files/walkthrough', size: [2880, 1880] };
+const WALKTHROUGH = { r11: 'files/walkthrough-ok', size: [2880, 1880] };
 const REPLACE_FILES = { r11: 'files/replace-files', size: [2880, 1880] };
 const SAVE_ARTIFACT = { r11: 'files/save-artifact', size: [2880, 2026] };
 

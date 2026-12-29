@@ -15,9 +15,9 @@ const PROV_HOME = { lab: 'providers/crProv-home', size: [2880, 2600] };
 // Focused crops of the same captures: the list and pane the text talks about, not the whole settings window.
 const PROV_HOME_FOCUS = { ...PROV_HOME, crop: [593, 0, 2287, 1400] };
 const PROV_ADD = { ...PROV_HOME, crop: [1300, 1530, 1480, 830] };
-const CONNECT_PROV = { lab: 'providers/crConnect-provider', size: [2880, 1880], crop: [1300, 280, 1400, 980] };
+const CONNECT_PROV = { lab: 'providers/crConnect-provider-ok', size: [2880, 1880], crop: [1300, 280, 1400, 980] };
 const MG_GW = { lab: 'providers/gateway', size: [2880, 2200], crop: [1340, 50, 1380, 1050] };
-const SECRET_DETAIL = { lab: 'secrets/secret-detail', size: [2880, 3000] };
+const SECRET_DETAIL = { lab: 'secrets/secret-detail-ok', size: [2880, 3000] };
 
 // Round 11's own 2x WebP exports in r11/media/providers/
 const ACCOUNT_VIEW = { r11: 'providers/account', size: [2880, 1880] };

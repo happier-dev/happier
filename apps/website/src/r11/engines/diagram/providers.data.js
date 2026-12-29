@@ -47,7 +47,7 @@ const D = {
         focus: ['you', 'openrouter'],
         flows: [{ link: 'lyou', dir: 1, kind: 'job', at: 0.2, dur: 1.3, label: 'API key' }, { link: 'lyou', dir: -1, kind: 'ok', at: 2.0 }],
         states: [{ at: 1.7, actor: 'openrouter', set: { chip: 'Connected', tone: 'ok' } }],
-        shot: { lab: 'providers/crConnect-provider', size: [2880, 1880], crop: '1690,410,930,790', alt: 'Adding DeepSeek: pick a saved key, such as the DeepSeek key, the Work key or the OpenAI API key.' },
+        shot: { lab: 'providers/crConnect-provider-ok', size: [2880, 1880], crop: '1690,410,930,790', alt: 'Adding DeepSeek: pick a saved key, such as the DeepSeek key, the Work key or the OpenAI API key.' },
         cap: 'Adding DeepSeek with a key you already saved.' },
       { id: 'agents', label: 'Every Agent', icon: 'agent', title: 'Its models, in every compatible Agent',
         say: 'OpenRouter’s models appear in the normal model picker of Claude Code, Codex and OpenCode. Nothing to set up per Agent, nothing new to learn.',

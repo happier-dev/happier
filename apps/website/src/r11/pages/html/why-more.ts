@@ -159,7 +159,7 @@ export const MORE_REASONS: Reason[] = [
       'Set up a secure server, deploy your app and keep it healthy, from the same app.',
     say: 'Create a server, harden it, install what it needs, deploy your app with previews, look after its database and watch it, with every change shown before it runs. Agents can fix staging on their own and ask you on your phone before they touch production.',
     shot: {
-      src: '/r11/assets/lab/servers/setup-review',
+      src: '/r11/assets/lab/servers/setup-review-ok',
       size: [2880, 3162],
       crop: [740, 330, 1640, 1240],
       alt: 'Apply Secure web host to vps-1: SSH hardening, a firewall that lets in 22, 80 and 443, and Docker, each with its exact changes, before anything runs.',

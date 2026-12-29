@@ -20,9 +20,9 @@ import * as valley from '../scenes/voice/valley.js';
 const ISLAND = { lab: 'voice/island', size: [2880, 1880] };
 const TRANSCRIPT = { lab: 'voice/transcript', size: [2880, 1880] };
 const NEEDS_YOU = { lab: 'voice/needs-you', size: [2882, 1880] };
-const SETUP_TRYIT = { r11: 'voice/setup-tryit', size: [1440, 940], density: 1 };
+const SETUP_TRYIT = { r11: 'voice/setup-tryit-ok', size: [1440, 940], density: 1 };
 const SETTINGS_DICTATION = { r11: 'voice/settings-dictation', size: [2880, 2360] };
-const CONTINUE_PHONE = { r11: 'voice/continue-phone', size: [1440, 940], density: 1 };
+const CONTINUE_PHONE = { r11: 'voice/continue-phone-ok', size: [1440, 940], density: 1 };
 const SETTINGS_PRIVACY = { r11: 'voice/settings-privacy', size: [2880, 4360] };
 
 const link = (href, label) => `<a href="${href}">${label} <span aria-hidden="true">→</span></a>`;

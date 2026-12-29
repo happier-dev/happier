@@ -413,7 +413,7 @@ const LOGO_HEAD = 'M0,15 C0,6.716 6.716,0 15,0 L28.359,0 C30.703,0 32.109,1.406 
     + fig(face('crab') + face('octopus'), 'Your bots')
     + fig('<canvas data-mark="claude" data-size="56"></canvas><canvas data-mark="codex" data-size="56"></canvas><canvas data-mark="antigravity" data-size="56"></canvas><canvas data-mark="opencode" data-size="56"></canvas>', 'Your agents', 'room__agents')
     + fig('<canvas data-seat></canvas>', 'Happier: no access', 'room__us');
-  $('#peopleBots').innerHTML = ['pup', 'ghost'].map(face).join('');
+  $('#peopleBots').innerHTML = ['octopus', 'crab'].map(face).join('');
 }
 let logoHeadPath = null;
 function paintRoom() {

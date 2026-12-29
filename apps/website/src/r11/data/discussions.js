@@ -42,7 +42,7 @@ const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').
 const CHECK = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const PLAY = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.6v12.8a.9.9 0 0 0 1.37.77l10.2-6.4a.9.9 0 0 0 0-1.54L9.37 4.83A.9.9 0 0 0 8 5.6z"/></svg>';
 
-const YOU = { ini: 'LB', c: 'linear-gradient(135deg,#f59e42,#e0577a)' };
+const YOU = { ini: 'MP', c: 'linear-gradient(135deg,#f59e42,#e0577a)' };
 const avatar = (p) => `<span class="dsr__av" style="--av:${p.c}" aria-hidden="true">${p.ini}</span>`;
 
 /* ── Two moments of the room at the size the app has them, where a capture would have to be shrunk to fit: the check-in that pauses

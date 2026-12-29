@@ -249,7 +249,7 @@ function mountPublicMap(sec) {
 /* ── Runs (#runs): the real Runs surfaces as focused crops: Runs › Now (Needs you first, then the Automation slots on
    every Machine), one Workflow's Runs table, and a single Run's Steps. */
 const RUNS_NOW = { r11: 'software-factory/runs-now', size: [2880, 1392] };
-const RUNS_LIST = { r11: 'software-factory/runs-list', size: [2880, 1520] };
+const RUNS_LIST = { r11: 'software-factory/runs-list-ok', size: [2880, 1520] };
 
 export default {
   docs: 'https://docs.happier.dev/extras/automations',

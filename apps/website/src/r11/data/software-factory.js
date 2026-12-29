@@ -246,7 +246,7 @@ export default {
             '<span><b>Search and filter</b> by Workflow, by state or by day, and open any run to see what it did.</span>',
           ],
           link: { href: '/features/workflows#runs', label: 'More on Runs →' },
-          pic: { r11: 'software-factory/runs-list', size: [2880, 1520], crop: [744, 110, 2020, 1288], mcrop: [760, 460, 1440, 1010], alt: 'Work the agent-ok queue: what needs you, Pause rule, the runs that are working and the ones that wait.' },
+          pic: { r11: 'software-factory/runs-list-ok', size: [2880, 1520], crop: [744, 110, 2020, 1288], mcrop: [760, 460, 1440, 1010], alt: 'Work the agent-ok queue: what needs you, Pause rule, the runs that are working and the ones that wait.' },
         },
       ],
     },

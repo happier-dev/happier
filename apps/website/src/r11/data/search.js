@@ -144,7 +144,7 @@ const NATIVE_HISTORY_MODEL = {
         { at: 1.3, actor: 'you', set: { chip: 'Merged · 1 offline' } },
         { at: 0.2, actor: 'studio', set: { chip: 'Offline', tone: 'need' } },
       ],
-      shot: { r11: 'search/diff-find', size: [2880, 1880], mcrop: [1590, 340, 900, 720], alt: 'In-Surface Diff Find after opening a result.' },
+      shot: { r11: 'search/diff-find-ok', size: [2880, 1880], mcrop: [1590, 340, 900, 720], alt: 'In-Surface Diff Find after opening a result.' },
       cap: 'Merged newest-first with explicit Offline, Needs an update, and Partial results notes.',
     },
   ],
@@ -538,7 +538,7 @@ export default {
             ['Memory', 'The same memory search for you, your agents and voice'],
             ['Clarity', 'Offline, Needs an update, and Partial results surfaced explicitly'],
           ],
-          pic: { r11: 'search/search-inline', size: [2880, 1880], crop: [806, 198, 1268, 892], alt: 'Universal Search streaming local and remote domains independently.' },
+          pic: { r11: 'search/search-inline-ok', size: [2880, 1880], crop: [806, 198, 1268, 892], alt: 'Universal Search streaming local and remote domains independently.' },
           cap: 'Results stream in from every source, local first.',
         },
         {
