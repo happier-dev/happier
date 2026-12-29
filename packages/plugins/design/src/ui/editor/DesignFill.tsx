@@ -548,11 +548,15 @@ type FillDraft = Readonly<{
   bulk: BulkState | null;
   creating: boolean;
   submitted: SubmittedBulk | undefined;
+  values: Readonly<Record<string, DesignParameterValue>>;
+  fileNames: Readonly<Record<string, string>>;
+  imageRead: { key: string; status: 'reading' | 'failed' } | undefined;
 }>;
 
-/** Keep the Work's Bulk input and settlement when its Fill surface is closed. */
+/** Keep the Work's Fill input and settlement across changes of surface. */
 export function createDesignFillDraft() {
-  let draft: FillDraft = { kind: 'single', perRow: false, formatKey: '', bulk: null, creating: false, submitted: undefined };
+  let draft: FillDraft = { kind: 'single', perRow: false, formatKey: '', bulk: null, creating: false, submitted: undefined,
+    values: {}, fileNames: {}, imageRead: undefined };
   const listeners = new Set<() => void>();
   return {
     getSnapshot: () => draft,
@@ -1388,12 +1392,7 @@ export function DesignFill(props: {
   const { work, controls, draft } = props;
   const media = controls.media;
   const fill = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
-  const { kind, perRow, creating, formatKey, submitted: batch } = fill;
-  const [values, setValues] = useState<Readonly<Record<string, DesignParameterValue>>>({});
-  const [fileNames, setFileNames] = useState<Readonly<Record<string, string>>>(
-    {},
-  );
-  const [imageRead, setImageRead] = useState<{ key: string; status: 'reading' | 'failed' }>();
+  const { kind, perRow, creating, formatKey, submitted: batch, values, fileNames, imageRead } = fill;
   const readingImage = imageRead?.status === 'reading';
   const [addingFormat, setAddingFormat] = useState(false);
   const [sendingSocial, setSendingSocial] = useState(false);
@@ -1546,19 +1545,18 @@ export function DesignFill(props: {
     }).finally(() => setDownloading(false));
   };
   const replaceImage = (key: string, file: File) => {
-    setImageRead({ key, status: 'reading' });
+    draft.set({ imageRead: { key, status: 'reading' } });
     void file.arrayBuffer().then((bytes) => {
-      setValues((current) => ({
-        ...current,
-        [key]: {
-          kind: 'base64',
-          mime: file.type,
-          data: encodeBase64(new Uint8Array(bytes)),
+      const current = draft.getSnapshot();
+      draft.set({
+        values: {
+          ...current.values,
+          [key]: { kind: 'base64', mime: file.type, data: encodeBase64(new Uint8Array(bytes)) },
         },
-      }));
-      setFileNames((current) => ({ ...current, [key]: file.name }));
-      setImageRead(undefined);
-    }).catch(() => setImageRead({ key, status: 'failed' }));
+        fileNames: { ...current.fileNames, [key]: file.name },
+        imageRead: undefined,
+      });
+    }).catch(() => draft.set({ imageRead: { key, status: 'failed' } }));
   };
 
   const phone = props.chrome === 'touch';
@@ -1588,7 +1586,7 @@ export function DesignFill(props: {
         : {})}
       {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})}
       onValue={(value) =>
-        setValues((current) => ({ ...current, [parameter.key]: value }))
+        draft.set({ values: { ...draft.getSnapshot().values, [parameter.key]: value } })
       }
       onImage={(file) => replaceImage(parameter.key, file)}
     />

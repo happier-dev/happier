@@ -2,6 +2,7 @@
 // @vitest-environment-options {"resources":"usable"}
 import { act } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -40,6 +41,9 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
   const host = document.createElement('div');
   document.body.append(host);
   const lifetime = new AbortController();
+  const { theme } = createSurfaceContextFixture();
+  let phone = chrome === 'touch';
+  let onAppearance: (() => void) | undefined;
   const applied: unknown[] = [];
   const executeAction = vi.fn(async (id: string, input: unknown) => {
     if (id === 'discussion.list') return emptyDiscussions;
@@ -78,6 +82,10 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
       signal: lifetime.signal,
       serverId: 'home',
       chrome,
+      appearanceSource: {
+        current: () => ({ phone, mode: 'light', theme, sideChatDocked: false }),
+        subscribe(listener) { onAppearance = listener; return () => { onAppearance = undefined; }; },
+      },
       ...(actions?.initialSelection ? { editorOptions: { initialSelection: actions.initialSelection } } : {}),
       canEdit: true,
       hostApi: { openSideChat, ...(actions?.social ? { openSurface } : {}), publishCurrentUiContext() {} },
@@ -141,6 +149,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
     press,
     type,
     drawn,
+    resize: (next: boolean) => act(async () => { phone = next; onAppearance?.(); }),
   };
 }
 
@@ -157,6 +166,20 @@ function bulkCsv(rows: number, empty?: number) {
 }
 
 describe('Design Fill', () => {
+  it('keeps unsaved Single Fill text through wide, phone and wide Studio', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    const headline = () => kit.host.querySelector<HTMLInputElement>('input[aria-label="Headline"]')!;
+    await kit.type(headline(), 'Launch next Tuesday');
+    await kit.resize(true);
+    expect(headline().value).toBe('Launch next Tuesday');
+    await kit.resize(false);
+    expect(headline().value).toBe('Launch next Tuesday');
+    await kit.press('Create design');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [expect.objectContaining({ values: expect.objectContaining({ headline: 'Launch next Tuesday' }) })],
+    })]);
+  });
   it('waits for the replacement picture before Create and Send to Social', async () => {
     const captured: unknown[] = [];
     const report = { checks: { contrast: 'passed', safeZone: 'passed', imageResolution: 'passed', altText: 'passed' }, issues: [], summary: { errors: 0, warnings: 0 } };
