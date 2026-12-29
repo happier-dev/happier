@@ -634,6 +634,8 @@ interface AgentInputProps {
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     onAbort?: () => void | Promise<void>;
     showAbortButton?: boolean;
+    stopUnavailableMessage?: string;
+    onStopUnavailableLinkPress?: () => void;
     connectionStatus?: SessionInstrumentStripConnectionStatus & {
         /** The line names an unavailable launch target; the Machine chip beside it is the one way to change it. */
         recovery?: 'machine';
@@ -4999,6 +5001,20 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         ? { height: 0 }
                         : [styles.composerPresentationEffects, { color: theme.colors.text.secondary }]}>
                         {abortConfirmationExpiresAt === 0 ? null : t('agentInput.pressAgainToStop')}
+                    </Text>
+                ) : props.stopUnavailableMessage ? (
+                    <Text
+                        accessibilityLiveRegion="polite"
+                        accessibilityRole={props.onStopUnavailableLinkPress ? 'link' : undefined}
+                        onPress={props.onStopUnavailableLinkPress}
+                        style={[
+                            styles.composerPresentationEffects,
+                            props.onStopUnavailableLinkPress
+                                ? { color: theme.colors.text.link, textDecorationLine: 'underline' }
+                                : { color: theme.colors.text.secondary },
+                        ]}
+                    >
+                        {props.stopUnavailableMessage}
                     </Text>
                 ) : null}
                 <View style={[styles.actionButtonsContainer, submitOwnsRow ? styles.actionButtonsContainerArmedRow : null]}>

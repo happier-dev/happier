@@ -8955,6 +8955,7 @@ export const ru: TranslationStructure = {
     accountRequired: "Для этого Agent не выбран аккаунт для облака.",
     unavailable: "Запуск новой облачной сессии недоступен для этого Агента.",
     vendorControl: "Управляйте этим ходом в облачном сервисе Агента.",
+    stopInProvider: ({ agent }: { agent: string }) => `В Happier нельзя остановить этот ход, но это можно сделать в ${agent}.`,
   },
   codexCloud: {
     provider: "Codex Cloud",

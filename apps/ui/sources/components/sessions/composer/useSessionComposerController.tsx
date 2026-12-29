@@ -339,7 +339,8 @@ import { useEnabledAgentIds } from "@/agents/hooks/useEnabledAgentIds";
 import { resolveAgentUiBehavior, resolveSessionGoalActionCapabilityProfile, supportsEditableSessionGoals } from "@/agents/registry/registryUiBehavior";
 import { createAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { readCloudCredential } from '@/agents/registry/agentCloudDeclarationPresentation';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { readCloudCredential, readSessionAgentCloudPresentation } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { HomeCloudConsentNotice } from '@/components/sessions/new/components/HomeCloudConsentNotice';
 import { useHomeCloudConsent } from '@/components/settings/connectedServices/account/useHomeCloudConsent';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
@@ -7650,6 +7651,20 @@ export function useSessionComposerController({
         </ComposerAuxiliaryFrame>
     ) : null;
     // The editor mounts once this Session's draft is hydrated, so nothing typed can race its first load.
+    const stopRelevant = hasComposerInput && !isReadOnly && (
+        shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)
+        || (session.active && contextCompactionRunning)
+    );
+    const supportsStop = session.agentState?.capabilities?.explicitTurnCancellationSupported ?? !cloudSession;
+    const stopUnavailableMessage = stopRelevant && !supportsStop && cloudSession
+        ? t('newSession.cloudWhere.stopInProvider', { agent: currentAgentLabel })
+        : undefined;
+    const stopCloudPresentation = stopUnavailableMessage
+        ? readSessionAgentCloudPresentation(ownerMetadata, sessionAccountScope)
+        : undefined;
+    const stopCloudTaskUrl = stopCloudPresentation?.declaration?.vendorLink?.appendSessionId
+        ? stopCloudPresentation.header?.navigation?.url
+        : undefined;
     const input = hasComposerInput ? (
         <PluginContextualResourceStoreProvider>
             <View onTouchStart={Platform.OS !== 'web' && !embedded && !walkthroughRecipient ? touchSessionSupporterAsk : undefined}>
@@ -10044,12 +10059,14 @@ export function useSessionComposerController({
                     || composerInputEffects.composerInputLock !== null
                 }
                 onAbort={isReadOnly ? undefined : handleAgentInputAbort}
-                showAbortButton={
-                    !isReadOnly
-                    && (session.agentState?.capabilities?.explicitTurnCancellationSupported ?? !cloudSession)
-                    && (shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)
-                        || (session.active && contextCompactionRunning))
-                }
+                showAbortButton={stopRelevant && supportsStop}
+                stopUnavailableMessage={stopUnavailableMessage}
+                onStopUnavailableLinkPress={stopCloudTaskUrl ? () => {
+                    void requestOpenExternalUrl(stopCloudTaskUrl, {
+                        serverId: sessionAccountScope?.serverId ?? sessionRouteServerId ?? undefined,
+                        expectedAccountId: sessionAccountScope?.accountId,
+                    });
+                } : undefined}
                 onFileViewerPress={openFileViewer}
                 // Autocomplete configuration
                 autocompleteKinds={SESSION_COMPOSER_SUGGESTION_KINDS}

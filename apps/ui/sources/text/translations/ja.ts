@@ -9527,6 +9527,7 @@ localTailscale: {
     accountRequired: "この Agent のクラウド用アカウントが選ばれていません。",
     unavailable: "この Agent では新しいクラウドセッションを開始できません。",
     vendorControl: "このターンは Agent のクラウドサービスで管理してください。",
+    stopInProvider: ({ agent }: { agent: string }) => `Happier ではこのターンを停止できませんが、${agent} では停止できます。`,
   },
   codexCloud: {
     provider: "Codex Cloud",

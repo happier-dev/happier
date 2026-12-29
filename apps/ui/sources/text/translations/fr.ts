@@ -9036,6 +9036,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     accountRequired: "Aucun compte n’est choisi pour cet Agent dans le cloud.",
     unavailable: "Démarrer une nouvelle session cloud n’est pas disponible pour cet Agent.",
     vendorControl: "Gérez ce tour dans le service cloud de l’Agent.",
+    stopInProvider: ({ agent }: { agent: string }) => `Happier ne peut pas arrêter ce tour, mais tu peux l’arrêter dans ${agent}.`,
   },
   codexCloud: {
     provider: "Codex Cloud",

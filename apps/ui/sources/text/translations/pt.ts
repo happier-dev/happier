@@ -9314,6 +9314,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     accountRequired: "Nenhuma conta foi escolhida para este Agent na nuvem.",
     unavailable: "Iniciar uma nova sessão na nuvem não está disponível para este Agent.",
     vendorControl: "Gerencie este turno no serviço em nuvem do Agent.",
+    stopInProvider: ({ agent }: { agent: string }) => `O Happier não consegue interromper este turno, mas você pode interrompê-lo no ${agent}.`,
   },
   codexCloud: {
     provider: "Codex Cloud",

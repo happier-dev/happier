@@ -9213,6 +9213,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     accountRequired: "No hay ninguna cuenta elegida para este Agent en la nube.",
     unavailable: "Iniciar una nueva sesión en la nube no está disponible para este Agent.",
     vendorControl: "Gestiona este turno en el servicio en la nube del Agent.",
+    stopInProvider: ({ agent }: { agent: string }) => `Happier no puede detener este turno, pero puedes detenerlo en ${agent}.`,
   },
   codexCloud: {
     provider: "Codex Cloud",

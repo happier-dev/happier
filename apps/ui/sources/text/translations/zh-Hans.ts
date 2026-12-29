@@ -8932,6 +8932,7 @@ export const zhHans: TranslationStructure = {
     accountRequired: "尚未为此 Agent 选择云端账户。",
     unavailable: "此 Agent 无法启动新的云端会话。",
     vendorControl: "请在 Agent 的云服务中管理此轮对话。",
+    stopInProvider: ({ agent }: { agent: string }) => `Happier 无法停止此轮对话，但你可以在 ${agent} 中停止。`,
   },
   codexCloud: {
     provider: "Codex Cloud",

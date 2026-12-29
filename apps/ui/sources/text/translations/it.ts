@@ -9445,6 +9445,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     accountRequired: "Nessun account è scelto per questo Agent nel cloud.",
     unavailable: "Avviare una nuova sessione cloud non è disponibile per questo Agent.",
     vendorControl: "Gestisci questo turno nel servizio cloud dell’Agent.",
+    stopInProvider: ({ agent }: { agent: string }) => `Happier non può interrompere questo turno, ma puoi interromperlo in ${agent}.`,
   },
   codexCloud: {
     provider: "Codex Cloud",

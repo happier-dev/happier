@@ -9177,6 +9177,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
       accountRequired: "Für diesen Agent ist kein Konto für die Cloud gewählt.",
       unavailable: "Eine neue Cloud-Session zu starten ist für diesen Agent nicht verfügbar.",
       vendorControl: "Verwalte diesen Turn im Cloud-Dienst des Agents.",
+      stopInProvider: ({ agent }: { agent: string }) => `Happier kann diesen Turn nicht stoppen, aber du kannst ihn in ${agent} stoppen.`,
     },
     codexCloud: {
       provider: "Codex Cloud",

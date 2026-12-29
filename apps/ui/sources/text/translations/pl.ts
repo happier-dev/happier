@@ -9064,6 +9064,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     accountRequired: "Dla tego Agenta nie wybrano konta w chmurze.",
     unavailable: "Rozpoczęcie nowej sesji w chmurze nie jest dostępne dla tego Agenta.",
     vendorControl: "Zarządzaj tą turą w usłudze chmurowej Agenta.",
+    stopInProvider: ({ agent }: { agent: string }) => `Happier nie może zatrzymać tej tury, ale możesz ją zatrzymać w ${agent}.`,
   },
   codexCloud: {
     provider: "Codex Cloud",

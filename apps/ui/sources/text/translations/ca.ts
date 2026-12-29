@@ -8675,6 +8675,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     accountRequired: "No hi ha cap compte triat per a aquest Agent al núvol.",
     unavailable: "Iniciar una nova sessió al núvol no està disponible per a aquest Agent.",
     vendorControl: "Gestiona aquest torn al servei de núvol de l’Agent.",
+    stopInProvider: ({ agent }: { agent: string }) => `Happier no pot aturar aquest torn, però el pots aturar a ${agent}.`,
   },
   codexCloud: {
     provider: "Codex Cloud",

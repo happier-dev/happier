@@ -460,6 +460,11 @@ describe('SessionView composer typing', () => {
     const screen = await renderScreen();
     const input = findAgentInput(screen);
     expect(input.props.showAbortButton).toBe(showsStop);
+    if (placement === 'Cloud' && !showsStop) {
+      expect(input.props.stopUnavailableMessage).toBeTruthy();
+    } else {
+      expect(input.props.stopUnavailableMessage).toBeUndefined();
+    }
     if (accessLevel === 'view') expect(input.props.onAbort).toBeUndefined();
     if (showsStop) {
       await renderer.act(async () => { await input.props.onAbort(); });
