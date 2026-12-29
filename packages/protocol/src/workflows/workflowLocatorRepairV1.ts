@@ -2,6 +2,7 @@ import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDig
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkflowArtifactRevisionV1Schema } from './workflowIdsV1.js';
 import { WorkflowRepositoryDigestV1Schema } from './workflowDefinitionRefV1.js';
+import { WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -163,6 +164,11 @@ export function workflowLocatorRepairSearchRunIdV1(runId: string, previousSearch
     : ['workflow.locator_repair', runId, previousSearchRunId]);
 }
 
+
+/** The Run that accepting these repairs of one search starts. A reopened page or another device finds it by this id. */
+export function workflowLocatorRepairAcceptedRunIdV1(searchRunId: string, occurrences: readonly string[]): string {
+  return deriveWorkflowReplacementId([WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, searchRunId, [...occurrences].sort()]);
+}
 
 export function workflowLocatorRepairDefinitionV1(
   search: z.infer<typeof WorkflowLocatorRepairSearchV1Schema>,

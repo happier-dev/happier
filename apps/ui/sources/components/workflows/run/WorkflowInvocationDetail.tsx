@@ -80,6 +80,8 @@ export type WorkflowInvocationDetailProps = Readonly<{
     /** The exact owning Run on its Home, supplied by the Run page. */
     investigationSubject?: WorkflowRunInvestigationSubject | null;
     recovery: WorkflowInvocationRecoveryPresentation;
+    /** A test stopped here because its control wasn't found: its repair takes the recovery card's place. */
+    locatorRepair?: React.ReactNode;
     /**
      * The workspace's source block label, already resolved against the frozen
      * definition. `null` means the workspace is not step-derived, or that block
@@ -381,7 +383,8 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     // A step whose content could not be read shows that one problem; a second card saying only "This step
     // did not finish" beside it would be two problems for one cause (FIN-DESIGN-REVIEW H3).
     const unreadable = props.contentUnavailable === true && failureCause === null && !choiceOffered;
-    const showRecoveryCard = !unreadable && (choiceOffered || recovery.workspaceUnavailable || failureCause !== null
+    const locatorRepair = props.locatorRepair ?? null;
+    const showRecoveryCard = locatorRepair === null && !unreadable && (choiceOffered || recovery.workspaceUnavailable || failureCause !== null
         || props.lifecycle === 'failed' || props.lifecycle === 'outcome_uncertain');
     const reportedMessage = failureCause?.kind === 'reported_failure' ? failureCause.headline : null;
     const causeHeadline = reportedMessage
@@ -529,13 +532,13 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     <Text style={styles.action}>{t('workflows.review.previousAttempt')}</Text>
                 </HappierPressable>
             )}
-            {showRecoveryCard || props.cause === undefined || props.cause === null ? null : (
+            {showRecoveryCard || locatorRepair !== null || props.cause === undefined || props.cause === null ? null : (
                 <Text testID={`${testIDPrefix}-invocation-cause`} style={styles.provenance}>
                     {props.cause}
                 </Text>
             )}
             {/* An unavailable tool approval can accompany a completed step's answer. */}
-            {showRecoveryCard || props.progress?.reason?.message === undefined
+            {showRecoveryCard || locatorRepair !== null || props.progress?.reason?.message === undefined
                 || (props.lifecycle === 'completed' && props.progress.reason.code !== 'execution_run_interaction_unavailable') ? null : (
                 <Text style={styles.provenance}>{props.progress.reason.message}</Text>
             )}
@@ -570,6 +573,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
               * hold card's anatomy, headed by what happened, then only the choices the recovery projection
               * offers, each with its consequence and one primary. With none, the card says when they appear.
               */}
+            {locatorRepair}
             {!showRecoveryCard ? null : (
                 <View testID={`${testIDPrefix}-recovery-card`}><ListPresentationProvider value="page">
                     {/* The card leads the pane under its own header; no section spacer above it. */}

@@ -80,6 +80,7 @@ import { machineSharing } from './features/machineSharing.en';
 import { approvalProfileConnections } from './features/approvalProfileConnections.en';
 import { sideQuestion } from './features/sideQuestion.en';
 import { workflowSuites } from './features/workflowSuites.en';
+import { workflowLocatorRepair } from './features/workflowLocatorRepair.en';
 import { reviewTests } from './features/reviewTests.en';
 import { bundledContentEn } from './bundledContent/en';
 import { sessionHooks } from './features/sessionHooks.en';
@@ -27827,6 +27828,7 @@ export const en: TranslationStructure = {
   ...approvalProfileConnections,
   ...sideQuestion,
   ...workflowSuites,
+  ...workflowLocatorRepair,
   ...reviewTests,
   ...bundledContentEn,
   sessionHooks,
@@ -28956,7 +28958,7 @@ type EnglishNamespaces31 = TranslationOverlay<EnglishNamespaces30, typeof themeS
 
 type EnglishNamespaces32 = TranslationOverlay<
   EnglishNamespaces31,
-  typeof sideQuestion & typeof workflowSuites & typeof reviewTests & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
+  typeof sideQuestion & typeof workflowSuites & typeof workflowLocatorRepair & typeof reviewTests & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
 >;
 
 type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent & typeof bundledContentEn>;

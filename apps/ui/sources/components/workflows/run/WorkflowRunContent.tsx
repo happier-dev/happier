@@ -351,6 +351,8 @@ export type WorkflowRunContentProps = Readonly<{
     firstFailedInvocationResolution: 'loading' | 'resolved' | 'error';
     /** Same exact cause, step identity and recovery facts consumed by See failures. */
     failurePresentation?: WorkflowRunFailurePresentation | null;
+    /** The open step stopped because its control wasn't found, in a test that can be repaired. */
+    locatorRepair?: React.ReactNode;
     selectedInvocationProgress?: WorkflowProgressEnvelopeV1 | null;
     /** The exact prior execution related to a human Wait, resolved by the Run read owner. */
     selectedRelatedExecution?: Readonly<{
@@ -1500,7 +1502,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
      */
     // Beside an open failure the pane's own Run again is the primary, so the header keeps its one bordered. Only the header
     // has the failed tests of a suite, so there it leads and the pane offers no second one.
-    const headerPrimaryAction = (primaryAction === 'run_again' && onRunFailedTests === undefined || primaryAction === 'remedy')
+    // An open repair is the one decision of the page, so nothing in the header leads beside it.
+    const locatorRepairOpen = props.locatorRepair != null;
+    const headerPrimaryAction = primaryAction === 'run_again' && locatorRepairOpen || (primaryAction === 'run_again' && onRunFailedTests === undefined || primaryAction === 'remedy')
         && (failureOpen && detailsPaneAvailable || failurePresentation?.recovery.repairGuidance != null) ? null : primaryAction;
     const onOpenMachineRemedy = props.onOpenMachineRemedy;
     const remedyAction = primaryAction === 'remedy' && failureRemedy !== null && onOpenMachineRemedy !== undefined ? (
@@ -2215,6 +2219,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             finalResult: props.selectedInvocationId === props.finalOutputInvocationId && props.result !== undefined
                 ? { value: props.result } : null,
             recovery,
+            locatorRepair: props.locatorRepair,
             lifecycle: selectedInvocation?.lifecycle ?? null,
             investigationSubject: props.serverId ? { kind: 'workflowRun', serverId: props.serverId, runId: props.run.id } : null,
             waitPrompt: selectedDetail.waitPrompt,
@@ -2293,6 +2298,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         onRunAgain,
         runAgainFolded,
         onRunFailedTests,
+        props.locatorRepair,
         props.onOpenMachineRemedy,
         props.onDebugInEditor,
         selectedDetail.setupOutcome,

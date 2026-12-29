@@ -19,6 +19,8 @@ type SuiteTest = Readonly<{
     /** What the step that stopped the test left behind. */
     stop?: Readonly<{ code: string; message?: string; stderr?: string }>;
     seconds?: number;
+    /** A step with id `check`: what the test does where it can fail. */
+    check?: WorkflowBlock;
     /** The data rows the suite repeats the test with, each with its own outcome. */
     rows?: readonly Omit<SuiteTest, 'id' | 'name' | 'rows'>[];
 }>;
@@ -34,10 +36,11 @@ function command(id: string, name: string): WorkflowBlock {
     return { kind: 'action', id, name, actionId: 'machine.command.run', input: {} } as WorkflowBlock;
 }
 
-function testDefinition(): WorkflowDefinitionV1 {
+/** `check`: the step a failed test stops at, when it isn't a command. */
+function testDefinition(check?: WorkflowBlock): WorkflowDefinitionV1 {
     return createWorkflowDefinitionFixture({ purpose: 'test', blocks: [
         { kind: 'group', id: 'setup', purpose: 'setup', body: [command('seed', 'Seed the shop')] } as WorkflowBlock,
-        command('check', 'Check the page'),
+        check ?? command('check', 'Check the page'),
     ] });
 }
 
@@ -148,7 +151,7 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
             availability: { pause: !ended, cancel: !ended }, createdAt: new Date(START_MS).toISOString(),
             updatedAt: new Date(clock).toISOString(), finishedAt: ended ? new Date(clock).toISOString() : null } as Parameters<typeof createWorkflowRunSummaryFixture>[0]),
         definition,
-        frozenChildren: Object.fromEntries(input.tests.map((_, index) => [ref(index), testDefinition()])),
+        frozenChildren: Object.fromEntries(input.tests.map((test, index) => [ref(index), testDefinition(test.check)])),
         invocations,
         progressById,
         memberResults,

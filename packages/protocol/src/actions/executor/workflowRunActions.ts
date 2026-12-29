@@ -9,7 +9,7 @@ import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResu
 import {
   fingerprintWorkflowLocatorRepairLeafV1, readWorkflowLocatorRepairTargetV1, readWorkflowLocatorRepairSearchStepV1, replaceWorkflowLocatorV1,
   WorkflowLocatorRepairResultV1Schema, WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1,
-  workflowLocatorRepairDefinitionV1, workflowLocatorRepairSearchRunIdV1,
+  workflowLocatorRepairAcceptedRunIdV1, workflowLocatorRepairDefinitionV1, workflowLocatorRepairSearchRunIdV1,
 } from '../../workflows/workflowLocatorRepairV1.js';
 import { listRestrictedWorkflowStepActionIdsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import {
@@ -4926,7 +4926,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     if (writes.some(({ outcome }) => !('revision' in outcome) && !('digest' in outcome))) return output.parse({ writes });
     const startRerun = async () => {
-      const retryId = deriveWorkflowReplacementId([WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, searchId, [...occurrences].sort()]);
+      const retryId = workflowLocatorRepairAcceptedRunIdV1(searchId, occurrences);
       const prior = await readAccepted(retryId, context.signal).catch(error => {
         if (!isNotFound(error)) throw error;
         return undefined;

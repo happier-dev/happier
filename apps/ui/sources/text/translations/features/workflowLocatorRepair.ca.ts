@@ -1,0 +1,45 @@
+import { createWorkflowLocatorRepairTranslations } from '../workflowLocatorRepairTranslations.shared';
+
+export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
+    notFound: ({ name }) => `No s’ha trobat «${name}»`,
+    notFoundUnnamed: 'No s’ha trobat el control',
+    ambiguous: ({ name }) => `Hi ha més d’un «${name}»`,
+    ambiguousUnnamed: 'Hi encaixa més d’un control',
+    stoppedTests: ({ count }) => count === 1 ? '1 prova s’ha aturat aquí' : `${count} proves s’han aturat aquí`,
+    stoppedPlaces: ({ count }) => count === 1 ? 'S’ha aturat aquí una vegada' : `S’ha aturat aquí en ${count} llocs`,
+    onlyShown: 'Inclou els passos carregats fins ara.',
+    before: 'Quan es va desar', now: 'Ara', nothingFits: 'Res que encaixi',
+    inContext: ({ context }) => `a «${context}»`,
+    kind: {
+        button: 'Botó', link: 'Enllaç', field: 'Camp', checkbox: 'Casella', choice: 'Opció', list: 'Llista', tab: 'Pestanya', heading: 'Títol',
+        menuItem: 'Element de menú', picture: 'Imatge', text: 'Text', testId: 'Marcat al codi de la pàgina', selector: 'Trobat pel codi de la pàgina', other: 'Control',
+    },
+    unsearched: { title: 'Esbrina què ha canviat', body: 'QA mira la pàgina on s’ha aturat. Només aquesta part fa servir IA.' },
+    looking: { title: 'QA està buscant què ha canviat', body: 'L’execució ha acabat. Només aquesta part fa servir IA.' },
+    found: {
+        title: ({ name }) => `Fes servir «${name}» en lloc seu`, titleUnnamed: 'QA ha trobat el control',
+        checksStay: 'El que comprova la prova no canvia.',
+        partly: ({ count, total }) => `Trobat per a ${count} de ${total} aturades. Les altres queden com estan.`,
+    },
+    nothing: {
+        title: 'Res en aquesta pàgina fa el mateix', body: 'Potser el control s’ha tret per error.',
+        unproven: 'QA tenia una idea, però no l’ha pogut demostrar a la pàgina.',
+        changedMeanwhile: 'La pàgina ha canviat mentre QA buscava.', noAnswer: 'QA ha acabat sense resposta.',
+    },
+    searchStopped: { title: 'La cerca no ha acabat', body: 'No s’ha canviat res. Pots tornar a buscar.' },
+    changed: { title: 'Aquest pas s’ha canviat després de l’execució', body: 'Torna a executar la prova per veure si encara s’atura.' },
+    conflicting: { title: 'Un mateix pas necessita dues reparacions diferents', body: 'Canvia’l a l’editor.' },
+    halfSaved: ({ total, done }) => `Desat a ${done} de ${total} proves`,
+    notStarted: 'Desat, però la nova execució no ha començat',
+    running: { title: 'Desat. S’està tornant a executar', body: 'Només es posa verda si passa.' },
+    passed: { title: 'La nova execució ha passat', body: 'El nou pas queda a la prova. Aquesta execució continua en vermell.' },
+    red: { title: 'La nova execució no ha passat', body: 'El nou pas està desat. Obre la nova execució per veure on s’ha aturat.' },
+    open: 'La reparació està desada. Obre la nova execució per continuar.',
+    notYours: 'Només qui ha iniciat aquesta execució la pot reparar.',
+    offline: ({ machine }) => `${machine} està fora de línia. La reparació el necessita.`,
+    action: {
+        find: 'Busca una reparació', again: 'Torna a buscar', accept: 'Accepta i torna a executar', saveRest: 'Desa la resta',
+        start: 'Inicia la nova execució', openRun: 'Obre la nova execució', openSearch: 'Obre la cerca',
+    },
+    details: { title: 'Com ho troba la prova', before: 'Localitzador desat', now: 'Localitzador nou' },
+});

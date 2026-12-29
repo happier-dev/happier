@@ -34,6 +34,7 @@ import { machineSharing } from './features/machineSharing.ca';
 import { approvalProfileConnections } from './features/approvalProfileConnections.ca';
 import { sideQuestion } from './features/sideQuestion.ca';
 import { workflowSuites } from './features/workflowSuites.ca';
+import { workflowLocatorRepair } from './features/workflowLocatorRepair.ca';
 import { reviewTests } from './features/reviewTests.ca';
 import { bundledContentCa } from './bundledContent/ca';
 import { sessionHooks } from './features/sessionHooks.ca';
@@ -22354,6 +22355,7 @@ La meva pregunta: `,
    ...approvalProfileConnections,
    ...sideQuestion,
    ...workflowSuites,
+   ...workflowLocatorRepair,
    ...reviewTests,
    ...bundledContentCa,
    sessionHooks,

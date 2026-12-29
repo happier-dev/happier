@@ -1,0 +1,45 @@
+import { createWorkflowLocatorRepairTranslations } from '../workflowLocatorRepairTranslations.shared';
+
+export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
+    notFound: ({ name }) => `« ${name} » est introuvable`,
+    notFoundUnnamed: 'L’élément est introuvable',
+    ambiguous: ({ name }) => `Il y a plusieurs « ${name} »`,
+    ambiguousUnnamed: 'Plusieurs éléments correspondent',
+    stoppedTests: ({ count }) => count === 1 ? '1 test s’est arrêté ici' : `${count} tests se sont arrêtés ici`,
+    stoppedPlaces: ({ count }) => count === 1 ? 'Arrêté ici une fois' : `Arrêté ici à ${count} endroits`,
+    onlyShown: 'Concerne les étapes chargées jusqu’ici.',
+    before: 'À l’enregistrement', now: 'Maintenant', nothingFits: 'Rien qui convienne',
+    inContext: ({ context }) => `dans « ${context} »`,
+    kind: {
+        button: 'Bouton', link: 'Lien', field: 'Champ', checkbox: 'Case à cocher', choice: 'Choix', list: 'Liste', tab: 'Onglet', heading: 'Titre',
+        menuItem: 'Élément de menu', picture: 'Image', text: 'Texte', testId: 'Marqué dans le code de la page', selector: 'Trouvé par le code de la page', other: 'Élément',
+    },
+    unsearched: { title: 'Trouver ce qui a changé', body: 'QA regarde la page où il s’est arrêté. Seule cette partie utilise l’IA.' },
+    looking: { title: 'QA cherche ce qui a changé', body: 'L’exécution est terminée. Seule cette partie utilise l’IA.' },
+    found: {
+        title: ({ name }) => `Utiliser plutôt « ${name} »`, titleUnnamed: 'QA a trouvé l’élément',
+        checksStay: 'Ce que le test vérifie ne change pas.',
+        partly: ({ count, total }) => `Trouvé pour ${count} arrêts sur ${total}. Les autres restent tels quels.`,
+    },
+    nothing: {
+        title: 'Rien sur cette page ne fait la même chose', body: 'L’élément a peut-être été retiré par erreur.',
+        unproven: 'QA avait une idée, mais n’a pas pu la prouver sur la page.',
+        changedMeanwhile: 'La page a changé pendant la recherche.', noAnswer: 'QA s’est terminé sans réponse.',
+    },
+    searchStopped: { title: 'La recherche n’a pas abouti', body: 'Rien n’a été modifié. Vous pouvez chercher à nouveau.' },
+    changed: { title: 'Cette étape a été modifiée après l’exécution', body: 'Relancez le test pour voir s’il s’arrête encore.' },
+    conflicting: { title: 'Une même étape demande deux réparations différentes', body: 'Modifiez-la dans l’éditeur.' },
+    halfSaved: ({ total, done }) => `Enregistré dans ${done} tests sur ${total}`,
+    notStarted: 'Enregistré, mais la nouvelle exécution n’a pas démarré',
+    running: { title: 'Enregistré. Nouvelle exécution en cours', body: 'Elle ne devient verte qu’en réussissant.' },
+    passed: { title: 'La nouvelle exécution a réussi', body: 'La nouvelle étape reste dans le test. Cette exécution reste rouge.' },
+    red: { title: 'La nouvelle exécution n’a pas réussi', body: 'La nouvelle étape est enregistrée. Ouvrez la nouvelle exécution pour voir où elle s’est arrêtée.' },
+    open: 'La réparation est enregistrée. Ouvrez la nouvelle exécution pour continuer.',
+    notYours: 'Seule la personne qui a lancé cette exécution peut la réparer.',
+    offline: ({ machine }) => `${machine} est hors ligne. La réparation en a besoin.`,
+    action: {
+        find: 'Chercher une réparation', again: 'Chercher à nouveau', accept: 'Accepter et relancer', saveRest: 'Enregistrer le reste',
+        start: 'Démarrer la nouvelle exécution', openRun: 'Ouvrir la nouvelle exécution', openSearch: 'Ouvrir la recherche',
+    },
+    details: { title: 'Comment le test le trouve', before: 'Localisateur enregistré', now: 'Nouveau localisateur' },
+});

@@ -1,0 +1,45 @@
+import { createWorkflowLocatorRepairTranslations } from '../workflowLocatorRepairTranslations.shared';
+
+export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
+    notFound: ({ name }) => `“${name}” non è stato trovato`,
+    notFoundUnnamed: 'Il controllo non è stato trovato',
+    ambiguous: ({ name }) => `C’è più di un “${name}”`,
+    ambiguousUnnamed: 'Più di un controllo corrisponde',
+    stoppedTests: ({ count }) => count === 1 ? '1 test si è fermato qui' : `${count} test si sono fermati qui`,
+    stoppedPlaces: ({ count }) => count === 1 ? 'Si è fermato qui una volta' : `Si è fermato qui in ${count} punti`,
+    onlyShown: 'Riguarda i passaggi caricati finora.',
+    before: 'Al salvataggio', now: 'Ora', nothingFits: 'Niente di adatto',
+    inContext: ({ context }) => `in “${context}”`,
+    kind: {
+        button: 'Pulsante', link: 'Link', field: 'Campo', checkbox: 'Casella', choice: 'Scelta', list: 'Elenco', tab: 'Scheda', heading: 'Titolo',
+        menuItem: 'Voce di menu', picture: 'Immagine', text: 'Testo', testId: 'Segnato nel codice della pagina', selector: 'Trovato dal codice della pagina', other: 'Controllo',
+    },
+    unsearched: { title: 'Scopri che cosa è cambiato', body: 'QA guarda la pagina in cui si è fermato. Solo questa parte usa l’IA.' },
+    looking: { title: 'QA sta cercando che cosa è cambiato', body: 'L’esecuzione è finita. Solo questa parte usa l’IA.' },
+    found: {
+        title: ({ name }) => `Usa “${name}” al suo posto`, titleUnnamed: 'QA ha trovato il controllo',
+        checksStay: 'Quello che il test verifica non cambia.',
+        partly: ({ count, total }) => `Trovato per ${count} arresti su ${total}. Gli altri restano come sono.`,
+    },
+    nothing: {
+        title: 'Niente in questa pagina fa lo stesso', body: 'Forse il controllo è stato tolto per errore.',
+        unproven: 'QA aveva un’idea ma non è riuscito a provarla sulla pagina.',
+        changedMeanwhile: 'La pagina è cambiata durante la ricerca.', noAnswer: 'QA è terminato senza una risposta.',
+    },
+    searchStopped: { title: 'La ricerca non è finita', body: 'Non è stato cambiato nulla. Puoi cercare di nuovo.' },
+    changed: { title: 'Questo passaggio è stato cambiato dopo l’esecuzione', body: 'Esegui di nuovo il test per vedere se si ferma ancora.' },
+    conflicting: { title: 'Lo stesso passaggio richiede due riparazioni diverse', body: 'Cambialo nell’editor.' },
+    halfSaved: ({ total, done }) => `Salvato in ${done} test su ${total}`,
+    notStarted: 'Salvato, ma la nuova esecuzione non è partita',
+    running: { title: 'Salvato. Nuova esecuzione in corso', body: 'Diventa verde solo se passa.' },
+    passed: { title: 'La nuova esecuzione è passata', body: 'Il nuovo passaggio resta nel test. Questa esecuzione resta rossa.' },
+    red: { title: 'La nuova esecuzione non è passata', body: 'Il nuovo passaggio è salvato. Apri la nuova esecuzione per vedere dove si è fermata.' },
+    open: 'La riparazione è salvata. Apri la nuova esecuzione per continuare.',
+    notYours: 'Solo chi ha avviato questa esecuzione può ripararla.',
+    offline: ({ machine }) => `${machine} è offline. La riparazione ne ha bisogno.`,
+    action: {
+        find: 'Cerca una riparazione', again: 'Cerca di nuovo', accept: 'Accetta ed esegui di nuovo', saveRest: 'Salva il resto',
+        start: 'Avvia la nuova esecuzione', openRun: 'Apri la nuova esecuzione', openSearch: 'Apri la ricerca',
+    },
+    details: { title: 'Come lo trova il test', before: 'Localizzatore salvato', now: 'Nuovo localizzatore' },
+});

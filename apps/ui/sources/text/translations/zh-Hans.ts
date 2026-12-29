@@ -34,6 +34,7 @@ import { machineSharing } from './features/machineSharing.zh-Hans';
 import { approvalProfileConnections } from './features/approvalProfileConnections.zh-Hans';
 import { sideQuestion } from './features/sideQuestion.zh-Hans';
 import { workflowSuites } from './features/workflowSuites.zh-Hans';
+import { workflowLocatorRepair } from './features/workflowLocatorRepair.zh-Hans';
 import { reviewTests } from './features/reviewTests.zh-Hans';
 import { bundledContentZhHans } from './bundledContent/zh-Hans';
 import { sessionHooks } from './features/sessionHooks.zh-Hans';
@@ -23109,6 +23110,7 @@ settingsSession: {
    ...approvalProfileConnections,
    ...sideQuestion,
    ...workflowSuites,
+   ...workflowLocatorRepair,
    ...reviewTests,
    ...bundledContentZhHans,
    sessionHooks,

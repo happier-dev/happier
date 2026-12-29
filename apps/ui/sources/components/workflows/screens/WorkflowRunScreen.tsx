@@ -134,6 +134,8 @@ import {
 import { WorkflowPendingRunApprovalNotice, WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
 import { useWorkflowRunNowController, withWorkflowStartVisibility } from '../run/useWorkflowRunNowController';
 import { useSaveRunAsWorkflow } from '../run/useSaveRunAsWorkflow';
+import { WorkflowLocatorRepairCard } from '../run/WorkflowLocatorRepairCard';
+import { readWorkflowMissingControl, workflowRunCanBeRepaired } from '../run/workflowLocatorRepair';
 import {
     useWorkflowRunComposerModal,
     type WorkflowRunComposerModalProps,
@@ -2487,6 +2489,29 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         const href = debugEditorHref(selectedInvocationId, debugProgress);
         if (href !== null) router.push(href as never);
     }, [debugEditorHref, debugProgress, router, selectedInvocationId]);
+    // Only an open, stopped step of a test has one; its card finds the searches made for it.
+    const authoredDefinition = detail?.authoredDefinition ?? visibleDefinition;
+    const repairableDefinition = summary !== null && authoredDefinition !== null && visibleAcceptedContext !== null
+        && workflowRunCanBeRepaired(summary, authoredDefinition, visibleAcceptedContext.source.kind) ? authoredDefinition : null;
+    const invocationHistoryComplete = (invocationWindow?.loaded ?? false) && invocationWindow?.nextCursor == null;
+    const missingControl = React.useMemo(() => repairableDefinition === null || selectedInvocationId === null ? null
+        : readWorkflowMissingControl({ definition: repairableDefinition, children: visibleAcceptedContext?.frozenChildren ?? {},
+            invocations: allInvocations, progressById: visibleProgressByInvocationId, selectedInvocationId, allFailedPagesLoaded: invocationHistoryComplete }),
+    [allInvocations, invocationHistoryComplete, repairableDefinition, selectedInvocationId, visibleAcceptedContext?.frozenChildren, visibleProgressByInvocationId]);
+    const mayRepair = canEdit && !historyOnly && summary?.ownerAccountId === activeAccountScope?.accountId;
+    const repairMachineAway = runMachineReachable === false ? runMachineName ?? t('common.machine') : null;
+    const openRepairRun = React.useCallback((id: string) => router.push(createWorkflowRunRoute(id, activeAccountScope?.serverId) as never),
+        [activeAccountScope?.serverId, router]);
+    const onDebugInEditor = canOpenDebugEditor && debugProgress !== null && selectedInvocationId !== null ? debugInEditor : undefined;
+    const locatorRepair = React.useMemo(() => missingControl === null || runId === null || activeAccountScope === null ? null : (
+        <WorkflowLocatorRepairCard
+            key={`${contentIdentity}:${selectedInvocationId}`}
+            subject={{ runId, control: missingControl, mayRepair, offlineMachine: repairMachineAway, onOpenRun: openRepairRun }}
+            investigationSubject={{ kind: 'workflowRun', serverId: activeAccountScope.serverId, runId }}
+            onDebugInEditor={onDebugInEditor}
+            testIDPrefix="workflow-run"
+        />
+    ), [activeAccountScope, contentIdentity, mayRepair, missingControl, onDebugInEditor, openRepairRun, repairMachineAway, runId, selectedInvocationId]);
     // History is bodyless. Resolve the same failed step already loaded by this Run before opening its editor.
     const failedStepId = editFailedStep ? visibleFirstFailedInvocation?.id ?? null : null;
     const failedStepProgress = failedStepId === null ? null : visibleProgressByInvocationId.get(failedStepId) ?? null;
@@ -2978,6 +3003,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 firstFailedInvocationId={visibleFirstFailedInvocation?.id ?? null}
                 firstFailedInvocationResolution={firstFailedInvocationResolution}
                 failurePresentation={failurePresentation}
+                locatorRepair={locatorRepair}
                 selectedInvocationProgress={selectedProgress}
                 selectedRelatedExecution={selectedRelatedExecution}
                 selectedInvocationRecoveryAvailability={selectedInvocationId === null
@@ -3061,7 +3087,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     }
                     : undefined}
                 runAgainAnchorRef={runAgainAnchorRef}
-                onDebugInEditor={canOpenDebugEditor && debugProgress !== null && selectedInvocationId !== null ? debugInEditor : undefined}
+                onDebugInEditor={onDebugInEditor}
                 // A failure only a Machine setting can fix leads to that Machine's page for it: admin access lives on
                 // Security, a setup the Machine can't support on Setup.
                 onOpenMachineRemedy={activeAccountScope === null || summary.machineId === null ? undefined : (remedy) => {

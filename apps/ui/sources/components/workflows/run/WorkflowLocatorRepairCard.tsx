@@ -1,0 +1,310 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { Text } from '@/components/ui/text/Text';
+import { WORK_STATUS_WORKING_SPINNER_VARIANT } from '@/components/work/status/workStatusTreatment';
+import { Typography } from '@/constants/Typography';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { t } from '@/text';
+
+import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
+import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
+import { describeKnownWorkflowRunFailure, resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { useWorkflowLocatorRepair, type WorkflowLocatorRepairController } from './useWorkflowLocatorRepair';
+import { describeWorkflowLocator, type WorkflowControlWords, type WorkflowLocatorFindings, type WorkflowMissingControl } from './workflowLocatorRepair';
+import { WorkflowRunFailureAgentActions, type WorkflowRunInvestigationSubject } from './WorkflowRunFailureAgentActions';
+import { workflowRunStyles } from './workflowRunStyles';
+
+/** What the Run page knows about a stopped step whose control wasn't found. */
+export type WorkflowLocatorRepairSubject = Readonly<{
+    runId: string;
+    control: WorkflowMissingControl;
+    /** Only the person who started the Run can search or accept; everybody else reads. */
+    mayRepair: boolean;
+    /** The Run's computer when it is known to be out of reach. */
+    offlineMachine: string | null;
+    onOpenRun: (runId: string) => void;
+}>;
+
+export type WorkflowLocatorRepairCardProps = Readonly<{
+    subject: WorkflowLocatorRepairSubject;
+    investigationSubject: WorkflowRunInvestigationSubject | null;
+    onDebugInEditor?: () => void;
+    testIDPrefix: string;
+}>;
+
+/** `leads`: the one filled action. The Investigate control follows, or leads itself when nothing here does. */
+type Say = Readonly<{
+    mark: 'working' | IconName | React.ReactElement;
+    title: string;
+    body: string | null;
+    action?: Readonly<{ id: string; title: string; leads: boolean; onPress: () => void; needsMachine: boolean; loading?: boolean }>;
+    /** The search's own Run, where its cause can be read and repaired. */
+    onOpenSearch?: () => void;
+}>;
+
+/**
+ * The stopped step of a test whose control wasn't found (QA lab `qbroke`): what the test knew, what is there now, and
+ * one answer. Only the answer changes from state to state. It never says the repair works before the new Run passed.
+ */
+export function WorkflowLocatorRepairCard(props: WorkflowLocatorRepairCardProps): React.ReactElement {
+    const { control, runId } = props.subject;
+    const repair = useWorkflowLocatorRepair({ runId, control, accountLifetime: useWorkflowAccountLifetime() ?? null });
+    return <WorkflowLocatorRepairView {...props} repair={repair} />;
+}
+
+export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps & Readonly<{ repair: WorkflowLocatorRepairController | null }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const { repair, subject } = props;
+    const { control } = subject;
+    const testID = `${props.testIDPrefix}-locator-repair`;
+    const before = React.useMemo(() => describeWorkflowLocator(control.locator), [control.locator]);
+    const findings = repair !== null && 'findings' in repair.state ? repair.state.findings : null;
+    const after = React.useMemo(() => findings?.proposals.map((proposal) => describeWorkflowLocator(proposal.locator)) ?? [], [findings]);
+    const nothing = repair?.state.kind === 'nothing';
+    const say = presentAnswer(repair, after, subject);
+    const count = control.testCount > 1 ? t('workflowLocatorRepair.stoppedTests', { count: control.testCount })
+        : control.occurrences.length > 1 ? t('workflowLocatorRepair.stoppedPlaces', { count: control.occurrences.length }) : null;
+    const headline = before.name === null
+        ? t(control.ambiguous ? 'workflowLocatorRepair.ambiguousUnnamed' : 'workflowLocatorRepair.notFoundUnnamed')
+        : t(control.ambiguous ? 'workflowLocatorRepair.ambiguous' : 'workflowLocatorRepair.notFound', { name: before.name });
+    const settled = repair?.state.kind === 'accepted';
+    const action = say.action === undefined || (say.action.needsMachine && !subject.mayRepair) ? undefined : say.action;
+    const buttons = action !== undefined || say.onOpenSearch !== undefined || (props.onDebugInEditor !== undefined && !settled) ? <>
+        {action === undefined ? null : <RoundButton
+            testID={`${testID}-${action.id}`}
+            size="small"
+            display={action.leads ? 'default' : 'secondary'}
+            title={action.title}
+            loading={action.loading === true}
+            disabled={action.loading === true || (action.needsMachine && subject.offlineMachine !== null)}
+            onPress={action.onPress}
+        />}
+        {say.onOpenSearch === undefined ? null : <RoundButton
+            testID={`${testID}-open-search`}
+            size="small"
+            display="secondary"
+            title={t('workflowLocatorRepair.action.openSearch')}
+            onPress={say.onOpenSearch}
+        />}
+        {props.onDebugInEditor === undefined || settled ? null : <RoundButton
+            testID={`${testID}-debug-in-editor`}
+            size="small"
+            display="secondary"
+            title={t('workflows.run.debugInEditor')}
+            onPress={props.onDebugInEditor}
+        />}
+    </> : null;
+    // Whoever only looks, or whose computer is away, reads why the answer can't be given here.
+    const blocked = action === undefined && say.action?.needsMachine === true ? t('workflowLocatorRepair.notYours')
+        : action?.needsMachine === true && subject.offlineMachine !== null
+            ? t('workflowLocatorRepair.offline', { machine: subject.offlineMachine }) : null;
+    const waiting = repair?.waiting ?? null;
+    return (
+        <View testID={testID}><ListPresentationProvider value="page">
+            <ItemGroup header="none">
+                <SectionContentRow showDivider={false}>
+                    <View style={styles.body}>
+                        <View style={styles.head}>
+                            <View style={styles.mark}><Icon name="minus-circle" size={ICON_SIZE.md} color={theme.colors.state.danger.foreground} /></View>
+                            <View style={styles.words}>
+                                <Text testID={`${testID}-headline`} style={styles.title} accessibilityRole="header">{headline}</Text>
+                                {count === null ? null : <Text testID={`${testID}-count`} style={workflowRunStyles.provenance}>
+                                    {control.allFailedPagesLoaded ? count : `${count}. ${t('workflowLocatorRepair.onlyShown')}`}
+                                </Text>}
+                            </View>
+                        </View>
+                        {(after.length > 0 ? after : [null]).map((words, index) => (
+                            <View key={words?.raw ?? index} testID={`${testID}-pair`} style={styles.pair}>
+                                <ControlTile caption={t('workflowLocatorRepair.before')} words={before} />
+                                <View style={styles.arrow}><Icon name="arrow-right" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} /></View>
+                                <ControlTile caption={t('workflowLocatorRepair.now')} words={words} found={words !== null} nothing={nothing} looking={say.mark === 'working'} />
+                            </View>
+                        ))}
+                        <View testID={`${testID}-answer`} style={styles.head} accessibilityLiveRegion="polite" role="status">
+                            <View style={styles.mark}>
+                                {say.mark === 'working'
+                                    ? <ActivitySpinner size={ICON_SIZE.sm} color={theme.colors.text.secondary} variant={WORK_STATUS_WORKING_SPINNER_VARIANT} />
+                                    : typeof say.mark === 'string'
+                                        ? <Icon name={say.mark} size={ICON_SIZE.md} color={theme.colors.text.secondary} /> : say.mark}
+                            </View>
+                            <View style={styles.words}>
+                                <Text testID={`${testID}-say`} style={styles.title}>{say.title}</Text>
+                                {say.body === null ? null : <Text testID={`${testID}-why`} style={styles.why}>{say.body}</Text>}
+                                {blocked === null ? null : <Text testID={`${testID}-blocked`} style={styles.why}>{blocked}</Text>}
+                            </View>
+                        </View>
+                        {waiting === null ? null : <ActionApprovalPendingNotice
+                            testID={`${testID}-approval`}
+                            presentation="line"
+                            message={t('approvals.waitingForYou')}
+                            onOpenApproval={() => { showApprovalReview({ ...waiting, onDismissed: () => {} }); }}
+                        />}
+                        {/* After an accepted repair the new Run is the one way on; before it, a person can also decide it's a bug. */}
+                        {props.investigationSubject !== null && !settled ? <WorkflowRunFailureAgentActions
+                            subject={props.investigationSubject}
+                            testIDPrefix={props.testIDPrefix}
+                            emphasis={action?.leads === true || !nothing ? 'secondary' : 'primary'}
+                            actions={buttons}
+                        /> : buttons === null ? null : <View style={workflowRunStyles.actions}>{buttons}</View>}
+                    </View>
+                </SectionContentRow>
+                <TechnicalDetailsDisclosure
+                    testID={`${testID}-details`}
+                    title={t('workflowLocatorRepair.details.title')}
+                    lines={[
+                        { key: 'before', label: t('workflowLocatorRepair.details.before'), value: before.raw },
+                        ...after.map((words, index) => ({ key: `now-${index}`, label: t('workflowLocatorRepair.details.now'), value: words.raw })),
+                    ]}
+                />
+            </ItemGroup>
+        </ListPresentationProvider></View>
+    );
+}
+
+/** One control as a person knows it, never drawn as something to press. */
+function ControlTile(props: Readonly<{ caption: string; words: WorkflowControlWords | null; found?: boolean; nothing?: boolean; looking?: boolean }>) {
+    const { words } = props;
+    const kind = words === null ? null : [t(`workflowLocatorRepair.kind.${words.kind}`),
+        words.context === null ? null : t('workflowLocatorRepair.inContext', { context: words.context })].filter(Boolean).join(' ');
+    return (
+        <View style={styles.tileColumn}>
+            <View style={[styles.tile, props.found === true ? styles.tileFound : words === null ? styles.tileEmpty : null]}>
+                {words === null
+                    ? <Text style={styles.why}>{props.nothing === true ? t('workflowLocatorRepair.nothingFits') : props.looking === true ? '…' : '?'}</Text>
+                    : <>
+                        {words.name === null
+                            ? <Text style={styles.code} numberOfLines={2}>{words.raw}</Text>
+                            : <Text style={styles.name} numberOfLines={3}>{words.name}</Text>}
+                        <Text style={workflowRunStyles.provenance}>{kind}</Text>
+                    </>}
+            </View>
+            <Text style={workflowRunStyles.provenance}>{props.caption}</Text>
+        </View>
+    );
+}
+
+function presentAnswer(repair: WorkflowLocatorRepairController | null, after: readonly WorkflowControlWords[],
+    subject: WorkflowLocatorRepairSubject): Say {
+    if (repair === null) return { mark: 'working', title: t('common.loading'), body: null };
+    const { state, problem, pending } = repair;
+    const search = (title: string, leads: boolean) => ({ id: 'search', title, leads, onPress: repair.search, needsMachine: true, loading: pending === 'search' });
+    if (problem?.during === 'read') {
+        const shown = resolveWorkflowProblemPresentation(problem.error, 'run', { machineName: subject.offlineMachine });
+        return { mark: 'warning-circle', title: shown.title, body: shown.message,
+            action: { id: 'retry-read', title: t('common.retry'), leads: true, onPress: repair.retryRead, needsMachine: false } };
+    }
+    if (problem !== null) return presentRefusal(repair, problem, subject);
+    switch (state.kind) {
+        case 'checking': return { mark: 'working', title: t('common.loading'), body: null };
+        case 'unsearched': return { mark: 'magnifying-glass', title: t('workflowLocatorRepair.unsearched.title'), body: t('workflowLocatorRepair.unsearched.body'),
+            action: search(t('workflowLocatorRepair.action.find'), true) };
+        case 'looking': return { mark: 'working', title: t('workflowLocatorRepair.looking.title'), body: t('workflowLocatorRepair.looking.body'),
+            onOpenSearch: () => subject.onOpenRun(state.searchRunId) };
+        case 'search_stopped': {
+            const cause = state.errorCode === null ? null : describeKnownWorkflowRunFailure(state.errorCode, undefined, subject.offlineMachine)?.message ?? null;
+            return { mark: 'warning-circle', title: t('workflowLocatorRepair.searchStopped.title'),
+                body: [cause, t('workflowLocatorRepair.searchStopped.body')].filter((line) => line !== null).join('\n'),
+                action: search(t('workflowLocatorRepair.action.again'), true), onOpenSearch: () => subject.onOpenRun(state.searchRunId) };
+        }
+        case 'nothing': return { mark: 'magnifying-glass', title: t('workflowLocatorRepair.nothing.title'), body: explainNothing(state.findings),
+            action: search(t('workflowLocatorRepair.action.again'), false) };
+        case 'found': return { mark: 'magnifying-glass', ...presentFound(state.findings, after),
+            action: { id: 'accept', title: t('workflowLocatorRepair.action.accept'), leads: true, onPress: repair.accept, needsMachine: true, loading: pending === 'accept' } };
+        case 'accepted': {
+            const run = describeWorkflowRunState(state.run);
+            const passed = state.run.state === 'succeeded' && run.variant !== 'warning' && run.variant !== 'danger';
+            const line = passed ? 'passed' as const : state.run.state === 'failed' ? 'red' as const
+                : state.run.state === 'queued' || state.run.state === 'claimed' || state.run.state === 'running' ? 'running' as const : null;
+            return { mark: line === 'running' ? 'working' : <WorkflowRunStateMark presentation={run} />,
+                title: line === null ? run.label : t(`workflowLocatorRepair.${line}.title`),
+                body: line === null ? t('workflowLocatorRepair.open') : t(`workflowLocatorRepair.${line}.body`),
+                action: { id: 'open-run', title: t('workflowLocatorRepair.action.openRun'), leads: true, needsMachine: false,
+                    onPress: () => subject.onOpenRun(state.run.id) } };
+        }
+    }
+}
+
+function presentFound(findings: WorkflowLocatorFindings, after: readonly WorkflowControlWords[]): Pick<Say, 'title' | 'body'> {
+    const name = after.length === 1 ? after[0]!.name : null;
+    const total = findings.accepted.length + findings.unresolved.length;
+    return {
+        title: name === null ? t('workflowLocatorRepair.found.titleUnnamed') : t('workflowLocatorRepair.found.title', { name }),
+        body: [...findings.proposals.map((proposal) => proposal.reason),
+            findings.unresolved.length === 0 ? null : t('workflowLocatorRepair.found.partly', { count: findings.accepted.length, total }),
+            t('workflowLocatorRepair.found.checksStay')].filter((line) => line !== null).join('\n'),
+    };
+}
+
+function explainNothing(findings: WorkflowLocatorFindings): string {
+    const [first] = findings.unresolved;
+    switch (first?.reason) {
+        case 'browser_proof_unavailable': return t('workflowLocatorRepair.nothing.unproven');
+        case 'browser_proof_stale': return t('workflowLocatorRepair.nothing.changedMeanwhile');
+        case 'no_answer': return t('workflowLocatorRepair.nothing.noAnswer');
+        default: return first?.explanation ?? t('workflowLocatorRepair.nothing.body');
+    }
+}
+
+function presentRefusal(repair: WorkflowLocatorRepairController, problem: NonNullable<WorkflowLocatorRepairController['problem']>,
+    subject: WorkflowLocatorRepairSubject): Say {
+    const code = problem.error instanceof WorkflowActionError ? problem.error.rawCode : null;
+    const { saved } = problem;
+    const allSaved = saved !== null && saved.total > 0 && saved.done === saved.total;
+    const partly = saved !== null && saved.done > 0 && !allSaved;
+    // Somebody changed the step: neither searching nor accepting on this Run can help any more.
+    if (code === 'currentness_conflict') {
+        const changed = { title: t('workflowLocatorRepair.changed.title'), body: t('workflowLocatorRepair.changed.body') };
+        return { mark: 'warning-circle', ...(partly
+            ? { title: t('workflowLocatorRepair.halfSaved', saved), body: `${changed.title}\n${changed.body}` } : changed) };
+    }
+    const details = problem.error instanceof WorkflowActionError ? problem.error.rawDetails : undefined;
+    if (typeof details === 'object' && details !== null && 'code' in details && details.code === 'conflicting_locator_proposals') {
+        return { mark: 'warning-circle', title: t('workflowLocatorRepair.conflicting.title'), body: t('workflowLocatorRepair.conflicting.body') };
+    }
+    const shown = resolveWorkflowProblemPresentation(problem.error, 'run', { machineName: subject.offlineMachine });
+    // What is already saved leads, and then only a cause the owner can name follows it.
+    const outcome = allSaved ? t('workflowLocatorRepair.notStarted') : partly ? t('workflowLocatorRepair.halfSaved', saved) : null;
+    return {
+        mark: 'warning-circle',
+        title: outcome ?? shown.title,
+        body: outcome === null ? shown.message === shown.title ? null : shown.message
+            : code === null ? null : describeKnownWorkflowRunFailure(code, undefined, subject.offlineMachine)?.message ?? null,
+        action: { id: problem.during, leads: true, needsMachine: true, loading: false, onPress: problem.during === 'search' ? repair.search : repair.accept,
+            title: problem.during === 'search' ? t('workflowLocatorRepair.action.again')
+                : t(allSaved ? 'workflowLocatorRepair.action.start' : partly ? 'workflowLocatorRepair.action.saveRest' : 'workflowLocatorRepair.action.accept') },
+    };
+}
+
+const TILE_HEIGHT = 60;
+
+const styles = StyleSheet.create((theme) => ({
+    body: { gap: theme.space.s16, paddingVertical: theme.space.s4 },
+    head: { flexDirection: 'row', gap: theme.space.s10 },
+    /** A mark's box is its line's height, so it sits on the first line at every text size. */
+    mark: { width: ICON_SIZE.md, height: ICON_SIZE.md, alignItems: 'center', justifyContent: 'center' },
+    words: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+    title: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
+    why: { ...Typography.variant('body', 'regular'), color: theme.colors.text.secondary },
+    pair: { flexDirection: 'row', gap: theme.space.s8 },
+    /** Beside the tiles, not their captions. */
+    arrow: { height: TILE_HEIGHT, justifyContent: 'center' },
+    tileColumn: { flex: 1, minWidth: 0, gap: theme.space.s6 },
+    tile: { flexGrow: 1, minHeight: TILE_HEIGHT, justifyContent: 'center', gap: theme.space.s2, paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s10,
+        borderRadius: theme.borderRadius.md, borderWidth: 1, borderColor: 'transparent', backgroundColor: theme.colors.surface.inset },
+    tileFound: { borderColor: theme.colors.border.focus },
+    tileEmpty: { borderStyle: 'dashed', borderColor: theme.colors.border.default, backgroundColor: 'transparent' },
+    name: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
+    code: { ...Typography.variant('meta'), ...Typography.mono(), color: theme.colors.text.primary },
+}));

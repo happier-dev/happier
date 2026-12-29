@@ -1,0 +1,45 @@
+import { createWorkflowLocatorRepairTranslations } from '../workflowLocatorRepairTranslations.shared';
+
+export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
+    notFound: ({ name }) => `找不到「${name}」`,
+    notFoundUnnamed: '找不到該控制項',
+    ambiguous: ({ name }) => `有多個「${name}」`,
+    ambiguousUnnamed: '有多個控制項符合',
+    stoppedTests: ({ count }) => count === 1 ? '1 個測試停在這裡' : `${count} 個測試停在這裡`,
+    stoppedPlaces: ({ count }) => count === 1 ? '在這裡停了 1 次' : `在這裡停了 ${count} 處`,
+    onlyShown: '僅涵蓋目前已載入的步驟。',
+    before: '儲存時', now: '現在', nothingFits: '沒有合適的',
+    inContext: ({ context }) => `位於「${context}」`,
+    kind: {
+        button: '按鈕', link: '連結', field: '輸入欄', checkbox: '核取方塊', choice: '選項', list: '清單', tab: '分頁', heading: '標題',
+        menuItem: '選單項目', picture: '圖片', text: '文字', testId: '頁面程式碼中的標記', selector: '透過頁面程式碼定位', other: '控制項',
+    },
+    unsearched: { title: '查明發生了什麼變化', body: 'QA 會查看停下的頁面。只有這一部分使用 AI。' },
+    looking: { title: 'QA 正在尋找變化', body: '執行已結束。只有這一部分使用 AI。' },
+    found: {
+        title: ({ name }) => `改用「${name}」`, titleUnnamed: 'QA 找到了該控制項',
+        checksStay: '測試檢查的內容不變。',
+        partly: ({ count, total }) => `${total} 處中找到 ${count} 處，其餘保持不變。`,
+    },
+    nothing: {
+        title: '此頁面上沒有作用相同的控制項', body: '該控制項可能被誤刪了。',
+        unproven: 'QA 有一個想法，但無法在頁面上證實。',
+        changedMeanwhile: 'QA 尋找期間頁面發生了變化。', noAnswer: 'QA 結束時沒有給出答案。',
+    },
+    searchStopped: { title: '尋找沒有完成', body: '沒有變更任何內容。你可以再找一次。' },
+    changed: { title: '此步驟在執行後被修改過', body: '請再次執行測試，看看是否仍會停下。' },
+    conflicting: { title: '同一步驟需要兩種不同的修復', body: '請在編輯器中修改。' },
+    halfSaved: ({ total, done }) => `已儲存到 ${total} 個測試中的 ${done} 個`,
+    notStarted: '已儲存，但新的執行尚未開始',
+    running: { title: '已儲存，正在重新執行', body: '只有通過後才會變綠。' },
+    passed: { title: '新的執行已通過', body: '新步驟會保留在測試中。這次執行仍為紅色。' },
+    red: { title: '新的執行未通過', body: '新步驟已儲存。開啟新的執行，查看它停在哪裡。' },
+    open: '修復已儲存。開啟新的執行以繼續。',
+    notYours: '只有啟動這次執行的人才能修復。',
+    offline: ({ machine }) => `${machine} 已離線，修復需要它。`,
+    action: {
+        find: '尋找修復方法', again: '再找一次', accept: '接受並重新執行', saveRest: '儲存其餘部分',
+        start: '啟動新的執行', openRun: '開啟新的執行', openSearch: '開啟這次尋找',
+    },
+    details: { title: '測試如何找到它', before: '已儲存的定位器', now: '新的定位器' },
+});

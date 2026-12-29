@@ -34,6 +34,7 @@ import { machineSharing } from './features/machineSharing.es';
 import { approvalProfileConnections } from './features/approvalProfileConnections.es';
 import { sideQuestion } from './features/sideQuestion.es';
 import { workflowSuites } from './features/workflowSuites.es';
+import { workflowLocatorRepair } from './features/workflowLocatorRepair.es';
 import { reviewTests } from './features/reviewTests.es';
 import { bundledContentEs } from './bundledContent/es';
 import { sessionHooks } from './features/sessionHooks.es';
@@ -23479,6 +23480,7 @@ settingsSession: {
    ...approvalProfileConnections,
    ...sideQuestion,
    ...workflowSuites,
+   ...workflowLocatorRepair,
    ...reviewTests,
    ...bundledContentEs,
    sessionHooks,
