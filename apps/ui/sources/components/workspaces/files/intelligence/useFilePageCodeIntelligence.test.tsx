@@ -1665,6 +1665,16 @@ describe('File-page intelligence composition', () => {
     });
   });
 
+  it('marks the reference at its source offsets when tabs precede it', async () => {
+    const screen = await renderScreen(
+      <CodeReferencesList rows={[{
+        path: 'src/a.ts', line: 0, startCharacter: 8, endCharacter: 14,
+        lineText: '\tlet x=\tneedle();',
+      }]} textMatches={false} partial={false} searching={false} progress={null} onOpen={() => {}} />,
+    );
+    expect(screen.findAll((node) => node.props.children === 'needle').length).toBeGreaterThan(0);
+  });
+
   it.each(['modifier', 'cursor', 'card'] as const)(
     'opens the existing explanation only when an outside-only definition settles (%s)',
     async (entry) => {
