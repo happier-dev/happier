@@ -1077,6 +1077,27 @@ export async function completeExecutionRunConnectedServiceRuntimeTurn(request: C
   if (!parsed.success || !parsed.data.accepted) throw new Error('connected_service_run_completion_unavailable');
 }
 
+export function createAttachedExecutionRunWaitRecovery(
+  sessionId: string,
+): import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').RetainedRunWaitRecovery {
+  const request = async (operation: 'wait' | 'cancel', runId: string, signal?: AbortSignal) => {
+    const { CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH, ConnectedServiceRunRestoreWaitResultSchema } =
+      await import('./connectedServices/runs/materializeContract');
+    const body = { operation, runId, runnerPid: process.pid, sessionId };
+    const response = signal
+      ? await postRuntimeAuthFailureFromRetainedRunner(CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH, body,
+        { authScope: 'connected-service-run-materialize', timeoutMs: null, signal }, sessionId)
+      : await daemonPost(CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH, body, { authScope: 'connected-service-run-materialize' });
+    const parsed = ConnectedServiceRunRestoreWaitResultSchema.safeParse(response);
+    if (!parsed.success && operation === 'cancel') throw new Error('runtime_recovery_unavailable');
+    return parsed.success ? parsed.data : { status: 'cancelled' as const };
+  };
+  return {
+    wait: (record, signal) => request('wait', record.state.runId, signal),
+    async cancel(runId) { await request('cancel', runId); },
+  };
+}
+
 export async function recoverExecutionRunConnectedServiceRuntimeFailure(
   request: ConnectedServiceRunRuntimeFailureRecoveryRequest,
   options: Readonly<{ signal: AbortSignal; onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void }>,

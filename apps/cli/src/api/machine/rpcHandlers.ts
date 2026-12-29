@@ -485,6 +485,8 @@ export type MachineRpcLifecycleRegistration = Readonly<{
   hostCapabilities: ReturnType<typeof registerCapabilitiesHandlers>;
   captureExecutionRunRequester?: ExecutionRunHostBridge['captureRequester'];
   captureExecutionRunResumeMaterialization?: ExecutionRunHostBridge['captureResumeMaterialization'];
+  restoreRetainedRunWaits?: ExecutionRunHostBridge['restoreRetainedRunWaits'];
+  restoreWorkflowRunWait?: ExecutionRunHostBridge['restoreWorkflowRunWait'];
   releaseCompletedWorkflowRuns?: ExecutionRunHostBridge['releaseCompletedWorkflowRuns'];
   /** Close this ingress occurrence while retaining observation until actual finite settlement. */
   retireFiniteExecution(): Promise<void>;
@@ -1295,6 +1297,8 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     captureExecutionRunResumeMaterialization: (runId, occurrenceId) =>
       detachedExecutionRunManager?.captureResumeMaterialization(runId, occurrenceId) ?? null,
     captureExecutionRunRequester: async runId => (await detachedExecutionRunManager?.captureRequester(runId)) ?? null,
+    restoreRetainedRunWaits: async recovery => { await detachedExecutionRunManager?.restoreRetainedRunWaits(recovery); },
+    restoreWorkflowRunWait: async input => await detachedExecutionRunManager?.restoreWorkflowRunWait(input),
     releaseCompletedWorkflowRuns: async (workflowRunId, accountId) => {
       await detachedExecutionRunManager?.releaseCompletedWorkflowRuns(workflowRunId, accountId);
     },

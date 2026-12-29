@@ -3015,6 +3015,7 @@ export async function startDaemon(
       stopControlServer,
       initializeReattachedSessions,
       activateRuntimeAuthRecoveryAfterStatePublication,
+      restoreDetachedRunWaits,
       connectedServiceAuthGroupPreTurnSwitchCoordinator,
       connectedServicePredictiveSwitchGuard,
       consumeCommittedAuthGroupGeneration,
@@ -5289,6 +5290,7 @@ export async function startDaemon(
                     }, work, signal) : undefined;
                   },
                   postWorkflowMessage,
+                  restoreWorkflowRunWait: async request => await apiMachineForSessions?.restoreWorkflowRunWait(request),
                   sessionStartup: input.sessionStartup ?? (async request => {
                     const client = apiMachineForSessions;
                     const stamp = input.requesterWorkAttributionV1;
@@ -5510,6 +5512,7 @@ export async function startDaemon(
           // actions must already be able to use the client serving that connection.
           apiMachineForSessions = attemptedApiMachineForSessions;
           await completeMachineSyncStartup();
+          if (attemptedApiMachineForSessions) restoreDetachedRunWaits(attemptedApiMachineForSessions);
           await managedMachinePolicyRuntime?.stop();
           managedMachinePolicyRuntime = null;
           apiMachine = attemptedApiMachine;

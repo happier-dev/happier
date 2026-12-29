@@ -254,8 +254,17 @@ export type ExecutionRunRuntimeSettings = Readonly<{
   accountSettings?: Readonly<Record<string, unknown>>;
 }>;
 
+export type InterruptedExecutionRunInput = Readonly<{
+  continuationInputId: string;
+  turnId: string;
+  text: string;
+  reachedAgent: boolean;
+}>;
+
 export type ExecutionRunState = Readonly<{
   guestWorkKey?: string;
+  /** Private input saved only while the scheduler owns the Run's quota wait. */
+  interruptedInput?: InterruptedExecutionRunInput;
   /** The live Run owner keeps the opened selection across its backend occurrences. */
   broughtStartContent?: import('@/agent/executionRuns/registry/executionRunBackendTypes').ExecutionRunBackendStartContext['broughtContent'];
   startContentOmissions?: ExecutionRunPublicState['startContentOmissions'];

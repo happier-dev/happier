@@ -365,6 +365,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     isAcceptedAuthorizationCurrent,
     createCoordinatorForMachine(input: Readonly<{
       machineId: string;
+      restoreWorkflowRunWait?: (request: Parameters<import('./detachedRunRecovery').RestoreWorkflowRunWait>[0] & {
+        accountId: string;
+      }) => ReturnType<import('./detachedRunRecovery').RestoreWorkflowRunWait>;
       /** The Home delegated this Account's first start to the computer it made; its sign-in can't read the Home's record. */
       homeMadeOwnComputer?: true;
       copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
@@ -990,6 +993,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             cancel: async (operation, signal) => await operationRpc(input.machineActionDirectTargetTransport, operation, 'cancel', signal, undefined, input.serverIdentityId),
             wait: async (operation, signal) => await operationRpc(input.machineActionDirectTargetTransport, operation, 'wait', signal, undefined, input.serverIdentityId),
           },
+          restoreWorkflowRunWait: input.restoreWorkflowRunWait
+            ? request => input.restoreWorkflowRunWait!({ ...request, accountId: params.accountId }) : undefined,
           nativeActionRuns: {
             get: async (runId, signal) => await input.machineActionDirectTargetTransport.invoke(
               SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId, includeStructured: true }, signal ? { signal } : undefined),

@@ -433,7 +433,7 @@ import {
 } from '../connectedServices/runs/rehydrateExecutionRunTargets';
 import { createExecutionRunRequesterHomePreparer } from '../connectedServices/runs/requesterHome';
 import { createAdoptedExecutionRunRootCleanup } from '../connectedServices/runs/createAdoptedExecutionRunRootCleanup';
-import { createExecutionRunConnectedServicesRunnerIdentityCapture } from '../connectedServices/runs/runnerIdentity';
+import { createAttachedRunWaitRestorer, createExecutionRunConnectedServicesRunnerIdentityCapture } from '../connectedServices/runs/runnerIdentity';
 import { resolveConnectedServiceMaterializedRootDir } from '../connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import {
   clearExecutionRunConnectedServicesCleanupReceipt,
@@ -1649,6 +1649,7 @@ export async function startDaemonSessionControlRuntime(
     stopControlServer: () => Promise<void>;
     initializeReattachedSessions: () => Promise<void>;
     activateRuntimeAuthRecoveryAfterStatePublication: () => void;
+    restoreDetachedRunWaits: (machine: ApiMachineClient) => void;
     connectedServiceAuthGroupPreTurnSwitchCoordinator: Readonly<{
       credentialHealthSwitchLeases: InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry<QualifiedConnectedAccountServiceRef>;
       switchBeforeTurn: (
@@ -11263,6 +11264,19 @@ export async function startDaemonSessionControlRuntime(
     // Absence of a requester file does not assign an unknown Session to Alice.
     return parentSessionId === null || tracked ? params.connectedServicesMaterializationBaseDir : null;
   };
+  const restoreRunQuotaWait = (runId: string, signal: AbortSignal, mayCheckAccount: boolean) =>
+    temporaryThrottleScheduler.restoreRunWait({
+      runId, signal,
+      ...(mayCheckAccount ? {
+        checkAccountLimit: async intent => {
+          const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(intent.serviceId);
+          if (!service || !intent.profileId || signal.aborted) return 'unavailable';
+          return await params.getConnectedServiceQuotasCoordinator('account_limit_check')?.checkAccountLimit({
+            account: { service, accountId: intent.profileId }, providerLimitId: null,
+          }) ?? 'unavailable';
+        },
+      } : {}),
+    });
   const captureExecutionRunConnectedServicesRunnerIdentity = createExecutionRunConnectedServicesRunnerIdentityCapture({
     get machineId() { return params.machineId; }, serverId: params.serverId ?? undefined, externalActionAccountId: params.externalActionAccountId ?? undefined,
     trackedSessionsByKey: params.trackedSessionsByKey, getApiMachineForSessions: params.getApiMachineForSessions,
@@ -18759,6 +18773,11 @@ export async function startDaemonSessionControlRuntime(
         executionRunConnectedServicesBridge.recoverRejectedStart,
       recoverConnectedServiceRuntimeFailureForExecutionRun:
         executionRunConnectedServicesBridge.recoverRuntimeFailure,
+      restoreConnectedServiceWaitForAttachedRun: createAttachedRunWaitRestorer({
+        captureRunnerIdentity: captureExecutionRunConnectedServicesRunnerIdentity,
+        wait: restoreRunQuotaWait,
+        cancel: runId => temporaryThrottleScheduler.finishRun(runId),
+      }),
       completeConnectedServiceRuntimeTurnForExecutionRun:
         executionRunConnectedServicesBridge.completeRuntimeTurn,
       refreshConnectedServiceRuntimeAuthForExecutionRun:
@@ -19339,6 +19358,15 @@ export async function startDaemonSessionControlRuntime(
           error: serializeAxiosErrorForLog(error),
         });
       });
+    },
+    restoreDetachedRunWaits: machine => {
+      if (isRuntimePublicationQuiescing()) return;
+      void machine.restoreRetainedRunWaits({
+        signal: shutdownCancellationDomains.daemonWorkSignal,
+        wait: (record, signal) => restoreRunQuotaWait(record.state.runId, signal,
+          !record.requesterWorkAttributionV1 || record.requesterWorkAttributionV1.accountId === params.externalActionAccountId),
+        cancel: runId => temporaryThrottleScheduler.finishRun(runId),
+      }).catch(() => logger.warn('[DAEMON RUN] Failed to restore execution run retry state'));
     },
     // K2: FSM-routed proactive quota pre-turn switch coordinator (consumed by the quotas
     // coordinator via startDaemonRuntimeBootstrap — replaces the old raw-signal coordinator).

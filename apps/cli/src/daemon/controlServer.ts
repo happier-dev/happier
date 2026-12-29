@@ -92,6 +92,10 @@ import {
   CONNECTED_SERVICE_RUN_REJECTED_START_PATH,
   CONNECTED_SERVICE_RUN_REFRESH_RUNTIME_AUTH_PATH,
   CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH,
+  CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH,
+  ConnectedServiceRunRestoreWaitRequestSchema,
+  ConnectedServiceRunRestoreWaitResultSchema,
+  type ConnectedServiceRunRestoreWaitHandler,
   CONNECTED_SERVICE_RUN_RUNTIME_TURN_COMPLETED_PATH,
   ConnectedServiceRunRuntimeTurnCompletedRequestSchema,
   ConnectedServiceRunRuntimeTurnCompletedResultSchema,
@@ -810,6 +814,7 @@ export function createDaemonControlApp({
   readBroughtAgentsForExecutionRun,
   recoverConnectedServicesRejectedStartForExecutionRun,
   recoverConnectedServiceRuntimeFailureForExecutionRun,
+  restoreConnectedServiceWaitForAttachedRun,
   completeConnectedServiceRuntimeTurnForExecutionRun,
   refreshConnectedServiceRuntimeAuthForExecutionRun,
   checkConnectedServicesGenerationForExecutionRun,
@@ -924,6 +929,7 @@ export function createDaemonControlApp({
   readBroughtAgentsForExecutionRun?: ConnectedServiceRunBroughtAgentsReader;
   recoverConnectedServicesRejectedStartForExecutionRun?: ConnectedServiceRunRejectedStartHandler;
   recoverConnectedServiceRuntimeFailureForExecutionRun?: ConnectedServiceRunRuntimeFailureRecoveryHandler;
+  restoreConnectedServiceWaitForAttachedRun?: ConnectedServiceRunRestoreWaitHandler;
   completeConnectedServiceRuntimeTurnForExecutionRun?: ConnectedServiceRunRuntimeTurnCompletedHandler;
   refreshConnectedServiceRuntimeAuthForExecutionRun?: ConnectedServiceRunRuntimeAuthRefreshHandler;
   checkConnectedServicesGenerationForExecutionRun?: ConnectedServiceRunGenerationCurrentHandler;
@@ -3332,6 +3338,26 @@ export function createDaemonControlApp({
     finally { lifetime.dispose(); }
   });
 
+  typed.post(CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH, {
+    schema: { body: ConnectedServiceRunRestoreWaitRequestSchema,
+      response: { 200: ConnectedServiceRunRestoreWaitResultSchema, 401: authSchema401,
+        503: ConnectedServiceRunRuntimeFailureRecoveryResultSchema } },
+    preHandler: requireRunMaterializeAuth,
+  }, async (request, reply) => {
+    if (admissionDrain.isPublicationQuiescing()) {
+      return reply.code(503).send({ status: 'failed', reason: 'runtime_recovery_unavailable' });
+    }
+    if (!restoreConnectedServiceWaitForAttachedRun) return { status: 'cancelled' as const };
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      const result = await restoreConnectedServiceWaitForAttachedRun(request.body, lifetime.signal);
+      if (result.status === 'cancelled' && !result.reason && admissionDrain.isPublicationQuiescing()) {
+        return reply.code(503).send({ status: 'failed', reason: 'runtime_recovery_unavailable' });
+      }
+      return result;
+    } finally { lifetime.dispose(); }
+  });
+
   typed.post(CONNECTED_SERVICE_RUN_RUNTIME_TURN_COMPLETED_PATH, {
     schema: { body: ConnectedServiceRunRuntimeTurnCompletedRequestSchema,
       response: { 200: ConnectedServiceRunRuntimeTurnCompletedResultSchema, 401: authSchema401 } },
@@ -5099,6 +5125,7 @@ export function startDaemonControlServer({
   readBroughtAgentsForExecutionRun,
   recoverConnectedServicesRejectedStartForExecutionRun,
   recoverConnectedServiceRuntimeFailureForExecutionRun,
+  restoreConnectedServiceWaitForAttachedRun,
   completeConnectedServiceRuntimeTurnForExecutionRun,
   refreshConnectedServiceRuntimeAuthForExecutionRun,
   checkConnectedServicesGenerationForExecutionRun,
@@ -5169,6 +5196,7 @@ export function startDaemonControlServer({
   readBroughtAgentsForExecutionRun?: ConnectedServiceRunBroughtAgentsReader;
   recoverConnectedServicesRejectedStartForExecutionRun?: ConnectedServiceRunRejectedStartHandler;
   recoverConnectedServiceRuntimeFailureForExecutionRun?: ConnectedServiceRunRuntimeFailureRecoveryHandler;
+  restoreConnectedServiceWaitForAttachedRun?: ConnectedServiceRunRestoreWaitHandler;
   completeConnectedServiceRuntimeTurnForExecutionRun?: ConnectedServiceRunRuntimeTurnCompletedHandler;
   refreshConnectedServiceRuntimeAuthForExecutionRun?: ConnectedServiceRunRuntimeAuthRefreshHandler;
   /** Exact run-key current-generation admission check before provider Send/Steer. */
@@ -5298,6 +5326,7 @@ export function startDaemonControlServer({
       readBroughtAgentsForExecutionRun,
       recoverConnectedServicesRejectedStartForExecutionRun,
       recoverConnectedServiceRuntimeFailureForExecutionRun,
+      restoreConnectedServiceWaitForAttachedRun,
       completeConnectedServiceRuntimeTurnForExecutionRun,
       refreshConnectedServiceRuntimeAuthForExecutionRun,
       checkConnectedServicesGenerationForExecutionRun,

@@ -62,6 +62,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
   callId: string;
   sidechainId: string;
   startedAtMs: number;
+  interruptedInputIds?: readonly string[];
   params: ExecutionRunManagerStartParams;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   controllers: Map<string, ExecutionRunController>;
@@ -641,7 +642,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     if (params.localInputId && occurrenceId && exactTurnId) {
       backendCtrl.currentInputTurn = {
         turnId: exactTurnId,
-        inputIds: [params.localInputId],
+        inputIds: [...new Set([...(args.interruptedInputIds ?? []), params.localInputId])],
         state: 'active',
       };
       const permissionBinding = backendCtrl.currentInputPermissionRequestStore;

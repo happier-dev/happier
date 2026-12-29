@@ -840,7 +840,9 @@ export class ApiSessionClient extends EventEmitter {
     private readonly activeExecutionRunIds = new Set<string>();
     private readonly executionRunActivityListeners = new Set<(activeCount: number) => void>();
     private executionRunWorkerUpdateSource: Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
-        'takeWorkerUpdate' | 'waitForWorkerUpdateChange' | 'prepareWorkerUpdates' | 'setWorkerUpdatePublisher'> | null = null;
+        'takeWorkerUpdate' | 'waitForWorkerUpdateChange' | 'prepareWorkerUpdates' | 'setWorkerUpdatePublisher'>
+        & Partial<Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
+            'restoreRetainedRunWaits'>> | null = null;
     private readonly pendingRequestSettlementAdmissions = new Set<Promise<void>>();
     private readonly pendingSessionTurnMutationUpdates = new Set<Promise<void>>();
     private lastFinishedTurnId: string | null = null;
@@ -5306,6 +5308,13 @@ export class ApiSessionClient extends EventEmitter {
         this.executionRunActivityListeners.add(listener);
         listener(this.activeExecutionRunIds.size);
         return () => this.executionRunActivityListeners.delete(listener);
+    }
+
+    async restoreAttachedExecutionRunWaits(): Promise<void> {
+        const source = this.executionRunWorkerUpdateSource;
+        if (!source?.restoreRetainedRunWaits) return;
+        const { createAttachedExecutionRunWaitRecovery } = await import('@/daemon/controlClient');
+        await source.restoreRetainedRunWaits(createAttachedExecutionRunWaitRecovery(this.sessionId));
     }
 
     setExecutionRunWorkerUpdateSource(source: NonNullable<ApiSessionClient['executionRunWorkerUpdateSource']>): void {

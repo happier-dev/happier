@@ -86,7 +86,8 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       if (request.providerBinding) throw new Error('Expected native sign-in without a Provider binding');
       if ('runId' in request && 'executionRun' in host) {
         return codex.sessions.open({ ...request, launchEnvironment: {
-          values: { ...request.launchEnvironment?.values, ...launchEnvironment.values },
+          // Preserve the Run's account selection from the daemon. The fixture supplies the native home.
+          values: { ...launchEnvironment.values, ...request.launchEnvironment?.values, CODEX_HOME: directory },
           unset: request.launchEnvironment?.unset?.filter(key => !Object.hasOwn(launchEnvironment.values, key)) ?? [],
         } }, { ...host, executionRun: { ...host.executionRun, services: { ...host.executionRun.services, nativeHome, auth } } });
       }

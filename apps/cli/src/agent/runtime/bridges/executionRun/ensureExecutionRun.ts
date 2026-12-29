@@ -54,6 +54,7 @@ export async function ensureExecutionRun(args: Readonly<{
     signal?: AbortSignal;
     /** Host-only: the caller will couple bounded recovery to an admitted input. */
     inputFollowsResume?: boolean;
+    continuationAfterRestart?: 'resume' | 'restart_input';
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   }>;
@@ -121,7 +122,7 @@ export async function ensureExecutionRun(args: Readonly<{
         : 'Use session.message.send with the Run recipient, requestedAction={v:2,kind:"recover_execution_run"}, a fresh localId and a message to recover this failed bounded Run',
       resumeFailureKind: 'permanent' };
   }
-  if (lifecycle.projection.state === 'unavailable') {
+  if (lifecycle.projection.state === 'unavailable' && !args.params.continuationAfterRestart) {
     if (lifecycle.unavailableReason === 'explicit_resume_required') {
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Explicit resume required', resumeFailureKind: 'permanent' };
     }
@@ -384,6 +385,7 @@ export async function ensureExecutionRun(args: Readonly<{
     controllers: args.controllers,
     budgetRegistry: args.budgetRegistry,
     finishRun: args.finishRun,
+    continuationAfterRestart: args.params.continuationAfterRestart,
     createRuntime: ({ controllerOccurrenceId, backendId, backendTarget, permissionMode, causalPermissionAuthority, accountSettings, onConnectedServicesSelection, onConnectedServicesRegistration, start }) =>
       args.createRuntime({
         runId: args.runId,

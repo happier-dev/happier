@@ -89,6 +89,12 @@ const RetainedRunStateSchema = z.strictObject({
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
   turnInFlight: ExecutionRunPublicStateSchema.shape.turnInFlight,
   usageLimitRecovery: ExecutionRunPublicStateSchema.shape.usageLimitRecovery,
+  interruptedInput: z.optional(z.strictObject({
+    continuationInputId: z.string().check(z.minLength(1)),
+    turnId: z.string().check(z.minLength(1)),
+    text: z.string(),
+    reachedAgent: z.boolean(),
+  })),
   nativeRuntimeActivity: z.optional(z.literal('active')),
   startContentOmissions: ExecutionRunPublicStateSchema.shape.startContentOmissions,
   connectedServicesDefaultWarning: ExecutionRunPublicStateSchema.shape.connectedServicesDefaultWarning,
@@ -185,7 +191,7 @@ export function isRestingExecutionRunAfterHostLoss(run: ExecutionRunState): bool
 
 export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, nowMs: number): RetainedExecutionRunRecord {
   if (record.state.status !== 'running') return record;
-  const { usageLimitRecovery: _waitDisplay, ...run } = record.state;
+  const { usageLimitRecovery: _waitDisplay, interruptedInput: _interruptedInput, ...run } = record.state;
   const current = run.inputTurns?.current;
   const terminalOccurrenceId = `${EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX}${run.runId}:${record.ownerProcessStartTimeMs ?? record.ownerPid}:${run.inputTurns?.occurrenceId ?? run.startedAtMs}`;
   if (run.finishedAtMs !== undefined) {
@@ -195,7 +201,7 @@ export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, 
         ? { inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: { ...current, state: 'completed' } } } : {}),
     } };
   }
-  if (isRestingExecutionRunAfterHostLoss(run)) {
+  if (!record.state.interruptedInput && isRestingExecutionRunAfterHostLoss(run)) {
     // The existing checkpoint already describes an idle conversation.
     return record;
   }

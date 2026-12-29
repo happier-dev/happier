@@ -588,6 +588,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
   cancelSession?: typeof cancelSessionInput;
   homeOrigin?: ReturnType<typeof import('./workflowRunStorageClient').createWorkflowHomeOriginInput>;
   observeRun?: typeof observeWorkflowDetachedExecutionRunInput;
+  restoreWorkflowRunWait?: import('./detachedRunRecovery').RestoreWorkflowRunWait;
   nativeActionOperations?: Readonly<{
     findAction?: (execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>,
       signal?: AbortSignal) => Promise<Readonly<{
@@ -1177,6 +1178,10 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     }
 
     return await observeWorkflowDetachedRunRecovery(params, { ...input, execution,
-      startedOnMachineId: input.progress.workspace?.descriptor?.machineId });
+      startedOnMachineId: input.progress.workspace?.descriptor?.machineId,
+      workflowRunId: input.run?.id,
+      ...(input.progress.observationDeadline?.kind === 'at'
+        ? { deadlineMs: Date.parse(input.progress.observationDeadline.expiresAt) } : {}),
+    });
   };
 }

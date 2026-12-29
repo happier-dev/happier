@@ -42,10 +42,12 @@ export function readExecutionRunTurnInFlight(
 }
 
 export function readExecutionRunUsageLimitWait(
-  status: ExecutionRunState['status'],
+  run: Pick<ExecutionRunState, 'status' | 'usageLimitRecovery'>,
   controller?: ExecutionRunController | null,
 ): ExecutionRunPublicState['usageLimitRecovery'] {
-  return status === 'running' && controller?.kind === 'backend' ? controller.recoveryWait?.display : undefined;
+  if (run.status !== 'running') return undefined;
+  if (controller?.kind === 'backend') return controller.recoveryWait?.display;
+  return run.usageLimitRecovery;
 }
 
 /** The same owner projection serves retained readers and live controller reads. */
@@ -55,7 +57,7 @@ export function projectExecutionRunPublicState(
   voiceTurnInFlight?: boolean,
 ): ExecutionRunPublicState {
   const turnInFlight = readExecutionRunTurnInFlight(run, controller, voiceTurnInFlight);
-  const usageLimitRecovery = readExecutionRunUsageLimitWait(run.status, controller);
+  const usageLimitRecovery = readExecutionRunUsageLimitWait(run, controller);
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: run.launch?.modelSelection?.modelId ?? run.launch?.modelId,
     sessionConfigOptionOverrides: run.launch?.sessionConfigOptionOverrides,

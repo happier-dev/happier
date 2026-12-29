@@ -13,6 +13,25 @@ import type { CreateExecutionRunConnectedServicesBridgeDeps } from './executionR
 import { takePendingRunTeamAccount } from './pendingRunTeamAccount';
 import { trackedSessionOnProcess, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { logger } from '@/ui/logger';
+import type { ConnectedServiceRunRestoreWaitHandler } from './materializeContract';
+import type { RestoredRunWaitResult } from '../runtimeAuth/temporaryThrottleRetryScheduler';
+
+export function createAttachedRunWaitRestorer(params: Readonly<{
+  captureRunnerIdentity: CreateExecutionRunConnectedServicesBridgeDeps['captureRunnerIdentity'];
+  wait(runId: string, signal: AbortSignal, mayCheckAccount: boolean): Promise<RestoredRunWaitResult>;
+  cancel(runId: string): Promise<void>;
+}>): ConnectedServiceRunRestoreWaitHandler {
+  return async ({ runId, runnerPid, sessionId, operation }, signal) => {
+    const runner = await params.captureRunnerIdentity({ runId, runnerPid, expectedParentSessionId: sessionId });
+    if (signal.aborted || !runner || 'failureCause' in runner || !runner.isCurrent()) return { status: 'cancelled' };
+    if (operation === 'cancel') {
+      await params.cancel(runId);
+      return { status: 'cancelled' };
+    }
+    const result = await params.wait(runId, signal, runner.lentAccountsOwnMachine === true);
+    return runner.isCurrent() ? result : { status: 'cancelled' };
+  };
+}
 
 export type RetainedRunStateReadFailure = Readonly<{ failureCause: ActionFailureCauseV1 }>;
 

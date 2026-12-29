@@ -220,6 +220,8 @@ export async function initializeBackendRunSession(
       ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
       ...(requireDaemonAck ? { requireDaemonAck: true } : {}),
     })
+    // The daemon must know this Session's current runner before it can restore a Run's wait.
+    void reportPromise.then(() => session.restoreAttachedExecutionRunWaits?.()).catch(() => {})
     if (mode === 'background') {
       void reportPromise.catch(() => {})
       return Promise.resolve()

@@ -35,6 +35,22 @@ export const CONNECTED_SERVICE_RUN_GENERATION_CURRENT_PATH = '/connected-service
 export const CONNECTED_SERVICE_RUN_REJECTED_START_PATH = '/connected-service-run/rejected-start';
 export const CONNECTED_SERVICE_RUN_REFRESH_RUNTIME_AUTH_PATH = '/connected-service-run/refresh-runtime-auth';
 export const CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH = '/connected-service-run/recover-runtime-failure';
+export const CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH = '/connected-service-run/restore-wait';
+export const ConnectedServiceRunRestoreWaitRequestSchema = z.strictObject({
+    operation: z.enum(['wait', 'cancel']),
+    runId: z.string().check(z.trim(), z.minLength(1)),
+    runnerPid: z.number().check(z.int(), z.positive()),
+    sessionId: z.string().check(z.trim(), z.minLength(1)),
+});
+export const ConnectedServiceRunRestoreWaitResultSchema = z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('resumed'), input: z.string() }),
+    z.strictObject({ status: z.literal('cancelled'), reason: z.optional(z.literal('reconnect_required')) }),
+    z.strictObject({ status: z.literal('unavailable') }),
+]);
+export type ConnectedServiceRunRestoreWaitRequest = z.infer<typeof ConnectedServiceRunRestoreWaitRequestSchema>;
+export type ConnectedServiceRunRestoreWaitHandler = (
+    request: ConnectedServiceRunRestoreWaitRequest, signal: AbortSignal,
+) => Promise<z.infer<typeof ConnectedServiceRunRestoreWaitResultSchema>>;
 export const CONNECTED_SERVICE_RUN_RUNTIME_TURN_COMPLETED_PATH = '/connected-service-run/runtime-turn-completed';
 export const CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH = '/connected-service-run/applied-parent-selection';
 /** The own Agents a guest's device sent for the Runs of their Session. Asked before a Run's accounts, because the Agent decides which it can use. */

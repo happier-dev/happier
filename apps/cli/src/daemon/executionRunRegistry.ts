@@ -38,6 +38,7 @@ import {
   RetainedExecutionRunRecordSchema, projectRetainedExecutionRunState, projectExecutionRunHostLoss,
   type RetainedExecutionRunRecord,
 } from '@/agent/runtime/bridges/executionRun/retainedState';
+import { hasPersistedExecutionRunRecoveryWait } from './connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId, shouldWakeParentForExecutionRunUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
@@ -636,6 +637,7 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
         ...state, ownedVendorSessionId: state.ownedVendorSessionId ?? current?.state.ownedVendorSessionId,
         nativeRuntimeActivity: ownerPid !== null && state.status === 'running' ? state.nativeRuntimeActivity : undefined,
         usageLimitRecovery: ownerPid !== null && state.status === 'running' ? state.usageLimitRecovery : undefined,
+        interruptedInput: state.status === 'running' ? state.interruptedInput : undefined,
       }), ...(pendingEventId ? { terminalEventId: pendingEventId } : {}),
     };
     // Equal checkpoints neither rewrite the sealed file nor wake live-work readers.
@@ -883,6 +885,11 @@ async function reconcileRetainedExecutionRunRecordInternal(
         return record;
       }
       if (!await isRetainedRunOwnerAlive(record, params.isPidAlive)) {
+        if (record.state.interruptedInput && hasPersistedExecutionRunRecoveryWait(runId)) {
+          params.onReconciled?.(record, true);
+          params.onRestingWithoutHost?.(record);
+          return record;
+        }
         const lost = projectExecutionRunHostLoss(record, params.nowMs);
         if (lost === record) {
           if (record.state.nativeRuntimeActivity) {

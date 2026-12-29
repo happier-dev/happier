@@ -1055,6 +1055,16 @@ export class ApiMachineClient {
         await this.rpcLifecycleRegistrations.at(-1)?.releaseCompletedWorkflowRuns?.(workflowRunId, accountId);
     }
 
+    async restoreRetainedRunWaits(recovery: Parameters<NonNullable<MachineRpcLifecycleRegistration['restoreRetainedRunWaits']>>[0]): Promise<void> {
+        if (this.projectionSchedulingClosed) return;
+        await this.rpcLifecycleRegistrations.at(-1)?.restoreRetainedRunWaits?.(recovery);
+    }
+
+    async restoreWorkflowRunWait(input: Parameters<NonNullable<MachineRpcLifecycleRegistration['restoreWorkflowRunWait']>>[0]) {
+        if (this.projectionSchedulingClosed) return;
+        return await this.rpcLifecycleRegistrations.at(-1)?.restoreWorkflowRunWait?.(input);
+    }
+
     /** Project the installed detached Run owner's exact active resume attempt. */
     captureExecutionRunResumeMaterialization(runId: string, occurrenceId: string): ExecutionRunResumeMaterializationAuthority | null {
         if (this.projectionSchedulingClosed) return null;

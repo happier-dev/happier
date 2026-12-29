@@ -53,7 +53,7 @@ import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type { CreateCliExecutionRunBackendParams, EngineResolutionAgent } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { AgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { continueNativeRuntimeAfterFailure, createRecoveringAgentSessionRuntime, NativeRuntimeRecoveryAttempt, projectNativeRecoveryRefusal } from './hostRuntime/recovery';
+import { continueNativeRuntimeAfterFailure, createRecoveringAgentSessionRuntime, NativeRuntimeRecoveryAttempt, projectNativeRecoveryRefusal, type RecoveryProgress } from './hostRuntime/recovery';
 import { withRunScopedSessionContext } from './runtime/sessionContext';
 import {
     createPluginInteractionsService,
@@ -1365,6 +1365,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     let disposed = false;
     let disposePromise: Promise<void> | null = null;
     let openingInitialInput = false;
+    let activeInputText = '';
+    let activeInputReachedAgent = false;
     let providerWorkObserved = false;
     let rejectedStart: ExecutionRunRejectedStartError | null = null;
     let checkpointId: string | null = null;
@@ -1578,6 +1580,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 },
                 prepare: params.options.prepareRuntimeFailureRecovery!,
                 turnId: interruptedOriginId,
+                originalText: activeInputText,
+                reachedAgent: activeInputReachedAgent || !usesSharedConversation,
                 attempt,
                 onRecoveryProgress: publishRecoveryProgress,
                 retireNative,
@@ -1612,8 +1616,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         }
     }
 
-    function publishRecoveryProgress(event: Parameters<NativeRuntimeRecoveryAttempt['beginWaiting']>[0]
-        | Extract<ExecutionRunHostRuntimeEvent, { kind: 'recovery-wait-ended' }>): void {
+    function publishRecoveryProgress(event: RecoveryProgress): void {
         for (const listener of runtimeEventListeners) listener(event);
     }
 
@@ -1766,6 +1769,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             return;
         }
         if (event.kind === 'input-accepted' || event.kind === 'input-rejected' || event.kind === 'input-custody-unknown') {
+            if (event.kind === 'input-accepted') activeInputReachedAgent = true;
             if (event.kind === 'input-accepted' && recovery && !recovery.signal.aborted
                 && event.inputIds.length === 1 && event.inputIds[0] === recovery.continuationInputId) {
                 const accepted = recovery;
@@ -1856,6 +1860,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         options: Parameters<AgentExecutionRunRuntime['send']>[1],
         steer?: ExecutionRunNativeInputContext,
     ): Promise<Awaited<ReturnType<AgentExecutionRunRuntime['send']>> & Readonly<{ retryable?: boolean }>> {
+        if (!steer && (!recovery || options?.localInputId !== recovery.continuationInputId)) {
+            activeInputText = input.text;
+            activeInputReachedAgent = false;
+        }
         // The caller's current mode is host-private admission metadata. Only
         // the existing public SDK options cross the Agent boundary, including
         // when recovery resends the host's admitted input metadata.
@@ -2094,6 +2102,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 nativeRuntime = opened;
                 openingInitialInput = request.kind === 'create';
                 if (request.kind === 'resume') checkpointId = request.checkpointId;
+                if (request.kind === 'create') activeInputText = request.input.text;
                 if (request.kind === 'create') admittedInputMeta = {
                     ...(initialActionAttribution
                         ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(initialActionAttribution) } : {}),

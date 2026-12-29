@@ -155,8 +155,9 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   attachRetainedRunSessionInput?: AttachRetainedRunSessionInput;
   registerRunOccurrence?: (params: Parameters<AttachRetainedRunSessionInput>[0]) => () => void;
   projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
+  continuationAfterRestart?: 'resume' | 'restart_input';
 }>): Promise<ExecutionRunEnsureResult> {
-  if (args.run.retentionPolicy !== 'resumable') {
+  if (args.run.retentionPolicy !== 'resumable' && !args.continuationAfterRestart) {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not resumable', resumeFailureKind: 'permanent' };
   }
 
@@ -171,10 +172,11 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   }
 
   const providerSessionId =
-    args.run.resumeHandle?.kind === 'provider_session.v1' && areExecutionRunBackendTargetsEqual(convertBackendTargetRefV2ToV1(args.run.resumeHandle.backendTarget), args.run.backendTarget)
+    args.continuationAfterRestart !== 'restart_input' && args.run.resumeHandle?.kind === 'provider_session.v1'
+      && areExecutionRunBackendTargetsEqual(convertBackendTargetRefV2ToV1(args.run.resumeHandle.backendTarget), args.run.backendTarget)
       ? args.run.resumeHandle.providerSessionId
       : null;
-  if (!providerSessionId) {
+  if (!providerSessionId && args.continuationAfterRestart !== 'restart_input') {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Missing resume handle', resumeFailureKind: 'permanent' };
   }
 
@@ -334,12 +336,13 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   };
 
   try {
-    const canResume = await backend.readResumeSupport({ captureReplay: wantsReplayCapture, required: true });
+    const canResume = providerSessionId
+      ? await backend.readResumeSupport({ captureReplay: wantsReplayCapture, required: true }) : false;
     if (!isCurrentResumeOccurrence()) {
       await retireResumeOccurrence();
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
     }
-    if (!canResume) {
+    if (providerSessionId && !canResume) {
       rollbackProvisionalResume();
       await retireResumeOccurrence();
       return {
@@ -349,14 +352,14 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
         resumeFailureKind: 'permanent',
       };
     }
-    resumeCtrl.backendSupportsResume = true;
+    resumeCtrl.backendSupportsResume = canResume;
 
     const { writesSteps } = pageOutput;
     const sendAcp: ExecutionRunTranscriptPublisher = publishDetachedRunTranscript ?? (writesSteps ? args.sendAcp : async () => {});
     const computeSidechainStreamText = createExecutionRunSidechainStreamText(profile);
 
     const loaded = await backend.provisionRuntime({
-      resumeRuntimeId: providerSessionId,
+      ...(providerSessionId ? { resumeRuntimeId: providerSessionId } : {}),
       ...(wantsReplayCapture ? { captureReplay: true } : {}),
     });
     if (!isCurrentResumeOccurrence()) {
@@ -374,7 +377,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       liveTranscript: writesSteps ? args.streamedTranscriptSession : null,
       parentProvider: args.parentProvider,
       runs: args.runs,
-      backendSupportsResume: true,
+      backendSupportsResume: canResume,
       writeActivityMarker: args.writeActivityMarker,
       getNowMs: args.getNowMs,
       getPermissionRequestStore: args.getPermissionRequestStore,
@@ -403,7 +406,8 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       error: undefined,
       // A resumed controller doesn't report usage, so what came before would be shown as the whole.
       workflowUsage: undefined,
-      resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(args.run.backendTarget), providerSessionId },
+      resumeHandle: providerSessionId
+        ? { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(args.run.backendTarget), providerSessionId } : undefined,
       ...(preparedRegistration ? { launch: {
         ...(current.launch ?? {}), connectedServicesRegistration: preparedRegistration,
       } } : {}),
