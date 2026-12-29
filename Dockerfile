@@ -184,7 +184,7 @@ RUN node --conditions=happier-source --import=./packages/cli-common/registerSour
     "{\"repoDir\":\"/repo\",\"outputDir\":\"/repo/apps/ui/.expo/hstack/docker-source-inputs\",\"inventoryPath\":\"$HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY\"}"
 COPY apps/browser-extension/tabGroupStatus.js ./apps/browser-extension/tabGroupStatus.js
 RUN rm -rf apps/ui/dist
-RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir dist --max-workers 1
+RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir dist --max-workers 4
 RUN node apps/ui/tools/voice/webVadAssets.cjs apps/ui/dist
 RUN node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/writeWebAppCsp.mjs apps/ui/dist /repo/webapp-csp.conf
 RUN node scripts/pipeline/release/precompress-ui-web-assets.mjs --dir apps/ui/dist --gzip-only
