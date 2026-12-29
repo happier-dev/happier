@@ -1126,6 +1126,7 @@
 | `./agents` | `readClaudeAssistantModelId` | value | any |
 | `./agents` | `readClaudeSettingSourcesV2` | value | any |
 | `./agents` | `resolveModelDisplayName` | value | any |
+| `./agents/claude-argv` | `CLAUDE_CLI_DIRECTORY_FLAGS` | value | any |
 | `./agents/runtime` | `ACP_AGENT_CLI_TRANSPORT_TIMEOUTS` | value | daemon |
 | `./agents/runtime` | `ACP_HAPPIER_MCP_BRIDGE_STATIC_APPROVAL_TOOL_NAMES` | value | daemon |
 | `./agents/runtime` | `ACP_WRITE_LIKE_PERMISSION_KINDS` | value | daemon |
@@ -4099,6 +4100,7 @@
 | `./scm/hosting` | `resolveScmHostingProviderFollowupAllowedBaseUrl` | value | any |
 | `./scm/hosting/runtime` | `readCurrentHostingProviderRuntimeServices` | value | daemon |
 | `./scm/hosting/runtime` | `runWithHostingProviderRuntimeServices` | value | daemon |
+| `./scm/remote-identity` | `parseScmRemoteUrl` | value | any |
 | `./secrets` | `HostedWorkerSecretPurposeV1` | type | any |
 | `./secrets` | `HostedWorkerSecretPurposeV1Schema` | value | any |
 | `./secrets` | `MachineConnectorSecretsService` | type | cli |
@@ -4533,6 +4535,8 @@
 | `./sessions/file-stores` | `sessionFileNameMatchesSessionId` | value | daemon |
 | `./sessions/file-stores` | `verifyFileAppendWitness` | value | daemon |
 | `./sessions/file-stores` | `verifyOrderedChatRecordPrefix` | value | daemon |
+| `./sessions/file-stores/identity` | `parseSessionIdFromFileName` | value | daemon |
+| `./sessions/file-stores/identity` | `readSessionIdFromFileHead` | value | daemon |
 | `./sessions/subagents` | `ExecutionRunProfileContribution` | type | any |
 | `./sessions/subagents` | `ParticipantMessageV1` | type | any |
 | `./sessions/subagents` | `ParticipantRecipientV1` | type | any |

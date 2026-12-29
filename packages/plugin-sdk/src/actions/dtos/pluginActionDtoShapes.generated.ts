@@ -15225,6 +15225,24 @@ export type ActionDtoShape_3ad743e3e67bca81 = [
         area?: 'aside' | 'main' | undefined;
     }
 ][0];
+export type ActionDtoShape_3adcb76d4c9fa451 = [
+    {
+        id: string;
+        subject: ActionDtoShape_e8792491a074e8b4;
+        expiresAt: null | number;
+        maxUses: null | number;
+        useCount: number;
+        isConsentRequired: boolean;
+        networkOff: boolean;
+        createdAt: number;
+        updatedAt: number;
+        keyDerivation: 'fragment_v1' | 'legacy_token_v1';
+        audience?: 'signed_in' | undefined;
+        addressRevision?: string | undefined;
+        commentMode?: 'off' | 'open' | 'view_only' | undefined;
+        commentVisibility?: 'everyone' | 'own_and_replies' | undefined;
+    }
+][0];
 export type ActionDtoShape_3add2a67c17772cb = [
     {
         [x: string]: unknown;
@@ -16127,23 +16145,6 @@ export type ActionDtoShape_3f2f287d4ad560fc = [
 export type ActionDtoShape_3f33ed93820b60c7 = [
     null | ActionDtoShape_bb5843e88d489d14 | ActionDtoShape_d40caff5fd7d8afd | ActionDtoShape_9f1c13ffea3e5d17 | ActionDtoShape_3a1a056806277046 | ActionDtoShape_3fd8f43ef964403d
 ][0];
-export type ActionDtoShape_3f3a2f548ec84c5e = [
-    {
-        id: string;
-        subject: ActionDtoShape_e8792491a074e8b4;
-        expiresAt: null | number;
-        maxUses: null | number;
-        useCount: number;
-        isConsentRequired: boolean;
-        networkOff: boolean;
-        createdAt: number;
-        updatedAt: number;
-        keyDerivation: 'fragment_v1' | 'legacy_token_v1';
-        audience?: 'signed_in' | undefined;
-        commentMode?: 'off' | 'open' | 'view_only' | undefined;
-        commentVisibility?: 'everyone' | 'own_and_replies' | undefined;
-    }
-][0];
 export type ActionDtoShape_3f3b39d5e1a2a163 = [
     undefined | ActionDtoShape_42c681295e335484
 ][0];
@@ -16451,6 +16452,36 @@ export type ActionDtoShape_4069a5ea4f181628 = [
 ][0];
 export type ActionDtoShape_406b707a80bba5e0 = [
     undefined | ActionDtoShape_0e74757dbe326091
+][0];
+export type ActionDtoShape_4070eea8fcb34961 = [
+    {
+        id: string;
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
+        encryptionMode: 'e2ee' | 'plain';
+        header: string;
+        headerVersion: number;
+        body: string;
+        bodyVersion: number;
+        publicAudience: 'none' | 'retained';
+        dataEncryptionKey: string;
+        seq: number;
+        createdAt: number;
+        updatedAt: number;
+        ownerAccountId?: string | undefined;
+        owner?: ActionDtoShape_7329bd0273040256;
+        canManageGrants?: boolean | undefined;
+        canDelete?: boolean | undefined;
+        ownerDisplayName?: null | string | undefined;
+        kind?: 'other' | 'plugin_ui' | 'prompt' | 'skill' | 'widget_area_layout' | 'widget_definition' | 'widget_layout_fragment' | 'work_board' | null | undefined;
+        kindHint?: null | string | undefined;
+        hasOpenDesignPreviewLink?: true | undefined;
+        hasOpenLinkedPublication?: true | undefined;
+        sharedTeamIds?: string[] | undefined;
+        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
+        provenance?: null | string | undefined;
+        provenanceDataEncryptionKey?: null | string | undefined;
+        bodyWrittenBy?: string | undefined;
+    }
 ][0];
 export type ActionDtoShape_40761e38b388330d = [
     (ActionDtoShape_7550b0b7846f7a81)[] | undefined | ActionDtoShape_a3772375c0262535 | ActionDtoShape_8539b5164cd85b57 | ActionDtoShape_02645041612f69fa
@@ -39892,35 +39923,6 @@ export type ActionDtoShape_9cdfdeb3c50094c0 = [
         localCause: 'native_route_not_found';
         route: 'configure' | 'delete' | 'inspect' | 'pull' | 'run' | 'stop';
         httpStatus: 404;
-    }
-][0];
-export type ActionDtoShape_9ced4c70d69ff6af = [
-    {
-        id: string;
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
-        encryptionMode: 'e2ee' | 'plain';
-        header: string;
-        headerVersion: number;
-        body: string;
-        bodyVersion: number;
-        publicAudience: 'none' | 'retained';
-        dataEncryptionKey: string;
-        seq: number;
-        createdAt: number;
-        updatedAt: number;
-        ownerAccountId?: string | undefined;
-        owner?: ActionDtoShape_7329bd0273040256;
-        canManageGrants?: boolean | undefined;
-        canDelete?: boolean | undefined;
-        ownerDisplayName?: null | string | undefined;
-        kind?: 'other' | 'plugin_ui' | 'prompt' | 'skill' | 'widget_area_layout' | 'widget_definition' | 'widget_layout_fragment' | 'work_board' | null | undefined;
-        kindHint?: null | string | undefined;
-        hasOpenDesignPreviewLink?: true | undefined;
-        sharedTeamIds?: string[] | undefined;
-        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
-        provenance?: null | string | undefined;
-        provenanceDataEncryptionKey?: null | string | undefined;
-        bodyWrittenBy?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_9cf39fd420c18028 = [

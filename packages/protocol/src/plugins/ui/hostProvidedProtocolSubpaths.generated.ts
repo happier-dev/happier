@@ -1612,6 +1612,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/home/governance/compute',
     '@happier-dev/protocol/home/governance/errors',
     '@happier-dev/protocol/home/governance/index',
+    '@happier-dev/protocol/home/governance/mtlsMappingReviewV1',
     '@happier-dev/protocol/home/governance/plansEditor',
     '@happier-dev/protocol/home/governance/policy',
     '@happier-dev/protocol/home/governance/projection',

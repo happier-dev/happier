@@ -1613,6 +1613,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/home/governance/compute': () => require('@happier-dev/protocol/home/governance/compute'),
     '@happier-dev/protocol/home/governance/errors': () => require('@happier-dev/protocol/home/governance/errors'),
     '@happier-dev/protocol/home/governance/index': () => require('@happier-dev/protocol/home/governance/index'),
+    '@happier-dev/protocol/home/governance/mtlsMappingReviewV1': () => require('@happier-dev/protocol/home/governance/mtlsMappingReviewV1'),
     '@happier-dev/protocol/home/governance/plansEditor': () => require('@happier-dev/protocol/home/governance/plansEditor'),
     '@happier-dev/protocol/home/governance/policy': () => require('@happier-dev/protocol/home/governance/policy'),
     '@happier-dev/protocol/home/governance/projection': () => require('@happier-dev/protocol/home/governance/projection'),
