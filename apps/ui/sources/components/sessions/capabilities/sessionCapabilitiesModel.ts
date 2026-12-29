@@ -38,7 +38,10 @@ export type SessionCapabilitiesLastKnown = Readonly<{
     costs: ReadonlyMap<string, CapabilityCost>;
 }>;
 export type SessionCapabilityAddItem = Readonly<{ kind: 'skill' | 'mcp_server'; id: string; title: string; readOnlyReason: SessionCapabilityRowModel['readOnlyReason'] }>;
+type AccountPreview = Readonly<{ machineError: string | null; machineSelected: boolean; portableOnly: boolean }>;
+
 export type SessionCapabilitiesModel = Readonly<{
+    accountPreview?: AccountPreview;
     chipLabel: string; counts: Readonly<{ skills: number; mcp: number }>; attention: boolean;
     groups: readonly Readonly<{ kind: 'skills' | 'mcp'; title: string; trailing: string;
         rows: readonly SessionCapabilityRowModel[]; nativeRow: Readonly<{ machineName: string; agentName: string; rows: readonly SessionCapabilityRowModel[] }> | null }>[];
@@ -50,6 +53,7 @@ export type SessionCapabilitiesModel = Readonly<{
 }>;
 export type SessionCapabilitiesModelInput = Readonly<{
     view: SessionCapabilitiesViewInput | null; state: SessionCapabilitiesModel['state'];
+    accountPreview?: AccountPreview;
     selection?: SessionCapabilitySelectionV1; context?: ReachContextV1;
     /** Several Sessions edited at once: an item that differs between them reads "On in 2 of 6 sessions". */
     bulk?: Readonly<{
@@ -368,6 +372,7 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
             nativeRow: nativeRows?.length && input.nativeSkills ? { machineName: input.nativeSkills.machineName, agentName: input.nativeSkills.agentName, rows: nativeRows } : null },
             { kind: 'mcp', title: t('capabilities.session.mcpServers'), trailing: trailing(mcp, perTurnLabel), rows: mcp, nativeRow: null }],
         addItems, applyNotice: notice, pendingNote: notice?.text ?? null, costKnown: knownPerTurnCost,
+        ...(input.accountPreview ? { accountPreview: input.accountPreview } : {}),
         // Before the first preview there is nothing to be unknown about: the footer waits silently.
         costLine: knownPerTurnCost ? perTurnLabel
             : input.view === null && input.state === 'resolving' ? '' : t('capabilities.session.costUnknown'), state: input.state };

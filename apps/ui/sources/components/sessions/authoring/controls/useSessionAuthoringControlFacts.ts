@@ -324,14 +324,10 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         response: machineCapabilitiesSnapshot?.response,
     });
 
-    // An MCP selection is previewed for an Agent against one exact Machine and
-    // folder; without both there is no truthful preview, so the field stays
-    // explicitly unavailable rather than showing an unscoped list.
-    const mcp = React.useMemo<SessionAuthoringMcpContext | undefined>(() => (
-        machineId === null || directory.length === 0
-            ? undefined
-            : { machineId, machineName, directory, serverId }
-    ), [directory, machineId, machineName, serverId]);
+    const mcp = React.useMemo<SessionAuthoringMcpContext>(
+        () => ({ machineId, machineName, directory, serverId }),
+        [directory, machineId, machineName, serverId],
+    );
 
     /**
      * The Home and execution Machine a Connected Service binding is authored against.

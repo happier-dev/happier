@@ -7,6 +7,7 @@ import { readSessionCapabilityOverrideV1, setSessionCapabilitySelectionItemV1 } 
 import type { SessionCapabilitiesChange } from './SessionCapabilitiesContent';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -100,6 +101,7 @@ async function render(
   state: 'ready' | 'error' | 'machine_unreachable' | 'resolving' = 'ready',
   options: Readonly<{
     preview?: boolean;
+    accountPreview?: Parameters<typeof buildSessionCapabilitiesModel>[0]['accountPreview'];
     mcpStatus?: Parameters<typeof buildSessionCapabilitiesModel>[0]['mcpStatus'];
     knownRows?: Readonly<{ skills: number; mcp: number }>;
     kind?: Parameters<typeof SessionCapabilitiesContent>[0]['kind'];
@@ -115,6 +117,7 @@ async function render(
   const model = buildSessionCapabilitiesModel({
     view: options.preview === false ? null : view(entries),
     state,
+    ...(options.accountPreview ? { accountPreview: options.accountPreview } : {}),
     readOnly: false,
     names,
     rules: (_kind, id) => [
@@ -387,6 +390,19 @@ describe('SessionCapabilitiesContent', () => {
         (node) => node.props?.testID === 'caps:empty:skills',
       ),
     ).toHaveLength(0);
+  });
+
+  it('explains a refused Machine preview while accepting an Account Skill selection', async () => {
+    const { screen, changes } = await render(
+      [{ kind: 'skill', id: 'code-review', ruleOn: false, override: null }],
+      'error',
+      { accountPreview: { machineError: 'agent_isolation_unavailable', machineSelected: true, portableOnly: false } },
+    );
+    expect(screen.findByTestId('caps:error')).toBeNull();
+    expect(screen.getTextContent()).toContain(t('errors.agentIsolationUnavailable'));
+    await press(screen, 'caps:add');
+    await press(screen, 'caps:add:pick:skill:code-review');
+    expect(changes).toEqual([{ kind: 'skill', id: 'code-review', state: 'on' }]);
   });
 
   it('holds the groups open while the first preview loads: both headings, placeholder rows, a silent footer cost, and no empty claim', async () => {

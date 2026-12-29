@@ -7,7 +7,7 @@ import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/prot
 import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { SpawnCapabilitiesPreviewOutputV1Schema, type SpawnCapabilitiesPreviewInputV1, type SpawnCapabilitiesPreviewOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
+import { resolveSpawnCapabilitiesPreviewPlacementV1, SpawnCapabilitiesPreviewOutputV1Schema, type SpawnCapabilitiesPreviewInputV1, type SpawnCapabilitiesPreviewOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import { isMachineRequestReachabilityFailure } from '@/sync/domains/machines/reachability/machineReachability';
 import { isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 import { setSessionCapabilitySelectionItem } from './sessionCapabilitySelectionState';
@@ -55,6 +55,7 @@ export function useNewSessionCapabilities(draft: CapabilityPreviewContext & Read
     const primaryScope = useServerCredentialAccountScopeBinding(targetServerId);
     const { binding } = primaryScope;
     const execution = useMountedActionExecution(binding?.scope);
+    const singleDraft = !draft.policyContexts?.length;
     const candidateTargets = React.useMemo(() => {
         const contexts = draft.policyContexts?.length ? draft.policyContexts : [{
             machineId: draft.machineId, directory: draft.directory, agentId: draft.agentId,
@@ -63,14 +64,15 @@ export function useNewSessionCapabilities(draft: CapabilityPreviewContext & Read
         }];
         return contexts.map(context => {
             const serverId = normalizeCredentialScopeServerId(context.targetServerId ?? targetServerId);
-            const machineId = draft.portableOnly ? EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 : context.machineId;
-            const directory = draft.portableOnly ? '' : readWorkspacePathSpellingV1(context.directory) ?? '';
-            const projectKey = draft.portableOnly ? undefined : context.projectKey;
-            const sessionPlacement = draft.portableOnly ? undefined : context.sessionPlacement;
+            const accountOnly = draft.portableOnly || (singleDraft && !context.machineId);
+            const machineId = accountOnly ? EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 : context.machineId;
+            const directory = accountOnly ? '' : readWorkspacePathSpellingV1(context.directory) ?? '';
+            const projectKey = accountOnly ? undefined : context.projectKey;
+            const sessionPlacement = accountOnly ? undefined : context.sessionPlacement;
             return { serverId, machineId, directory, projectKey, agentId: context.agentId, profileId: context.profileId, sessionPlacement,
                 key: JSON.stringify([serverId, machineId, directory, projectKey, context.agentId, context.profileId, sessionPlacement]) };
         });
-    }, [draft.policyContexts, draft.machineId, draft.directory, draft.agentId, draft.targetServerId, draft.projectKey, draft.profileId, draft.sessionPlacement, draft.portableOnly, targetServerId]);
+    }, [draft.policyContexts, draft.machineId, draft.directory, draft.agentId, draft.targetServerId, draft.projectKey, draft.profileId, draft.sessionPlacement, draft.portableOnly, targetServerId, singleDraft]);
     const targetKeys = JSON.stringify(candidateTargets.map(target => target.key));
     // An authoring render can rebuild recipient descriptors without changing the demanded Machine inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -138,31 +140,45 @@ export function useNewSessionCapabilities(draft: CapabilityPreviewContext & Read
                     ...(target.sessionPlacement ? { sessionPlacement: target.sessionPlacement } : {}),
                     capabilitySelection: previewSelection,
                 };
-                const receipt = target.serverId === primaryServerId
-                    ? await execution.execute('sessions.spawn.capabilities.preview', input)
-                    : await execution.executeCaptured(binding, 'sessions.spawn.capabilities.preview', input);
-                const parsed = receipt.ok ? SpawnCapabilitiesPreviewOutputV1Schema.safeParse(receipt.result) : null;
-                if (parsed?.success && parsed.data.ok) return { key: target.key, preview: parsed.data } as const;
-                const error = !receipt.ok ? receipt.errorCode ?? receipt.error : parsed?.success && !parsed.data.ok ? parsed.data.reason : 'invalid_action_output';
-                return { key: target.key, error } as const;
+                const execute = async (input: SpawnCapabilitiesPreviewInputV1) => {
+                    const receipt = target.serverId === primaryServerId
+                        ? await execution.execute('sessions.spawn.capabilities.preview', input)
+                        : await execution.executeCaptured(binding, 'sessions.spawn.capabilities.preview', input);
+                    const parsed = receipt.ok ? SpawnCapabilitiesPreviewOutputV1Schema.safeParse(receipt.result) : null;
+                    if (parsed?.success && parsed.data.ok) return { preview: parsed.data } as const;
+                    const error = !receipt.ok ? receipt.errorCode ?? receipt.error : parsed?.success && !parsed.data.ok ? parsed.data.reason : 'invalid_action_output';
+                    return { error } as const;
+                };
+                const result = await execute(input);
+                if (!result.error || !singleDraft || resolveSpawnCapabilitiesPreviewPlacementV1(input) === 'account'
+                    || request !== requestRef.current) return { key: target.key, ...result };
+
+                // The exact Machine may refuse; the same Account can still read its portable catalog.
+                const { agentId, profileId, capabilitySelection } = input;
+                const account = await execute({ machineId: EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1, agentId,
+                    ...(profileId ? { profileId } : {}), capabilitySelection });
+                return { key: target.key, error: result.error, preview: account.preview };
             }));
             if (request !== requestRef.current) return;
             const failed = previews.find(item => 'error' in item);
-            if (typeof failed?.error === 'string') {
-                const message = failed.error;
-                const unreachable = message === 'machine_unreachable' || isMachineRequestReachabilityFailure({ code: message });
-                setError(message); setPreviewStatus(unreachable && sharedNativeSource ? 'unreachable' : 'error');
-                setUnsupported(isRpcMethodNotFoundError({ rpcErrorCode: message }));
-            } else {
-                const byKey = new Map(previews.flatMap(item => 'preview' in item && item.preview ? [[item.key, item.preview] as const] : []));
+            if (!failed?.error || failed.preview) {
+                const byKey = new Map(previews.flatMap(item => item.preview ? [[item.key, item.preview] as const] : []));
                 const all = [...byKey.values()];
                 const response = intersectPolicyPreviews(all[0]!, all.slice(1));
                 const completeRenderingProjection = response.mcp.items.every(item => item.preview !== undefined);
                 setPreviewState(current => ({ contextKey, value: response,
                     policies: all.length > 1 ? targets.map(target => byKey.get(target.key)!) : undefined,
-                    mcp: completeRenderingProjection ? { ok: true, builtIn: [], detected: response.mcp.detected,
-                        managed: response.mcp.items.flatMap(item => item.preview ? [item.preview] : []) }
+                    mcp: failed?.error ? null
+                        : completeRenderingProjection ? { ok: true, builtIn: [], detected: response.mcp.detected,
+                            managed: response.mcp.items.flatMap(item => item.preview ? [item.preview] : []) }
                         : current?.contextKey === contextKey ? current.mcp : null }));
+            }
+            if (failed?.error) {
+                const message = failed.error;
+                const unreachable = message === 'machine_unreachable' || isMachineRequestReachabilityFailure({ code: message });
+                setError(message); setPreviewStatus(unreachable && sharedNativeSource ? 'unreachable' : 'error');
+                setUnsupported(isRpcMethodNotFoundError({ rpcErrorCode: message }));
+            } else {
                 setPreviewStatus('ready');
             }
         } catch (failure) {
@@ -173,7 +189,7 @@ export function useNewSessionCapabilities(draft: CapabilityPreviewContext & Read
         } finally {
             if (pendingRequest.current === request) pendingRequest.current = null;
         }
-    }, [enabled, targets, requests, primaryServerId, execution.ready, execution.execute, execution.executeCaptured, previewSelection, contextKey, sharedNativeSource]);
+    }, [enabled, targets, requests, primaryServerId, execution.ready, execution.execute, execution.executeCaptured, previewSelection, contextKey, sharedNativeSource, singleDraft]);
     React.useEffect(() => {
         if (demanded) void refresh();
         return () => { requestRef.current += 1; };

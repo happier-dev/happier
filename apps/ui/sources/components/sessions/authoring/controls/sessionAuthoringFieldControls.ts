@@ -85,12 +85,10 @@ export type SessionAuthoringFieldUnavailableReason =
     | 'differs_between_targets';
 
 /**
- * The Machine, folder and Account scope an MCP selection is previewed against.
- * The incumbent New Session MCP owner reads the same three facts; a host that
- * cannot name them leaves the field explicitly unavailable.
+ * The Account for capability authoring and the optional Machine and folder for an exact preview.
  */
 export type SessionAuthoringMcpContext = Readonly<{
-    machineId: string;
+    machineId: string | null;
     machineName: string | null;
     directory: string;
     serverId: string | null;
