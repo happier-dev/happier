@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
-import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
+import { DEFAULT_SESSION_PRESET_ID, readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
@@ -19,6 +19,8 @@ import { collectPresetTeamReferencesV1 } from '@happier-dev/protocol/artifacts/t
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { isBuiltInLaunchProfile } from '@/components/profiles/edit/launchProfileSave';
+import { useRoleCatalogEntry } from '@/components/roles/catalog/useRoleCatalog';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import {
     isLaunchProfileSaveConflict,
     promptLaunchProfileUnsavedChanges,
@@ -230,14 +232,19 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
 
 function BuiltInPresetDetail({ profile }: Readonly<{ profile: NonNullable<ReturnType<typeof readBuiltInSessionPreset>> }>) {
     const router = useRouter();
+    const roleId = profile.startsAs?.kind === 'role' ? profile.startsAs.roleId : null;
+    const role = useRoleCatalogEntry(roleId).entry?.role;
+    const startsAs = role ? roleDisplayName(role) : null;
     const toolCalls = transcriptToolCallsOptionsWithDefault().find(option => option.id === (profile.toolCalls ?? 'default'));
     return <ItemList>
         <PageHeader testID="settings.profiles.detail.header" alwaysShowTitle
             title={profile.name}
+            description={t(profile.id === DEFAULT_SESSION_PRESET_ID ? 'profilesPage.builtInCodeDescription' : 'profilesPage.builtInWorkDescription')}
             leading={<PageHeaderMarkSlot><ProfileCompatibilityIcon profile={{ compatibility: {}, compatibilityByTargetKey: profile.compatibilityByTargetKey, isBuiltIn: true }} size={22} /></PageHeaderMarkSlot>}
             primaryAction={{ testID: 'settings.profiles.detail.duplicate', title: t('profiles.actions.duplicateProfile'),
                 onPress: () => openProfileCollectionHref(router, newProfileRoute(profile.id), true, 'ProfileDetail.duplicate') }} />
         <ItemGroup>
+            {startsAs ? <Item title={t('profilesPage.startsAsSection')} detail={startsAs} showChevron={false} mode="info" /> : null}
             {profile.placement && typeof profile.placement === 'object' && 'kind' in profile.placement && profile.placement.kind === 'managed'
                 ? <Item title={t('workflows.page.sections.whereTitle')} detail={t('newSession.folder.noFolder')} showChevron={false} mode="info" /> : null}
             {toolCalls ? <Item title={t('session.toolCallActions.title')} detail={toolCalls.label} showChevron={false} mode="info" /> : null}
@@ -255,12 +262,14 @@ const ProfileReadRefusal = React.memo(function ProfileReadRefusal(props: Readonl
     const missing = props.reason === undefined || props.reason === 'profile-not-found';
     return (
         <ItemList>
+            {props.copy ? <PageHeader title={t('artifacts.teamReferences.kinds.preset')} alwaysShowTitle /> : null}
             <SurfaceStateCard
+                {...(props.copy ? { iconName: 'flag' as const } : {})}
                 testID={missing ? 'settings.profiles.detail.notFound' : 'settings.profiles.detail.unavailable'}
                 kind="unavailable"
                 title={props.copy?.title ?? t(missing ? 'profilesPage.notFoundTitle' : 'profilesPage.readFailedTitle')}
                 reason={props.copy?.body ?? t(missing ? 'profilesPage.notFoundDescription' : 'profilesPage.readFailedDescription')}
-                diagnosticCode={props.reason}
+                diagnosticCode={props.copy ? undefined : props.reason}
                 action={!missing && props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : {
                     label: props.backHref ? t('common.back') : t('profilesPage.backToProfiles'),
                     onPress: () => openProfileCollectionHref(router, props.backHref ?? PROFILES_COLLECTION_ROOT, true, 'ProfileReadRefusal.back'),
@@ -591,6 +600,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             ...(collection.deleteEligibleProfileIds.has(profile.id) ? [{
                 id: 'delete',
                 title: t('profiles.actions.deleteProfile'),
+                destructive: true,
                 testID: 'settings.profiles.detail.delete',
                 onSelect: async () => {
                     if (await collection.requestDelete(profile)) leaveTo(PROFILES_COLLECTION_ROOT, 'ProfileDetail.deleted');

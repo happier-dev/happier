@@ -548,7 +548,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
             {!showRecoveryCard ? null : (
                 <View testID={`${testIDPrefix}-recovery-card`}><ListPresentationProvider value="page">
                     {/* The card leads the pane under its own header; no section spacer above it. */}
-                    <ItemGroup header="none" containerStyle={workStatusSurfaceStyle(recoveryTone) ?? undefined}>
+                    <ItemGroup header="none" containerStyle={recoveryTone === 'neutral' ? undefined : [styles.recoveryCard, workStatusSurfaceStyle(recoveryTone)]}>
                         {/* The card's head, inside its sheet as the hold card's is: what happened, then what it means now. */}
                         <Item
                             testID={`${testIDPrefix}-recovery-cause`}
@@ -643,6 +643,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                                     accessibilityRole="button"
                                     accessibilityExpanded={continuation.open}
                                     showChevron={false}
+                                    rightElement={<Icon name={continuation.open ? 'caret-up' : 'caret-down'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
                                     onPress={continuation.toggle}
                                 />
                                 {continuation.open ? (
@@ -755,6 +756,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                                     accessibilityRole="button"
                                     accessibilityExpanded={replacement.open}
                                     showChevron={false}
+                                    rightElement={<Icon name={replacement.open ? 'caret-up' : 'caret-down'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
                                     onPress={replacement.toggle}
                                 />
                                 {replacement.open ? (

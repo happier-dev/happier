@@ -92,7 +92,10 @@ export function resolveWorkflowRunPrimaryAction(params: Readonly<{
     canStop: boolean;
     /** The failure's Machine-setting remedy, from the recovery presenter's typed reading. */
     remedy?: WorkflowFailureRemedy | null;
-    /** The Run's Machine is away, so what it could resume is not known until it reconnects. */
+    /**
+     * Resuming is decided elsewhere: its Machine is away, so the choices are not known until it reconnects, or the
+     * failed step open beside the Run offers them.
+     */
     resumeChoicesPending?: boolean;
     /** The page offers to start the Run's sleeping Machine; the Run goes on from there. */
     canStartMachine?: boolean;

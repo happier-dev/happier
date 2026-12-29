@@ -4355,7 +4355,7 @@ export const ja: TranslationStructure = {
           ask: '常に確認する',
       },
     title: "セッションプリセット",
-    subtitle: "セッション用の環境変数プリセットを管理",
+    subtitle: "保存したセッションの始め方",
     sessionUses: ({ profile }: { profile: string }) =>
       `このセッションは次を使用しています: ${profile}`,
     profilesFixedPerSession:
@@ -9525,7 +9525,7 @@ localTailscale: {
       search: "プリセット、ロール、クルーを検索",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} が ${names} を開始`,
       keepRunningAsBot: "ボットとして稼働を続ける",
-      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}：${count} 個のエージェントがホームフォルダ全体で作業します。`,
+      wholeHomeFolder: ({ count }: { count: number }) => `${count} 個のエージェントがホームフォルダ全体で作業します。`,
       botDescription: "リードが名前と顔を持つボットとして稼働を続けます",
       useCrew: "このクルーを使う",
       project: "このプロジェクト",

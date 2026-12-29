@@ -193,7 +193,7 @@ export function CrewRosterRow(props: Readonly<{
         : props.setupProblem ? { testID: `${id}.setupProblem`, fix: t('crews.chooseSetup'),
             text: notShared && props.setupProblem.kind === 'gone' ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared')
                 : crewSetupProblemText(props.setupProblem, row, lead) } : null;
-    const roleField = open ? <View>
+    const roleField = open ? <View style={styles.field}>
         <Text variant="label">{t('crews.role')}</Text>
         {editable ? <ValueFieldSelect testID={`${id}.role`} label={t('crews.role')} fill
                 items={[{ id: NO_ROLE, title: t('crews.noRole'), disabled: !row.label },
@@ -216,7 +216,7 @@ export function CrewRosterRow(props: Readonly<{
                     }));
                 }} /> : <Text variant="body">{role ? roleDisplayName(role.role) : t('crews.noRole')}</Text>}
     </View> : null;
-    const setupField = open ? <View>
+    const setupField = open ? <View style={styles.field}>
         <Text variant="label">{t('crews.setup')}</Text>
         {editable && props.SetupControl ? <props.SetupControl row={row} role={role} scope={props.dragContext.scope} lead={lead} hasChildren={hasChildren}
                 editing={customAgent} onEditingChange={setCustomAgent} inheritedEngine={props.inheritedEngine} startedBySession={props.startedBySession}
@@ -326,8 +326,10 @@ export function CrewRowProblem({ text, action, testID }: Readonly<{ text: string
     const { theme } = useUnistyles();
     return <View testID={testID} role="alert" style={styles.problem}>
         <Icon name="warning-circle" size={16} color={theme.colors.state.attention.foreground} />
-        <Text variant="meta" style={styles.problemText}>{text}</Text>
-        {action ? <TextLinkButton testID={`${testID}.action`} label={action.label} onPress={action.onPress} /> : null}
+        <View style={styles.problemBody}>
+            <Text variant="meta" style={styles.problemText}>{text}</Text>
+            {action ? <TextLinkButton testID={`${testID}.action`} label={action.label} onPress={action.onPress} /> : null}
+        </View>
     </View>;
 }
 
@@ -340,7 +342,10 @@ const styles = StyleSheet.create(theme => ({
     title: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s8, minWidth: 0 },
     gripRoom: { width: HAPPIER_DRAG_GRIP_METRICS.pointer.box },
     rowActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-    problem: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s6 },
+    // The mark stays beside the first line; only the text and its action wrap.
+    problem: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s6 },
+    problemBody: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s6 },
     problemText: { flexShrink: 1, color: theme.colors.text.secondary },
+    field: { gap: theme.space.s4 },
     fields: { gap: theme.space.s12, padding: theme.space.s12, paddingInlineEnd: theme.space.s16 },
 }));

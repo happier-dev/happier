@@ -9311,7 +9311,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       search: "Pesquisar predefinições, funções e equipas",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} inicia ${names}`,
       keepRunningAsBot: "Continuar a funcionar como bot",
-      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agentes vão trabalhar em toda a sua pasta pessoal.`,
+      wholeHomeFolder: ({ count }: { count: number }) => `${count} agentes vão trabalhar em toda a sua pasta pessoal.`,
       botDescription: "O líder permanece ativo com um nome e um rosto",
       useCrew: "Usar equipa",
       project: "Este projeto",
@@ -21014,7 +21014,7 @@ settingsSession: {
           ask: 'Perguntar sempre',
       },
     title: "Predefinições de sessão",
-    subtitle: "Gerencie suas predefinições de configuração",
+    subtitle: "Formas salvas de começar uma sessão",
     sessionUses: ({ profile }: { profile: string }) =>
       `Esta sessão usa: ${profile}`,
     profilesFixedPerSession:

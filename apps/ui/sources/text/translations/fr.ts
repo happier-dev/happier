@@ -9030,7 +9030,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       search: "Rechercher des préréglages, des rôles et des équipes",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} démarre ${names}`,
       keepRunningAsBot: "Continuer en tant que bot",
-      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name} : ${count} agents travailleront dans tout votre dossier personnel.`,
+      wholeHomeFolder: ({ count }: { count: number }) => `${count} agents travailleront dans tout votre dossier personnel.`,
       botDescription: "Le responsable reste actif avec un nom et un visage",
       useCrew: "Utiliser cette équipe",
       project: "Ce projet",
@@ -20921,7 +20921,7 @@ settingsSession: {
       },
     // Profile management feature
     title: "Préréglages de session",
-    subtitle: "Gère les préréglages de variables d’environnement pour les sessions",
+    subtitle: "Des façons enregistrées de démarrer une session",
     sessionUses: ({ profile }: { profile: string }) =>
       `Cette session utilise : ${profile}`,
     profilesFixedPerSession:

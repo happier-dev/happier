@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { CommitOnBlurField } from '@/components/ui/forms/CommitOnBlurField';
 import { Text } from '@/components/ui/text/Text';
@@ -28,8 +29,10 @@ export function CrewEditField(props: CrewEditFieldProps) {
         <Text variant="label">{label}</Text>
         <Text variant="body">{props.value}</Text>
     </View> : null;
-    return <View>
+    return <View style={styles.field}>
         <Text variant="label">{label}</Text>
         <CommitOnBlurField {...field} onCommit={onCommit} accessibilityLabel={label} presentation="field" growWithText={props.multiline} />
     </View>;
 }
+
+const styles = StyleSheet.create(theme => ({ field: { gap: theme.space.s4 } }));

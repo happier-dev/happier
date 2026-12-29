@@ -629,7 +629,8 @@ function RoleInstructionsField(
         testID="settings.roles.detail.instructions"
         value={props.value}
         multiline
-        presentation="document"
+        // Nothing written yet has no reading to rest as, so it shows as the box to write in.
+        presentation={props.value.trim().length === 0 ? 'field' : 'document'}
         minLines={4}
         autoFocus={editing}
         accessibilityLabel={t('roles.settings.instructionsTitle')}
@@ -713,8 +714,9 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
       <PageHeader
         title={name.trim() || t('roles.settings.newRoleName')}
         alwaysShowTitle
+        meta={[{ key: 'draft', text: t('crews.notSavedYet') }]}
         primaryAction={{
-          title: t('roles.settings.newRole'),
+          title: t('common.create'),
           onPress: create,
           loading: saving,
           disabled: Boolean(fromTeam) && !action.ready,
@@ -752,7 +754,6 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
           onChangeText={setInstructions}
           accessibilityLabel={t('roles.settings.instructionsTitle')}
           multiline
-          presentation="document"
           minLines={4}
         />
       </ItemGroup>

@@ -394,7 +394,7 @@ export function WorkflowStepIoOutputPane(
               title={formatWorkflowProblemMessage(run.failure)}
               action={{ label: t('common.retry'), onPress: run.retry }}
             />
-          ) : props.runId === null && props.runSelectionIncomplete ? null : (
+          ) : endedLifecycle !== null || (props.runId === null && props.runSelectionIncomplete) ? null : (
             <Text style={styles.note} testID={`${testIDPrefix}-output-empty`}>
               {t('workflows.run.stepIo.noOutput')}
             </Text>

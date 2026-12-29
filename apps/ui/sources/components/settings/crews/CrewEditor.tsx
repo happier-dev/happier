@@ -398,7 +398,7 @@ export function CrewEditor(props: CrewEditorProps) {
                 { key: 'owner', text: ownership?.yours ? t('crews.factYours')
                     : ownership?.teamId ? teamName ? t('crews.fromTeam', { name: teamName }) : t('crews.fromYourTeam') : sharedBy ? t('secrets.catalog.provenance.sharedBy', { owner: sharedBy }) : t('crews.factShared') },
                 { key: 'sessions', text: t('crews.sessionCount', { count: sessionCount }) },
-                { key: 'subagents', text: t('crews.subagentCount', { count: subagentCount }) },
+                ...(subagentCount > 0 ? [{ key: 'subagents', text: t('crews.subagentCount', { count: subagentCount }) }] : []),
                 ...(hasResourceAccessLevelV1(saved.access, 'edit') ? [] : [{ key: 'viewOnly', text: t('crews.viewOnly') }]),
             ] : [...(!props.scope || props.initial.storeCopy ? [{ key: 'owner', text: t('crews.factYours') }] : []),
                 { key: 'draft', text: t('crews.notSavedYet') }]), ...sessionFact, ...listingFact]}

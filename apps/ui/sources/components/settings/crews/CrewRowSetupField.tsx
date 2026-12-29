@@ -89,7 +89,7 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
         enabled: true, where: null,
         search: { value: query, onChange: setQuery },
         selectedIds: new Set(selectedId === null ? [] : [selectedId]),
-        addAgent: { testID: `${testID}.custom.open`, open: () => { close(); onEditingChange(true); } },
+        addAgent: { testID: `${testID}.custom.open`, label: t('crews.customAgent'), open: () => { close(); onEditingChange(true); } },
         sections: [
             { category: 'own', section: { kind: 'static', id: 'crew-row-own', options: [{ id: OWN, testID: `${testID}:${OWN}`, label: ownLabel,
                 icon: ownEngine.icon ?? <Icon name="user-circle" size={ICON_SIZE.sm} />, onSelect: choose(OWN, undefined),

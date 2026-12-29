@@ -1,14 +1,14 @@
 import * as React from 'react';
 import { Keyboard, Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_FIELD_BOX_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { createHappierMarkdownEditorModeControl, HAPPIER_FIELD_BOX_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { useCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
+import { MarkdownEditModeToggle } from '@/components/ui/markdown/editorChrome/MarkdownEditModeToggle';
 import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
@@ -26,7 +26,7 @@ export function CrewRoleInstructions({ testID, roleName, instructions, onOpenRol
             ? <TextLinkButton testID={`${testID}.role`} presentation="inline" label={roleName} onPress={onOpenRole} />
             : roleName}{after}</Text>
         <View style={styles.quote}>
-            <Text variant="reading" style={styles.source} numberOfLines={open ? undefined : 4}>{instructions}</Text>
+            <Text variant="reading" numberOfLines={open ? undefined : 4}>{instructions}</Text>
             {open ? null : <TextLinkButton label={t('crews.showAll')} onPress={() => setOpen(true)} />}
         </View>
     </View>;
@@ -49,9 +49,9 @@ export function CrewInstructionsField(props: Readonly<{
     onCommit: (value: string, startedFrom: string) => Promise<boolean>;
     registerDraft: (draft: CrewInstructionsDraft) => () => void;
 }>) {
-    if (!props.editable) return props.value ? <View testID={props.testID}>
+    if (!props.editable) return props.value ? <View testID={props.testID} style={styles.field}>
         <Text variant="label">{props.label}</Text>
-        <Text variant="reading" style={styles.source}>{props.value}</Text>
+        <Text variant="reading">{props.value}</Text>
     </View> : null;
     return <CrewInstructionsEditor {...props} />;
 }
@@ -75,6 +75,7 @@ function CrewInstructionsEditor(props: React.ComponentProps<typeof CrewInstructi
         const accepted = onBlur();
         return waitForSave ? accepted : true;
     });
+    const [modeControl] = React.useState(createHappierMarkdownEditorModeControl);
     const { registerDraft } = props;
     React.useLayoutEffect(() => registerDraft({ save: leave, readDirty: readPendingInstructions }), [registerDraft, leave, readPendingInstructions]);
     React.useEffect(() => {
@@ -82,15 +83,19 @@ function CrewInstructionsEditor(props: React.ComponentProps<typeof CrewInstructi
         const hidden = Platform.OS === 'web' ? null : Keyboard.addListener('keyboardDidHide', () => { void leave(); });
         return () => { hidden?.remove(); };
     }, [leave]);
-    return <View>
-        <Text variant="label">{props.label}</Text>
+    return <View style={styles.field}>
+        <View style={styles.head}>
+            <Text variant="label">{props.label}</Text>
+            {props.adds ? <MarkdownEditModeToggle control={modeControl} testID={`${props.testID}.mode`} /> : null}
+        </View>
         <View style={props.adds ? styles.few : styles.whole} {...(Platform.OS === 'web' ? { onBlur: (event: FocusLeave) => {
             // From the text to its own toolbar is not leaving.
             if (!event.currentTarget?.contains?.(event.relatedTarget ?? event.nativeEvent?.relatedTarget ?? null)) void leave();
         } } as object : {})}>
             <MarkdownCodeEditorField testID={props.testID} editorRef={editorRef} resetKey={`${props.testID}:${seed.current.generation}`}
                 value={draft} onChange={change} changeDebounceMs={0} language="markdown" accessibilityLabel={props.label}
-                readOnly={props.offline} formatting={props.adds ? 'selection' : 'toolbar'} />
+                readOnly={props.offline} formatting={props.adds ? 'selection' : 'toolbar'}
+                modeControl={props.adds ? modeControl : undefined} />
         </View>
     </View>;
 }
@@ -104,7 +109,8 @@ type FocusLeave = Readonly<{
 const styles = StyleSheet.create(theme => ({
     role: { gap: theme.space.s4 },
     quote: { gap: theme.space.s4, borderInlineStartWidth: 1, borderColor: theme.colors.border.default, paddingInlineStart: theme.space.s12 },
-    source: { ...Typography.mono() },
+    field: { gap: theme.space.s4 },
+    head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 },
     few: { minHeight: 4 * HAPPIER_FIELD_BOX_METRICS.lineHeightPx },
     whole: { minHeight: 7 * HAPPIER_FIELD_BOX_METRICS.lineHeightPx },
 }));

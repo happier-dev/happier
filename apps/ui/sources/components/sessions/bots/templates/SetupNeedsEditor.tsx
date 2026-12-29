@@ -57,7 +57,8 @@ export function SetupNeedsEditor({ needs, title, description, proposedAccounts, 
         action={<SectionActionButton title={t('common.add')} icon="plus" testID="bot-template-need-add" expanded={adding}
             onPress={() => props.onAuthoring({ open: !adding })} />}>
         {rows.map(({ kind, need }) => <NeedEditor key={`${kind}:${need.key}`} kind={kind} need={need} onEdit={props.onEdit} onCommit={props.onCommit} />)}
-        {!adding && !rows.length ? <SectionContentRow><Text variant="meta" style={inkStyles.quiet}>{t('botTemplates.noNeeds')}</Text></SectionContentRow> : null}
+        {/* Proposals say themselves that there is nothing more to name. */}
+        {!adding && !rows.length && !additionalProposals ? <SectionContentRow><Text variant="meta" style={inkStyles.quiet}>{t('botTemplates.noNeeds')}</Text></SectionContentRow> : null}
         {proposedAccounts ? <ProposedAccounts {...proposedAccounts} listed={needs.connectedAccounts} onEdit={props.onEdit} onCommit={props.onCommit} /> : null}
         {additionalProposals}
         {adding ? <AddNeed {...props} /> : null}

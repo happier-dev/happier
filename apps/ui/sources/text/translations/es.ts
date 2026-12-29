@@ -9210,7 +9210,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       search: "Buscar preajustes, roles y equipos",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} inicia ${names}`,
       keepRunningAsBot: "Seguir funcionando como bot",
-      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agentes trabajarán en toda tu carpeta personal.`,
+      wholeHomeFolder: ({ count }: { count: number }) => `${count} agentes trabajarán en toda tu carpeta personal.`,
       botDescription: "El líder sigue activo con nombre y cara",
       useCrew: "Usar equipo",
       project: "Este proyecto",
@@ -21050,7 +21050,7 @@ settingsSession: {
       },
     // Profile management feature
     title: "Preajustes de sesión",
-    subtitle: "Gestionar preajustes de variables de entorno para sesiones",
+    subtitle: "Formas guardadas de empezar una sesión",
     sessionUses: ({ profile }: { profile: string }) =>
       `Esta sesión usa: ${profile}`,
     profilesFixedPerSession:

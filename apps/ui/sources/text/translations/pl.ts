@@ -9062,7 +9062,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       search: "Szukaj ustawień wstępnych, ról i zespołów",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} uruchamia: ${names}`,
       keepRunningAsBot: "Kontynuuj działanie jako bot",
-      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: agenci (${count}) będą pracować w całym Twoim folderze domowym.`,
+      wholeHomeFolder: ({ count }: { count: number }) => `Agenci (${count}) będą pracować w całym Twoim folderze domowym.`,
       botDescription: "Lider pozostanie aktywny jako bot z nazwą i awatarem",
       useCrew: "Użyj zespołu",
       project: "Ten projekt",
@@ -20869,7 +20869,7 @@ settingsSession: {
       },
     // Profile management feature
     title: "Ustawienia wstępne sesji",
-    subtitle: "Zarządzaj ustawieniami wstępnymi zmiennych środowiskowych dla sesji",
+    subtitle: "Zapisane sposoby rozpoczynania sesji",
     sessionUses: ({ profile }: { profile: string }) =>
       `Ta sesja używa: ${profile}`,
     profilesFixedPerSession:

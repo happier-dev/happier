@@ -16,6 +16,7 @@ import { useLayerOverlayPortal, useOverlayPortal } from '@/components/ui/popover
 import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 
 import {
   WorkflowSentenceChip,
@@ -102,6 +103,8 @@ export function WorkflowTriggerSentenceLines(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const rows = React.useContext(WorkflowSentenceRowsContext);
+  // The canvas keeps the clause as a sentence on a phone, but the trigger it opens still reads label over value there.
+  const phone = useViewportClass() === 'compact';
   const [openLineKey, setOpenLineKey] = React.useState<string | null>(null);
   const add = (id: string) => props.onAdd(id, setOpenLineKey);
   const items = React.useCallback(
@@ -229,7 +232,7 @@ export function WorkflowTriggerSentenceLines(
                 renderRows={line.renderRows}
                 open={openLineKey === line.key}
                 onOpenChange={open => setOpenLineKey(current => open ? line.key : current === line.key ? null : current)}
-                compact={rows}
+                compact={rows || phone}
                 payloadless={line.payloadless}
                 bringsSession={line.bringsSession}
                 folderSetup={line.folderSetup}

@@ -4,7 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { HappierUiPalette } from '../environment/types.js';
 import type { PluginUiPresentationHost } from '../presentationHost/context.js';
-import { COLLECTION_RAIL_MIN_WIDTH_PX, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, resolveHappierCollectionListRowPadding } from '../presentation/collection/CollectionList.js';
+import { COLLECTION_RAIL_MIN_WIDTH_PX, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierListRowOpenContext, resolveHappierCollectionListRowPadding } from '../presentation/collection/CollectionList.js';
 import { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '../presentation/layout/pageMetrics.js';
 import { HappierListDetailLayout } from '../presentation/collection/ListDetailLayout.js';
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
@@ -256,6 +256,22 @@ describe('NavigationList (public plugin column anatomy)', () => {
 
     act(() => other.click());
     expect(onOpen).toHaveBeenCalledWith('other');
+    view.unmount();
+  });
+
+  it('marks the row whose page is open beside a list whose own selection is for bulk actions', () => {
+    const view = mount(
+      <NavigationList testID="roles" title="Roles">
+        <HappierListRowOpenContext.Provider value>
+          <NavigationList.Row testID="row-open" title="Planner" onPress={() => {}} />
+        </HappierListRowOpenContext.Provider>
+        <NavigationList.Row testID="row-other" title="Builder" onPress={() => {}} />
+      </NavigationList>,
+    );
+    const open = byTestId(view.container, 'row-open');
+    expect(getComputedStyle(open).backgroundColor).toBe(rgb(PALETTE.navigationSelected));
+    expect(Number(textWeight(open, 'Planner')))
+      .toBeGreaterThan(Number(textWeight(byTestId(view.container, 'row-other'), 'Builder')));
     view.unmount();
   });
 

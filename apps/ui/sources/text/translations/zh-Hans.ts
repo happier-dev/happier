@@ -8930,7 +8930,7 @@ export const zhHans: TranslationStructure = {
       search: "搜索预设、角色和小队",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} 启动 ${names}`,
       keepRunningAsBot: "以机器人身份继续运行",
-      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}：${count} 个代理将在你的整个主文件夹中工作。`,
+      wholeHomeFolder: ({ count }: { count: number }) => `${count} 个代理将在你的整个主文件夹中工作。`,
       botDescription: "领队将以有名字和头像的机器人身份保持运行",
       useCrew: "使用小队",
       project: "此项目",
@@ -20556,7 +20556,7 @@ settingsSession: {
           ask: '总是询问',
       },
     title: "会话预设",
-    subtitle: "管理您的预设",
+    subtitle: "已保存的会话启动方式",
     sessionUses: ({ profile }: { profile: string }) => `此会话使用：${profile}`,
     profilesFixedPerSession:
       "预设在每个会话中是固定的。要使用不同的预设，请启动新会话。",

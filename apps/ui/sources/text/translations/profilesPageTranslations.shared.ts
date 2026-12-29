@@ -44,6 +44,8 @@ export const english = {
         discardDraft: 'Discard',
         detailDescription: 'Used when a new session starts with this preset.',
         builtInDetailDescription: 'A ready-made preset. Saving your changes creates your own copy.',
+        builtInCodeDescription: 'The plain start for work on code. Duplicate it to make it yours.',
+        builtInWorkDescription: 'For work without a code project. Starts without a folder and keeps tool calls out of sight.',
         enabledHint: 'Offered when you pick a preset for a new session.',
         showInPickers: 'Show in preset pickers',
         hideFromPickers: 'Hide from preset pickers',

@@ -11,7 +11,7 @@ export const english = {
         pageDescription: 'Launch settings a new session can start with: the agent, model, environment variables and where it runs.',
         favoritesDescription: 'Shown first when you pick a preset.',
         customDescription: 'Presets you made. Editing a built-in preset saves your own copy here.',
-        builtInDescription: 'Ready-made presets for each agent.',
+        builtInDescription: 'Come with Happier. Duplicate one to make it yours.',
     },
     settingsRemoteHostsPage: {
         pageDescription: 'SSH hosts this machine can set up as machines, use folders on, connect to, or run a Home on.',

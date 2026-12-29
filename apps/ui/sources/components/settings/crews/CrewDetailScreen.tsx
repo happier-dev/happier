@@ -138,6 +138,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
         {!editor || lastReadable ? <ItemList testID="settings.crews.detail">
             {closed ? <PageHeader title={t('artifacts.teamReferences.kinds.crew')} alwaysShowTitle /> : null}
             <SurfaceStateCard kind={closed ? 'warning' : failure ? 'error' : 'loading'} testID="settings.crews.detail.state"
+                {...(closed && !locked ? { iconName: 'flag' as const } : {})}
                 title={closed?.title ?? failure?.reason ?? t('common.loading')} reason={closed?.body}
                 action={failure ? { label: t('common.retry'), onPress: retry } : undefined} />
         </ItemList> : null}

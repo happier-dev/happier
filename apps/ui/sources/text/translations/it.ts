@@ -4194,7 +4194,7 @@ export const it: TranslationStructure = {
           ask: 'Chiedi sempre',
       },
     title: "Preimpostazioni di sessione",
-    subtitle: "Gestisci le preimpostazioni delle variabili ambiente per le sessioni",
+    subtitle: "Modi salvati per iniziare una sessione",
     sessionUses: ({ profile }: { profile: string }) =>
       `Questa sessione usa: ${profile}`,
     profilesFixedPerSession:
@@ -9442,7 +9442,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       search: "Cerca preset, ruoli e squadre",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} avvia ${names}`,
       keepRunningAsBot: "Continua come bot",
-      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agenti lavoreranno in tutta la tua cartella home.`,
+      wholeHomeFolder: ({ count }: { count: number }) => `${count} agenti lavoreranno in tutta la tua cartella home.`,
       botDescription: "Il responsabile resta attivo con un nome e un volto",
       useCrew: "Usa squadra",
       project: "Questo progetto",

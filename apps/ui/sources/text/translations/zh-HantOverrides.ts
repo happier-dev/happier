@@ -7922,7 +7922,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       search: "搜尋預設、角色和小隊",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} 啟動 ${names}`,
       keepRunningAsBot: "以機器人身分繼續執行",
-      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}：${count} 個代理程式將在你的整個主資料夾中工作。`,
+      wholeHomeFolder: ({ count }: { count: number }) => `${count} 個代理程式將在你的整個主資料夾中工作。`,
       botDescription: "領隊將以有名字和頭像的機器人身分保持執行",
       useCrew: "使用小隊",
       project: "此專案",
@@ -16728,7 +16728,7 @@ settingsSession: {
         },
         // Profile management feature
         title: '工作階段預設',
-        subtitle: '管理工作階段的環境變數預設',
+        subtitle: '已儲存的工作階段啟動方式',
         noProfile: '無預設',
         noProfileDescription: '使用預設環境設定',
         defaultModel: '預設模型',

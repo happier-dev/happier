@@ -9798,7 +9798,7 @@ const enNewSession = {
     search: "Search presets, roles and crews",
     leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} starts ${names}`,
     keepRunningAsBot: "Keep running as a Bot",
-    wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agents will work in your whole home folder.`,
+    wholeHomeFolder: ({ count }: { count: number }) => `${count} agents will work in your whole home folder.`,
     botDescription: "The lead stays on with a name and a face",
     useCrew: "Use crew",
     project: "This project",
@@ -23482,7 +23482,7 @@ const enProfiles = {
   },
   // Profile management feature
   title: 'Session presets',
-  subtitle: 'Manage environment variable presets for sessions',
+  subtitle: 'Saved ways to start a session',
   sessionUses: ({ profile }: { profile: string }) =>
     `This session uses: ${profile}`,
   profilesFixedPerSession:

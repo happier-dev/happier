@@ -21,6 +21,13 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
   ),
 );
 
+const phoneWindow = vi.hoisted(() => ({ on: false }));
+// Window size is an environment adapter: a test may present a phone-sized window; otherwise the real reading stands.
+vi.mock('@/utils/platform/useViewportClass', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/utils/platform/useViewportClass')>();
+  return { ...original, useViewportClass: () => (phoneWindow.on ? 'compact' : original.useViewportClass()) };
+});
+
 const { WorkflowFieldPair } = await import('../editor/WorkflowStepDataEditor');
 const { WorkflowSentenceRowsContext } = await import('../sentence/WorkflowSentenceChip');
 const { WorkflowTriggerSentenceLines } = await import('./WorkflowTriggerSentenceLines');
@@ -115,6 +122,26 @@ it('collapses the Input tab for a schedule and retains that trigger’s Settings
     expect(screen.findHostByTestId(`${editor}-tabs:input`)).toBeNull();
     expect(screen.findHostByTestId(`${editor}-tabs:output`)).not.toBeNull();
   } finally { await screen.unmount(); }
+});
+
+it('offers a schedule’s Repeats as one menu when a phone opens it from the canvas sentence', async () => {
+  phoneWindow.on = true;
+  const when: TriggerWhenValue = { kind: 'schedule', schedule: { repeat: 'daily', hour: 9, minute: 0, day: 1 }, expression: '0 9 * * *', timezone: null };
+  const screen = await renderScreen(<WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]}
+    onAdd={() => {}} onStartsOpenChange={() => {}} editable
+    lines={[{ key: 'schedule', startId: null, startTitle: 'On a schedule', detail: 'every day at 9:00 AM',
+      enabled: true, incomplete: false, payloadless: true, onSelectStart: () => {}, onRemove: () => {},
+      renderRows: () => <WorkflowTriggerBlock testID="daily" title="On a schedule" when={when} enabled incomplete={false}
+        startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}} machineId={null} serverId={null} /> }]}
+  />);
+  try {
+    await screen.pressByTestIdAsync('p-sentence-trigger:schedule-detail');
+    expect(screen.findHostByTestId('daily-repeat.trigger')).not.toBeNull();
+    expect(screen.findHostByTestId('daily-repeat:weekly')).toBeNull();
+  } finally {
+    await screen.unmount();
+    phoneWindow.on = false;
+  }
 });
 
 it('heads a trigger’s editor with the trigger’s own sentence and reads its destination on the card’s label track', async () => {

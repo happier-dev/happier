@@ -8951,7 +8951,7 @@ export const ru: TranslationStructure = {
       search: "Поиск настроек, ролей и команд",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} запускает: ${names}`,
       keepRunningAsBot: "Продолжать работу как бот",
-      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: агенты (${count}) будут работать во всей вашей домашней папке.`,
+      wholeHomeFolder: ({ count }: { count: number }) => `Агенты (${count}) будут работать во всей вашей домашней папке.`,
       botDescription: "Руководитель останется активным с именем и аватаром",
       useCrew: "Использовать команду",
       project: "Этот проект",
@@ -20998,7 +20998,7 @@ settingsSession: {
       },
     // Profile management feature
     title: "Наборы настроек сеанса",
-    subtitle: "Управление наборами настроек переменных окружения для сессий",
+    subtitle: "Сохранённые способы начать сессию",
     sessionUses: ({ profile }: { profile: string }) =>
       `Эта сессия использует: ${profile}`,
     profilesFixedPerSession:

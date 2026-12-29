@@ -1061,6 +1061,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // A Run on a sleeping computer goes on with this press; an interrupted one keeps it, busy, until its computer is up.
     const startMachine = props.waitingMachine != null && (props.waitingMachine.action !== undefined || props.run.state === 'interrupted')
         ? props.waitingMachine : null;
+    const failureChoices = failurePresentation == null ? null : resolveWorkflowRecoveryChoices(failurePresentation.recovery, props);
+    const failureStepBeside = !phone && failurePresentation != null && props.selectedInvocationId === failurePresentation.invocationId;
     const primaryAction = resolveWorkflowRunPrimaryAction({
         state: props.run.state,
         terminalOutcome: terminalOutcome?.kind ?? null,
@@ -1068,7 +1070,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         canRunAgain: onRunAgain !== undefined,
         canStop: props.run.availability.cancel && props.onCancel !== undefined && props.cancelRequested !== true,
         remedy: failureRemedy,
-        resumeChoicesPending: props.machineReachable === false,
+        // The open step's card offers the way on (Resume, Start fresh), so that leads and Stop stays bordered.
+        resumeChoicesPending: props.machineReachable === false || (failureStepBeside && failureChoices?.choiceOffered === true),
         canStartMachine: startMachine !== null,
     });
     // The failure is already open beside the Run: its step carries the way forward as the pane's primary, so
@@ -1098,7 +1101,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // The failed step's card says its cause and when its choices appear while that step is open beside the Run; the
     // page says them when no pane shows that card: on a phone, with nothing open, or with another step open.
     // Stop stays the page's own next step.
-    const failureStepBeside = !phone && failurePresentation != null && props.selectedInvocationId === failurePresentation.invocationId;
     // Only a stopped step's recovery card says when its choices appear; a hold open beside the Run does not, so the
     // page keeps the recovery owner's one wait line at every width (FIN-DESIGN-ACCEPT-5 K).
     const besideLifecycle = failureStepBeside ? props.invocations.find(row => row.id === props.selectedInvocationId)?.lifecycle : undefined;
@@ -1116,7 +1118,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const failureReasonPending = failureReason === null
         && (props.run.state === 'failed' || props.run.state === 'interrupted')
         && props.firstFailedInvocationResolution === 'loading' && (phone || props.selectedInvocationId === null);
-    const failureChoices = failurePresentation == null ? null : resolveWorkflowRecoveryChoices(failurePresentation.recovery, props);
     // A sleeping computer comes back with Start, so nothing else says what the Run waits for.
     const failureRecoveryInstruction = props.waitingMachine != null && failurePresentation?.recovery.usageLimitWait == null ? null
         : (failureCardSaysRecovery ? null : failurePresentation?.recovery.usageLimitWait ?? failureChoices?.waitLine)

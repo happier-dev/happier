@@ -143,7 +143,7 @@ export type ContextualStartSource = Readonly<{
     sections: readonly Readonly<{ category: ContextualStartAdmissibleSet['who'][number]; section: SelectionListSectionDescriptor }>[];
     selectedIds: ReadonlySet<string>;
     /** Add an agent of a host without participants: it opens the host's own Custom agent editor. */
-    addAgent?: Readonly<{ testID: string; open: () => void }>;
+    addAgent?: Readonly<{ testID: string; label?: string; open: () => void }>;
     participants?: Readonly<{ input: ContextualStartComposerInput; who: ReturnType<typeof useExecutableParticipantSections> }>;
     search?: Readonly<{ value: string; onChange: (value: string) => void }>;
     question?: Readonly<{ value: string; onChange: (value: string) => void }>;
@@ -282,10 +282,10 @@ function splitWhoCommands(sections: readonly SelectionListSectionDescriptor[]): 
 }
 
 /** The list's own last row: Add an agent. */
-export function whoAddAgentOption({ testID = 'contextual-start-add-agent', color, short, ...option }: Readonly<{
-    testID?: string; color: string; short?: boolean; disabled: boolean; onSelect: () => void }>): SelectionListOption {
+export function whoAddAgentOption({ testID = 'contextual-start-add-agent', label, color, short, ...option }: Readonly<{
+    testID?: string; label?: string; color: string; short?: boolean; disabled: boolean; onSelect: () => void }>): SelectionListOption {
     return { id: 'who:add-agent', testID, command: true, icon: <Icon name="plus" size={ICON_SIZE.md} color={color} />,
-        label: t('session.collaboration.discussion.secondOpinion.addAgent'),
+        label: label ?? t('session.collaboration.discussion.secondOpinion.addAgent'),
         subtitle: short ? undefined : t('session.collaboration.discussion.controls.addAgentLine'), ...option };
 }
 
@@ -445,7 +445,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                             editModel?.(selection, next => onReplace?.(latestAdded.current[index] ?? selection, next)); }} /></View>,
             };
         });
-        const addRow = addAgent ? whoAddAgentOption({ testID: hostAddAgent?.testID, color: theme.colors.text.secondary, short,
+        const addRow = addAgent ? whoAddAgentOption({ testID: hostAddAgent?.testID, label: hostAddAgent?.label, color: theme.colors.text.secondary, short,
             disabled: busy || openRecipe !== null, onSelect: startAdd }) : null;
         const addSection: SelectionListSectionDescriptor[] = addRow ? [{ kind: 'static', id: 'who:add', options: [addRow] }] : [];
         // The section heading names the kind, so a tile's line is its own fact. A list row keeps its mark inline, its
@@ -571,7 +571,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             sections: [...chosenFirst(lead),
                 ...byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])]),
                 commandSection] }, selectedIds };
-    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, hostAddAgent?.label, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
         : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);

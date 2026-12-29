@@ -1220,12 +1220,17 @@ describe('WorkflowRunContent', () => {
         continueFreshAgent: { kind: 'available' }, restoreWorkspace: notPrepared,
       } as never,
     };
+    const stop = (screen: Awaited<ReturnType<typeof renderContent>>) => screen.findAllByType(ToolbarButton)
+      .find(button => button.props.testID === 'workflow-run-cancel');
     const offered = await renderContent({ ...open, onRetryFreshAgent: vi.fn() });
     expect(offered.findByTestId('workflow-run-retry-fresh')).toBeTruthy();
     expect(offered.findByTestId('workflow-run-failure-next')).toBeNull();
+    // The card's choices lead, so the header's Stop doesn't compete with them.
+    expect(stop(offered)?.props.tone).toBeUndefined();
     // The same attempt with no way to act on the choice has nothing to offer: the Run's Stop is still the way on.
     const notOffered = await renderContent(open);
     expect(notOffered.findByTestId('workflow-run-failure-next')?.props.children).toBe('workflows.recovery.nextStop');
+    expect(stop(notOffered)?.props.tone).toBe('primary');
   });
 
   it('says when recovery choices appear on the Run page while its Machine is away, once beside an open failure', async () => {

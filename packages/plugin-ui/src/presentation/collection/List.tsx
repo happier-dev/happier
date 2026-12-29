@@ -1083,7 +1083,7 @@ export function HappierListItem({
               style={navigationRow
                 ? {
                     ...resolveHappierTextStepStyle(
-                      HAPPIER_COLLECTION_LIST_TEXT[selected === true ? 'rowTitleSelected' : 'rowTitle'],
+                      HAPPIER_COLLECTION_LIST_TEXT[selected === true || openRow ? 'rowTitleSelected' : 'rowTitle'],
                       hostTypography,
                     ),
                     color: titleColor,
@@ -1239,7 +1239,7 @@ export function HappierListItem({
         borderColor: 'transparent',
         // Inset, like every list row: rows stack flush in a scrolling column that clips outside them.
         ...(focusDelegated ? HAPPIER_FOCUS_RING_DELEGATED_STYLE : happierFocusRingStyle({ visible: state.focused, color: resolvedTheme.colors.focus, placement: 'inset' })),
-        backgroundColor: selected === true
+        backgroundColor: selected === true || openRow
           ? paintColor(navigationPalette?.navigationSelected ?? resolvedTheme.colors.elevatedSurface)
           : state.hovered && !state.disabled ? paintColor(navigationPalette?.navigationHover ?? 'transparent') : 'transparent',
         opacity: state.disabled && !state.busy
