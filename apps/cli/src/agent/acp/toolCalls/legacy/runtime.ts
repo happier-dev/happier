@@ -80,11 +80,12 @@ export class LegacyAcpToolRuntime {
         this.sessionMedia = new LegacyAcpSessionMediaPublisher(options.emit);
     }
 
+    /** Reports whether this update introduced a new call for the current turn. */
     handleRawUpdate(
         updateValue: unknown,
         retainedChildTurnId?: string,
         emit = this.options.emit,
-    ): AcpToolAccumulatorEmission {
+    ): boolean {
         this.assertActive();
         const parsedInput = parseRawAcpToolUpdate(updateValue);
         const { turnId, known } = retainedChildTurnId === undefined
@@ -170,7 +171,7 @@ export class LegacyAcpToolRuntime {
         const isActive = this.activeCallCount() > 0;
         if (!wasActive && isActive) this.options.onBecameActive();
         if (wasActive && !isActive) this.options.onBecameIdle();
-        return emission;
+        return retainedChildTurnId === undefined && known === null && emission.kind !== 'ignored';
     }
 
     observePermission(params: Readonly<{

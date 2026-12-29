@@ -8,20 +8,12 @@ export function markToolCallRunningAfterPermission(toolCallId: string, ctx: Hand
     ctx.toolCalls.markRunningAfterPermission(toolCallId);
 }
 
-export function handleToolCallUpdate(update: SessionUpdate, ctx: HandlerContext): HandlerResult {
-    const known = typeof update.toolCallId === 'string' ? ctx.toolCalls.readCall(update.toolCallId) : null;
-    ctx.toolCalls.handleRawUpdate(update, undefined, ctx.emit);
+export function handleToolCall(update: SessionUpdate, ctx: HandlerContext): HandlerResult {
+    const isNewCall = ctx.toolCalls.handleRawUpdate(update, undefined, ctx.emit);
     return {
         handled: true,
-        toolCallCountSincePrompt: ctx.toolCallCountSincePrompt + (known ? 0 : 1),
+        toolCallCountSincePrompt: ctx.toolCallCountSincePrompt + (isNewCall ? 1 : 0),
     };
 }
 
-export function handleToolCall(update: SessionUpdate, ctx: HandlerContext): HandlerResult {
-    const known = typeof update.toolCallId === 'string' ? ctx.toolCalls.readCall(update.toolCallId) : null;
-    ctx.toolCalls.handleRawUpdate(update, undefined, ctx.emit);
-    return {
-        handled: true,
-        toolCallCountSincePrompt: ctx.toolCallCountSincePrompt + (known ? 0 : 1),
-    };
-}
+export { handleToolCall as handleToolCallUpdate };
