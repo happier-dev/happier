@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
+  ConversationCloudEmailConnectionV1Schema,
   conversationSessionBindingDeliveryModeForOmittedFieldV1,
   ConversationRecommendedRecoveryV1Schema,
 } from '@happier-dev/channels-protocol/v1';
@@ -283,6 +284,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
   const sharedEndpointInputModes = parseSharedEndpointInputModes(value.sharedEndpointInputModes);
   const privateChatPairing = value.privateChatPairing;
   const webhookEndpointId = value.webhookEndpointId;
+  const cloudEmail = ConversationCloudEmailConnectionV1Schema.optional().safeParse(value.cloudEmail);
   const bestEffortBeforeDurableAdmission = value.attention.bestEffortBeforeDurableAdmission;
   const oldTransportStopUnconfirmed = value.attention.oldTransportStopUnconfirmed;
   const acceptedPossibleLoss = value.attention.acceptedPossibleLoss;
@@ -321,6 +323,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     ...(privateChatPairing === undefined ? {} : { privateChatPairing }),
     ...(webhookEndpointId === undefined ? {} : { webhookEndpointId }),
+    ...(cloudEmail.success && cloudEmail.data ? { cloudEmail: cloudEmail.data } : {}),
     enabled,
     deletionState,
     attention: {
@@ -688,6 +691,7 @@ export function useAccountLocalConnectionRows(input: Readonly<{
     void readConversationConnectionManagementRows({
       collection: input.stateCollection,
       signal: input.signal,
+      includeEmailConsentEndpoint: true,
     }).then(async (result) => {
       if (retired || input.signal.aborted) return;
       const connections: ChannelsConnection[] = await projectConversationConnectionDeliveryAttention({

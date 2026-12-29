@@ -103,11 +103,14 @@ it.each([
     ['happier.agent.cursor', 'cursor-account', 'api-key', 'token', { apiKey: 'cursor-fixture' }],
     ['happier.agent.devin', 'devin-cloud-account', 'token', 'token', { token: 'devin-fixture', organizationId: 'fixture-org' }],
     ['happier.agent.droid', 'factory-cloud', 'token', 'token', { token: 'droid-fixture' }],
+    ['happier.channel.email', 'email-imap-smtp', 'resend-password', 'token',
+        { password: 'imap-smtp-fixture', authenticationMode: 'password', resendApiKey: 're_receiving_fixture' }, undefined,
+        { resendApiKey: 're_receiving_fixture' }],
     ['happier.agent.cursor', 'cursor-account', 'subscription', 'oauth', { accessToken: 'access-fixture', refreshToken: 'refresh-fixture' }],
     ['happier.agent.cursor', 'cursor-account', 'api-key', 'token', { apiKey: 'cursor-fixture' }, 'https://api.happier.dev'],
     ['happier.agent.cursor', 'cursor-account', 'api-key', 'token', { apiKey: 'cursor-fixture' }, 'https://api-alpha.happier.dev'],
 ] as const)('opens a static consent credential only for an own Home (%s/%s %s %s %j %s)', async (
-    pluginId, localId, authenticationModeId, kind, values, cloudUrl,
+    pluginId, localId, authenticationModeId, kind, values, cloudUrl, expectedValues = values,
 ) => {
     const accountId = 'cloud-consent-credential';
     const credentials = { token: createAccountTokenForTests(accountId), secret: encodeBase64(new Uint8Array(32).fill(41), 'base64url') };
@@ -144,13 +147,13 @@ it.each([
         response = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref, content,
             authenticationModeId, revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null, metadata: { kind },
         });
-        const result = await prepareHomeCloudConsentCredentialCopy({ scope, ref });
+        const result = await prepareHomeCloudConsentCredentialCopy({ scope, ref, requireFieldSelection: expectedValues !== values });
         if (cloudUrl) {
             expect.soft(result).toEqual({ ok: false, code: 'broker_operation_unavailable' });
             expect(credentialReads).toBe(0);
             expect(sentBodies.join('\n')).not.toContain('cursor-fixture');
         } else {
-            expect(result).toEqual(kind === 'token' ? { ok: true, credentialCopy: { credentialRevision, values } }
+            expect(result).toEqual(kind === 'token' ? { ok: true, credentialCopy: { credentialRevision, values: expectedValues } }
                 : { ok: false, code: 'secret_requires_home_managed_storage' });
             expect(credentialReads).toBe(1);
         }

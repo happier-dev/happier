@@ -13,6 +13,7 @@ import {
 import { SecretStringV1Schema } from '../../crypto/settingsSecretStringSchemasV1.js';
 import { SavedSecretSchema } from '../../profiles/backendProfileSchema.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
+import { PluginWebhookEndpointIdV1Schema } from '../../plugins/webhooks/endpointV1.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginSecretSourceFieldV1Schema } from '../../plugins/contributions/secretSources.js';
@@ -143,6 +144,12 @@ export function isHostedDeploymentSavedSecretConsentV1(consent: HostedWorkerSecr
     && consent.purpose === HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1.purpose;
 }
 
+export const HomeCloudSessionEmailEndpointV1Schema = lazyZodSchema(() => z.strictObject({
+  mailbox: z.string().check(z.minLength(1)),
+  receivingAddress: z.string().check(z.minLength(1)),
+}));
+export type HomeCloudSessionEmailEndpointV1 = Readonly<z.infer<typeof HomeCloudSessionEmailEndpointV1Schema>>;
+
 export function isHomeCloudSessionConsent(consent: HostedWorkerSecretConsentV1): boolean {
   return consent.service === 'always_on' && consent.purpose === 'cloud_session';
 }
@@ -199,6 +206,7 @@ export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
     source: z.strictObject({ kind: z.literal('qualified-connected-account'), ref: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
     hostedWorkerConsents: z.array(HostedWorkerSecretConsentV1Schema),
     cloudSessionCredential: z.optional(HomeCloudSessionCredentialCopyV1Schema),
+    cloudSessionEmailEndpoints: z.optional(z.record(PluginWebhookEndpointIdV1Schema, HomeCloudSessionEmailEndpointV1Schema)),
     /**
      * Happier made this entry itself to hold the person's Allow for Cloud Sessions, so the Home removes it with that
      * Allow. The Home drops the mark when the person renames the entry; no one can add it to an existing one.
@@ -215,8 +223,13 @@ export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
       message: 'Cloud Session consent requires an always-on qualified Connected Account',
     });
   }
-  if (content.v === 3 && content.cloudSessionCredential && !content.hostedWorkerConsents.some(isHomeCloudSessionConsent)) {
-    context.addIssue({ code: 'custom', path: ['cloudSessionCredential'], message: 'Cloud Session consent is required' });
+  if (content.v === 3 && !content.hostedWorkerConsents.some(isHomeCloudSessionConsent)) {
+    if (content.cloudSessionCredential) {
+      context.addIssue({ code: 'custom', path: ['cloudSessionCredential'], message: 'Cloud Session consent is required' });
+    }
+    if (content.cloudSessionEmailEndpoints) {
+      context.addIssue({ code: 'custom', path: ['cloudSessionEmailEndpoints'], message: 'Cloud Session consent is required' });
+    }
   }
   const issue = inspectAccountSettingValueBounds(
     content,

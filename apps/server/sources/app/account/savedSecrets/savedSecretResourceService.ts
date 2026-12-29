@@ -5,15 +5,18 @@ import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
-import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse, type AdmittedHomeCloudSecretUse } from './admittedSecretUse';
+import { isAdmittedSecretUse, mintHomeCloudEmailSecretUseInTx, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse, type AdmittedHomeCloudSecretUse } from './admittedSecretUse';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { isTeamPrincipalRoleV1, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { captureSavedSecretRecipientCurrentnessInTx, type EncryptedSavedSecretMaterialStatus } from './savedSecretCurrentness';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretCatalogEntryV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogResultV1, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { describeSavedSecretResourceContentV1, HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, isHomeCloudSessionConsent, isHostedWorkerConsentAllowedOnE2eeAccount, SavedSecretResourceStoredContentV1Schema, type HomeCloudSessionCredentialCopyV1, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { describeSavedSecretResourceContentV1, HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, isHomeCloudSessionConsent, isHostedWorkerConsentAllowedOnE2eeAccount, SavedSecretResourceStoredContentV1Schema, type HomeCloudSessionCredentialCopyV1, type HomeCloudSessionEmailEndpointV1, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { HostedTermsAcceptance, HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from '@/app/plugins/webhooks/verifiers/catalog';
+import { EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID, IMAP_SMTP_CONNECTED_ACCOUNT_ID,
+    isResendApiKey, normalizeEmailAddress, RESEND_API_KEY_FIELD } from '@happier-dev/plugins-channel-email/hosted';
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
@@ -1145,13 +1148,18 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
 }>) {
     if (input.purpose === 'cloud_session') {
         const lookup = { ownerAccountId: input.requesterAccountId, ref: input.ref };
-        const { selections, cloudSelection } = await readOwnedHomeCloudCredentialConsentInTx(tx, lookup,
+        const { selections, cloudSelection, selection } = await readOwnedHomeCloudCredentialConsentInTx(tx, lookup,
             input.brokerCredentialRevision === undefined ? undefined : { credentialRevision: input.brokerCredentialRevision });
+        const cloudSessionEmail = input.cloudSessionEmailEndpointId === undefined ? undefined
+            : await isCloudSessionEmailBrokerConfigured()
+                ? { kind: 'unsupported' as const }
+                : { kind: 'available' as const, endpoint: selection?.emailEndpoints?.[input.cloudSessionEmailEndpointId] };
         return {
             resources: selections.map(({ resourceId, revision, displayName }) => ({
                 resourceId, revision, displayName, source: 'qualified_connected_account' as const,
             })),
             ...(cloudSelection ? { cloudSelection } : {}),
+            ...(cloudSessionEmail ? { cloudSessionEmail } : {}),
         };
     }
     const candidates = await tx.savedSecretResource.findMany({
@@ -1212,15 +1220,24 @@ function readHomeCloudCredentialCopy(content: SavedSecretResourceStoredContentV1
     return content?.t === 'plain' && content.v.v === 3 ? content.v.cloudSessionCredential : undefined;
 }
 
-function redactHomeCloudCredentialCopy(content: SavedSecretResourceStoredContentV1 | null): SavedSecretResourceStoredContentV1 | null {
-    if (content?.t !== 'plain' || content.v.v !== 3 || !content.v.cloudSessionCredential) return content;
-    const { cloudSessionCredential, ...value } = content.v;
+function readHomeCloudEmailEndpoints(content: SavedSecretResourceStoredContentV1 | null | undefined) {
+    return content?.t === 'plain' && content.v.v === 3 ? content.v.cloudSessionEmailEndpoints : undefined;
+}
+
+async function isCloudSessionEmailBrokerConfigured() {
+    const { readPrivateDeploymentBrokerOrigin } = await import('@/app/deployments/privateBroker/submitPrivateBrokerOperation');
+    return readPrivateDeploymentBrokerOrigin() !== undefined;
+}
+
+function redactHomeCloudCredential(content: SavedSecretResourceStoredContentV1 | null): SavedSecretResourceStoredContentV1 | null {
+    if (content?.t !== 'plain' || content.v.v !== 3) return content;
+    const { cloudSessionCredential, cloudSessionEmailEndpoints, ...value } = content.v;
     return { ...content, v: value };
 }
 
 function removeHomeCloudCredentialConsent(content: SavedSecretResourceStoredContentV1 | null) {
     if (content?.t !== 'plain' || content.v.v !== 3) return null;
-    const { cloudSessionCredential, ...value } = content.v;
+    const { cloudSessionCredential, cloudSessionEmailEndpoints, ...value } = content.v;
     return { ...content, v: { ...value, hostedWorkerConsents: value.hostedWorkerConsents.filter(grant => !isHomeCloudSessionConsent(grant)) } };
 }
 
@@ -1281,7 +1298,7 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
         const content = readStoredContent(row.id, row.storedContent);
         const ref = readHomeCloudConsentRef(content);
         if (!ref || (input.ref && !sameQualifiedConnectedAccountRef(input.ref, ref))) return [];
-        if (!input.includeConsentWithoutCopy && !readHomeCloudCredentialCopy(content)) return [];
+        if (!input.includeConsentWithoutCopy && !readHomeCloudCredentialCopy(content) && !readHomeCloudEmailEndpoints(content)) return [];
         const withdrawn = removeHomeCloudCredentialConsent(content);
         return withdrawn ? [{ row, ref, withdrawn }] : [];
     });
@@ -1345,7 +1362,8 @@ type OwnedHomeCloudCredentialLookup = Readonly<{
 }>;
 
 /** Home Cloud uses and presents the same owned, exact, value-free Connected Account consent. */
-async function readOwnedHomeCloudCredentialOptionsInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup) {
+async function readOwnedHomeCloudCredentialOptionsInTx(tx: Tx, input: Readonly<{ ownerAccountId: string }>
+    & (Readonly<{ ref: QualifiedConnectedAccountRef }> | Readonly<{ endpointId: string }>)) {
     const rows = await tx.savedSecretResource.findMany({
         where: { ownerAccountId: input.ownerAccountId, encryptionMode: 'plain' },
         select: { id: true, revision: true, displayName: true, encryptionMode: true, storedContent: true },
@@ -1353,13 +1371,27 @@ async function readOwnedHomeCloudCredentialOptionsInTx(tx: Tx, input: OwnedHomeC
     const selections = rows.flatMap(row => {
         const content = readStoredContent(row.id, row.storedContent);
         const ref = readHomeCloudConsentRef(content);
-        if (!ref || !sameQualifiedConnectedAccountRef(ref, input.ref)) return [];
+        if (!ref || ('ref' in input && !sameQualifiedConnectedAccountRef(ref, input.ref))) return [];
         return [{ resourceId: row.id, revision: row.revision, displayName: row.displayName, ref,
-            copyRevision: readHomeCloudCredentialCopy(content)?.credentialRevision }];
+            copyRevision: readHomeCloudCredentialCopy(content)?.credentialRevision,
+            emailEndpoints: readHomeCloudEmailEndpoints(content) }];
     });
+    if ('endpointId' in input) {
+        const [bound, duplicate] = selections.filter(selection => selection.emailEndpoints?.[input.endpointId] !== undefined);
+        if (!bound || duplicate || selections.some(selection => selection !== bound && sameQualifiedConnectedAccountRef(selection.ref, bound.ref))) {
+            return { selections, ambiguous: true, selection: null };
+        }
+        return { selections, ambiguous: false, selection: bound };
+    }
     const [first, duplicate] = selections;
     const ambiguous = duplicate !== undefined;
     return { selections, ambiguous, selection: ambiguous ? null : first ?? null };
+}
+
+export async function readOwnedHomeCloudEmailEndpointSelectionInTx(tx: Tx, input: Readonly<{ ownerAccountId: string; endpointId: string }>) {
+    const { selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, input);
+    const emailEndpoint = selection?.emailEndpoints?.[input.endpointId];
+    return selection && emailEndpoint ? { selection, emailEndpoint } : null;
 }
 
 /** Broker custody is carried by the exact entry snapshot the App opened for signing. */
@@ -1369,15 +1401,15 @@ async function readOwnedHomeCloudCredentialConsentInTx(tx: Tx, input: OwnedHomeC
         const custody = await readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId: input.ownerAccountId, ref: input.ref });
         if (custody?.secretLocation !== 'broker'
             || (broker.credentialRevision !== undefined && custody.credentialRevision !== broker.credentialRevision)) {
-            return { selections: [], cloudSelection: undefined };
+            return { selections: [], selection: null, cloudSelection: undefined };
         }
     }
     const { selections, ambiguous, selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, input);
-    if (ambiguous) return { selections, cloudSelection: 'ambiguous' as const };
+    if (ambiguous) return { selections, selection, cloudSelection: 'ambiguous' as const };
     if (selection && (broker || await isHomeCloudCredentialCopyCurrentInTx(tx, input, selection.copyRevision))) {
-        return { selections, cloudSelection: 'ready' as const };
+        return { selections, selection, cloudSelection: 'ready' as const };
     }
-    return { selections, cloudSelection: undefined };
+    return { selections, selection, cloudSelection: undefined };
 }
 
 /** A Broker continuation uses the same owned Allow as the App. Broker admission verifies the retained entry itself. */
@@ -1393,7 +1425,7 @@ export async function readOwnedHomeCloudCredentialSelectionInTx(tx: Tx, input: O
     if (isHappierCloudCredentialDeployment()) return { error: 'broker_operation_unavailable' };
     const { selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, input);
     if (!selection) return null;
-    const { copyRevision, ...pin } = selection;
+    const { copyRevision, emailEndpoints, ...pin } = selection;
     if (input.accountEncryptionMode === 'e2ee'
         && !await isHomeCloudCredentialCopyCurrentInTx(tx, input, copyRevision)) return null;
     return pin;
@@ -1806,6 +1838,45 @@ export async function readHostedWorkerSavedSecretInTx(
         resourceId, revision, ownerAccountId, kind: 'token', secretValue: held.token,
         hostedWakeConfiguration: held.configuration ?? {},
     } };
+}
+
+/** Read the owner's exact endpoint pair and only its Resend key through admitted Home credential custody. */
+export async function readOwnedHomeCloudEmailCredentialInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string;
+    endpointId: string;
+    requestId: string;
+    accountEncryptionMode: 'plain' | 'e2ee';
+    signal?: AbortSignal;
+}>): Promise<Readonly<{ ok: true; value: Readonly<{ emailEndpoint: HomeCloudSessionEmailEndpointV1; resendApiKey: string }> }>
+    | Readonly<{ ok: false; error: HostedWorkerSavedSecretError | 'reauth_required' }>> {
+    const granted = await mintHomeCloudEmailSecretUseInTx(tx, input);
+    if (!granted) return { ok: false, error: 'cloud_credential_missing' };
+    const { use, emailEndpoint } = granted;
+    const material = await readHostedWorkerMaterialInTx(tx, use);
+    if (!material.ok) return material;
+    if (!('ref' in material.value)) return { ok: false, error: 'cloud_credential_missing' };
+    const { ref, ownerAccountId, cloudSessionCredential } = material.value;
+    if (input.accountEncryptionMode === 'e2ee' && !cloudSessionCredential) {
+        return { ok: false, error: 'secret_requires_home_managed_storage' };
+    }
+    const { acquireHostedQualifiedCredential } = await import('@/app/account/connectedAccounts/hostedQualifiedConnectedAccount');
+    const opened = await acquireHostedQualifiedCredential({
+        tx, ownerAccountId, ref, jobId: use.jobId, refreshOwnerId: use.workerIdentity,
+        signal: input.signal, cloudSessionCredential,
+        readReferencedSecrets: references => readOwnedHomeCloudCredentialSecretValuesInTx(tx, { ownerAccountId, references }),
+        async materialize({ credentialValues }) {
+            const key = credentialValues[RESEND_API_KEY_FIELD];
+            if (!isResendApiKey(key)) throw new Error('cloud_credential_unavailable');
+            return key;
+        },
+        async refresh() { throw new Error('cloud_credential_unavailable'); },
+    });
+    if (!opened.ok) {
+        const { error } = opened;
+        return { ok: false, error: error === 'cloud_credential_missing' || error === 'secret_requires_home_managed_storage'
+            || error === 'reauth_required' ? error : 'cloud_credential_unavailable' };
+    }
+    return { ok: true, value: { emailEndpoint, resendApiKey: opened.value } };
 }
 
 /** A Plain Account's own connected provider account, opened at its current key for the wake its owner consented to. */
@@ -2348,7 +2419,7 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
             resourceId: row.id,
             entry: deploymentReferences ? { ...entry, deploymentReferenceState: deploymentReferences.get(row.id) ?? 'unavailable' } : entry,
             encryptionMode: row.encryptionMode === "plain" ? "plain" : "e2ee",
-            storedContent: redactHomeCloudCredentialCopy(readStoredContent(row.id, row.storedContent)),
+            storedContent: redactHomeCloudCredential(readStoredContent(row.id, row.storedContent)),
             encryptedDataKey,
             recipientContentPublicKeyFingerprint: encryptedDataKey && envelope ? envelope.recipientContentPublicKeyFingerprint : null,
         });
@@ -2432,6 +2503,7 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     }
     const ref = readHomeCloudConsentRef(input.storedContent);
     const previousRef = readHomeCloudConsentRef(previous);
+    const sameCloudRef = ref && previousRef && sameQualifiedConnectedAccountRef(previousRef, ref);
     const copy = readHomeCloudCredentialCopy(input.storedContent);
     const previousCopy = readHomeCloudCredentialCopy(previous);
     const newCopy = copy && !sameStrictJsonValue(copy, previousCopy);
@@ -2441,9 +2513,23 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         if (input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
     }
     if (copy && (input.ownerMode !== 'e2ee' || input.hasOtherAudience)) return 'account_mode_mismatch';
+    const email = readHomeCloudEmailEndpoints(next);
+    const previousEmail = readHomeCloudEmailEndpoints(previous);
+    if (email && Object.keys(email).length > 0 && (!sameCloudRef || newCopy || !sameStrictJsonValue(email, previousEmail))) {
+        if (!ref || input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
+        if (input.hasOtherAudience || (input.ownerMode === 'e2ee' && !copy)) return 'account_mode_mismatch';
+        if (copy && (Object.keys(copy.values).length !== 1 || !isResendApiKey(copy.values[RESEND_API_KEY_FIELD]))) {
+            return 'invalid_resource';
+        }
+        const changed = Object.entries(email).filter(([id, pair]) => !sameCloudRef || !sameStrictJsonValue(pair, previousEmail?.[id]));
+        if (changed.length > 0) {
+            const refusal = await admitHomeCloudEmailEndpointChangesInTx(tx, { accountId: input.accountId, ref, changed });
+            if (refusal) return refusal;
+        }
+    }
     if (ref && input.ownerMode === 'e2ee' && !copy) {
         if (input.hasOtherAudience) return 'account_mode_mismatch';
-        if (!previousRef || !sameQualifiedConnectedAccountRef(previousRef, ref)) {
+        if (!sameCloudRef) {
             const custody = await readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId: input.accountId, ref });
             if (custody?.secretLocation !== 'broker') return 'account_mode_mismatch';
             if (input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
@@ -2455,7 +2541,7 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         if (copy.credentialRevision !== revision) return 'resource_changed';
     }
     if (refusesHomeReadableSavedSecret(next, input.env)) return 'broker_operation_unavailable';
-    if (ref && (!previousRef || !sameQualifiedConnectedAccountRef(previousRef, ref))) {
+    if (ref && !sameCloudRef) {
         const { selections } = await readOwnedHomeCloudCredentialOptionsInTx(tx, { ownerAccountId: input.accountId, ref });
         if (selections.some(selection => selection.resourceId !== input.resourceId)) return 'resource_changed';
     }
@@ -2475,6 +2561,28 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         if (error instanceof HostedTermsOptInRequiredError) return 'terms_acceptance_required';
         throw error;
     }
+}
+
+async function admitHomeCloudEmailEndpointChangesInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    ref: QualifiedConnectedAccountRef;
+    changed: ReadonlyArray<readonly [string, HomeCloudSessionEmailEndpointV1]>;
+}>) {
+    const { accountId, ref, changed } = input;
+    if (ref.service.pluginId !== EMAIL_CHANNEL_PLUGIN_ID || ref.service.localId !== IMAP_SMTP_CONNECTED_ACCOUNT_ID
+        || changed.some(([, pair]) => normalizeEmailAddress(pair.mailbox) !== pair.mailbox
+            || normalizeEmailAddress(pair.receivingAddress) !== pair.receivingAddress)) return 'invalid_resource' as const;
+    const custody = await readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId, ref });
+    if (!custody || custody.secretLocation === 'broker' || await isCloudSessionEmailBrokerConfigured()) return 'invalid_resource' as const;
+    for (const ids of portableQueryChunks({ values: changed.map(([id]) => id), bindingsPerValue: 1, fixedBindings: 7 })) {
+        const count = await tx.pluginWebhookEndpoint.count({ where: {
+            id: { in: [...ids] }, accountId, pluginId: EMAIL_CHANNEL_PLUGIN_ID, webhookContributionId: EMAIL_RESEND_WEBHOOK_ID,
+            enabled: true, revokedAt: null, releasedAt: null, routingKind: 'accountEndpoint',
+            route: { verifierKind: PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1, enabled: true, revokedAt: null },
+        } });
+        if (count !== ids.length) return 'invalid_resource' as const;
+    }
+    return null;
 }
 
 function isSavedSecretDisplayNameValid(input: Pick<CreateSavedSecretResourceInput, 'displayName' | 'kind' | 'storedContent'>): boolean {
@@ -3044,6 +3152,7 @@ async function readSavedSecretUpdateInTx(
     if (!accountMode) return { ok: false, error: "resource_not_found" } as const;
     const previousContent = readStoredContent(input.resourceId, resource.storedContent);
     const previousCopy = readHomeCloudCredentialCopy(previousContent);
+    const previousEmailEndpoints = readHomeCloudEmailEndpoints(previousContent);
     const previousRef = readHomeCloudConsentRef(previousContent);
     const nextRef = readHomeCloudConsentRef(input.storedContent);
     // An encrypted key keeps no copy from before: a save without one ends the Allow, for a new key, a new name and a
@@ -3051,9 +3160,14 @@ async function readSavedSecretUpdateInTx(
     // The client reads a redacted record. A metadata edit keeps the previously
     // admitted copy, and removing the grant removes it in the same write.
     const nextContent = keepCloudSessionEntryMark(input.storedContent, previousContent);
-    const storedContent = previousCopy && previousRef && nextRef && sameQualifiedConnectedAccountRef(previousRef, nextRef)
-        && nextContent.t === 'plain' && nextContent.v.v === 3 && !nextContent.v.cloudSessionCredential
-        ? { ...nextContent, v: { ...nextContent.v, cloudSessionCredential: previousCopy } } : nextContent;
+    const sameCloudGrant = previousRef && nextRef && sameQualifiedConnectedAccountRef(previousRef, nextRef);
+    const storedContent = sameCloudGrant && nextContent.t === 'plain' && nextContent.v.v === 3
+        ? { ...nextContent, v: { ...nextContent.v,
+            ...(previousCopy && !nextContent.v.cloudSessionCredential ? { cloudSessionCredential: previousCopy } : {}),
+            ...(previousEmailEndpoints ? {
+                cloudSessionEmailEndpoints: { ...previousEmailEndpoints, ...nextContent.v.cloudSessionEmailEndpoints },
+            } : {}),
+        } } : nextContent;
     // Account.encryptionMode is the authority: on an E2EE Account a rename or
     // rotation never lands Plain by default; the client re-seals it to E2EE
     // or the write is refused.
@@ -3071,7 +3185,7 @@ async function readSavedSecretUpdateInTx(
     // same Home policy decides it.
     const homeManagedChoice = input.toMode === "plain" && accountMode === "e2ee";
     // A Home that now requires encryption can still discard a previously admitted copy.
-    const pureCloudWithdrawal = !converting && previousCopy !== undefined
+    const pureCloudWithdrawal = !converting && (previousCopy !== undefined || previousEmailEndpoints !== undefined)
         && sameStrictJsonValue(removeHomeCloudCredentialConsent(previousContent), storedContent);
     if ((converting || homeManagedChoice) && !pureCloudWithdrawal && !transition && input.toMode !== undefined && !isSessionEncryptionModeAllowedByStoragePolicy(
         readEncryptionFeatureEnv(process.env).storagePolicy,

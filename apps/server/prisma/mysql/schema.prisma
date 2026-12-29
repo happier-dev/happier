@@ -5433,6 +5433,7 @@ model PluginWebhookDelivery {
     route                       PluginWebhookRoute @relation(fields: [routeId], references: [id], onDelete: Restrict)
     deliveryIdentityDigest      String @db.Char(64)   @unique
     verifierKind                String @db.VarChar(64)
+    emailSenderVerifiedForWake Boolean  @default(false)
     targetMachineId             String? @db.VarChar(256)
     targetMachineInstallationId String? @db.VarChar(256)
     targetMaterializationId     String? @db.VarChar(256)

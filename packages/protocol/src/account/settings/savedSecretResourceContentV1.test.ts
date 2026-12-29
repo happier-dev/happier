@@ -236,6 +236,40 @@ describe('savedSecretResourceContentV1', () => {
       mode: 'plain', toMode: 'plain', content: { ...content, hostedWorkerConsents: [other] },
     });
   });
+  it('retains the two Email endpoints of one Allow and removes both on withdrawal', () => {
+    const resourceId = 'cloud-email';
+    const cloud = { service: 'always_on', purpose: 'cloud_session' } as const;
+    const other = { service: 'always_on', purpose: 'growth_x_publish' } as const;
+    const first = 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA';
+    const second = 'wh_ep_BAAAAAAAAAAAAAAAAAAAAA';
+    const endpoints = {
+      [first]: { mailbox: 'first@example.test', receivingAddress: 'first@resend.example.test' },
+      [second]: { mailbox: 'second@example.test', receivingAddress: 'second@resend.example.test' },
+    };
+    const content = {
+      v: 3 as const, name: 'Email', kind: 'token' as const,
+      source: { kind: 'qualified-connected-account' as const,
+        ref: { service: { pluginId: 'happier.channel.email', localId: 'email-imap-smtp' }, accountId: 'mailbox' } },
+      hostedWorkerConsents: [cloud, other],
+    };
+    const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+      content: { ...content, cloudSessionEmailEndpoints: endpoints } });
+    expect(storedContent).toMatchObject({ t: 'plain', v: { cloudSessionEmailEndpoints: endpoints } });
+    expect(SavedSecretResourceContentV1Schema.safeParse({
+      ...content, hostedWorkerConsents: [other], cloudSessionEmailEndpoints: endpoints,
+    }).success).toBe(false);
+    const before = { resourceId, resourceMode: 'plain' as const, accountMode: 'e2ee' as const, storedContent };
+    const renewed = { ...endpoints[first], receivingAddress: 'new@resend.example.test' };
+    expect(prepareSavedSecretResourceUpdateContentV1({ ...before,
+      cloudSessionEmailEndpoint: { endpointId: first, ...renewed },
+    })).toEqual({ mode: 'plain', toMode: 'plain', content: {
+      ...content, cloudSessionEmailEndpoints: { ...endpoints, [first]: renewed },
+    } });
+    expect(prepareSavedSecretResourceUpdateContentV1({ ...before, withdrawHostedWorkerConsent: cloud })).toEqual({
+      mode: 'plain', toMode: 'plain', content: { ...content, hostedWorkerConsents: [other] },
+    });
+  });
+
   it('admits one passkey source at the incumbent create Action without a scalar value', () => {
     const source = { kind: 'passkey' as const, rpId: 'example.com', credentialId: 'AQID', userHandle: 'BAUG',
       privateKey: 'BwgJ', algorithm: -7 as const, signCount: 0, backupEligibility: true, backupState: true };

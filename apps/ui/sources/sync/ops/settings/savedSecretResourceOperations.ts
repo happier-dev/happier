@@ -527,6 +527,7 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
  */
 type ConnectedAccountSavedSecret = Extract<SavedSecretResourceContentV1, { v: 3 }>;
 type HomeCloudSessionCredentialCopy = ConnectedAccountSavedSecret['cloudSessionCredential'];
+type HomeCloudSessionEmailEndpoint = NonNullable<Parameters<typeof prepareSavedSecretResourceUpdateContentV1>[0]['cloudSessionEmailEndpoint']>;
 
 function newSavedSecretResourceId(ownerKey?: Uint8Array): string {
     return ownerKey ? makeOwnedSavedSecretIdV1(ownerKey, getRandomBytes) : randomUUID();
@@ -551,6 +552,7 @@ export async function prepareSavedSecretResourceCreateInContext(
         accountGrants: readonly string[]; teamGrants: readonly string[]; groupGrants: readonly string[];
         hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[];
         cloudSessionCredential?: HomeCloudSessionCredentialCopy;
+        cloudSessionEmailEndpoint?: HomeCloudSessionEmailEndpoint;
         createdForCloudSession?: ConnectedAccountSavedSecret['createdForCloudSession'] }>,
     broker?: SavedSecretBroker | null,
 ): Promise<Readonly<{ input: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
@@ -584,6 +586,12 @@ export async function prepareSavedSecretResourceCreateInContext(
             : SavedSecretResourceContentV1Schema.parse(source?.kind === 'qualified-connected-account'
             ? { v: 3, name, kind, source, ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}),
                 ...(input.cloudSessionCredential ? { cloudSessionCredential: input.cloudSessionCredential } : {}),
+                ...(input.cloudSessionEmailEndpoint ? { cloudSessionEmailEndpoints: {
+                    [input.cloudSessionEmailEndpoint.endpointId]: {
+                        mailbox: input.cloudSessionEmailEndpoint.mailbox,
+                        receivingAddress: input.cloudSessionEmailEndpoint.receivingAddress,
+                    },
+                } } : {}),
                 ...(input.createdForCloudSession ? { createdForCloudSession: input.createdForCloudSession } : {}) }
             : source
                 ? { v: 2, name, kind, source }
@@ -1192,6 +1200,7 @@ export async function createSavedSecretResource(params: Readonly<{
     /** The person's explicit consent for their Home to read and use this value (see the preparation owner). */
     hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[];
     cloudSessionCredential?: HomeCloudSessionCredentialCopy;
+    cloudSessionEmailEndpoint?: HomeCloudSessionEmailEndpoint;
     /** Happier makes this entry for the person's Allow; the Home removes it when that Allow ends. */
     createdForCloudSession?: true;
     termsAcceptance?: HostedTermsAcceptance;
@@ -1219,7 +1228,7 @@ export async function createSavedSecretResource(params: Readonly<{
             const prepared = await prepareSavedSecretResourceCreateInContext(context, mode, {
                 resourceId: params.reviewedResourceId, displayName: params.name, kind: params.kind, value: params.value, source: params.source,
                 accountGrants: params.accountGrants, teamGrants: params.teamGrants, groupGrants: params.groupGrants,
-                cloudSessionCredential: params.cloudSessionCredential, createdForCloudSession: params.createdForCloudSession,
+                cloudSessionCredential: params.cloudSessionCredential, cloudSessionEmailEndpoint: params.cloudSessionEmailEndpoint, createdForCloudSession: params.createdForCloudSession,
                 ...(params.hostedWorkerConsents ? { hostedWorkerConsents: params.hostedWorkerConsents } : {}),
             }, broker);
             const resourceId = prepared.input.resourceId;
@@ -1335,8 +1344,10 @@ export async function updateSavedSecretResource(params: Readonly<{
     /** The person's own answer that their Home may read this encrypted key for scheduled and Cloud starts. */
     allowHomeUse?: boolean;
     cloudSessionCredential?: HomeCloudSessionCredentialCopy;
+    cloudSessionEmailEndpoint?: HomeCloudSessionEmailEndpoint;
     termsAcceptance?: HostedTermsAcceptance;
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
+    signal?: AbortSignal;
     /** Explicit owner directive; absent follows the shared Account write-mode policy. */
     toMode?: 'plain' | 'e2ee';
     decryptDataKeyEnvelope?: (encryptedDataKey: string) => Promise<Uint8Array | null>;
@@ -1344,7 +1355,7 @@ export async function updateSavedSecretResource(params: Readonly<{
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     let context: ProfileAccountContext | undefined;
     try {
-        context = await captureLazyActionAccountContext(params.scope.serverId);
+        context = await captureLazyActionAccountContext(params.scope.serverId, params.signal);
         if (context.accountId !== params.scope.accountId) return { ok: false, reason: 'changed' };
         return await updateSavedSecretResourceInContext(context, { ...params,
             executeAdmittedMutation: params.executeAdmittedMutation ?? runTeamAction });
@@ -1363,6 +1374,7 @@ type SavedSecretResourceUpdateDraft = Readonly<{
     /** The person's own answer that their Home may read this encrypted key for scheduled and Cloud starts. */
     allowHomeUse?: boolean;
     cloudSessionCredential?: HomeCloudSessionCredentialCopy;
+    cloudSessionEmailEndpoint?: HomeCloudSessionEmailEndpoint;
     termsAcceptance?: HostedTermsAcceptance;
     toMode?: 'plain' | 'e2ee';
     refuseStorage?: (reason: SavedSecretStorageRefusalV1) => never;
@@ -1473,7 +1485,7 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
             nextName: params.nextName, nextValue: rotatesBroker || enrollsBroker ? undefined : params.nextValue, nextSource: params.nextSource,
             withdrawHostedWorkerConsent: endsBroker ? undefined : params.withdrawHostedWorkerConsent, allowHomeUse: params.allowHomeUse, toMode: params.toMode,
             refuseStorage: params.refuseStorage,
-            cloudSessionCredential: params.cloudSessionCredential });
+            cloudSessionCredential: params.cloudSessionCredential, cloudSessionEmailEndpoint: params.cloudSessionEmailEndpoint });
         if (!prepared) return { ok: false, reason: 'unavailable' };
         const { mode: nextMode, allowHomeUse } = prepared;
         let { content } = prepared;

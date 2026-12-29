@@ -63,6 +63,19 @@ matching 0.3 Session hosts and Channels runtimes: an earlier strict reader
 rejects the added field and then shows no prompts in any channel until its
 computer restarts with the matching version. The prompts stay in Happier.
 
+## Resend Email in Home Cloud Session Allows (unreleased 0.3)
+
+A linked Saved Secret can carry `cloudSessionEmailEndpoints`, the mailbox and
+receiving address for each Resend webhook endpoint covered by its existing
+Cloud Session Allow. Current Homes accept earlier Allows with no pairs. Mail
+for those endpoints waits until the computer runs.
+
+The Home keeps the map in storage. The existing Saved Secrets materials
+response keeps its earlier shape. The Email consent lookup returns the pair
+for the endpoint the App requests. Use matching App and Home builds before
+granting Email wake. Withdraw the Allow before rolling back to an earlier
+build. Existing saved secrets require no data rewrite.
+
 ## Recorded Project Service exits (unreleased 0.3)
 
 A Project Service launcher diagnostic can carry optional `afterReady: true`
@@ -14662,6 +14675,12 @@ it retain their existing setup-input behavior. The bundled Email producer and
 Channels reader ship together because earlier strict development readers
 reject the field. The stored row schema, role version and released 0.2
 contracts keep their existing shapes.
+
+In unreleased 0.3, a Connected Account direct-export declaration can list the
+fields copied into Home Cloud consent. Both bundled Email modes with Resend
+list only the receiving API key. Modes without a list keep their existing
+copies. The closed declaration needs matching bundled projections and
+Protocol readers. Saved consent envelopes keep their existing shape.
 
 In unreleased 0.3, the Connected Account configuration replace Action accepts
 `null` to remove an optional inline secret. Omitting the field keeps the saved

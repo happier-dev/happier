@@ -16,6 +16,7 @@ import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/worksp
 import { t } from '@/text';
 import { createNativeArtifactCoverPresenter } from '../hostedWeb/NativeArtifactCoverList';
 import { ChannelWake } from './ChannelWake';
+import { ChannelEmailConsent } from './ChannelEmailConsent';
 import { PluginInlineActionControl } from './MountedPluginActionControls';
 import {
     createPluginUiPrivatePresentationHost,
@@ -63,7 +64,10 @@ export function createMountedPluginUiPresentationHost(
         ...(lifetime ? {
             artifactCovers: createNativeArtifactCoverPresenter(lifetime),
             renderChannelWake: (input: Parameters<NonNullable<PluginUiPresentationHost['renderChannelWake']>>[0]) =>
-                <ChannelWake key={serverAccountScopedResourceKey(lifetime.scope, input.sourceInstanceId)} {...input} lifetime={lifetime} />,
+                <React.Fragment key={serverAccountScopedResourceKey(lifetime.scope, input.sourceInstanceId)}>
+                    {input.email ? <ChannelEmailConsent scope={lifetime.scope} endpoint={input.email} registerEmailSave={input.registerEmailSave} /> : null}
+                    <ChannelWake {...input} lifetime={lifetime} />
+                </React.Fragment>,
         } : {}),
         renderSavedSecretChoiceList(input: SavedSecretChoiceListProps) {
             return <PluginUiPrivateSavedSecretChoice {...input} scope={automations?.accountLifetime?.scope ?? null} />;

@@ -6141,6 +6141,8 @@ const en = Shared_connectedServicesSettingsTranslations.en;
 
 const zhHans: ConnectedServicesSettingsCopy = {
     homeCloudConsentTitle: "云会话",
+    homeCloudEmailConsentDisclosure: ({ mailbox, receivingAddress }: { mailbox: string; receivingAddress: string }) => `你的设备关机时，此 Home 可以用你的 Resend 密钥读取邮箱 ${mailbox} 在 ${receivingAddress} 收到的邮件，而具有完全访问权限的密钥还可以读取其他邮箱并发送邮件。`,
+    homeCloudEmailConsentWaiting: '收到的邮件将等到电脑运行时再处理。',
     homeCloudConsentDisclosure: ({ home }: { home: string }) => `允许 ${home} 使用此已连接账号运行云会话。你授予共享云会话编辑权限的人也可以使用此账号运行该会话。`,
     homeCloudConsentGranted: ({ home }: { home: string }) => `${home} 可以使用此已连接账号运行云会话。`,
     cloudWithoutComputer: ({ home }: { home: string }) => `通过 ${home} 启动，无需电脑`,

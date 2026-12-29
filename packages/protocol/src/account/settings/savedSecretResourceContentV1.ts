@@ -27,6 +27,9 @@ export {
 } from './savedSecretResourceContentSchemaV1.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import type { PluginWebhookEndpointIdV1 } from '../../plugins/webhooks/endpointV1.js';
+import type { HomeCloudSessionEmailEndpointV1 } from './savedSecretResourceContentSchemaV1.js';
+export type { HomeCloudSessionEmailEndpointV1 } from './savedSecretResourceContentSchemaV1.js';
 import {
   AccountRecipientKeyUnavailableError,
   resolveResourceSealRecipientV1,
@@ -329,6 +332,7 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   nextValue?: string;
   nextSource?: SavedSecretExternalSourceV1;
   cloudSessionCredential?: HomeCloudSessionCredentialCopyV1;
+  cloudSessionEmailEndpoint?: HomeCloudSessionEmailEndpointV1 & Readonly<{ endpointId: PluginWebhookEndpointIdV1 }>;
   withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
   /**
    * The person allows this encrypted key for scheduled and Cloud starts, in this save. Every save without it ends that
@@ -380,12 +384,20 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   // An encrypted key loses its Allow with any save, so withdrawing it changes nothing else.
   if (withdrawal && updated.v !== 3 && !(updated.v === 1 && params.resourceMode === 'e2ee' && isHomeCloudSessionConsent(withdrawal))) return null;
   if (params.cloudSessionCredential && (updated.v !== 3 || params.accountMode !== 'e2ee' || withdrawal)) return null;
+  const email = params.cloudSessionEmailEndpoint;
+  if (email && (updated.v !== 3 || params.resourceMode !== 'plain' || withdrawal)) return null;
   const next = updated.v === 3 ? { ...updated,
     ...(withdrawal ? { hostedWorkerConsents: updated.hostedWorkerConsents.filter(consent =>
       consent.service !== withdrawal.service || consent.purpose !== withdrawal.purpose) } : {}),
     ...(params.cloudSessionCredential ? { cloudSessionCredential: params.cloudSessionCredential } : {}),
+    ...(email ? { cloudSessionEmailEndpoints: { ...updated.cloudSessionEmailEndpoints,
+      [email.endpointId]: { mailbox: email.mailbox, receivingAddress: email.receivingAddress },
+    } } : {}),
   } : updated;
-  if (next.v === 3 && withdrawal && isHomeCloudSessionConsent(withdrawal)) delete next.cloudSessionCredential;
+  if (next.v === 3 && withdrawal && isHomeCloudSessionConsent(withdrawal)) {
+    delete next.cloudSessionCredential;
+    delete next.cloudSessionEmailEndpoints;
+  }
   const content = SavedSecretResourceContentV1Schema.safeParse({ ...next,
     ...(params.nextName === undefined ? {} : { name: params.nextName }),
   });
@@ -399,6 +411,7 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   if (params.allowHomeUse && (mode !== 'e2ee' || content.data.v !== 1 || withdrawal)) return null;
   return { content: content.data, mode,
     ...(params.toMode !== undefined || mode !== params.resourceMode || params.cloudSessionCredential
+      || (email && params.accountMode === 'e2ee')
       || (params.accountMode === 'e2ee' && (withdrawal ? isHomeCloudSessionConsent(withdrawal) : renameOnly && mode === 'plain')) ? { toMode: mode } : {}),
     ...(params.allowHomeUse ? { allowHomeUse: true as const } : {}),
   };

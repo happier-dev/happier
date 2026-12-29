@@ -30,6 +30,8 @@ import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { publishManagedWebhookDeliveryWakeInTx } from "@/app/machines/managed/managedWake";
 import { admitWebhookDeliveryInTx } from "@/app/plans/accountPlanEntitlement";
 import { isHostedSharedAppWebhookSetupV1, type PluginWebhookPairedPolicyV1 } from "./routingKind";
+import { activePluginWebhookEndpointWithRouteWhereV1 } from "./routeStore";
+import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from "./verifiers/catalog";
 import type { PluginWebhookStoredEnvelopeReadyV1 } from "./storedEnvelope";
 import { writeSep3415ReplayCursorTx, writeSep3415WebhookControlTx, type Sep3415WebhookControl } from "./sep3415SubscriptionMetadata";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
@@ -317,6 +319,35 @@ async function compactExpiredTerminalWebhookRowsInTx(
     return compacted;
 }
 
+/** Commit the content-free receipt result and publish its existing managed wake together. */
+export async function publishVerifiedEmailDeliveryWake(input: Readonly<{
+    accountId: string;
+    deliveryId: string;
+    endpointId: string;
+    endpointRevision: number;
+    machineId: string;
+    deadlineAtMs?: number;
+    signal?: AbortSignal;
+}>): Promise<void> {
+    const verifierKind = PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1;
+    await inTx(async tx => {
+        const updated = await tx.pluginWebhookDelivery.updateMany({
+            where: {
+                id: input.deliveryId, accountId: input.accountId, endpointId: input.endpointId,
+                targetMachineId: input.machineId, verifierKind, emailSenderVerifiedForWake: false, state: "queued",
+                endpoint: { ...activePluginWebhookEndpointWithRouteWhereV1, revision: input.endpointRevision },
+            },
+            data: { emailSenderVerifiedForWake: true },
+        });
+        if (updated.count !== 1) return;
+        await publishManagedWebhookDeliveryWakeInTx(tx, { ...input, verifierKind, emailSenderVerifiedForWake: true });
+    }, {
+        isolationLevel: "Serializable",
+        deadlineAtMs: resolveWebhookDeliveryTransactionDeadlineAtMsV1(input.deadlineAtMs),
+        signal: input.signal,
+    });
+}
+
 export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     endpointId: string;
     expectedEndpointRevision: number;
@@ -345,10 +376,23 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     }>
 )): Promise<
     | Readonly<{ kind: "admitted"; deliveryId: string; hostedStatusNotice?: PluginWebhookHostedStatusNoticeJob }>
-    | Readonly<{ kind: "duplicate"; deliveryId: string }>
+    | Readonly<{ kind: "duplicate"; deliveryId: string; retryEmailWake?: true }>
     | Readonly<{ kind: "endpointUnavailable" | "accountEncryptionChanged" | "targetUnavailable" | "quotaExceeded" | "alwaysOnRequired" }>
 > {
     const { stored, sep3415Control } = params;
+    const duplicateSelect = {
+        id: true,
+        ...(params.verifierKind === PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1
+            ? { state: true, emailSenderVerifiedForWake: true }
+            : {}),
+    } as const;
+    function projectDuplicate(row: { id: string; state?: string; emailSenderVerifiedForWake?: boolean }) {
+        return {
+            kind: "duplicate" as const,
+            deliveryId: row.id,
+            ...(row.state === "queued" && row.emailSenderVerifiedForWake === false ? { retryEmailWake: true as const } : {}),
+        };
+    }
     if (
         stored && (
             !Number.isSafeInteger(stored.payloadBytes)
@@ -443,7 +487,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
 
             const duplicate = await tx.pluginWebhookDelivery.findUnique({
                 where: { deliveryIdentityDigest: params.deliveryIdentityDigest },
-                select: { id: true },
+                select: duplicateSelect,
             });
             if (duplicate) {
                 if (stored && await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
@@ -457,7 +501,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 })) {
                     await markPluginWebhookAccountChangedInTxV1(tx, { accountId: endpoint.accountId, pluginId: endpoint.pluginId });
                 }
-                return { kind: "duplicate", deliveryId: duplicate.id };
+                return projectDuplicate(duplicate);
             }
 
         const deliveryIdentity = {
@@ -688,7 +732,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             if (!credential) return null;
             const row = await tx.pluginWebhookDelivery.findUnique({
                 where: { deliveryIdentityDigest: params.deliveryIdentityDigest },
-                select: { id: true },
+                select: duplicateSelect,
             });
             if (!row) return null;
             if (stored && await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
@@ -705,6 +749,6 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             return row;
         }, transactionOptions);
         if (!duplicate) throw error;
-        return { kind: "duplicate", deliveryId: duplicate.id };
+        return projectDuplicate(duplicate);
     }
 }

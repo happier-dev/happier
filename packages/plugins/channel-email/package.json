@@ -8,6 +8,7 @@
   "exports": {
     ".": { "happier-source": "./src/index.ts", "types": "./dist/index.d.ts", "default": "./dist/index.js" },
     "./manifest": { "happier-source": "./src/manifest.ts", "types": "./dist/manifest.d.ts", "default": "./dist/manifest.js" },
+    "./hosted": { "happier-source": "./src/hosted.ts", "types": "./dist/hosted.d.ts", "default": "./dist/hosted.js" },
     "./transports": { "happier-source": "./src/transports.ts", "types": "./dist/transports.d.ts", "default": "./dist/transports.js" },
     "./targeted-contributions": { "happier-source": "./src/targetedContributions.ts", "types": "./dist/targetedContributions.d.ts", "default": "./dist/targetedContributions.js" }
   },

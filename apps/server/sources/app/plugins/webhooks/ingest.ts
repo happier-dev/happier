@@ -27,7 +27,7 @@ import {
     createPluginWebhookStoredEnvelopeV1,
     type PluginWebhookStoredEnvelopeReadyV1,
 } from "./storedEnvelope";
-import { readPluginWebhookSignedVerifierV1, type VerifiedBodyInstallationV1, type VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
+import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1, readPluginWebhookSignedVerifierV1, type VerifiedBodyInstallationV1, type VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { decidePluginWebhookSenderV1, requiresProviderInstallationIdV1 } from "./routingKind";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
@@ -35,6 +35,7 @@ import { admitVerifiedSep3415WebhookEndpointV1 } from "./sep3415WebhookIngress";
 import { isSep3415WebhookContributionV1 } from "./sep3415SubscriptionMetadata";
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
+import { checkAdmittedResendDeliveryForWake } from "./resendEmailWake";
 
 const PROVIDER_DELIVERY_ID_PATTERN_V1 = /^[A-Za-z0-9._:-]{1,128}$/u;
 const CONTENT_TYPE_PATTERN_V1 = /^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/u;
@@ -437,6 +438,15 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             ...(params.signal ? { signal: params.signal } : {}),
             ...(params.onCommittedWake ? { onCommittedWake: params.onCommittedWake } : {}),
         });
+        if (route.verifierKind === PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1
+            && (admitted.kind === "admitted" || (admitted.kind === "duplicate" && admitted.retryEmailWake))) {
+            const wake = await checkAdmittedResendDeliveryForWake({
+                endpoint, deliveryId: admitted.deliveryId, rawBody: params.rawBody,
+                accountEncryptionMode: recipient.kind === "plain" ? "plain" : "e2ee",
+                now, deadlineAtMs: params.deadlineAtMs, signal: params.signal,
+            });
+            if (wake === "retry") return { kind: "rejected", statusCode: 503, code: "unavailable" };
+        }
         const afterAdmission = unavailableIfAborted();
         if (afterAdmission) return afterAdmission;
         if (admitted.kind === "admitted" || admitted.kind === "duplicate") {

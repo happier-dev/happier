@@ -6162,6 +6162,8 @@ const en = Shared_connectedServicesSettingsTranslations.en;
 
 const zhHant: ConnectedServicesSettingsCopy = {
     homeCloudConsentTitle: "雲端工作階段",
+    homeCloudEmailConsentDisclosure: ({ mailbox, receivingAddress }: { mailbox: string; receivingAddress: string }) => `你的裝置關機時，此 Home 可以用你的 Resend 金鑰讀取信箱 ${mailbox} 在 ${receivingAddress} 收到的郵件，而具備完整存取權的金鑰還可以讀取其他信箱及傳送郵件。`,
+    homeCloudEmailConsentWaiting: '收到的郵件會等到電腦運作時再處理。',
     homeCloudConsentDisclosure: ({ home }: { home: string }) => `允許 ${home} 使用此已連結帳號執行雲端工作階段。你授予共享雲端工作階段編輯權限的人也可以使用這個帳號執行該工作階段。`,
     homeCloudConsentGranted: ({ home }: { home: string }) => `${home} 可以使用此已連結帳號執行雲端工作階段。`,
     cloudWithoutComputer: ({ home }: { home: string }) => `透過 ${home} 啟動，無需電腦`,

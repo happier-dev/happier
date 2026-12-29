@@ -1,6 +1,12 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_COLLECTION_REVISION_MAX } from '@happier-dev/plugin-sdk/collections';
+import {
+  conversationConnectionWebhookSourceInstanceIdV1,
+  EMAIL_CHANNEL_PLUGIN_ID,
+  EMAIL_RESEND_WEBHOOK_ID,
+  IMAP_SMTP_CONNECTED_ACCOUNT_ID,
+} from '@happier-dev/channels-protocol/v1';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 
 import {
@@ -97,6 +103,31 @@ describe('connection configuration revision', () => {
     const projection = await readConversationConnectionManagementRows({
       collection: collection as unknown as ChannelStateBindingCollection });
     expect(projection.connections[0]).not.toHaveProperty('maximumObservationAgeMs');
+  });
+
+  it('projects both retained Resend addresses only for the Account settings reader', async () => {
+    const credentialRef = { service: { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: IMAP_SMTP_CONNECTED_ACCOUNT_ID },
+      accountId: 'owner-sign-in' };
+    const endpointId = 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA';
+    const mailbox = 'owner@example.test';
+    const receivingAddress = 'intake@incoming.example.test';
+    const connection = createCurrentConversationConnectionFixture({
+      connectionId: CONNECTION_ID,
+      authority: { ...replacementAuthority, providerPluginId: EMAIL_CHANNEL_PLUGIN_ID, credentialRef,
+        providerConfig: { mailbox, resendInbound: true, resendReceivingAddress: receivingAddress } },
+      transport: {
+        kind: 'durablePush', webhookContributionRef: { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: EMAIL_RESEND_WEBHOOK_ID },
+        webhookEndpointId: endpointId, webhookSourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(CONNECTION_ID),
+      },
+    });
+    const data = new MemoryCollection<Record<string, JsonValue>>();
+    await data.put(connection, { expectedRevision: 'absent' });
+    const collection = data as unknown as ChannelStateBindingCollection;
+    const settings = await readConversationConnectionManagementRows({ collection, includeEmailConsentEndpoint: true });
+    expect(settings.connections[0]?.cloudEmail).toEqual({ endpointId, credentialRef, mailbox, receivingAddress });
+    const ordinary = await readConversationConnectionManagementRows({ collection });
+    expect(ordinary.connections[0]).toMatchObject({ connectionId: CONNECTION_ID });
+    expect(ordinary.connections[0]).not.toHaveProperty('cloudEmail');
   });
 
   it('reads and edits Account-local configuration with the logical revision while CAS uses the latest physical row', async () => {

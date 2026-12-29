@@ -6266,6 +6266,8 @@ const en = Shared_connectedServicesSettingsTranslations.en;
 
 const pl: ConnectedServicesSettingsCopy = {
     homeCloudConsentTitle: "Sesje w chmurze",
+    homeCloudEmailConsentDisclosure: ({ mailbox, receivingAddress }: { mailbox: string; receivingAddress: string }) => `Ten Home może używać Twojego klucza Resend do odczytu poczty przychodzącej dla ${mailbox} pod adresem ${receivingAddress}, gdy Twoje urządzenia są wyłączone, a klucz z pełnym dostępem pozwala też czytać pocztę z innych skrzynek i wysyłać wiadomości.`,
+    homeCloudEmailConsentWaiting: 'Poczta przychodząca czeka na uruchomienie komputera.',
     homeCloudConsentDisclosure: ({ home }: { home: string }) => `Zezwól ${home} na korzystanie z tego połączonego konta do uruchamiania sesji w chmurze. Osoby, którym przyznasz uprawnienia do edycji udostępnionej sesji w chmurze, również mogą ją uruchomić przy użyciu tego konta.`,
     homeCloudConsentGranted: ({ home }: { home: string }) => `${home} może używać tego połączonego konta do uruchamiania sesji w chmurze.`,
     cloudWithoutComputer: ({ home }: { home: string }) => `Uruchom z ${home} bez komputera`,

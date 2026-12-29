@@ -2,6 +2,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import type {
     HostedWorkerSecretPurposeV1,
+    HomeCloudSessionEmailEndpointV1,
     HostedWorkerSecretServiceV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -108,6 +109,34 @@ export async function mintHomeCloudSecretUseInTx(tx: Tx, input: Readonly<{
         ref: selection.ref,
     });
     return { ok: true, value };
+}
+
+/** The verified email endpoint selects the person's exact Allow and cannot renew it during this read. */
+export async function mintHomeCloudEmailSecretUseInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string;
+    endpointId: string;
+    requestId: string;
+}>): Promise<Readonly<{ use: AdmittedHomeCloudSecretUse; emailEndpoint: HomeCloudSessionEmailEndpointV1 }> | null> {
+    const { readOwnedHomeCloudEmailEndpointSelectionInTx } = await import('./savedSecretResourceService');
+    const selected = await readOwnedHomeCloudEmailEndpointSelectionInTx(tx, input);
+    if (!selected) return null;
+    const { selection, emailEndpoint } = selected;
+    const use: AdmittedHomeCloudSecretUse = Object.freeze({
+        [ADMITTED_SECRET_USE_BRAND]: true as const,
+        domainOwner: 'home_cloud_session',
+        transaction: tx,
+        service: 'always_on',
+        purpose: 'cloud_session',
+        workerIdentity: 'home_cloud_email',
+        jobId: input.requestId,
+        bindingId: input.endpointId,
+        ownerAccountId: input.ownerAccountId,
+        requesterAccountId: input.ownerAccountId,
+        resourceId: selection.resourceId,
+        expectedRevision: selection.revision,
+        ref: selection.ref,
+    });
+    return { use, emailEndpoint };
 }
 
 /** One read for the signed-in owner who selected this cloud model catalog. */

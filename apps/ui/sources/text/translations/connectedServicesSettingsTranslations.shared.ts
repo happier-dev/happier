@@ -54,6 +54,8 @@ export const setupFidelityCopy = {
 
 export const en = {
     homeCloudConsentTitle: "Cloud Sessions",
+    homeCloudEmailConsentDisclosure: ({ mailbox, receivingAddress }: { mailbox: string; receivingAddress: string }) => `This Home can use your Resend key to read incoming mail for ${mailbox} at ${receivingAddress} while your devices are off, and a full-access key can also read other mailboxes and send email.`,
+    homeCloudEmailConsentWaiting: 'Incoming mail waits until the computer runs.',
     homeCloudConsentDisclosure: ({ home }: { home: string }) => `Allow ${home} to use this Connected Account to run Cloud Sessions. People you give edit access to a shared Cloud Session can also run it on this account.`,
     homeCloudConsentGranted: ({ home }: { home: string }) => `${home} can use this Connected Account to run Cloud Sessions.`,
     cloudWithoutComputer: ({ home }: { home: string }) => `Start from ${home} without a computer`,

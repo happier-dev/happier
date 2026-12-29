@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { EMAIL_CHANNEL_PLUGIN_ID, IMAP_SMTP_CONNECTED_ACCOUNT_ID } from '@happier-dev/channels-protocol/v1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -1036,6 +1037,110 @@ describe('Saved Secret operations through their real Account and Action owners',
                 expect(promoted).toMatchObject({ ok: true, resourceRefs: new Map([[id, `happier:shared-secret:v1:${id}`]]) });
             }
         } finally { context.dispose(); }
+    });
+
+    it('saves the admitted Resend mailbox pair inside the Allow', async () => {
+        const account = await openAccount();
+        const ref = { service: { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: IMAP_SMTP_CONNECTED_ACCOUNT_ID },
+            accountId: 'mail-account' };
+        const written: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>[] = [];
+        account.setEffect((path, body) => {
+            if (path !== SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']) {
+                return Response.json({ error: 'unsupported_action' }, { status: 404 });
+            }
+            const input = SharedSavedSecretCreateInputV1Schema.parse(body);
+            written.push(input);
+            return Response.json({ resourceId: input.resourceId, revision: 1 });
+        });
+        const mailbox = 'owner@example.test';
+        const receivingAddress = 'owner@incoming.example.test';
+        const result = await createSavedSecretResource({
+            scope: account.scope, name: 'Cloud Sessions', kind: 'token',
+            source: { kind: 'qualified-connected-account', ref },
+            accountGrants: [], teamGrants: [], groupGrants: [],
+            hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+            createdForCloudSession: true,
+            cloudSessionEmailEndpoint: { endpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', mailbox, receivingAddress },
+        });
+        expect(result.ok).toBe(true);
+        expect(written[0]?.storedContent).toMatchObject({
+            t: 'plain', v: { source: { ref }, cloudSessionEmailEndpoints: {
+                'wh_ep_AAAAAAAAAAAAAAAAAAAAAA': { mailbox, receivingAddress },
+            } },
+        });
+    });
+
+    it.each(['allowed', 'no-Allow', 'broker'] as const)('handles the own-device Resend address save with %s', async state => {
+        const account = await openAccount();
+        const { ChannelEmailConsent } = await import('@/components/plugins/surfaces/ChannelEmailConsent');
+        const credentialRef = { service: { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: IMAP_SMTP_CONNECTED_ACCOUNT_ID },
+            accountId: 'mail-account' };
+        const before = { endpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', credentialRef,
+            mailbox: 'owner@example.test', receivingAddress: 'owner@old.example.test' };
+        const otherEndpointId = 'wh_ep_BAAAAAAAAAAAAAAAAAAAAA';
+        const resourceId = 'existing-mail-allow';
+        const content = {
+            v: 3, name: 'Cloud Sessions', kind: 'token',
+            source: { kind: 'qualified-connected-account', ref: credentialRef },
+            hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+            createdForCloudSession: true,
+        } satisfies SavedSecretResourceContentV1;
+        if (state !== 'no-Allow') {
+            account.materialRow(resourceId, 'plain',
+                sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId, content }), 3);
+        }
+        let revision = 3;
+        let endpoint = { mailbox: before.mailbox, receivingAddress: before.receivingAddress };
+        const writes: ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>[] = [];
+        account.setEffect((path, body) => {
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']) {
+                expect(body).toMatchObject({ cloudSessionEmailEndpointId: before.endpointId, ref: credentialRef });
+                return Response.json({
+                    resources: state === 'no-Allow' ? [] :
+                        [{ resourceId, revision, displayName: 'Cloud Sessions', source: 'qualified_connected_account' }],
+                    cloudSessionEmail: state === 'broker' ? { kind: 'unsupported' } : {
+                        kind: 'available', ...(state === 'allowed' ? { endpoint } : {}),
+                    },
+                });
+            }
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']) {
+                const input = SharedSavedSecretUpdateInputV1Schema.parse(body);
+                writes.push(input);
+                expect(input).toMatchObject({ resourceId, expectedRevision: revision });
+                const newMaterial = account.materialRow(resourceId, 'plain', input.storedContent!, ++revision);
+                const stored = openSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId, storedContent: newMaterial.storedContent });
+                if (stored?.v === 3 && stored.cloudSessionEmailEndpoints?.[before.endpointId]) {
+                    endpoint = stored.cloudSessionEmailEndpoints[before.endpointId];
+                }
+                return Response.json({ resourceId, revision });
+            }
+            return Response.json({ error: 'unsupported_action' }, { status: 404 });
+        });
+        let save: Parameters<NonNullable<React.ComponentProps<typeof ChannelEmailConsent>['registerEmailSave']>>[0] | undefined;
+        const registerEmailSave: React.ComponentProps<typeof ChannelEmailConsent>['registerEmailSave'] =
+            callback => { save = callback; return () => { if (save === callback) save = undefined; }; };
+        const screen = await renderScreen(React.createElement(ChannelEmailConsent, { scope: account.scope, endpoint: before, registerEmailSave }));
+        await waitForHomeGovernance(() => {
+            const id = state === 'allowed' ? 'withdraw' : state === 'no-Allow' ? 'allow' : 'waiting';
+            expect(screen.findByTestId(`channels:email-cloud-consent:${id}`)).toBeTruthy();
+        });
+        await act(async () => { await save?.({ ...before, endpointId: otherEndpointId, receivingAddress: 'unrelated@example.test' }); });
+        expect(writes).toEqual([]);
+
+        const receivingAddress = 'owner@new.example.test';
+        await act(async () => { await save?.({ ...before, receivingAddress }); });
+        if (state !== 'allowed') {
+            expect(writes).toEqual([]);
+            expect(account.writes.every(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'])).toBe(true);
+            return;
+        }
+        expect(writes).toHaveLength(1);
+        expect(writes[0]?.storedContent).toMatchObject({
+            t: 'plain', v: { hostedWorkerConsents: content.hostedWorkerConsents, cloudSessionEmailEndpoints: {
+                [before.endpointId]: { mailbox: before.mailbox, receivingAddress },
+            } },
+        });
+        expect(account.writes.some(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'])).toBe(false);
     });
 
     it('grants and withdraws Home Cloud consent from Connected Account detail', async ({ onTestFinished }) => {

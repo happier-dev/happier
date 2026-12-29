@@ -242,6 +242,11 @@ export const PluginConnectedAccountDirectExportV2Schema = lazyZodSchema(() => z.
   contractVersion: z.literal(CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1),
   /** Only the account owner’s own Machine may use this export for personal work. Team exports are independent. */
   personalSessionOwnMachineOnly: z.optional(z.literal(true)),
+  /** Fields this mode allows the App to copy into the existing Home Cloud consent. */
+  homeCloudCredentialFields: z.optional(z.array(QualifiedConnectedAccountCredentialKeyV1Schema).check(
+    z.minLength(1),
+    z.refine(fields => new Set(fields).size === fields.length, 'Home Cloud credential fields must be distinct.'),
+  )),
 }));
 export type PluginConnectedAccountDirectExportV2 = z.infer<
   typeof PluginConnectedAccountDirectExportV2Schema

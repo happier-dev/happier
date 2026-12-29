@@ -188,6 +188,7 @@ export {
     isConversationConnectionCreateSelectableTransportV1,
     isConversationConnectionSelectableTransportV1,
     parseConversationConnectionWebhookSourceInstanceIdV1,
+    ConversationCloudEmailConnectionV1Schema,
 } from './connections.js';
 export type {
     ConversationConnectionCreateInputV1,
@@ -204,6 +205,7 @@ export type {
     ConversationConnectionUpdateResultV1,
     ConversationStreamNoticeDismissInputV1,
     ConversationStreamNoticeDismissResultV1,
+    ConversationCloudEmailConnectionV1,
 } from './connections.js';
 export {
     ConversationPairingCancelInputV1JsonSchema,

@@ -6254,6 +6254,8 @@ const en = Shared_connectedServicesSettingsTranslations.en;
 
 const de: ConnectedServicesSettingsCopy = {
     homeCloudConsentTitle: "Cloud-Sessions",
+    homeCloudEmailConsentDisclosure: ({ mailbox, receivingAddress }: { mailbox: string; receivingAddress: string }) => `Diese Home kann deinen Resend-Schlüssel nutzen, um eingehende E-Mails für ${mailbox} unter ${receivingAddress} zu lesen, während deine Geräte ausgeschaltet sind, und mit einem Schlüssel mit Vollzugriff kann sie auch andere Postfächer lesen und E-Mails senden.`,
+    homeCloudEmailConsentWaiting: 'Eingehende E-Mails warten, bis der Computer läuft.',
     homeCloudConsentDisclosure: ({ home }: { home: string }) => `Erlaube ${home}, dieses verbundene Konto für Cloud-Sessions zu verwenden. Personen, denen du Bearbeitungszugriff auf eine geteilte Cloud-Session gibst, können sie ebenfalls mit diesem Konto ausführen.`,
     homeCloudConsentGranted: ({ home }: { home: string }) => `${home} darf dieses verbundene Konto für Cloud-Sessions verwenden.`,
     cloudWithoutComputer: ({ home }: { home: string }) => `Ohne Computer auf ${home} starten`,

@@ -15,6 +15,7 @@ import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
 import type { PluginUiActionControl, PluginUiActionControlPresentation, PluginUiActionFailureV1, PluginUiHostApi, PluginUiTargetedContributionSurfaceV1 } from '@happier-dev/plugin-sdk/ui';
 import type { ResourceAccessGrantRowV1 } from '@happier-dev/protocol/teams';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { NavigationListDestination } from '../components/NavigationList.js';
 import type { ItemProps } from '../components/List.js';
 import type { HappierUiPalette, HappierUiTypography } from '../environment/types.js';
@@ -307,6 +308,13 @@ export type PluginUiHomeChannelApps = Readonly<{
  * as `Markdown` and `CodeBlock`; they never receive Happier's renderer objects,
  * navigation roots, or modal/portal infrastructure.
  */
+type PluginUiChannelEmailEndpoint = Readonly<{
+  endpointId: string;
+  mailbox: string;
+  receivingAddress: string;
+  credentialRef: QualifiedConnectedAccountRef;
+}>;
+
 export type PluginUiPresentationHost = Readonly<{
   /** Same-realm checkout events for the mounted Project's repository catalog. */
   subscribeProjectRepositoryCatalog?(
@@ -356,6 +364,8 @@ export type PluginUiPresentationHost = Readonly<{
     waiting: PluginUiWaitingMachine | null;
     waitingBanner: ReactElement | null;
     wakeFailureBanner: ReactElement | null;
+    email?: PluginUiChannelEmailEndpoint;
+    registerEmailSave?: (renew: (saved: PluginUiChannelEmailEndpoint) => Promise<void>) => () => void;
   }>): ReactElement;
   /** Same-realm hook: a role this content needs on a Machine that doesn't run it; null once it does or is unknown. */
   useMachineRoleOff?(machine: PluginUiMachineTarget, roleId: string): PluginUiMachineRoleOff | null;

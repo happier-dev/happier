@@ -6276,6 +6276,8 @@ const en = Shared_connectedServicesSettingsTranslations.en;
 
 const ru: ConnectedServicesSettingsCopy = {
     homeCloudConsentTitle: "Облачные сеансы",
+    homeCloudEmailConsentDisclosure: ({ mailbox, receivingAddress }: { mailbox: string; receivingAddress: string }) => `Этот Home может использовать ваш ключ Resend, чтобы читать входящие письма для ящика ${mailbox} по адресу ${receivingAddress}, пока ваши устройства выключены, а ключ с полным доступом также позволяет читать другие почтовые ящики и отправлять письма.`,
+    homeCloudEmailConsentWaiting: 'Входящие письма ждут, пока компьютер заработает.',
     homeCloudConsentDisclosure: ({ home }: { home: string }) => `Разрешите ${home} использовать этот подключённый аккаунт для запуска облачных сеансов. Люди, которым вы разрешите редактировать общий облачный сеанс, также смогут запускать его с этого аккаунта.`,
     homeCloudConsentGranted: ({ home }: { home: string }) => `${home} может использовать этот подключённый аккаунт для запуска облачных сеансов.`,
     cloudWithoutComputer: ({ home }: { home: string }) => `Запустить через ${home} без компьютера`,

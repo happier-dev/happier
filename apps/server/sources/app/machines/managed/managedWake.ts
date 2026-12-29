@@ -47,7 +47,7 @@ import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { markAccountChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { readWorkflowRunOriginWakeCandidatesInTx } from '@/app/workflows/workflowRunAttention';
-import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from '@/app/plugins/webhooks/verifiers/catalog';
+import { hasWebhookDeliveryWakeAdmission, webhookDeliveryWakeAdmissionWhere } from '@/app/plugins/webhooks/webhookDeliveryWakeAdmission';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { canHomeStartManagedMachine, isManagedMachineObservedAsleep } from './managedMachineProjection';
 import { admitManagedControl } from './managedMutations';
@@ -885,6 +885,7 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
 /** Admitted webhook deliveries wake parked managed targets when wake-on-accepted-message is enabled. */
 export async function readManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
     accountId: string; machineId: string; deliveryId: string; endpointId: string; verifierKind: string;
+    emailSenderVerifiedForWake?: boolean;
 }>) {
     const { binding, recipientAccountId } = await resolveManagedWebhookDeliveryWakeInTx(tx, input);
     return {
@@ -896,6 +897,7 @@ export async function readManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly
 
 async function resolveManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
     accountId: string; machineId: string; deliveryId: string; endpointId: string; verifierKind: string;
+    emailSenderVerifiedForWake?: boolean;
 }>) {
     const request: ManagedWakeTargetInput = {
         actorAccountId: input.accountId,
@@ -905,8 +907,7 @@ async function resolveManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
         origin: { kind: 'webhook-delivery', deliveryId: input.deliveryId, endpointId: input.endpointId },
     };
     const binding = await readManagedWakeTargetBindingInTx(tx, request);
-    const target = input.verifierKind === PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 ? undefined
-        : projectManagedWakeTarget(request, binding);
+    const target = hasWebhookDeliveryWakeAdmission(input) ? projectManagedWakeTarget(request, binding) : undefined;
     const recipientAccountId = target === undefined ? undefined
         : target.controller ? binding?.controllerAccountId : input.accountId;
     return { binding, target, recipientAccountId };
@@ -914,6 +915,7 @@ async function resolveManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
 
 export async function publishManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
     accountId: string; machineId: string; deliveryId: string; endpointId: string; verifierKind: string;
+    emailSenderVerifiedForWake?: boolean;
 }>) {
     const { binding, target, recipientAccountId } = await resolveManagedWebhookDeliveryWakeInTx(tx, input);
     if (!target || !recipientAccountId) return null;
@@ -1170,7 +1172,7 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
     } else if (target.origin.kind === 'webhook-delivery') {
         const origin = target.origin;
         const delivery = await tx.pluginWebhookDelivery.findUnique({
-            where: { id: origin.deliveryId },
+            where: { id: origin.deliveryId, ...webhookDeliveryWakeAdmissionWhere },
             select: { accountId: true, endpointId: true, state: true, targetMachineId: true },
         });
         if (!delivery || delivery.state !== 'queued' || delivery.endpointId !== origin.endpointId
@@ -1349,12 +1351,12 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
     }
     const webhookInputs: ManagedWakeTargetInput[] = [];
     const replyHandoffInputs: ManagedWakeTargetInput[] = [];
-    for (const guestIds of portableQueryChunks({ values: [...candidateMachineIds], bindingsPerValue: 2, fixedBindings: 3 })) {
+    for (const guestIds of portableQueryChunks({ values: [...candidateMachineIds], bindingsPerValue: 2, fixedBindings: 4 })) {
         for (const accountIds of portableQueryChunks({ values: input.originAccountIds, bindingsPerValue: 1,
-            fixedBindings: guestIds.length + 3 })) {
+            fixedBindings: guestIds.length + 4 })) {
             const queuedDeliveries = await tx.pluginWebhookDelivery.findMany({
                 where: { accountId: { in: [...accountIds] }, state: 'queued', targetMachineId: { in: [...guestIds] },
-                    endpoint: { route: { verifierKind: { not: PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } } } },
+                    ...webhookDeliveryWakeAdmissionWhere },
                 select: { id: true, accountId: true, endpointId: true, targetMachineId: true, receivedAt: true },
             });
             for (const delivery of queuedDeliveries) {

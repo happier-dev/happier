@@ -1182,6 +1182,9 @@ importers:
       '@happier-dev/plugins-channel-discord':
         specifier: 0.0.0
         version: link:../../packages/plugins/channel-discord
+      '@happier-dev/plugins-channel-email':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/channel-email
       '@happier-dev/plugins-channel-slack':
         specifier: 0.0.0
         version: link:../../packages/plugins/channel-slack

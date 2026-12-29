@@ -8,7 +8,8 @@ import { SavedSecretCatalogAccountSummaryV1Schema, SavedSecretCatalogResultV1Sch
   SavedSecretGrantAutomationScopeV1Schema,
   type SavedSecretResourceEnvelopeCensusRecipientV1 } from './savedSecretCatalogV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../encryptionMode.js';
-import { HostedWorkerSecretPurposeV1Schema, SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { HomeCloudSessionEmailEndpointV1Schema, HostedWorkerSecretPurposeV1Schema, SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { PluginWebhookEndpointIdV1Schema } from '../../plugins/webhooks/endpointV1.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../../connect/connectedServiceSchemas.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -255,7 +256,9 @@ export type SharedSavedSecretListInputV1 = z.infer<typeof SharedSavedSecretListI
 export const SharedHostedCredentialListInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ purpose: HostedWorkerSecretPurposeV1Schema, ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
     brokerCredentialRevision: z.optional(ConnectedServiceCredentialRevisionV1Schema),
-  }).check(z.refine(input => input.brokerCredentialRevision === undefined || input.purpose === 'cloud_session')),
+    cloudSessionEmailEndpointId: z.optional(PluginWebhookEndpointIdV1Schema),
+  }).check(z.refine(input => input.purpose === 'cloud_session'
+    || (input.brokerCredentialRevision === undefined && input.cloudSessionEmailEndpointId === undefined))),
   z.strictObject({ purpose: HostedWorkerSecretPurposeV1Schema, resourceId: ResourceIdSchema }),
 ]));
 export const SharedHostedCredentialListOutputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -266,6 +269,10 @@ export const SharedHostedCredentialListOutputV1Schema = lazyZodSchema(() => z.st
     source: z.enum(['standalone', 'qualified_connected_account']),
   })),
   cloudSelection: z.optional(z.enum(['ambiguous', 'ready'])),
+  cloudSessionEmail: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('available'), endpoint: z.optional(HomeCloudSessionEmailEndpointV1Schema) }),
+    z.strictObject({ kind: z.literal('unsupported') }),
+  ])),
 }));
 export type SharedHostedCredentialListInputV1 = z.infer<typeof SharedHostedCredentialListInputV1Schema>;
 /** Person disclosure is client-owned; neither its input nor result can carry material. */

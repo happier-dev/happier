@@ -30,7 +30,7 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
         const row = await tx.pluginWebhookDelivery.findFirst({
             where: { id: input.deliveryId, accountId: input.accountId },
             select: {
-                endpointId: true, endpoint: { select: { route: { select: { verifierKind: true } } } },
+                endpointId: true, verifierKind: true, emailSenderVerifiedForWake: true,
                 targetMachineId: true, state: true, payload: true, receivedAt: true,
                 statusNoticeSentAt: true, statusNoticeOutcome: true, automationRunId: true, repliedAt: true,
                 account: { select: { encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true } },
@@ -39,7 +39,7 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
         if (!row) return null;
         const wake = row.targetMachineId ? await readManagedWebhookDeliveryWakeInTx(tx, {
             ...input, machineId: row.targetMachineId, endpointId: row.endpointId,
-            verifierKind: row.endpoint.route.verifierKind,
+            verifierKind: row.verifierKind, emailSenderVerifiedForWake: row.emailSenderVerifiedForWake,
         }) : null;
         const notice = readHostedTelegramNoticeReceipt(row.statusNoticeOutcome);
         const woke = Boolean(notice || (row.state === 'queued' && wake?.eligibleForWake));

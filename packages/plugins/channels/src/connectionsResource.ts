@@ -122,6 +122,7 @@ function createConnectionsResourceProducer(): Awaited<ReturnType<NonNullable<Plu
     try {
       const rows = await readConversationConnectionManagementRows({
         collection: storage.collection(CHANNEL_STATE_COLLECTION), signal: options.signal,
+        ...(options.agentCaller ? {} : { includeEmailConsentEndpoint: true }),
         ...(fullDiscovery ? {} : { connectionIds: [...changedIds] }),
       });
       const removedIds = new Set(fullDiscovery ? connections.keys() : changedIds);

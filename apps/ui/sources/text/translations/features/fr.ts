@@ -6277,6 +6277,8 @@ const en = Shared_connectedServicesSettingsTranslations.en;
 
 const fr: ConnectedServicesSettingsCopy = {
     homeCloudConsentTitle: "Sessions dans le cloud",
+    homeCloudEmailConsentDisclosure: ({ mailbox, receivingAddress }: { mailbox: string; receivingAddress: string }) => `Cette Home peut utiliser votre clé Resend pour lire le courrier entrant de ${mailbox} à l’adresse ${receivingAddress} pendant que vos appareils sont éteints, et une clé d’accès complet permet aussi de lire d’autres boîtes et d’envoyer des e-mails.`,
+    homeCloudEmailConsentWaiting: 'Le courrier entrant attend que l’ordinateur soit en marche.',
     homeCloudConsentDisclosure: ({ home }: { home: string }) => `Autoriser ${home} à utiliser ce compte connecté pour exécuter des sessions dans le cloud. Les personnes à qui vous donnez le droit de modifier une session cloud partagée peuvent aussi l’exécuter avec ce compte.`,
     homeCloudConsentGranted: ({ home }: { home: string }) => `${home} peut utiliser ce compte connecté pour exécuter des sessions dans le cloud.`,
     cloudWithoutComputer: ({ home }: { home: string }) => `Démarrer depuis ${home} sans ordinateur`,

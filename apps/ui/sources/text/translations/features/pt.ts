@@ -6236,6 +6236,8 @@ const en = Shared_connectedServicesSettingsTranslations.en;
 
 const pt: ConnectedServicesSettingsCopy = {
     homeCloudConsentTitle: "Sessões na nuvem",
+    homeCloudEmailConsentDisclosure: ({ mailbox, receivingAddress }: { mailbox: string; receivingAddress: string }) => `Esta Home pode usar a sua chave do Resend para ler o correio recebido de ${mailbox} em ${receivingAddress} enquanto os seus dispositivos estão desligados, e uma chave de acesso total também permite ler outras caixas de correio e enviar e-mails.`,
+    homeCloudEmailConsentWaiting: 'O correio recebido aguarda até o computador estar em funcionamento.',
     homeCloudConsentDisclosure: ({ home }: { home: string }) => `Permita que ${home} use esta conta conectada para executar sessões na nuvem. As pessoas a quem você dá permissão para editar uma sessão na nuvem compartilhada também podem executá-la com esta conta.`,
     homeCloudConsentGranted: ({ home }: { home: string }) => `${home} pode usar esta conta conectada para executar sessões na nuvem.`,
     cloudWithoutComputer: ({ home }: { home: string }) => `Iniciar a partir de ${home} sem computador`,

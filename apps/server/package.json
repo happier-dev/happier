@@ -114,6 +114,7 @@
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugins-analytics-views": "0.0.0",
     "@happier-dev/plugins-channel-discord": "0.0.0",
+    "@happier-dev/plugins-channel-email": "0.0.0",
     "@happier-dev/plugins-channel-slack": "0.0.0",
     "@happier-dev/plugins-channel-telegram": "0.0.0",
     "@happier-dev/plugins-channels": "0.0.0",

@@ -10821,6 +10821,14 @@ function ConnectionRow(props: Readonly<{
   const updateUnavailable = props.connection.deletionState !== 'none';
   const { waiting, machine } = useConnectionWaiting(props.connection, props.untakenMessages, props.t);
   const renderChannelWake = useChannelWakeRenderer();
+  const emailSave = React.useRef<((saved: NonNullable<ChannelsConnection['cloudEmail']>) => Promise<void>) | null>(null);
+  const registerEmailSave = React.useCallback((renew: NonNullable<typeof emailSave.current>) => {
+    emailSave.current = renew;
+    return () => { if (emailSave.current === renew) emailSave.current = null; };
+  }, []);
+  const onEmailSaved = React.useCallback(async (saved: ChannelsConnection['cloudEmail']) => {
+    if (saved) await emailSave.current?.(saved);
+  }, []);
   const waitingBanner = waiting === null ? null : <ConnectionWaitingBanner waiting={waiting} connection={props.connection} t={props.t} />;
   const requestRefresh = useExplicitFreshRereadAfterUnknownOutcome({
     // A refused change also needs a fresh read before the next one.
@@ -10848,6 +10856,7 @@ function ConnectionRow(props: Readonly<{
           resource={props.resource}
           open={transferOpen}
           onOpenChange={setTransferOpen}
+          onEmailSaved={onEmailSaved}
           onRefresh={requestRefresh}
           t={props.t}
         />
@@ -10936,6 +10945,8 @@ function ConnectionRow(props: Readonly<{
                 channelTitle: connectionLabel(props.connection),
                 waiting,
                 waitingBanner,
+                email: props.connection.cloudEmail,
+                registerEmailSave,
                 wakeFailureBanner: machine && machine !== waiting
                   ? <ConnectionWaitingBanner waiting={machine} connection={props.connection} t={props.t} /> : waitingBanner,
               })
@@ -11539,6 +11550,7 @@ function ConnectionTransferControls(props: Readonly<{
   resource: ResourcePresentation;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onEmailSaved: (saved: ChannelsConnection['cloudEmail']) => Promise<void>;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement | null {
@@ -11859,6 +11871,8 @@ function ConnectionTransferControls(props: Readonly<{
       if (result.data.kind === 'transferred'
         || result.data.kind === 'rejoined'
         || result.data.kind === 'transferPendingOldStop') {
+        await props.onEmailSaved(result.data.cloudEmail);
+        if (!mountedRef.current || props.signal.aborted) return;
         retireSelectedProviderSetup();
         setSelectedOperationKey(undefined);
         setTransferFailed(false);
@@ -11946,6 +11960,8 @@ function ConnectionTransferControls(props: Readonly<{
       setTransferFailed(true);
       return;
     }
+    await props.onEmailSaved(continuation.data.cloudEmail);
+    if (!mountedRef.current || props.signal.aborted) return;
     retireSelectedProviderSetup();
     setSelectedOperationKey(undefined);
     setTransferFailed(false);
@@ -11956,6 +11972,7 @@ function ConnectionTransferControls(props: Readonly<{
     operations,
     props.connection.connectionId,
     props.connection.revision,
+    props.onEmailSaved,
     props.onRefresh,
     props.signal,
     props.targetPluginId,

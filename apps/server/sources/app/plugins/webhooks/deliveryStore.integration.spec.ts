@@ -24,6 +24,16 @@ import { sourceFromRow } from '@/app/projects/sources/projectSourceService';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { createHmac } from "node:crypto";
+import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
+import type { JsonValue, PluginInvocationContext } from "@happier-dev/plugin-sdk";
+import { createPluginTestkit } from "@happier-dev/plugin-sdk/testing";
+import * as emailPlugin from "@happier-dev/plugins-channel-email";
+import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_RESEND_WEBHOOK_ID } from "../../../../../../packages/plugins/channel-email/src/constants";
+import { CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1, conversationConnectionWebhookSourceInstanceIdV1 } from "../../../../../../packages/channels-protocol/src/v1";
+import { mutateQualifiedConnectedServiceCredential } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
+import { registerSavedSecretResourceRoutes } from "@/app/api/routes/account/registerSavedSecretResourceRoutes";
+import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
@@ -193,14 +203,20 @@ describe("plugin webhook durable delivery admission", () => {
         ]);
     });
 
-    async function seedCurrentTarget(verifierKind: PluginWebhookVerifierV1['kind'] = "github_hmac_sha256_v1") {
+    async function seedCurrentTarget(
+        verifierKind: PluginWebhookVerifierV1['kind'] = "github_hmac_sha256_v1",
+        email = false,
+    ) {
+        const pluginId = email ? "happier.channel.email" : "acme.github";
+        const contributionId = email ? EMAIL_RESEND_WEBHOOK_ID : "github-events";
+        const handlerActionId = email ? EMAIL_CHANNEL_ACTION_IDS.resendWebhook : "handle-webhook";
         const account = await db.account.create({
             data: { id: "account-delivery", publicKey: null, encryptionMode: "plain" },
         });
         await db.accountPluginIntent.create({
             data: {
                 accountId: account.id,
-                pluginId: "acme.github",
+                pluginId,
                 desiredVersion: "1.0.0",
                 enabled: true,
                 writableCollections: [],
@@ -209,17 +225,18 @@ describe("plugin webhook durable delivery admission", () => {
         await db.accountPluginRelease.create({
             data: {
                 accountId: account.id,
-                pluginId: "acme.github",
+                pluginId,
                 version: "1.0.0",
                 archiveDigestSha256: RELEASE_FACTS.archiveDigestSha256,
                 normalizedManifest: {
                     ...RELEASE_FACTS.normalizedManifest,
+                    id: pluginId,
                     contributes: {
                         ...RELEASE_FACTS.normalizedManifest.contributes,
                         webhooks: [{
-                            id: "github-events", title: "Provider events",
+                            id: contributionId, title: "Provider events",
                             verifier: { kind: verifierKind, routing: "accountEndpoint" },
-                            handlerAction: { localId: "handle-webhook" },
+                            handlerAction: { localId: handlerActionId },
                         }],
                     },
                 },
@@ -247,7 +264,7 @@ describe("plugin webhook durable delivery admission", () => {
                 serverIdentityId: SERVER_IDENTITY_ID,
                 machineId: "machine-1",
                 materializationId: "materialization-1",
-                pluginId: "acme.github",
+                pluginId,
                 version: "1.0.0",
                 sourceClass: "registryPackage",
                 portableRelease: true,
@@ -282,9 +299,9 @@ describe("plugin webhook durable delivery admission", () => {
             data: {
                 id: "wh_ep_AAECAwQFBgcICQoLDA0ODw",
                 accountId: account.id,
-                pluginId: "acme.github",
-                webhookContributionId: "github-events",
-                handlerActionId: "handle-webhook",
+                pluginId,
+                webhookContributionId: contributionId,
+                handlerActionId,
                 sourceInstanceId: "source-1",
                 ensureIdempotencyKey: "idempotency-delivery-0001",
                 ensureRequestFingerprint: "a".repeat(64),
@@ -1310,6 +1327,229 @@ describe("plugin webhook durable delivery admission", () => {
                 : { type: "email.received", data: { message_id: "<removed@example.test>", from: "ALLOWED@Example.Test" } };
             expect((await post(afterRemoval)).statusCode).toBe(401);
         } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["plain", "e2ee"] as const)("checks signed Resend mail before waking the %s Account's computer", async (mode) => {
+        const { account, route, endpoint } = await seedCurrentTarget("inbound_email_webhook_v1", true);
+        const { managed, controller } = await seedStoppedWakeTarget(account.id);
+        const contentKey = tweetnacl.box.keyPair();
+        if (mode === "e2ee") {
+            const signing = tweetnacl.sign.keyPair();
+            await db.account.update({ where: { id: account.id }, data: {
+                encryptionMode: mode,
+                publicKey: Buffer.from(signing.publicKey).toString("hex"),
+                contentPublicKey: contentKey.publicKey,
+                contentPublicKeySig: signAccountContentKeyBindingV1({
+                    accountSigningSecretKey: signing.secretKey, contentPublicKey: contentKey.publicKey,
+                }),
+            } });
+        }
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://home.example.test");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        vi.stubEnv("HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX", "10");
+        const mailbox = "inbox@example.test";
+        const receivingAddress = "forward@receiving.example.test";
+        const renewedAddress = "renewed@receiving.example.test";
+        const sender = "allowed@example.test";
+        const connectionId = "paired-mailbox";
+        const sourceInstanceId = conversationConnectionWebhookSourceInstanceIdV1(connectionId);
+        const apiKey = "re_fixture-receiving-key";
+        const ref = { service: { pluginId: "happier.channel.email", localId: "email-imap-smtp" }, accountId: "paired-mailbox" };
+        const written = await mutateQualifiedConnectedServiceCredential({
+            accountId: account.id, ref, expectedCredentialRevision: null, authenticationModeId: "password-resend",
+            metadata: { kind: "token", scopes: [] },
+            content: mode === "plain" ? { t: "plain", v: { v: 1, values: { resendApiKey: apiKey, password: "fixture-password" } } }
+                : { t: "encrypted", c: encodeBase64(new Uint8Array(64).fill(13), "base64") },
+        });
+        if (written.status !== "written") throw new Error(`Fixture could not write credential: ${written.status}`);
+        await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: {
+            routingPolicy: { kind: "emailSenderAllowListV1", allowedSenderIds: [sender] },
+            sourceInstanceId,
+        } });
+        await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
+        const secret = Buffer.from("resend-signing-fixture");
+        await createInitialPluginWebhookCredentialV1({
+            routeId: route.id, credentialVersionId: "email-signing-key",
+            secret: `whsec_${secret.toString("base64")}`,
+        });
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        registerPluginWebhookIngressRoute(app, {
+            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+            distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        const fetchResend = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(request instanceof Request ? request.url : request.toString());
+            expect(url.origin).toBe("https://api.resend.com");
+            expect(new Headers(request instanceof Request ? request.headers : init?.headers).get("authorization")).toBe(`Bearer ${apiKey}`);
+            const id = url.pathname.split("/").at(-1);
+            return Response.json({
+                object: "email", id, from: id === "a1" ? "forged@example.test" : sender,
+                to: [id === "a4" || id === "a5" ? renewedAddress : receivingAddress],
+                message_id: `<${id}@example.test>`, authentication: { dmarc: "pass" },
+                text: "private-fetched-body-fixture",
+            });
+        });
+        vi.stubGlobal("fetch", fetchResend);
+        const timestamp = Math.floor(Date.now() / 1_000);
+        const post = (id: string, svixId = `evt-${id}`, tampered = false) => {
+            const payload = JSON.stringify({ type: "email.received", data: {
+                email_id: id, message_id: `<${id}@example.test>`, from: sender,
+            } });
+            const signature = createHmac("sha256", secret).update(`${svixId}.${timestamp}.${tampered ? "{}" : payload}`).digest("base64");
+            return app.inject({ method: "POST", url: `/v1/plugins/webhooks/${route.opaqueRouteId}`,
+                headers: { "svix-id": svixId, "svix-timestamp": String(timestamp), "svix-signature": `v1,${signature}`,
+                    "content-type": "application/json" }, payload });
+        };
+        const savedSecretId = randomUUID();
+        const base = { v: 3, name: "Email Allow", kind: "token", source: { kind: "qualified-connected-account", ref } };
+        const grant = { ...base, hostedWorkerConsents: [{ service: "always_on", purpose: "cloud_session" }],
+            ...(mode === "e2ee" ? { cloudSessionCredential: { credentialRevision: written.credentialRevision, values: { resendApiKey: apiKey } } } : {}) };
+        const savedSecret = (action: "secrets.shared.create" | "secrets.shared.update", data: object) => app.inject({
+            method: "POST", url: homeDomainActionPathForMethod(action, "POST"),
+            headers: { "x-test-user-id": account.id }, payload: { resourceId: savedSecretId, displayName: base.name, kind: base.kind, ...data },
+        });
+        const update = (expectedRevision: number, stored: object) => savedSecret("secrets.shared.update", {
+            expectedRevision, ...(mode === "e2ee" ? { toMode: "plain" } : {}), storedContent: { t: "plain", v: stored },
+        });
+        const pair = (receivingAddress: string) => ({ [endpoint.id]: { mailbox, receivingAddress } });
+        const wakeChange = () => db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+            accountId: account.id, kind: "account", entityId: managed.id,
+        } } });
+        try {
+            expect((await post("bad", "tampered", true)).statusCode).toBe(401);
+            expect((await post("b0")).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 1, false);
+            expect(fetchResend).not.toHaveBeenCalled();
+            const allowed = await savedSecret("secrets.shared.create", {
+                encryptionMode: "plain", termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                storedContent: { t: "plain", v: grant },
+            });
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect((await post("b1")).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 2, false);
+            expect(fetchResend).not.toHaveBeenCalled();
+            const paired = await update(1, { ...grant, cloudSessionEmailEndpoints: pair(receivingAddress) });
+            expect(paired.statusCode, paired.body).toBe(200);
+            expect((await post("a1")).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 3, false);
+            fetchResend.mockResolvedValueOnce(new Response(null, { status: 503 }));
+            expect((await post("a2")).statusCode).toBe(503);
+            await expectHostedDeliveryEffects(account.id, managed.id, 4, false);
+            vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN", "https://private-broker.example.test");
+            expect((await post("b2")).statusCode).toBe(202);
+            vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN", undefined);
+            await expectHostedDeliveryEffects(account.id, managed.id, 5, false);
+            expect(fetchResend).toHaveBeenCalledTimes(2);
+            fetchResend.mockResolvedValueOnce(new Response(null, { status: 429 }));
+            expect((await post("a2")).statusCode).toBe(503);
+            fetchResend.mockRejectedValueOnce(new TypeError("fetch failed"));
+            expect((await post("a2")).statusCode).toBe(503);
+            await expectHostedDeliveryEffects(account.id, managed.id, 5, false);
+            expect((await post("a2")).statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 5, true);
+            expect(fetchResend).toHaveBeenCalledTimes(5);
+            const firstWake = await wakeChange();
+            expect((await post("a2", "evt-new-id")).statusCode).toBe(202);
+            await expect(wakeChange()).resolves.toEqual(firstWake);
+            const delivery = await db.pluginWebhookDelivery.findFirstOrThrow({ where: {
+                endpointId: endpoint.id, emailSenderVerifiedForWake: true,
+            } });
+            const readWakeTargets = () => readManagedWakeTargets({ actorAccountId: account.id, request: {
+                homeId: SERVER_IDENTITY_ID, controller,
+            } });
+            await expect(readWakeTargets()).resolves.toMatchObject({ targets: [{
+                origin: { kind: "webhook-delivery", deliveryId: delivery.id, endpointId: endpoint.id },
+            }] });
+            const claims = [];
+            for (let index = 0; index < 5; index++) {
+                claims.push(await claimPluginWebhookDeliveryV1({ accountId: account.id, machine: {
+                    machineId: "machine-1", machineInstallationId: "installation-1",
+                } }));
+            }
+            const claim = claims.find(row => row.kind === "delivery" && row.deliveryId === delivery.id);
+            if (claim?.kind !== "delivery") throw new Error("Expected the enrolled installation to claim the wake delivery");
+            const envelope = StoredPluginWebhookDeliveryContentV1Schema.parse(claim.envelope);
+            const content = envelope.t === "plain" ? envelope.v : PluginWebhookDeliveryContentV1Schema.parse(JSON.parse(
+                new TextDecoder().decode(openBoxBundle({
+                    bundle: decodeBase64(envelope.c, "base64"), recipientSecretKeyOrSeed: contentKey.secretKey,
+                }) ?? new Uint8Array()),
+            ));
+            const http = createFetchPluginHttpRuntime(globalThis.fetch);
+            // The daemon opens its current connection and performs a separate provider read.
+            fetchResend.mockResolvedValueOnce(Response.json({
+                object: "email", id: "a2", message_id: "<a2@example.test>", from: sender, to: [receivingAddress],
+                authentication: { dmarc: "fail" },
+            }));
+            const kit = await createPluginTestkit({ manifest: emailPlugin.manifest, module: emailPlugin });
+            try {
+                const receive = kit.registration("actions", EMAIL_CHANNEL_ACTION_IDS.resendWebhook);
+                const readReceipt = kit.registration("actions", EMAIL_CHANNEL_ACTION_IDS.resendReceiptRead);
+                if (!receive || !readReceipt) throw new Error("Missing registered daemon Email handlers");
+                const connection = {
+                    v: 1, connectionId, credentialRef: ref, providerConnectionKey: `email:${mailbox}`, providerConfigVersion: 1,
+                    enabled: true, deletionState: "none", authorityEpoch: 1,
+                    providerConfig: {
+                        mailbox, resendInbound: true, resendReceivingAddress: receivingAddress,
+                        transport: { pluginId: "acme.email.fixture", contributionId: "fixture" }, transportConfig: {},
+                        trustStrategy: { kind: "authenticationResults", authservId: "mx.example.test" },
+                    },
+                };
+                const credentialContext = {
+                    signal: new AbortController().signal, surface: "plugin",
+                    caller: { kind: "plugin", pluginId: emailPlugin.manifest.id },
+                    services: { connectedAccounts: { materialize: async () => ({ kind: "environment", env: {
+                        HAPPIER_EMAIL_RESEND_API_KEY: apiKey,
+                    } }) }, http },
+                } as unknown as PluginInvocationContext;
+                const execute = async (action: { localId: string }, input: JsonValue) => {
+                    if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+                        expect(input).toMatchObject({ connectionId, webhookEndpointId: endpoint.id });
+                        return { [connectionId]: connection };
+                    }
+                    if (action.localId === EMAIL_CHANNEL_ACTION_IDS.resendReceiptRead) {
+                        expect(input).toMatchObject({ credentialRef: ref, emailId: "a2", recipient: receivingAddress });
+                        return await readReceipt(input, credentialContext);
+                    }
+                    throw new Error(`Unexpected daemon service call: ${action.localId}`);
+                };
+                await expect(receive({
+                    v: 1, endpoint: {
+                        webhookContribution: claim.endpoint.webhookContribution,
+                        sourceInstanceId: claim.endpoint.sourceInstanceId,
+                        webhookEndpointId: claim.endpoint.webhookEndpointId,
+                    },
+                    delivery: { deliveryId: claim.deliveryId, attempt: claim.attempt, replay: claim.replay,
+                        receivedAtMs: claim.receivedAtMs, providerDeliveryId: content.verified.providerDeliveryId },
+                    request: { contentType: content.contentType, headers: content.headers,
+                        rawBodyBytes: content.rawBodyBytes, rawBodyBase64: content.rawBodyBase64 },
+                    verified: { verifier: content.verified.verifier },
+                }, {
+                    signal: credentialContext.signal, surface: "plugin",
+                    caller: { kind: "host", domain: "ingress", originSurface: "webhook", contribution: {
+                        id: EMAIL_RESEND_WEBHOOK_ID, qualifiedId: `${emailPlugin.manifest.id}/${EMAIL_RESEND_WEBHOOK_ID}`,
+                    } },
+                    services: { actions: { execute } },
+                } as unknown as PluginInvocationContext)).resolves.toEqual({ kind: "settled", disposition: "ignored" });
+            } finally { await kit.dispose(); }
+            expect((await post("a4")).statusCode).toBe(202);
+            await expect(wakeChange()).resolves.toEqual(firstWake);
+            const renewed = await update(2, { ...grant, cloudSessionEmailEndpoints: pair(renewedAddress) });
+            expect(renewed.statusCode, renewed.body).toBe(200);
+            expect((await post("a5")).statusCode).toBe(202);
+            const renewedWake = await wakeChange();
+            expect(renewedWake).not.toEqual(firstWake);
+            const withdrawn = await update(3, { ...base, hostedWorkerConsents: [] });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect((await post("a3")).statusCode).toBe(202);
+            await expect(wakeChange()).resolves.toEqual(renewedWake);
+            expect(fetchResend).toHaveBeenCalledTimes(8);
+            expect(JSON.stringify(await db.pluginWebhookDelivery.findMany({ select: { payload: true } }))).not.toContain("private-fetched-body-fixture");
+        } finally {
+            vi.unstubAllGlobals();
             await app.close();
         }
     });

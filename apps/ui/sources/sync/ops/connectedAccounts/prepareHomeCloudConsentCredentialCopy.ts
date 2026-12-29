@@ -19,6 +19,7 @@ import { createUiConnectedAccountCredentialPersistence } from './connectedAccoun
 export async function prepareHomeCloudConsentCredentialCopy(input: Readonly<{
     scope: ServerAccountScope;
     ref: QualifiedConnectedAccountRef;
+    requireFieldSelection?: boolean;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ ok: true; credentialCopy: HomeCloudSessionCredentialCopyV1 }>
     | Readonly<{ ok: false; code: 'cloud_credential_missing' | 'secret_requires_home_managed_storage' | 'broker_operation_unavailable' }>> {
@@ -62,9 +63,20 @@ export async function prepareHomeCloudConsentCredentialCopy(input: Readonly<{
         }
         const material = projectConnectedAccountLendableMaterialV1({ ...declaration, credential, nowMs: Date.now() });
         context.assertCurrent();
-        return material.ok ? { ok: true, credentialCopy: {
-            credentialRevision: snapshot.credentialRevision, values: { ...material.credential.values },
-        } } : { ok: false, code: 'cloud_credential_missing' };
+        if (!material.ok) return { ok: false, code: 'cloud_credential_missing' };
+        const { homeCloudCredentialFields } = declaration.directExport;
+        const source = material.credential.values;
+        if (!homeCloudCredentialFields) {
+            if (input.requireFieldSelection) return { ok: false, code: 'cloud_credential_missing' };
+            return { ok: true, credentialCopy: { credentialRevision: snapshot.credentialRevision, values: { ...source } } };
+        }
+        const values: Record<string, string> = {};
+        for (const key of homeCloudCredentialFields) {
+            const value = source[key];
+            if (typeof value !== 'string' || value.trim() === '') return { ok: false, code: 'cloud_credential_missing' };
+            values[key] = value;
+        }
+        return { ok: true, credentialCopy: { credentialRevision: snapshot.credentialRevision, values } };
     } catch (error) {
         if (signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
         return { ok: false, code: 'cloud_credential_missing' };

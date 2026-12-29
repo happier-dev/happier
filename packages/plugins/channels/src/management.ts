@@ -163,6 +163,7 @@ import {
   withConversationBindingPolicy,
   readConversationConnectionSharedEndpointInputModes,
   readConversationConnectionUpdateRow,
+  projectConversationCloudEmail,
   isCurrentConversationConnectionForBinding,
   assertConversationBindingInputModeIsDeliverable,
   assertConversationBindingMutationCanPersist,
@@ -6317,7 +6318,8 @@ async function transferPreparedConversationConnection(input: Readonly<{
       }
     }
     return { kind: startsAtRequestedRevision ? 'rejoined' : 'transferred', connectionId: transferInput.connectionId,
-      revision: incumbent.configurationRevision, authorityEpoch: incumbent.lifecycle.authorityEpoch };
+      revision: incumbent.configurationRevision, authorityEpoch: incumbent.lifecycle.authorityEpoch,
+      ...(context.surface === 'ui' && !context.agentCaller ? projectConversationCloudEmail(incumbent.payload) : {}) };
   }
   if (!startsAtRequestedRevision || incumbent.configurationRevision !== transferInput.expectedRevision || authorityChangedDuringSetup) {
     throw pluginError('channels_connection_transfer_conflict', 'Connection transfer requires the current retained row revision.', true);
@@ -6384,5 +6386,6 @@ async function transferPreparedConversationConnection(input: Readonly<{
     if (registrationResult.kind === 'notReady') return registrationResult;
   }
   return { kind: 'transferred', connectionId: transferInput.connectionId,
-    revision: value.payload.configurationRevision, authorityEpoch: lifecycle.authorityEpoch };
+    revision: value.payload.configurationRevision, authorityEpoch: lifecycle.authorityEpoch,
+    ...(context.surface === 'ui' && !context.agentCaller ? projectConversationCloudEmail(value.payload) : {}) };
 }

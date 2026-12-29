@@ -6201,6 +6201,8 @@ const en = Shared_connectedServicesSettingsTranslations.en;
 
 const ja: ConnectedServicesSettingsCopy = {
     homeCloudConsentTitle: "クラウドセッション",
+    homeCloudEmailConsentDisclosure: ({ mailbox, receivingAddress }: { mailbox: string; receivingAddress: string }) => `この Home は、デバイスの電源が切れている間も、Resend キーを使って ${receivingAddress} に届く ${mailbox} 宛てのメールを読むことができ、フルアクセスのキーでは他のメールボックスの閲覧やメールの送信も可能です。`,
+    homeCloudEmailConsentWaiting: '受信メールはコンピューターが稼働するまで待機します。',
     homeCloudConsentDisclosure: ({ home }: { home: string }) => `${home} がこの接続済みアカウントを使ってクラウドセッションを実行することを許可します。共有クラウドセッションの編集を許可した相手も、このアカウントでそのセッションを実行できます。`,
     homeCloudConsentGranted: ({ home }: { home: string }) => `${home} はこの接続済みアカウントを使ってクラウドセッションを実行できます。`,
     cloudWithoutComputer: ({ home }: { home: string }) => `コンピューターを使わずに ${home} から開始`,
