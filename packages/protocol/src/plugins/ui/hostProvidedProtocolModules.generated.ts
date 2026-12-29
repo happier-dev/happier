@@ -1812,6 +1812,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/machines/managed/managedPolicyV1': () => import('../../machines/managed/managedPolicyV1.js'),
     '@happier-dev/protocol/machines/managed/managedRefusalCodeV1': () => import('../../machines/managed/managedRefusalCodeV1.js'),
     '@happier-dev/protocol/machines/managed/managedResourceDependencyV1': () => import('../../machines/managed/managedResourceDependencyV1.js'),
+    '@happier-dev/protocol/machines/managed/managedWakeFailureCopy': () => import('../../machines/managed/managedWakeFailureCopy.js'),
     '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1': () => import('../../machines/managed/nativeResourceIdentityCommitmentV1.js'),
     '@happier-dev/protocol/machines/managed/privateProvisionBrokerArmReferenceV1': () => import('../../machines/managed/privateProvisionBrokerArmReferenceV1.js'),
     '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1': () => import('../../machines/managed/privateProvisionBrokerV1.js'),
