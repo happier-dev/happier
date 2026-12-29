@@ -25096,6 +25096,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         scheduledCreateAlert: "创建提醒",
         scheduledCreateDigest: "创建摘要",
         hostedResult: "查看数据视图结果",
+        savedQueryRevision: ({ revision }: { revision: number }) => `已保存查询的修订版本 ${revision}`,
         hostedResultTitle: "数据视图结果",
         hostedPreviousResult: "查看上次结果",
         hostedPreviousResultTitle: "上次数据视图结果",

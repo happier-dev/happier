@@ -208,6 +208,8 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
                 <>
                     <Item testID="hosted-data-view-result"
                         title={t(renewal ? 'workflows.bi.hostedPreviousResultTitle' : 'workflows.bi.hostedResultTitle')}
+                        subtitle={result.sourceRevision === undefined ? undefined
+                            : t('workflows.bi.savedQueryRevision', { revision: result.sourceRevision })}
                         mode="info" showChevron={false}
                         rightElement={currentResult && sideChat ? <SectionActionButton title={t('sideChat.new')} onPress={() => {
                             if (accountLifetime.isCurrent()) sideChat.openDraft(accountLifetime.scope, { params: {}, recordRef });

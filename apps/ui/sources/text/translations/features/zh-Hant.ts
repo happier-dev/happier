@@ -25117,6 +25117,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         scheduledCreateAlert: "建立警示",
         scheduledCreateDigest: "建立摘要",
         hostedResult: "檢視資料檢視結果",
+        savedQueryRevision: ({ revision }: { revision: number }) => `已儲存查詢的修訂版本 ${revision}`,
         hostedResultTitle: "資料檢視結果",
         hostedPreviousResult: "檢視上次結果",
         hostedPreviousResultTitle: "上次資料檢視結果",

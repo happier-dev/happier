@@ -25259,6 +25259,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         scheduledCreateAlert: "Создать оповещение",
         scheduledCreateDigest: "Создать сводку",
         hostedResult: "Показать результат представления данных",
+        savedQueryRevision: ({ revision }: { revision: number }) => `Ревизия сохранённого запроса: ${revision}`,
         hostedResultTitle: "Результат представления данных",
         hostedPreviousResult: "Показать предыдущий результат",
         hostedPreviousResultTitle: "Предыдущий результат представления данных",

@@ -24735,6 +24735,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         scheduledCreateAlert: "Alarm erstellen",
         scheduledCreateDigest: "Überblick erstellen",
         hostedResult: "Ergebnis der Datenansicht ansehen",
+        savedQueryRevision: ({ revision }: { revision: number }) => `Gespeicherte Abfrage, Revision ${revision}`,
         hostedResultTitle: "Ergebnis der Datenansicht",
         hostedPreviousResult: "Vorheriges Ergebnis ansehen",
         hostedPreviousResultTitle: "Vorheriges Ergebnis der Datenansicht",

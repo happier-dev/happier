@@ -25237,6 +25237,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         scheduledCreateAlert: "Crea l’alerta",
         scheduledCreateDigest: "Crea el resum",
         hostedResult: "Mostra el resultat de la vista de dades",
+        savedQueryRevision: ({ revision }: { revision: number }) => `Revisió ${revision} de la consulta desada`,
         hostedResultTitle: "Resultat de la vista de dades",
         hostedPreviousResult: "Mostra el resultat anterior",
         hostedPreviousResultTitle: "Resultat anterior de la vista de dades",

@@ -25297,6 +25297,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         scheduledCreateAlert: "Créer l’alerte",
         scheduledCreateDigest: "Créer le récapitulatif",
         hostedResult: "Voir le résultat de la vue de données",
+        savedQueryRevision: ({ revision }: { revision: number }) => `Révision ${revision} de la requête enregistrée`,
         hostedResultTitle: "Résultat de la vue de données",
         hostedPreviousResult: "Voir le résultat précédent",
         hostedPreviousResultTitle: "Résultat précédent de la vue de données",

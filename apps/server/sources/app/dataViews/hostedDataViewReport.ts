@@ -112,8 +112,8 @@ export function freezeHostedDataViewReport(view: View, scheduledFor: number,
         ? openHostedDataViewRunProjection(owner, sourceInput)
         : sourceInput;
     if (!source || !display) return null;
-    const { sourceKind, projection } = source;
-    const retainedSource = { sourceKind, projection };
+    const { sourceKind, projection, sourceRevision } = source;
+    const retainedSource = { sourceKind, projection, ...(sourceRevision === undefined ? {} : { sourceRevision }) };
     if (hostedDataViewProjectionBytes(retainedSource) > view.outputBytesLimit) return null;
     const node = sourceKind === 'database_query' && display.kind !== 'analytics' ? databaseNode(display, projection, scheduledFor)
         : sourceKind === 'analytics_view' && display.kind === 'analytics' ? nativeChart(display.definition, projection, scheduledFor) : null;

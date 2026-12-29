@@ -28,6 +28,7 @@ export type HostedDataViewEffectResult<P> = HostedDataViewEffectRefusal | Readon
         ok: true;
         projection: P;
         rowCount: number;
+        sourceRevision?: number;
         metricSeries?: AnalyticsViewSeriesResult;
         cleanupCode?: 'database_cleanup_failed';
     }>;
@@ -77,6 +78,7 @@ export const HostedDataViewStoredProjectionV1Schema = z.strictObject({
     v: z.literal(1),
     sourceKind: z.enum(['database_query', 'analytics_view']),
     projection: z.unknown(),
+    sourceRevision: z.optional(z.number().check(z.int(), z.positive())),
     reportSnapshot: z.optional(z.unknown()),
 });
 

@@ -135,6 +135,7 @@ const biCopy = {
     scheduledCreateAlert: 'Create alert',
     scheduledCreateDigest: 'Create digest',
     hostedResult: 'View Data View result',
+    savedQueryRevision: ({ revision }: { revision: number }) => `Saved query revision ${revision}`,
     hostedResultTitle: 'Data View result',
     hostedPreviousResult: 'View previous result',
     hostedPreviousResultTitle: 'Previous Data View result',

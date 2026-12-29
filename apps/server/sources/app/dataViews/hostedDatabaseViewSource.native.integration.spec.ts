@@ -84,7 +84,7 @@ describe('hosted Data View native database transports', () => {
                     series: { periodColumn: 'period', measureColumn: 'amount', granularity: 'day' },
                 },
             });
-            expect(series).toMatchObject({ status: 200, body: { ok: true, metricSeries: {
+            expect(series).toMatchObject({ status: 200, body: { ok: true, sourceRevision: 1, metricSeries: {
                 periods: [{ period: { from: scheduledFor - 36 * dayMs, to: scheduledFor - 35 * dayMs }, value: 36 * dayMs }],
             } } });
         } finally { await db.stop(); await cert.cleanup(); }

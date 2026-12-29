@@ -136,13 +136,14 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
             outcome = refuse(422, 'data_view_result_unavailable');
         } else {
             const whole = result.results[0]!;
+            const provenance = input.queryRef === undefined ? {} : { sourceRevision: input.queryRef.revision };
             const fitting = (projection: DatabaseStatementResultV1) =>
-                hostedDataViewProjectionBytes({ sourceKind: 'database_query', projection }) <= view.outputBytesLimit ? projection : null;
+                hostedDataViewProjectionBytes({ sourceKind: 'database_query', projection, ...provenance }) <= view.outputBytesLimit ? projection : null;
             // A chart or alert needs every period; a table may lose its last rows.
             const projection = series ? fitting(whole) : fitHostedTable(whole, fitting);
             outcome = !projection
                 ? refuse(413, 'data_view_output_limit_exceeded')
-                : { status: 200, body: { ok: true, projection, rowCount: projection.rows.length,
+                : { status: 200, body: { ok: true, projection, rowCount: projection.rows.length, ...provenance,
                     ...(projectionInput ? { metricSeries: projectAnalyticsViewSeries({
                         ...projectionInput,
                         result: projection.completeness.complete && result.completeness?.complete === false

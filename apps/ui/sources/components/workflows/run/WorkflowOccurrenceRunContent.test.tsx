@@ -81,6 +81,7 @@ installAutomationScreensCommonModuleMocks({
     text: {
         translate: (key: string, params?: Record<string, unknown>) => {
             if (key === 'workflows.problem.preExecution.profileUnavailable') return workflowEnglish.problem.preExecution.profileUnavailable;
+            if (key === 'workflows.bi.savedQueryRevision') return workflowEnglish.bi.savedQueryRevision({ revision: Number(params?.revision) });
             if (key === 'runs.runLabel') return `run ${String(params?.runId ?? '')}`;
             if (key === 'workflows.run.outcomeLine') return `${String(params?.word ?? '')} — ${String(params?.sentence ?? '')}`;
             if (key === 'automations.detail.runMeta.scheduled') return 'Scheduled';
@@ -1169,7 +1170,7 @@ describe('canonical Run page occurrence target', () => {
         await harness.setActionPolicy(serverId, [HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1], 'ui', 'allowed');
         harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true }) });
         harness.answer(serverId, path, { body: { ok: true, runId: row.id, viewId: 'view-1',
-            viewRevision: 3, sourceKind: 'database_query', rowCount: 1,
+            viewRevision: 3, sourceRevision: 7, sourceKind: 'database_query', rowCount: 1,
             projection: { columns: ['Orders', 'Refunds', 'Returns', 'Shipping costs', 'Last column']
                 .map(name => ({ name, nativeType: 'bigint', semanticType: 'integer' })),
                 rows: [{ cells: ['9007199254740993', '20', '30', '40', '9007199254740995'].map(value => ({ type: 'integer', value })) }],
@@ -1178,6 +1179,7 @@ describe('canonical Run page occurrence target', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-open')).toBeTruthy());
         await act(async () => screen.pressByTestId('hosted-data-view-result-open'));
         await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-table')).toBeTruthy());
+        expect(screen.getTextContent()).toContain('Saved query revision 7');
         expect(screen.getTextContent()).toContain('Orders');
         expect(screen.getTextContent()).toContain('9007199254740993');
         await act(async () => screen.findByTestId('hosted-data-view-result-table')!.props.onLayout({ nativeEvent: { layout: { width: 320 } } }));

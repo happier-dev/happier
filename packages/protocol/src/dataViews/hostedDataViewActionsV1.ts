@@ -57,6 +57,7 @@ export const HostedDataViewReadResultSuccessV1Schema = z.strictObject({
   runId: id,
   viewId: id,
   viewRevision: positiveInt,
+  sourceRevision: z.optional(positiveInt),
   sourceKind: z.enum(['database_query', 'analytics_view']),
   rowCount: z.number().check(z.int(), z.nonnegative()),
   projection: StrictJsonValueSchema,

@@ -25156,6 +25156,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         scheduledCreateAlert: "アラートを作成",
         scheduledCreateDigest: "ダイジェストを作成",
         hostedResult: "データビューの結果を表示",
+        savedQueryRevision: ({ revision }: { revision: number }) => `保存済みクエリのリビジョン ${revision}`,
         hostedResultTitle: "データビューの結果",
         hostedPreviousResult: "前回の結果を表示",
         hostedPreviousResultTitle: "データビューの前回の結果",
