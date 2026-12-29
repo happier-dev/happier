@@ -442,7 +442,8 @@ export function resolveQuotaSnapshotExhaustionRetryAtMs(
   let rateExhausted = false;
   for (const meter of snapshot.meters ?? []) {
     if (!(isRateLimitMeter(meter) || (isQuotaMeter(meter) && !snapshot.creditsAvailable)) || !meterIsExhausted(meter)) continue;
-    usageExhausted ||= isQuotaMeter(meter) && meter.reliable !== false;
+    // A provider refusal establishes exhaustion even when the remaining percentage is unknown.
+    usageExhausted ||= isQuotaMeter(meter) && (meter.reliable !== false || meter.isExhausted === true);
     rateExhausted ||= isRateLimitMeter(meter);
     const reset = numberOrNull(meter.resetAtMs);
     if (reset === null) missingReset = true;
