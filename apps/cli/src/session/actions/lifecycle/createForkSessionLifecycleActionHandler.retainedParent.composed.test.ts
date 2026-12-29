@@ -302,7 +302,15 @@ describe('forking a Session written before two recovery-key replacements, throug
     'handles a native Auggie fork refusal with strategy %s (ambiguous %s)', async (strategy, ambiguous) => {
       await withTempDir('acp-process-fork-', async dir => {
         const sourceId = '2ceb8af9-21f1-46c6-8ca0-482a757654c1';
-        const f = await pairedMachine(dir, { sourceId, ambiguous });
+        const childMetadataRequests: string[] = [];
+        const f = await pairedMachine(dir, { sourceId, ambiguous }, app => {
+          app.addHook('onRequest', async request => {
+            if (request.url.split('?')[0] === '/v2/sessions/created-1'
+              && (request.method === 'PATCH' || request.headers['x-happier-request-purpose'] === 'session-detail:session-replay')) {
+              childMetadataRequests.push(request.method);
+            }
+          });
+        });
         await f.store({ id: 'retained', writer: f.original, title: 'Source', nativeSourceId: sourceId,
           turns: [['user', 'Retained question'], ['agent', 'Retained answer']] });
         f.home.state.creation = 'commit';
@@ -316,7 +324,9 @@ describe('forking a Session written before two recovery-key replacements, throug
           expect(created && tryDecryptSessionOwnerMetadata({ credentials: f.credentials, accountEncryptionMode: 'e2ee',
             rawSession: created })?.history).toMatchObject({
             replaySeedV1: { sourceSessionId: 'retained', seedText: expect.stringContaining('Retained answer') },
+            forkV1: { visualCopies: [] },
           });
+          expect(childMetadataRequests.at(-1)).toBe('PATCH');
         } else {
           expect(outcome).toMatchObject({ ok: false,
             errorCode: ambiguous ? 'agent_session_error' : 'agent_session_fork_unavailable',
