@@ -396,7 +396,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                     subtitle={buildInboxSessionContextLine(ready, { showHome: model.spansHomes, showNeed: narrow, worker: readInboxItemWorker(item) })}
                     pending={model.pendingReadKeys.has(target.key)}
                     readUnavailableReason={model.readUnavailableReasonBySessionAddress.get(target.key)}
-                    route={ready.route}
+                    route={item.pageRoute}
                     focus={item.focus}
                     selected={selected}
                     onSelectItem={props.onSelectItem}

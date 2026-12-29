@@ -1218,10 +1218,13 @@ it('opens a ready Session at 390 points while Mark read is pending', async () =>
     const { InboxContent } = await import('./InboxContent');
     const base = createModel({ needsYou: false, readySessionIds: ['ready-a'] });
     viewport.width = 390;
-    const model = { ...base, pendingReadKeys: new Set([base.sessionPresentation.markAllReadTargets[0]!.key]) };
+    const model = { ...base, pendingReadKeys: new Set([base.sessionPresentation.markAllReadTargets[0]!.key]),
+        items: base.items.map((item): InboxItem => item.focus.kind === 'session' && item.focus.id === 'ready-a'
+            ? { ...item, focus: { ...item.focus, jumpSeq: 13 }, pageRoute: '/session/ready-a?serverId=server-a&jumpSeq=13' }
+            : item) };
     const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
     await screen.pressByTestIdAsync(readyRow('ready-a'));
-    expect(routerPush).toHaveBeenCalledWith(base.sessionPresentation.readySessions[0]!.route);
+    expect(routerPush).toHaveBeenCalledWith('/session/ready-a?serverId=server-a&jumpSeq=13');
     expect(model.markRead).not.toHaveBeenCalled();
 });
 
