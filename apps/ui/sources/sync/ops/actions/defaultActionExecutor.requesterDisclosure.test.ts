@@ -1,4 +1,6 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { enrollPresetRecipient } from '../../../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createElement } from 'react';
 import { Pressable } from 'react-native';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -17,11 +19,16 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { describeApprovalRequestFields } from '@/components/approvals/approvalFieldValues';
+import { toSharedFieldRow } from '@/components/approvals/approvalFieldRows';
+import { t } from '@/text';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionRequestV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 import { buildApprovalOriginFailure, type ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalStaleReason';
-import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -1316,7 +1323,7 @@ describe('requester credential disclosure at the human Action front door', () =>
     });
 
     // On an encrypted scoped start, the person's Before rules are settled here and the Home signs the result. Full can also send a sign-in. `[]` means no rule holds this start; rules nobody could read hold it no more than on the person's own computer.
-    it.each(['restricted', 'own-restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum'] as const)('sends the checked Before rules with an encrypted scoped start (%s)', async scenario => {
+    it.each(['restricted', 'own-restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum', 'agent-ask', 'agent-reject'] as const)('sends the checked Before rules with an encrypted scoped start (%s)', async scenario => {
         // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
         await loadSyncSingletonForTests();
         // One Home per case: an Action index already read for this Account would answer the unreadable case.
@@ -1334,10 +1341,13 @@ describe('requester credential disclosure at the human Action front door', () =>
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         harness.answer(serverId, '/v1/features', { body: features });
         harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        const agentApproval = scenario === 'agent-ask' || scenario === 'agent-reject';
         answerNoDefaultAccounts(serverId);
         harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: agentApproval
+            ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(7), homeId, accountId: 'bob' })
+            : createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
         harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, scenario === 'rules-unreadable'
             ? { status: 500, body: { error: 'internal_error' } } : { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
         // The owner chose Restricted for their own computer: it holds none of their sign-ins either, so their start is the guest's.
@@ -1351,7 +1361,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: custody } as const;
         const asks = scenario === 'answers-restrict' || scenario === 'full-post-quantum';
-        let accessClass: 'full' | 'restricted' = asks ? 'full' : 'restricted';
+        let accessClass: 'full' | 'restricted' = asks || agentApproval ? 'full' : 'restricted';
         const startsScoped = () => accessClass === 'restricted' || scenario === 'full-post-quantum';
         answerMachineAccessClass(serverId, machine, () => accessClass, startsScoped);
         harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => ({ body: {
@@ -1367,10 +1377,45 @@ describe('requester credential disclosure at the human Action front door', () =>
             return { body: { kind: 'saved', grant: { machineId: 'alice-machine', principal, level: 'view', accessClass: 'full' },
                 readiness: 'ready', canPrepareKeys: false } };
         } });
-        // The Home's own answer is proved in machines.restrictedAppStart; here only what this app asks it to sign matters.
-        const sent: unknown[] = [];
-        harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
-            sent.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).restrictedSpawnBeforeActionSelection);
+        const sent: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>[] = [];
+        const received: unknown[] = [];
+        const actionPath = '/v1/actions/session.spawn_new';
+        const installationId = machine.installationId;
+        const installationKeys = installationRecipientAnswerFixture(installation, installationId);
+        harness.answer(serverId, `${actionPath}/execution-authorization`, { select: async body => {
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            sent.push(mint);
+            if (!agentApproval) return { status: 403, body: { error: 'credential_scope_denied' } };
+            const { census: { signedXWingRecipient, recipientEd25519Pk } } = await enrollPresetRecipient(homeId, 'alice', 72, getRandomBytes);
+            if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Missing enrolled custodian');
+            const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: new Uint8Array(32).fill(72),
+                accountMlDsa65Pk: signedXWingRecipient.binding.mlDsa65Pk, randomBytes: getRandomBytes,
+                payload: { v: 1, homeId, accountId: 'alice', machineId: machine.id, installationId,
+                    installationEd25519Pk: installationKeys.installationPublicKey, installationXWingPk: installationKeys.installationXWingPublicKey } });
+            if (!installationBinding) throw new Error('Missing signed installation');
+            const { envelope } = mint;
+            return { body: { v: 1, token: 'home-approved-agent-start', binding: {
+                serverIdentityId: homeId, accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: machine.id, installationId, custodianAccountId: 'alice', admittedMachineRole: 'use',
+                accountEncryptionMode: 'e2ee', actionId: 'session.spawn_new', requestId: envelope.requestId, target: envelope.target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+                restrictedTarget: true, restrictedSessionSpawnCodec: true,
+                restrictedSpawnBeforeActionSelection: mint.restrictedSpawnBeforeActionSelection,
+            }, installationRecipient: { ...installationKeys, installationBinding,
+                custodianRecipient: { recipientEd25519Pk, signedXWingRecipient }, accessClass } } };
+        } });
+        harness.answer(serverId, actionPath, { select: body => {
+            const { envelope, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!authorization) throw new Error('Expected the App-sealed start');
+            const opened = openManagedControllerActionCodecV1({ authorization, machineId: machine.id, installationId,
+                serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
+            if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-prepared birth');
+            const start = openExternalActionRequestV2({ envelope, binding: projectExternalActionEncryptionBindingV2(authorization.binding),
+                material: opened.material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            received.push({ depth: opened.startValues?.agentStartWorkDepth, input: start?.input,
+                caller: opened.invocation?.caller, confirmation: opened.invocation?.presentUserConfirmation });
+            // The installed Action and its outcome are covered in the CLI suite.
             return { status: 403, body: { error: 'credential_scope_denied' } };
         } });
         const { t } = await import('@/text');
@@ -1378,11 +1423,62 @@ describe('requester credential disclosure at the human Action front door', () =>
         // One question, one answer: the now-scoped start goes ahead without telling the same person again.
         choiceAnswer.text = scenario === 'answers-restrict'
             ? t('machines.sharing.accessClass.firstUseRestrict') : t('machines.sharing.accessClass.scopedStartContinue');
-        const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+        const input = SessionSpawnNewInputV2Schema.parse({
             executionTarget: { serverId: homeId, machineId: 'alice-machine' },
             directory: { kind: 'path', path: '/workspace/project' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        }), { surface: 'ui', serverId, actionRequestId: `encrypted-restricted-${scenario}` });
+        });
+        const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+        if (agentApproval) {
+            const target = { kind: 'machine', machineId: 'alice-machine' } as const;
+            const actionArgs = { ...input, creationKey: 'agent-approved-start', permissionMode: 'read-only' };
+            const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                createdBy: { surface: 'agent', sessionId: 'asking-session' }, requestedSurface: 'agent',
+                actionId: 'session.spawn_new', actionArgs, approval: { result: 'optional', flow: 'deferred' }, summary: 'Start a Session',
+                preview: { actionId: 'session.spawn_new', actionArgs, summary: 'Start a Session', requesterCredentialDisclosure: {
+                    disposition: 'ordinary_requester', accountId: 'bob', machineId: target.machineId, custodian,
+                    effectiveAccessClass: accessClass, fullSignIn: false,
+                    selectedPurposeRuntimeAuth: false, hostCanInspectLocalProcess: true,
+                } },
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: homeId,
+                    serverIdentityId: homeId, accountId: 'bob', machineId: target.machineId, sessionId: 'asking-session',
+                    caller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 },
+                    actionId: 'session.spawn_new', requestId: 'agent-approved-start', target,
+                    agentStartWorkDepth: 2 },
+            });
+            const account = await captureLazyActionAccountContext(serverId);
+            let artifactId: string;
+            try { artifactId = await account.createArtifact(buildApprovalRequestArtifactHeaderV1(request), JSON.stringify(request)); }
+            finally { account.dispose(); }
+            const decision = scenario === 'agent-reject' ? 'reject' : 'approve';
+            const permissionRow = describeApprovalRequestFields(request).rows.find(row => row.path === 'permissionMode');
+            expect(permissionRow && toSharedFieldRow(permissionRow, serverId, false, request.actionId)).toMatchObject({
+                value: t('agentInput.permissionMode.readOnly'),
+            });
+            const decide = () => execute('approval.request.decide', { artifactId, decision },
+                { surface: 'ui', serverId, expectedAccountId: 'bob' });
+            const result = await decide();
+            if (decision === 'reject') {
+                expect(result).toMatchObject({ ok: true, result: { status: 'rejected' } });
+                expect(sent).toEqual([]);
+                return;
+            }
+            const trace = JSON.stringify({ result, paths: harness.requests.map(item => item.path) });
+            expect(sent, trace).toEqual([expect.objectContaining({ restrictedSpawnBeforeActionSelection: [],
+                envelope: expect.objectContaining({ v: 2, target }) })]);
+            expect(sent[0]?.startsWithoutSignIn).toBe(true);
+            expect(sent[0]).not.toHaveProperty('sessionActionOrigin');
+            expect(sent[0]).not.toHaveProperty('installationProof');
+            expect(received, trace).toEqual([{
+                depth: 2,
+                input: expect.objectContaining({ permissionMode: 'read-only' }),
+                caller: { kind: 'host' },
+                confirmation: undefined,
+            }]);
+            return;
+        }
+        const result = await execute('session.spawn_new', input,
+            { surface: 'ui', serverId, actionRequestId: `encrypted-restricted-${scenario}` });
         const scopedTitle = t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' });
         expect(choiceAnswer.titles).toEqual(scenario === 'answers-restrict'
             ? [t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' })] : scenario === 'full-post-quantum' ? [scopedTitle] : []);
@@ -1394,7 +1490,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         }
         expect(choiceAnswer.asked.some(({ buttons }) => buttons.includes(t('machines.sharing.accessClass.firstUseRestrict'))))
             .toBe(asks);
-        expect(sent, JSON.stringify(result)).toEqual([[]]);
+        expect(sent.map(mint => mint.restrictedSpawnBeforeActionSelection), JSON.stringify(result)).toEqual([[]]);
         expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     });
 

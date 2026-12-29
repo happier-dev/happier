@@ -1067,6 +1067,11 @@ export type ActionExecutorContext = Readonly<{
   localAccountSessionReadSet?: true;
   /** Host-stamped review required for an admitted requester App relay or a sign-in stored on another person's Machine. */
   requesterReviewRequired?: true;
+  /** Host-only Session origin for a requester-sealed start on a shared Machine. */
+  scopedRequesterSessionStart?: Readonly<{
+    sourceMachineId: string;
+    origin: import('../../rpc/socketWorkspaceSyncRoutingV1.js').SessionActionRpcOriginV1;
+  }>;
   /** Host-stamped optional safe-read disposition: refuse with `approval_required` instead of creating a deferred approval Artifact. */
   refuseOnApprovalRequired?: true;
 
@@ -1405,6 +1410,8 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-only approved proposal reference. Original caller facts supply defaults, never execution authority or policy. */
   approvedActionReplay?: Readonly<{ artifactId?: string;
+    /** A validated App-owned approval to start this Session without the requester's sign-in. */
+    scopedRequesterSessionStart?: true;
     /** Exact daemon candidate accepted by the native or Artifact review owner. */
     pluginInstallReview?: import('../actionApprovalPresentation.js').PluginInstallApprovalPendingReview;
     /** Private repository Workflow bytes retained by the ordinary person-review Artifact. */

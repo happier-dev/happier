@@ -1549,6 +1549,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         custodian, machineId: target.machineId, effectiveAccessClass }),
       // A Workflow acts there as this person, so their sign-in goes along.
       ...(actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? { fullSignIn: true } : {}),
+      ...(context.scopedRequesterSessionStart ? { fullSignIn: false } : {}),
       effectiveAccessClass } };
   };
   const actionDeps: CliActionDeps = {
@@ -3078,8 +3079,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
     buildApprovalPreview: args => params.requesterWorkflowStart && args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
       && args.context.requesterReviewRequired
       ? { ...args.defaultPreview, requesterCredentialDisclosure: params.requesterWorkflowStart.disclosure }
-      : args.context.requesterReviewRequired
-        && (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || args.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1)
+      : (args.context.requesterReviewRequired
+        && (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || args.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1))
+        || (args.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && args.context.scopedRequesterSessionStart)
         ? previewRequesterAppStart(args)
         : approvalActionDeps.buildApprovalPreview?.(args),
     settingsDeclarationAction: settingsDeps.settingsDeclarationAction,

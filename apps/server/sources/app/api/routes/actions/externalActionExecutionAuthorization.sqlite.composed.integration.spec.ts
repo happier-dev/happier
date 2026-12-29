@@ -5437,8 +5437,12 @@ describe("external Action execution authorization", () => {
             const presence = createSessionPublisherPresence();
             const publisher = { data: {} };
             let agentAccountId = requester.accountId;
-            const io = createSocketRoomDiscoveryHarness(async candidate =>
-                candidate === getAccountSessionSocketRoom(agentAccountId, sessionId) ? [publisher] : []);
+            const otherPublishers = new Map<string, typeof publisher>();
+            const io = createSocketRoomDiscoveryHarness(async candidate => {
+                if (candidate === getAccountSessionSocketRoom(agentAccountId, sessionId)) return [publisher];
+                const other = otherPublishers.get(candidate);
+                return other ? [other] : [];
+            });
             const { app } = await createApp(fixture.team.id, false, input => resolveCurrentSessionMachineFromServer({ io, presence, ...input }),
                 machineSide.daemonTransport, false, routes => {
                     registerSessionCreateOrLoadRoute(routes);
@@ -5449,16 +5453,24 @@ describe("external Action execution authorization", () => {
                 }, true);
             /** The requester's Agent runs on the requester's own Machine, or as a guest on the shared one. */
             let agentHost = requesterFixture;
-            const startAgentSession = async (host: 'own Machine' | 'shared Machine' = 'own Machine', accountId = requester.accountId) => {
-                agentHost = host === 'own Machine' ? requesterFixture : fixture;
-                agentAccountId = accountId;
-                await db.session.create({ data: { id: sessionId, accountId, tag: crypto.randomUUID(),
+            const startAgentSession = async (host: 'own Machine' | 'shared Machine' | typeof fixture = 'own Machine',
+                accountId = requester.accountId, sourceSessionId = sessionId) => {
+                const source = host === 'own Machine' ? requesterFixture : host === 'shared Machine' ? fixture : host;
+                const socket = sourceSessionId === sessionId ? publisher : { data: {} };
+                if (sourceSessionId === sessionId) {
+                    agentHost = source;
+                    agentAccountId = accountId;
+                } else {
+                    otherPublishers.set(getAccountSessionSocketRoom(accountId, sourceSessionId), socket);
+                }
+                await db.session.create({ data: { id: sourceSessionId, accountId, tag: crypto.randomUUID(),
                     encryptionMode: 'plain', metadata: '{}', active: true, lastActiveAt: new Date() } });
-                await db.accessKey.create({ data: { accountId, machineId: agentHost.machine.id,
-                    sessionId, data: 'session-source' } });
-                expect((await presence.registerPublisher({ socket: publisher, binding: { accountId,
-                    machineId: agentHost.machine.id, sessionId }, completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status)
+                await db.accessKey.create({ data: { accountId, machineId: source.machine.id,
+                    sessionId: sourceSessionId, data: 'session-source' } });
+                expect((await presence.registerPublisher({ socket, binding: { accountId,
+                    machineId: source.machine.id, sessionId: sourceSessionId }, completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status)
                     .toBe('registered');
+                return sourceSessionId;
             };
             const signInFor = async (accountId: string, signIn: 'app' | 'own CLI' | 'made for the shared Machine') => {
                 if (signIn === 'own CLI') return await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
@@ -5507,6 +5519,152 @@ describe("external Action execution authorization", () => {
             return { fixture, requesterFixture, presence, requester, classic, installation, homeId, machineId, installationId, currentPolicyAt, app, mint, signInFor, spawnInput,
                 registerInstallationKey, readMachine, startAgentSession };
         }
+
+        it('commits the requester-owned encrypted birth from an admitted Agent start across three Accounts', async () => {
+            const { readOrCreateInstallationIdentity } = await import('../../../../../../cli/src/daemon/identity/store');
+            const { readInstallationXWingPublicKey } = await import('../../../../../../cli/src/daemon/identity/readInstallationXWingPublicKey');
+            const { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } =
+                await import('../../../../../../cli/src/daemon/spawn/commitRestrictedDaemonSessionBirth');
+            const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
+            let machineSide: ((request: ExternalActionDaemonDispatchRequest, machineAdmission: unknown) => Promise<unknown>) | undefined;
+            let replay: { url: string; bearer: string; body: Record<string, unknown> } | undefined;
+            const daemonTransport = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
+                forwardRpc: async ({ callParams, machineAdmission }) => {
+                    if (!machineSide) throw new Error('The receiving installation is not ready');
+                    return { ok: true, result: await machineSide(callParams as ExternalActionDaemonDispatchRequest, machineAdmission) as never };
+                } });
+            const shared = await sharedFullMachine('plain', 'team', 'view', { daemonTransport, configure: routes => {
+                routes.addHook('preHandler', async request => {
+                    if (request.method === 'POST' && request.url === (EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + spawnAction)
+                        && request.headers.authorization && !replay) {
+                        replay = { url: request.url, bearer: request.headers.authorization, body: request.body as Record<string, unknown> };
+                    }
+                });
+            } });
+            const { app, fixture, requester, machineId, homeId } = shared;
+            const envBefore = snapshotEnv();
+            const machineHome = await mkdtemp(join(tmpdir(), 'happier-remote-agent-birth-'));
+            try {
+                const source = await createFixture({ qualifiedPat: false });
+                const outsider = await createRotatedE2eeAccount({ seed: 97 });
+                await db.account.update({ where: { id: outsider.accountId }, data: { accountScopedWriteV2At: new Date() } });
+                expect(new Set([requester.accountId, fixture.account.id, source.account.id]).size).toBe(3);
+                for (const accountId of [requester.accountId, outsider.accountId]) {
+                    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                        actorAccountId: source.account.id, machineId: source.machine.id,
+                        principal: { kind: 'account', accountId }, level: 'view', accessClass: 'full',
+                    }))).toMatchObject({ kind: 'saved' });
+                }
+                const sourceSessionId = await shared.startAgentSession(source);
+                const outsiderSessionId = await shared.startAgentSession(source, outsider.accountId, crypto.randomUUID());
+                const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+                const serverId = 'agent-remote-receiving-machine';
+                applyEnvValues({ HAPPIER_HOME_DIR: machineHome, HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_SERVER_URL: serverHttpBaseUrl });
+                reloadConfiguration();
+                const installation = await readOrCreateInstallationIdentity();
+                const privateKey = new Uint8Array(Buffer.from(installation.privateKey, 'base64url'));
+                const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
+                await db.machine.update({ where: { id: machineId }, data: { installationId: installation.installationId,
+                    installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+                    installationXWingPublicKey: Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url'),
+                    signInId: signIn.id, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 2,
+                    operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
+                        externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+                await updateMachineRegistration(current => ({ ...current, accountId: fixture.account.id, machineId, confirmedByServer: true }));
+                const token = await auth.createToken(fixture.account.id, undefined,
+                    { kind: 'terminal', authority: 'account_automation', signIn: { existing: signIn.id } });
+                const births: string[] = [];
+                // This persistence fixture enters at the daemon's birth writer. The CLI
+                // scoped-start suite exercises the installed Action executor and launch preflight.
+                const birthExecutor: Parameters<typeof executeExternalAction>[0]['executor'] = {
+                    execute: async (_actionId, _input, context) => {
+                        const authorization = context?.externalActionExecutionAuthorization;
+                        if (!authorization) throw new Error('The destination did not receive an admitted start');
+                        expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
+                            authentication: { kind: 'terminal' }, restrictedSessionSpawnCodec: true });
+                        expect(authorization.binding.provenance?.sessionActionOrigin).toBeUndefined();
+                        const authority = readRestrictedSessionHttpAuthority(authorization, token);
+                        if (!authority) throw new Error('The destination has no requester HTTP projection');
+                        let status: number | undefined;
+                        const birth = await commitRestrictedDaemonSessionBirth({ authorization, authority, token,
+                            metadata: { path: '/workspace', host: 'receiving-machine' },
+                            onHttpRefusal: value => { status = value; } });
+                        if (!birth) throw new Error(`The admitted Session birth failed: ${status}`);
+                        if (birth.created) births.push(birth.sessionId);
+                        return { ok: true, result: { type: 'success', disposition: birth.created ? 'created' : 'rejoined',
+                            sessionId: birth.sessionId, executionTarget: { serverId: homeId, machineId },
+                            organizationPlacement: { sectionId: birth.organizationPlacement.folderId, tagIds: birth.organizationPlacement.tagIds }, initialInput: { status: 'notRequested' } } };
+                    },
+                };
+                machineSide = async (request, machineAdmission) => {
+                    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: request.actionId,
+                        envelope: request.envelope, principal: request.principal, executionAuthorization: request.executionAuthorization,
+                        currentMachineId: machineId, currentInstallationId: installation.installationId, currentAccountId: fixture.account.id,
+                        currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: privateKey,
+                        ...(machineAdmission ? { machineAdmission: machineAdmission as never } : {}),
+                        verifyExecutionAuthorization: proof => verifyExternalActionExecutionAuthorizationCurrent({ ...proof, privateKey,
+                            installationId: installation.installationId, serverHttpBaseUrl }),
+                        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token, encryption: null }, serverApiUrl: serverHttpBaseUrl }),
+                        executor: birthExecutor });
+                    if (result.kind !== 'response') throw new Error(`The destination refused the admitted start: ${JSON.stringify(result)}`);
+                    return createExternalActionDaemonDispatchResponse(result.prepared);
+                };
+
+                const prepare = async (person: typeof requester, sessionId: string) => {
+                    const requestId = crypto.randomUUID();
+                    const bearer = await auth.createToken(person.accountId, undefined,
+                        { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+                    const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, callerPermissionMode: 'default',
+                        sourceTurnId: 'original-agent-turn', caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
+                    const executionTarget = { serverId: homeId, machineId };
+                    const input = { ...shared.spawnInput, executionTarget, creationKey: requestId, permissionMode: 'default' as const,
+                        sessionPlacement: { kind: 'machine' as const, target: executionTarget },
+                        connectedServices: { v: 2 as const, bindingsByServiceId: {} } };
+                    return { input, origin, send: () => dispatchOriginalAccountAction({ actionId: spawnAction, requestId, input,
+                        target: { kind: 'machine', machineId }, serverHttpBaseUrl, serverIdentityId: homeId, authority: 'account_automation',
+                        startsWithoutSignIn: true, restrictedSpawnBeforeActionSelection: [],
+                        scopedSessionSource: { machineId: source.machine.id, installationId: source.machine.installationId!,
+                            privateKey: source.keyPair.secretKey, origin, agentStartWorkDepth: 1 },
+                        credentials: { token: bearer, credentialProvenance: 'stored_session',
+                            encryption: { type: 'dataKey', publicKey: person.retiredContent.publicKey,
+                                machineKey: person.retiredContent.secretKey, contentRoot: person.rotatedRoot } } }) };
+                };
+                const denied = await prepare(requester, sourceSessionId);
+                const deniedExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+                    sessionSpawnNew: async () => {
+                        await denied.send();
+                        throw new Error('Deny crossed the Action effect boundary');
+                    },
+                });
+                await expect(deniedExecutor.execute(spawnAction, denied.input, { surface: 'agent', actionCaller: denied.origin.caller,
+                    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [spawnAction]: { disabledSurfaces: ['agent'] } } }),
+                })).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+                expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(1);
+
+                const allowed = await prepare(requester, sourceSessionId);
+                const started = await allowed.send();
+                expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { type: 'success' } });
+                expect(births).toHaveLength(1);
+                const sessions = () => db.session.findMany({ where: { id: { notIn: [sourceSessionId, outsiderSessionId] },
+                    accountId: { in: [requester.accountId, fixture.account.id, source.account.id, outsider.accountId] } },
+                    select: { id: true, accountId: true, encryptionMode: true, workDepth: true } });
+                const oneBirth = [{ id: births[0], accountId: requester.accountId, encryptionMode: 'e2ee', workDepth: 1 }];
+                expect(await sessions()).toEqual(oneBirth);
+                if (!replay) throw new Error('The admitted start did not reach the Home relay');
+                await app.inject({ method: 'POST', url: replay.url, headers: { authorization: replay.bearer }, payload: replay.body });
+                expect(await sessions()).toEqual(oneBirth);
+
+                const unshared = await (await prepare(outsider, outsiderSessionId)).send();
+                expect(unshared, JSON.stringify(unshared)).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
+                expect(await sessions()).toEqual(oneBirth);
+            } finally {
+                try { await app.close(); } finally {
+                    restoreEnv(envBefore);
+                    reloadConfiguration();
+                    await rm(machineHome, { recursive: true, force: true });
+                }
+            }
+        }, 120_000);
 
         async function movableSession(configure?: (routes: Parameters<typeof artifactsRoutes>[0]) => void, level: 'view' | 'admin' = 'view') {
             const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, computeSessionSecretGrantRequestDigestV1, sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');

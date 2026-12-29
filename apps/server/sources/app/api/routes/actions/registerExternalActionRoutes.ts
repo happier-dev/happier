@@ -490,6 +490,8 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     const root = await auth.verifyExternalActionExecutionAuthorization(authorization.token);
     if (!root) return refuseRootRelay('authorization_token');
     if (root.serverIdentityId !== await getOrCreateServerIdentityId()) return refuseRootRelay('server_identity');
+    if (root.restrictedSessionSpawnCodec && !root.enrolledWorkflowRunStep
+        && !authorization.requesterAccountContext) return refuseRootRelay('proof_shape');
     if (root.accountId !== request.userId || !isExternalActionHomeRelayAccountEligible(root)) return refuseRootRelay('principal');
     if (authorization.invocationTransportKey && 'credentialId' in root
         && (request.authTokenKind !== 'api_token' || request.apiTokenPrincipal?.credentialId !== root.credentialId
@@ -1300,6 +1302,11 @@ export function registerExternalActionRoutes(
             }
             const personRootStart = !enrolledWorkflowRunStep && isScopedStartAction && directMachineRoot
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
+            const scopedSessionOriginStart = directMachineRoot && !enrolledWorkflowRunStep
+                && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && admittedSource !== undefined
+                && admittedSource.machineId !== receivingMachineId && request.authOtherComputer === undefined
+                && requesterMode?.mode === 'e2ee' && (signIn === 'account' || signIn === 'terminal') && body.data.envelope.v === 2
+                && body.data.startsWithoutSignIn === true && body.data.restrictedSpawnBeforeActionSelection !== undefined;
             const freshPersonStart = personRootStart && startSignIn === 'account';
             const workflowConfirmation = body.data.workflowRequesterConfirmation;
             const workflowDisclosure = workflowConfirmation?.requesterDisclosure;
@@ -1308,7 +1315,7 @@ export function registerExternalActionRoutes(
                 actionId: actionId.data, accountId: principal.accountId, serverIdentityId: homeId, requestId,
             }, workflowConfirmation.runId) === workflowConfirmation.runId;
             const continuesRun = isKeptRunContinuationActionIdV1(actionId.data);
-            const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = personRootStart
+            const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = (personRootStart || scopedSessionOriginStart)
                 && (body.data.envelope.v === 2 || body.data.startsWithoutSignIn) && (startSignIn === 'account' || startSignIn === 'terminal')
                 ? { kind: 'session' as const, signIn: startSignIn, ...(body.data.startsWithoutSignIn ? { startsWithoutSignIn: true as const } : {}) }
                 : directMachineRoot && !body.data.sessionActionOrigin && startsConfirmedWorkflow
@@ -1429,7 +1436,8 @@ export function registerExternalActionRoutes(
                                 httpStatus: null, errorCode: 'automation_rearm_required' });
                     }
                 }
-                const scopedPersonStart = requesterStart?.kind === 'session' && requesterStart.signIn === 'account'
+                const scopedPersonStart = (scopedSessionOriginStart
+                    || requesterStart?.kind === 'session' && requesterStart.signIn === 'account')
                     && !admission.sessionPresetAcquisition;
                 const fullRequesterStart = admission.requesterStart?.placement === 'full';
                 // Another person's computer never holds this Account's key, and neither does the person's own Restricted one.
@@ -1486,6 +1494,9 @@ export function registerExternalActionRoutes(
                     }
                     return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
                 }
+                if (scopedSessionOriginStart && (!restrictedSessionSpawnCodec || principal.accountId === admission.custodianAccountId)) {
+                    return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+                }
                 const pressesMove = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && freshPersonStart
                     && signIn === 'account' && principal.authority === 'present_user'
                     && requestPrincipal === principal && !request.authOtherComputer && isVerifiedPresentPersonRequest(request);
@@ -1538,6 +1549,7 @@ export function registerExternalActionRoutes(
                     ...(reviewNewRound ? { reviewNewRound } : {}),
                     serverIdentityId: homeId,
                     ...provenance,
+                    ...(scopedSessionOriginStart ? { sessionActionOrigin: undefined } : {}),
                     machineId: receivingMachineId,
                     ...(requesterOperationRead ? { requesterOperationRead }
                         : 'role' in admission ? { admittedMachineRole: admission.role } : {}),
@@ -1592,7 +1604,7 @@ export function registerExternalActionRoutes(
                         sessionActionSource: handoffContinuation.binding.sessionActionSource } : {}),
                     ...(continuation ? { managedContinuation: continuation.managedContinuation,
                         ...(continuation.sessionActionSource ? { sessionActionSource: continuation.sessionActionSource } : {}) } : {}),
-                    ...(body.data.sessionActionOrigin ? { sessionActionOrigin: body.data.sessionActionOrigin,
+                    ...(!scopedSessionOriginStart && body.data.sessionActionOrigin ? { sessionActionOrigin: body.data.sessionActionOrigin,
                         sessionActionSource: body.data.sessionActionSource } : {}),
                     ...(body.data.workflowActionOrigin ? { workflowActionOrigin: body.data.workflowActionOrigin } : {}),
                 };

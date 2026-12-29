@@ -197,6 +197,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     | 'machineAdmission' | 'verifyMachineAdmissionCurrent'>>;
   externalActionMachineInstallationId?: string;
   externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
+  scopedSessionSource?: import('@/api/externalActionExecutionAuthorization').ScopedSessionStartSource;
   /** The target must admit the original Action input before it is lowered to a launch request. */
   requireTargetAction?: true;
   copiesSession?: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').CopiedSessionStart;
@@ -258,7 +259,9 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   const { readSessionCreationAgentTools } = await import('@/session/creation/cliManagedSessionDefaultsContext');
   const requestId = params.context?.actionRequestId ?? randomUUID();
   const approvedAsk = params.context?.approvedActionReplay?.artifactId;
-  const invocation = params.context ? readExternalActionRequesterInvocation(params.context) : undefined;
+  const invocation = params.context ? readExternalActionRequesterInvocation(params.scopedSessionSource
+    ? { ...params.context, surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, defaultSessionId: undefined }
+    : params.context) : undefined;
   // That yes also covers the sign-in of the computer this start makes, as for an acquire (owner ruling 2026-11-26).
   const endSignIn = startsWithoutSignIn && presetCustodian && presetCustodian.accountId !== profile.id && params.context
     ? params.followAdmittedStartSignIn?.(requestId, params.context) : undefined;
@@ -274,6 +277,8 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     ...(before !== undefined ? { restrictedSpawnBeforeActionSelection: before } : {}),
     ...(params.copiesSession ? { copiesSession: params.copiesSession } : {}),
     ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
+    ...(params.scopedSessionSource ? { scopedSessionSource: { ...params.scopedSessionSource,
+      agentStartWorkDepth: params.context?.agentStartWorkDepth } } : {}),
     ...(params.context?.authority ? { authority: params.context.authority } : {}),
     ...(signal ? { signal } : {}) }).finally(() => endSignIn?.());
   if (!execution.ok) return execution;

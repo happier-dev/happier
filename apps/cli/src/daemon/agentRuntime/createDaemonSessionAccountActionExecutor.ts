@@ -185,6 +185,10 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   }> | Readonly<{
     /** Nothing is signed: this start waits for its person, whose App then sends it to this target. */
     requesterAppStart: ExternalActionTargetV1;
+  }> | Readonly<{
+    scopedRequesterStart: ExternalActionTargetV1;
+    sourceMachineId: string;
+    requiresRequesterDevice: boolean;
   }> | ActionExecuteFailure | null | undefined>;
 }>) {
   const requester = params.requesterRuntime;
@@ -573,6 +577,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     let external: Extract<Awaited<ReturnType<NonNullable<typeof params.prepareExternalActionAuthorization>>>,
       { authorization: unknown } | ActionExecuteFailure | null | undefined>;
     let requesterAppStart: ExternalActionTargetV1 | undefined;
+    let scopedRequesterStart: Readonly<{ target: ExternalActionTargetV1; sourceMachineId: string; requiresRequesterDevice: boolean }> | undefined;
     let admittedSessionBirth: ActionPreparedOperation['admittedSessionBirth'];
     try {
       const credentials = params.credentials;
@@ -699,8 +704,14 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
               ...(targetMachineId ? { targetMachineId } : {}),
               ...(pluginInvocation ? { pluginInvocation } : {}),
               ...(workflowTarget ? { workflowTarget } : {}) }), authority.signal)) : undefined;
-      if (prepared && 'requesterAppStart' in prepared) { requesterAppStart = prepared.requesterAppStart; external = undefined; }
-      else external = prepared;
+      if (prepared && 'scopedRequesterStart' in prepared) {
+        scopedRequesterStart = { target: prepared.scopedRequesterStart, sourceMachineId: prepared.sourceMachineId,
+          requiresRequesterDevice: prepared.requiresRequesterDevice };
+      } else if (prepared && 'requesterAppStart' in prepared) {
+        requesterAppStart = prepared.requesterAppStart;
+      } else {
+        external = prepared;
+      }
     } catch (error) {
       logRefusal('external_authorization_preparation_failed');
       if (authority.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
@@ -722,7 +733,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         || !sameStrictJsonValue(external.target.project, operation.scmWorkspace))) {
       return refuse('external_authorization_binding_mismatch');
     }
-    if (requiresMachineAuthorization && !external && !requesterAppStart) return refuse('external_authorization_missing', authority.signal?.aborted ? 'cancelled' : 'target_unavailable');
+    if (requiresMachineAuthorization && !external && !requesterAppStart && !scopedRequesterStart) return refuse('external_authorization_missing', authority.signal?.aborted ? 'cancelled' : 'target_unavailable');
     if (requiresMachineAuthorization && external && (external.authorization.binding.actionId !== operation.actionId
       || external.authorization.binding.requestId !== operation.requestId
       || !sameStrictJsonValue(external.authorization.binding.sessionActionOrigin, sessionActionOrigin)
@@ -844,6 +855,10 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       ...(external ? { externalActionExecutionAuthorization: external.authorization, externalActionTarget: external.target } : {}),
       // The person answers this start even when they allowed starts without a question. Only their App holds these values.
       ...(requesterAppStart ? { externalActionTarget: requesterAppStart, requesterReviewRequired: true } : {}),
+      ...(scopedRequesterStart ? { externalActionTarget: scopedRequesterStart.target,
+        scopedRequesterSessionStart: { sourceMachineId: scopedRequesterStart.sourceMachineId, origin: sessionActionOrigin },
+        ...(scopedRequesterStart.requiresRequesterDevice ? { requesterReviewRequired: true as const } : {}),
+      } : {}),
       ...(requesterHistoryWorkspace ? { externalActionTarget: {
         kind: 'machine' as const, machineId: requesterHistoryWorkspace.machineId, project: requesterHistoryWorkspace,
       } } : {}),

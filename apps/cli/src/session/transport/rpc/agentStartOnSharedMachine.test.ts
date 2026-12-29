@@ -77,7 +77,8 @@ it.each([
   const installation = await createInstallation();
   const secret = new Uint8Array(32).fill(23);
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 7,
-    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    provenance: mode === 'e2ee' ? { v: 1, kind: 'terminal', authority: 'account_automation' }
+      : { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const access = { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' };
   const notices: unknown[] = [];
   const catalogReads: string[] = [];
@@ -117,7 +118,7 @@ it.each([
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
     if (address.endsWith('/execution-authorization')) {
       asked.push(body);
-      return { status: 200, data: { v: 1, token: 'home-proof', binding: { accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
+      return { status: 200, data: { v: 1, token: 'home-proof', binding: { accountId: 'bob', authentication: { kind: mode === 'e2ee' ? 'terminal' : 'account', tokenEpoch: 7 },
         custodianAccountId: 'alice', serverIdentityId: 'srv_home', machineId: 'alice-machine', installationId: 'alice-installation',
       accountEncryptionMode: mode, restrictedTarget: true,
         ...(request.envelope.v === 2 && request.envelope.machineRuntimeDemand ? { machineRuntimeDemand: request.envelope.machineRuntimeDemand } : {}),
@@ -146,7 +147,7 @@ it.each([
     if (!opened) throw new Error('Expected the start this computer can open');
     births.push(opened.restrictedSessionBirth);
     expect(JSON.stringify(opened)).not.toContain(token);
-    const binding = { serverIdentityId: 'srv_home', accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
+    const binding = { serverIdentityId: 'srv_home', accountId: 'bob', authentication: { kind: mode === 'e2ee' ? 'terminal' as const : 'account' as const, tokenEpoch: 7 },
       actionId: 'session.spawn_new' as const, requestId: envelope.requestId, target: { kind: 'machine' as const, machineId: 'alice-machine' } };
     expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding,
       material: opened.material })?.input).toMatchObject({ creationKey: 'agent-start' });
@@ -181,10 +182,18 @@ it.each([
     });
     prepared = await prepare(input, { ...context, defaultSessionId: agent.sessionId });
   }
+  const source = mode === 'e2ee' ? {
+    machineId: 'source-machine',
+    installationId: 'source-installation',
+    privateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
+    origin: { v: 1 as const, caller: agent, sourceTurnId: 'source-turn', callerPermissionMode: null, requestId: 'start-on-share' },
+  } : undefined;
   const result = await dispatchRequesterSessionSpawnNewRpc({ credentials, serverId: server.serverId,
+    ...(source ? { scopedSessionSource: source } : {}),
     serverUrl: server.serverHttpBaseUrl, serverIdentityId: 'srv_home',
     // The executor has already chosen the person's own Before rules: here, none.
-    context: { ...context, ...(prepared ? { sessionCreationDefaults: prepared.defaults } : {}),
+    context: { ...context, ...(source ? { actionRequestId: source.origin.requestId } : {}),
+      ...(prepared ? { sessionCreationDefaults: prepared.defaults } : {}),
       actionAutomationAdmission: createActionAutomationInvocationV1({ actionId: 'session.spawn_new', context,
         selection: { status: 'ready', subjects: [], before: [], after: [] }, port: createEmptyActionAutomationPort('bob') }) },
     input: prepared?.input ?? input });
@@ -199,8 +208,15 @@ it.each([
   }
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'bob-session-there' } });
   // The Agent isn't the person, so the person's computer asks for a start without their sign-in and sends none.
-  expect(asked).toEqual([expect.objectContaining({ startsWithoutSignIn: true })]);
+  expect(asked).toEqual([expect.objectContaining({ startsWithoutSignIn: true,
+    ...(source ? { sessionActionOrigin: source.origin, sessionActionSource: {
+      machineId: source.machineId, installationId: source.installationId,
+    }, installationProof: expect.anything() } : {}),
+  })]);
   expect(sent).toHaveLength(1);
+  expect(sent[0]).not.toHaveProperty('sessionActionOrigin');
+  expect(sent[0]).not.toHaveProperty('installationProof');
+  expect(JSON.stringify(sent)).not.toContain('source-turn');
   expect(births).toEqual(mode === 'e2ee' ? [expect.objectContaining({ sessionDataKey: expect.any(String) })] : []);
   if (mode === 'plain') expect(JSON.stringify(sent)).not.toContain('requesterAccountContext');
   expect(JSON.stringify(sent)).not.toContain(token);

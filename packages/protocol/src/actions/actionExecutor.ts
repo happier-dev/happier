@@ -903,6 +903,17 @@ function startsReviewedPreparation(ctx: ActionExecutorContext, actionId: ActionI
     && readHostAdmittedReviewedChildRoleV1(ctx, actionId, input) === DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1;
 }
 
+function resolveSessionStartPermission(ctx: ActionExecutorContext, requestedMode: unknown) {
+  // A Workflow step with no mode uses the default subject to the Run's ceiling.
+  const permission = assertAgentPermission(ctx, requestedMode, undefined,
+    ctx.sessionCreationDefaults?.defaultPermissionMode ?? (ctx.actionCaller?.kind === 'workflowRun' ? 'default' : undefined));
+  if (!permission.ok) return permission;
+  if (permission.permissionDecision?.ok === false) {
+    return { ok: false as const, error: createPermissionPolicyResult(ctx, permission.permissionDecision) };
+  }
+  return { ok: true as const, mode: permission.permissionDecision?.normalizedMode };
+}
+
 export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Readonly<{
   /** The ordinary Artifact viewer uses the addressed audience without the Inbox's private notice admission. */
   artifactGetAudience?: 'addressed';
@@ -2918,6 +2929,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       || origin.data.sessionListAccess === undefined || origin.data.sessionListAccess === 'mounted_ui');
     const reviewedRequesterDisclosure = appOwnedContextReplay ? readConfirmedRequesterDisclosureV1(request.preview) : undefined;
     const appOwnedSessionStart = appOwnedContextReplay && request.v === 2 && isRequesterAppSessionStartV1(request);
+    const scopedRequesterSessionStart = appOwnedSessionStart && reviewedRequesterDisclosure
+      && readRecord(readRecord(request.preview).requesterCredentialDisclosure).fullSignIn === false;
     // Home operands authored with the creator's local profile follow this
     // already-verified Account replay Home. Never rewrite the stored/signed
     // proposal, another target, or exact-daemon/external replay custody.
@@ -3046,6 +3059,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(origin?.success && origin.data.approvalProfileId !== undefined ? { approvalProfileId: origin.data.approvalProfileId } : {}),
       ...(origin?.success && origin.data.approvalProfileTeamOrGroupDerived !== undefined
         ? { approvalProfileTeamOrGroupDerived: origin.data.approvalProfileTeamOrGroupDerived } : {}),
+      ...(scopedRequesterSessionStart && origin?.success && origin.data.agentStartWorkDepth !== undefined
+        ? { agentStartWorkDepth: origin.data.agentStartWorkDepth } : {}),
       ...(origin?.success && origin.data.caller.kind === 'workflowRun' && origin.data.agentStartWorkDepth !== undefined
         && (actionId === null || !isSessionMessageApprovalActionV1(actionId)) ? { agentStartWorkDepth: origin.data.agentStartWorkDepth, executionRunWorkflowRunId: origin.data.caller.runId } : {}),
       ...(origin?.success && originIsCurrent && replayCaller.kind === 'workflowRun' && origin.data.workflowInvocationRecordId !== undefined
@@ -3219,6 +3234,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(origin?.success && originIsCurrent && request.v === 2
         && request.status === 'approved' && isApprovalRequestExecutionApproved(request)
         ? { approvedActionReplay: { artifactId: args.artifactId,
+          ...(scopedRequesterSessionStart ? { scopedRequesterSessionStart: true as const } : {}),
           ...(actionId && sessionFieldBasis?.success ? { sessionStateFieldBasis: { actionId, basis: sessionFieldBasis.data } } : {}),
           ...(actionId && request.environmentApprovalScope !== undefined ? {
             environmentApproval: { actionId, scope: request.environmentApprovalScope },
@@ -5082,6 +5098,23 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return actionId === 'execution.run.start'
         ? classifyExecutionRunStartFailure(callerPolicyFailure, 'noRunCreated')
         : callerPolicyFailure;
+    }
+    if (!existingAdmission && (managedAgentStart
+      || directSessionStart && !homeSpawn?.success && !startsReviewedPreparation(ctx, actionId, parsed.data))) {
+      const actionInput = readRecord(discussionParticipantLaunch ? parsed.data : admittedInput);
+      const startInput = managedAgentStart ? readRecord(actionInput.agentStart) : actionInput;
+      const permission = resolveSessionStartPermission(ctx, startInput.permissionMode);
+      if (!permission.ok) return permission.error;
+      if (permission.mode !== undefined) {
+        const limitedStart = { ...startInput, permissionMode: permission.mode };
+        const limited = managedAgentStart ? { ...actionInput, agentStart: limitedStart } : limitedStart;
+        // Keep the parent's review bound to this exact operand before applying approval policy.
+        const reviewedInput = readHostAdmittedReviewedChildRoleV1(ctx, actionId, parsed.data)
+          ? projectNativeJsonValueForTransport(limited) : undefined;
+        ctx = (reviewedInput && retainHostReviewedChildAdmissionV1(ctx, actionId, parsed.data, reviewedInput)) || ctx;
+        admittedInput = reviewedInput ?? limited;
+        if (reviewedInput || discussionParticipantLaunch) parsed = { success: true, data: admittedInput };
+      }
     }
     if (!existingAdmission && !hostInternal && !options?.approvalReplay && !ctx.approvedActionReplay
       && !ctx.actionRequestAttributionV1 && actionId === ACTION_INVOKE_ACTION_ID_V1
@@ -9525,27 +9558,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (!deps.sessionSpawnNewHome) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
             return await deps.sessionSpawnNewHome(admitSessionSpawnNewActionInputV2(homeSpawn.data), ctx);
           }
-          const admittedSpawnInput = admitSessionSpawnNewActionInputV2(parsed.data as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>);
+          const admittedSpawnInput = admitSessionSpawnNewActionInputV2(admittedInput as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>);
           if (admittedSpawnInput.initialVoiceConversation
             && (ctx.authority !== 'present_user' || isAgentCaller(ctx))) {
             return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
           }
           if (!deps.sessionSpawnNew) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          // A step that chose nothing counts as `default` in the Run's ceiling, so it starts there when no default is known.
-          const permissionResolution = assertAgentPermission(ctx, admittedSpawnInput.permissionMode, undefined,
-            ctx.sessionCreationDefaults?.defaultPermissionMode ?? (ctx.actionCaller?.kind === 'workflowRun' ? 'default' : undefined));
-          if (!permissionResolution.ok) {
-            return permissionResolution.error;
-          }
-          const permissionDecision = permissionResolution.permissionDecision;
-          if (permissionDecision?.ok === false) {
-            return createPermissionPolicyResult(ctx, permissionDecision);
-          }
-          const effectiveSpawnInput = permissionDecision?.ok === true
-            ? { ...admittedSpawnInput, permissionMode: permissionDecision.normalizedMode }
-            : admittedSpawnInput;
+          // A signed Prepare binds the recipe; its launch takes the caller's permission limit.
+          const preparation = startsReviewedPreparation(ctx, actionId, admittedInput)
+            ? resolveSessionStartPermission(ctx, admittedSpawnInput.permissionMode) : undefined;
+          if (preparation && !preparation.ok) return preparation.error;
+          const preparationMode = preparation?.mode;
           const prepared = buildSessionSpawnNewArgs(
-            effectiveSpawnInput,
+            preparationMode === undefined ? admittedSpawnInput : { ...admittedSpawnInput, permissionMode: preparationMode },
             ctx,
             legacyMetadataLabel,
             discussionParticipantLaunch,

@@ -49,6 +49,7 @@ import { ScmGitIdentitySchema, type ScmGitIdentity } from '../../scm/gitIdentity
 import { readSessionStartSourceV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionSpawnNewSelectionV2 } from './sessionSpawnNewSelectionV2.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
+import { SessionWorkDepthV1Schema } from './sessionWorkDepthV1.js';
 import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { readBackgroundRunAgentTargetV1 } from '../../execution/runs/runPrimitives.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -186,6 +187,8 @@ export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnviron
  */
 export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
   agent: z.optional(RestrictedStartAgentV1Schema),
+  /** The admitted child depth for a scoped Agent start whose parent stays on the requester's device. */
+  agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
   launchProfile: z.optional(RestrictedStartLaunchProfileV1Schema),
   approvalProfile: z.optional(SessionApprovalProfilePolicyV1Schema),
   provider: z.optional(SelectedProviderConnectionV1Schema.check(
@@ -281,6 +284,7 @@ export function projectCopiedSessionStart(source: RecapSource & Readonly<{
 /** A readable start carries one Role and tool-server names, with no sealed handoff data. */
 export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => RestrictedSessionStartValuesV1Schema.check(
   z.refine(values => values.recap === undefined, 'A readable start carries no handoff recap'),
+  z.refine(values => values.agentStartWorkDepth === undefined, 'A readable start carries no scoped Agent depth'),
   z.refine(values => values.creationSetup === undefined, 'A readable start carries no private creation setup'),
   z.refine(values => !values.mcp?.servers.some(server => server.entry !== undefined), 'A readable start carries only tool-server names'),
   z.refine(values => !values.roles || listRequesterRoleIdsV1(values.roles).length <= 1, 'Such a start brings only the Role it starts with'),

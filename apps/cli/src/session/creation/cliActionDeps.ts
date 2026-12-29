@@ -465,6 +465,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         import('@/session/services/spawnConnectedServicesDefaults'), import('./resolveSessionCreationAgentTarget'),
       ]);
       const poolAuthoring = readSessionCreationPoolAuthoring(input.context?.sessionCreationDefaults);
+      const scopedStart = input.context?.scopedRequesterSessionStart;
+      const scopedSessionSource = scopedStart && params.externalActionMachineInstallationId && params.externalActionMachineRequestPrivateKey
+        ? { machineId: scopedStart.sourceMachineId, origin: scopedStart.origin, installationId: params.externalActionMachineInstallationId,
+          privateKey: params.externalActionMachineRequestPrivateKey } : undefined;
+      if (scopedStart && !scopedSessionSource) return incompatibleSessionSpawnTarget('session_spawn_protocol_unavailable');
       const reviewedOpinionSpawn = input.context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start';
       const providerSelection = input.configuration?.providerSessionResume;
       const retainedProviderId = readRetainedProviderSessionIdV1(providerSelection);
@@ -487,6 +492,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
               context: input.context, serverId: input.admittedInput.executionTarget.serverId, serverUrl: machineReferenceServerUrl,
               ...(needsTargetAction || copiesSession ? { requireTargetAction: true } : {}),
               ...(copiesSession ? { copiesSession } : {}),
+              ...(scopedSessionSource ? { scopedSessionSource } : {}),
               ...(params.followAdmittedStartSignIn ? { followAdmittedStartSignIn: params.followAdmittedStartSignIn } : {}),
               serverIdentityId: params.serverIdentityId ?? input.context?.serverIdentityId,
               ...(poolAuthoring && !input.context?.externalActionExecutionAuthorization
@@ -504,7 +510,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           }
         }
       }
-      if (needsTargetAction || copiesSession) return incompatibleSessionSpawnTarget('session_spawn_protocol_unavailable');
+      if (needsTargetAction || copiesSession || scopedStart) return incompatibleSessionSpawnTarget('session_spawn_protocol_unavailable');
       const preparedPreset = await readPreparedPresetPlacement(input.context);
       if (preparedPreset?.placement.kind === 'remote') {
         const context = input.context;

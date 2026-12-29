@@ -384,8 +384,6 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   const executionTarget = originalAccountAsk ? undefined : externalTarget
     ?? (machineId && normalizeId(params.context.defaultSessionMachineId)
       ? { kind: 'machine' as const, machineId } : undefined);
-  // Approval replay restores only a Workflow leaf's depth; a Session-origin
-  // stamp travels in its own signed root, not in this approval origin.
   const admittedWorkflowLeafDepth = params.context.actionCaller?.kind === 'workflowRun'
     ? readAdmittedAgentStartV1(params.actionId, params.context, inputRecord)?.workDepth : undefined;
   const requestId = normalizeId(params.context.actionRequestId) || normalizeId(inputRecord.creationKey);
@@ -401,6 +399,9 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   // The turn a message starts runs at its step's depth.
   const workflowLeafDepth = isSessionMessageApprovalActionV1(params.actionId) && workflowInvocationRecordId !== undefined
     ? workflowInput?.workDepth : admittedWorkflowLeafDepth;
+  // A scoped start replayed by the App still carries the admitted child's depth.
+  const agentStartWorkDepth = params.context.scopedRequesterSessionStart
+    ? params.context.agentStartWorkDepth : workflowLeafDepth;
   const candidate = {
     v: 1,
     authority,
@@ -410,7 +411,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(params.context.approvalProfileTeamOrGroupDerived === undefined ? {}
       : { approvalProfileTeamOrGroupDerived: params.context.approvalProfileTeamOrGroupDerived }),
     ...(params.approvalProfileSource ? { approvalProfileSource: params.approvalProfileSource } : {}),
-    ...(workflowLeafDepth === undefined ? {} : { agentStartWorkDepth: workflowLeafDepth }),
+    ...(agentStartWorkDepth === undefined ? {} : { agentStartWorkDepth }),
     ...(workflowInvocationRecordId === undefined ? {} : { workflowInvocationRecordId }),
     caller,
     ...(grantCallerMaterialization ? { pluginPermissionGrantCallerMaterializationV1: grantCallerMaterialization } : {}),

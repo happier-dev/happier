@@ -8,6 +8,7 @@ import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJs
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareExternalActionRequesterAccountAuthorizationResult, resolveSessionTelemetryCollectorMachineId } from '@/api/externalActionExecutionAuthorization';
 import { projectSessionActionIssuerRefusal, REVIEW_NEW_ROUND_IN_APP_MESSAGE, type ExternalActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
+import { isAnotherPersonsMachine } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
@@ -236,6 +237,14 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     const target: ExternalActionTargetV1 = addressedDrive?.target.kind === 'session' ? addressedDrive.target
       : sessionTargetFraming === 'caller' ? { kind: 'session', sessionId: sessionActionOrigin.caller.sessionId }
       : workflowTarget ?? { kind: 'machine', machineId: selectedMachineId };
+    if (operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && encryption.mode === 'e2ee'
+      && target.kind === 'machine' && target.machineId !== params.machineId
+      && (presetCustodianId === undefined || presetCustodianId === profile.id)
+      && await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => isAnotherPersonsMachine({
+        credentials, machineId: target.machineId, signal: authority.signal,
+      }))) {
+      return { scopedRequesterStart: target, sourceMachineId: params.machineId, requiresRequesterDevice: !encryption.material };
+    }
     // A Workflow Run takes its key and its person's accounts along, which only their App holds. The App starts it here after their yes.
     if (keyless && operation.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && selectedMachineId === params.machineId) return { requesterAppStart: target };
     // The guest's running Session does not hold the launch values for its child's picks.

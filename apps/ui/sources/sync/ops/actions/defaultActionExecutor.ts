@@ -1372,6 +1372,14 @@ function deferActionPort<T>(create: () => T): () => T {
         || disclosure.effectiveAccessClass !== disposition.accessClass?.effective)) {
         return { ok: false as const, errorCode: 'approval_stale', error: 'The computer’s access changed. Ask to start the Session again.', effectAttempted: false };
       }
+      const scopedAgentApproval = approvedAsk && context.approvedActionReplay?.scopedRequesterSessionStart
+        && disposition?.kind === 'requester';
+      const approvedAccountMode = scopedAgentApproval ? await accountContext.resolveAccountMode(signal) : undefined;
+      const sealApprovedAgentStart = approvedAccountMode === 'e2ee';
+      if (sealApprovedAgentStart) {
+        startsWithoutSignIn = true;
+        startsScoped = true;
+      }
       if (context.surface === 'ui' && !startsWithoutSignIn && !(approvedAsk && disclosure) && disposition?.kind === 'requester' &&
         (startsScoped || disposition.accessClass?.effective === 'full')) {
         const fullAccess = disposition.accessClass?.effective === 'full';
@@ -1398,7 +1406,8 @@ function deferActionPort<T>(create: () => T): () => T {
       // A scoped start runs the person's Before rules in the core executor, with their Action settings. The core
       // calls back without a press. An ordinary start meets those rules at its receiver.
       const teamPresetController = scopedController && scopedController.custodian.accountId !== accountContext.accountId;
-      const accountMode = startsScoped || teamPresetController ? await accountContext.resolveAccountMode(signal) : undefined;
+      const accountMode = approvedAccountMode
+        ?? (startsScoped || teamPresetController ? await accountContext.resolveAccountMode(signal) : undefined);
       // Only an encrypted start tells the Home which rules were checked.
       const signsBeforeRules = startsScoped && accountMode === 'e2ee';
       // A plain Account's start with a Team Preset carries no sign-in to the Preset's controller either.
@@ -1421,7 +1430,9 @@ function deferActionPort<T>(create: () => T): () => T {
           : wireInput;
         // The core executor recorded the person's approval over its local operand; the Machine compares the Home's.
         const approvedHere = approvedAsk || ownRulesHere && context.presentUserApproval?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
-        const confirmedContext = confirmInFlow || approvedHere
+        const confirmedContext = sealApprovedAgentStart
+          ? { ...context, presentUserConfirmation: undefined, presentUserApproval: undefined }
+          : confirmInFlow || approvedHere
           ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput,
             approvedHere ? { ...context, presentUserConfirmation: undefined } : context, reviewDigest)
           : context;
@@ -1449,6 +1460,8 @@ function deferActionPort<T>(create: () => T): () => T {
             ? { recoverScopedSessionStart: (context as UiActionExecutorContext).recoverScopedSessionStart } : {}),
           ...(restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection } : {}),
           ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
+          ...(sealApprovedAgentStart && context.agentStartWorkDepth !== undefined
+            ? { restrictedStartWorkDepth: context.agentStartWorkDepth } : {}),
           ...from,
           ...(invocation ? { invocation } : {}),
           ...(managedContinuation ? { managedContinuation } : {}),

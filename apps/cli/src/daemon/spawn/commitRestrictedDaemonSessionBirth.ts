@@ -86,10 +86,11 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
     ? retainRestrictedSessionBirthRequest(authorization, () => preparedBody)
     : preparedBody;
   if (!body) return null;
+  const agentStartWorkDepth = workflowStep ? undefined : readRestrictedSessionBirthCarrier(authorization)?.startValues?.agentStartWorkDepth;
   const response = await postSessionCreationRequest<unknown>({
     serverUrl: authority.projection.serverHttpBaseUrl, token, restrictedSpawn: binding,
     launchMachineId: binding.machineId, launchInstallationId: binding.installationId,
-    body,
+    body: agentStartWorkDepth === undefined ? body : { ...body, workDepth: agentStartWorkDepth },
     authorizeRequest: request => authority.authorizeRequest(request, signal), signal,
     validateStatus: () => true,
   });

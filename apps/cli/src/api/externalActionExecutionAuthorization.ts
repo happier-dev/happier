@@ -1065,7 +1065,31 @@ export type ExternalActionHomeBinding = Readonly<{
   externalActionMachineInstallationId?: string;
 }>;
 
+export type ScopedSessionStartSource = Readonly<{
+  machineId: string;
+  installationId: string;
+  privateKey: ExternalActionMachineRequestSigningKey;
+  origin: NonNullable<ExternalActionExecutionAuthorizationRequestV1['sessionActionOrigin']>;
+  agentStartWorkDepth?: number;
+}>;
+
+function signSessionActionSource(
+  source: ScopedSessionStartSource,
+  accountId: string,
+  homeId: string,
+  actionId: string,
+  envelope: ExternalActionRequestEnvelope,
+) {
+  const { machineId, installationId, origin } = source;
+  return { sessionActionOrigin: origin, sessionActionSource: { machineId, installationId },
+    installationProof: signMachineInstallationProof({ privateKey: source.privateKey,
+      payload: { version: 1, accountId, machineId, installationId,
+        externalActionOrigin: { homeId, actionId, requestId: origin.requestId,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } }) };
+}
+
 type OriginalAccountActionInput = Readonly<{
+  scopedSessionSource?: ScopedSessionStartSource;
   resolvedSessionAgent?: import('@/session/creation/resolveSessionCreationAgentTarget').SessionCreationAgentTools;
   actionId: string;
   input: unknown;
@@ -2058,6 +2082,8 @@ async function prepareOriginalAccountAction(
   const restrictedSpawn = spawnInstallation?.access?.sessionStart === 'scoped' || spawnInstallation !== null && input.startsWithoutSignIn === true;
   const encryptedRestrictedSpawn = restrictedSpawn && mode.mode === 'e2ee';
   if (input.copiesSession && !encryptedRestrictedSpawn) return fail('target_unavailable');
+  if (input.scopedSessionSource && (!encryptedRestrictedSpawn || !foreign || !input.startsWithoutSignIn
+    || input.scopedSessionSource.origin.requestId !== input.requestId)) return fail('target_unavailable');
   const encryptedForeignReview = foreign && mode.mode === 'e2ee' && input.actionId === 'review.start';
   // The other computer writes this Review into the person's Discussion, so its key goes along, and no Account key.
   const reviewRun = foreign && !workflow && mode.mode === 'e2ee' ? readReviewRunRequestV1(input.actionId, input.input) : null;
@@ -2078,7 +2104,8 @@ async function prepareOriginalAccountAction(
   if ((encryptedForeignReview || reviewRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
   if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
     error: 'Say which Review this round continues (continuedReviewId), so its key can go to the other computer.' };
-  if (encryptedRestrictedSpawn && authentication.data.kind === 'terminal') return createPairedTerminalSessionStartFailure();
+  if (encryptedRestrictedSpawn && authentication.data.kind === 'terminal'
+    && !(input.scopedSessionSource && input.startsWithoutSignIn)) return createPairedTerminalSessionStartFailure();
   // That Machine never reads this person's Before rules or Action settings, so they are applied here first.
   if (restrictedSpawn && input.restrictedSpawnBeforeActionSelection === undefined) {
     if (input.runRestrictedSpawnWithBeforeActions) return { deliver: input.runRestrictedSpawnWithBeforeActions };
@@ -2104,6 +2131,10 @@ async function prepareOriginalAccountAction(
       restrictedStart = input.copiesSession?.recap
         ? { ...prepared, startValues: { ...prepared.startValues, recap: input.copiesSession.recap } }
         : prepared;
+      const agentStartWorkDepth = input.scopedSessionSource?.agentStartWorkDepth;
+      if (agentStartWorkDepth !== undefined) {
+        restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, agentStartWorkDepth } };
+      }
       if (sessionInput.data.memoryEnabled === undefined) {
         const memorySetting = sessionInput.data.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
         requesterMemoryDefault = (await prepared.readRequesterAccountSettings())?.[memorySetting];
@@ -2550,6 +2581,8 @@ async function prepareOriginalAccountAction(
       ...(restrictedSpawnBeforeActionSelection !== undefined ? { restrictedSpawnBeforeActionSelection } : {}),
       ...(spawnInstallation && input.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
       ...(input.managedContinuation ? { managedContinuation: input.managedContinuation } : {}),
+      ...(input.scopedSessionSource ? signSessionActionSource(input.scopedSessionSource,
+        accountId, serverIdentityId, actionId, envelope) : {}),
       ...(requesterRunTeamCredential ? { requesterRunTeamCredential } : {}),
       ...(originalInputMintCeiling === undefined ? {} : { authorityCeiling: originalInputMintCeiling }),
       ...(input.signal ? { signal: input.signal } : {}) }));
@@ -4020,14 +4053,10 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
     actionId, envelope, machineId: input.machineId, pat: input.token,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     ...(input.authorityCeiling ? { authorityCeiling: input.authorityCeiling } : {}),
-    ...(sessionActionOrigin ? { sessionActionOrigin,
-      sessionActionSource: { machineId: input.sourceMachineId!, installationId: input.installationId },
-      installationProof: signMachineInstallationProof({
-      payload: { version: 1, machineId: input.sourceMachineId!, installationId: input.installationId, accountId: input.accountId,
-        externalActionOrigin: { homeId: input.serverIdentityId, actionId, requestId: input.requestId,
-          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: sessionActionOrigin } },
-      privateKey: input.privateKey,
-    }) } : {}),
+    ...(sessionActionOrigin ? signSessionActionSource({
+      machineId: input.sourceMachineId!, installationId: input.installationId, privateKey: input.privateKey,
+      origin: sessionActionOrigin,
+    }, input.accountId, input.serverIdentityId, actionId, envelope) : {}),
     ...(input.executionAuthorization ? { executionAuthorization: input.executionAuthorization } : {}),
     ...(input.workflowActionOrigin ? { workflowActionOrigin: input.workflowActionOrigin,
       installationProof: signMachineInstallationProof({

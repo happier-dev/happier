@@ -761,6 +761,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
     startsWithoutSignIn?: ExternalActionExecutionAuthorizationRequestV1['startsWithoutSignIn'];
+    restrictedStartWorkDepth?: number;
     movesSession?: MovedSessionStart;
     copiesSession?: CopiedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
@@ -1357,6 +1358,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (!prepared.ok) return prepared;
         const recap = encryptedRestrictedSpawn ? (params.movesSession ?? params.copiesSession)?.recap : undefined;
         restrictedStartValues = recap ? { ...prepared.startValues, recap } : prepared.startValues;
+        if (encryptedRestrictedSpawn && params.restrictedStartWorkDepth !== undefined) {
+            restrictedStartValues = { ...restrictedStartValues, agentStartWorkDepth: params.restrictedStartWorkDepth };
+        }
         startSecrets = prepared.secretEnvironment;
         startSkills = prepared.startSkills;
         startProject = prepared.startProject;
@@ -2609,6 +2613,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
     startsWithoutSignIn?: ExternalActionExecutionAuthorizationRequestV1['startsWithoutSignIn'];
+    restrictedStartWorkDepth?: number;
     movesSession?: MovedSessionStart;
     copiesSession?: CopiedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
@@ -2943,6 +2948,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),
         ...(params.restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
         ...(params.startsWithoutSignIn ? { startsWithoutSignIn: params.startsWithoutSignIn } : {}),
+        ...(params.restrictedStartWorkDepth === undefined ? {} : { restrictedStartWorkDepth: params.restrictedStartWorkDepth }),
         ...(params.movesSession ? { movesSession: params.movesSession } : {}),
         ...(params.copiesSession ? { copiesSession: params.copiesSession } : {}),
         ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),

@@ -47,6 +47,7 @@ import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from "@happier-dev/protocol/teams/cre
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from "@happier-dev/protocol/teams/credentials/resourceV1";
 import { readAcceptedSessionTeamCredentialProviderModelBindingInTx } from "@/app/teams/credentials/sessionBinding";
 import { deriveWorkflowSessionInputLocalIdV2 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
+import { SessionWorkDepthV1Schema } from "@happier-dev/protocol/sessions/creation/sessionCreateOriginV1";
 import { SessionMessageReplyProgressV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageReplyV1";
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readMachineIdsMadeForOneRunInTx } from "@/app/machines/machineAccess";
@@ -173,6 +174,10 @@ export async function admitRestrictedMachineActionRoute(
         const launchHeader = request.headers?.[SESSION_LAUNCH_HEADER_V1];
         const launch = readSessionLaunchHeaderV1(launchHeader);
         const stepRunId = body?.originKind === "run_step" && typeof body.originRunId === "string" ? body.originRunId : undefined;
+        // A requester-sealed birth carries the admitted depth without identifying the parent Session.
+        const hasScopedWorkDepth = body?.workDepth !== undefined
+            && binding.accountEncryptionMode === "e2ee" && binding.accountId !== binding.custodianAccountId
+            && SessionWorkDepthV1Schema.safeParse(body.workDepth).success;
         // The signed Session writer checks the allocation for plain births and fresh controller-backed births.
         // A Home-rented encrypted birth also requires the exact allocation in the guest's pairing.
         if (body?.managedCreation !== undefined && binding.accountEncryptionMode !== "plain") {
@@ -191,7 +196,7 @@ export async function admitRestrictedMachineActionRoute(
                 // The person's device names an encrypted Session: it seals the owner record to that id.
                 || field === "preparedFinalSessionId" && binding.accountEncryptionMode === "e2ee")
             || stepRunId === undefined && (body.originKind !== undefined && body.originKind !== "none"
-                || body.workDepth !== undefined && body.workDepth !== 0)
+                || body.workDepth !== undefined && body.workDepth !== 0 && !hasScopedWorkDepth)
             || request.headers?.[SESSION_BIRTH_PROJECT_HEADER_V1] !== undefined
             || request.headers?.[MANAGED_SESSION_BIRTH_HEADER_V1] !== undefined
             || launchHeader !== undefined && (launch?.machineId !== machineId || launch?.installationId !== installationId)) return false;

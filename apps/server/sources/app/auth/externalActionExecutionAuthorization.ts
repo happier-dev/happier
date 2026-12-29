@@ -594,6 +594,9 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
     const admission = await resolveExternalActionExecutionMachineAccessInTx(reader, input);
     if (admission.kind !== 'admitted' || !input.carrier) return admission;
     const origin = input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin;
+    if (input.carrier === 'select' && origin && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        && input.requesterStart?.kind === 'session' && input.requesterStart.startsWithoutSignIn
+        && admission.requesterStart?.placement === 'scoped') return admission;
     if (isExternalActionHomeRelayAccountEligible({ accountId: input.actorAccountId,
         custodianAccountId: admission.custodianAccountId, sessionActionOrigin: origin,
         telemetryCollectorCodec: input.telemetryCollectorCodec ?? input.executionBinding?.telemetryCollectorCodec,

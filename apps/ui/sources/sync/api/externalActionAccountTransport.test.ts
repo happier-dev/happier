@@ -1347,8 +1347,9 @@ describe('captured Account Action response decoding', () => {
         ]);
         const actionPath = `/v1/actions/${root.actionId}`;
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
-            const { envelope, restrictedSpawnBeforeActionSelection, movesSessionId } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const { envelope, restrictedSpawnBeforeActionSelection, movesSessionId, startsWithoutSignIn } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(movesSessionId).toBe(moves ? sessionId : undefined);
+            if (approved && !fullAccess) expect(startsWithoutSignIn).toBe(true);
             expect(envelope.v).toBe(2);
             // The Home refuses this start when the requester's evaluated Before rules are absent.
             if (!restrictedSpawnBeforeActionSelection) return { status: 403, body: { error: 'credential_scope_denied' } };
@@ -1390,9 +1391,10 @@ describe('captured Account Action response decoding', () => {
             expect(openExternalActionRequesterAccountContextV1({ ...forInstallation, purpose: { kind: 'external_action' } })).toBeNull();
             const opened = openManagedControllerActionCodecV1({ ...forInstallation, includeInvocation: true });
             if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-prepared birth');
-            if (approved) expect(opened.invocation?.presentUserConfirmation).toMatchObject({
+            if (approved && fullAccess) expect(opened.invocation?.presentUserConfirmation).toMatchObject({
                 actionId: root.actionId, requestId: root.requestId, target: { kind: 'machine', machineId }, inputDigest: expect.any(String),
             });
+            if (approved && !fullAccess) expect(opened.invocation?.presentUserConfirmation).toBeUndefined();
             if (project) expect(opened.startValues?.project).toBe(true);
             sessionDataKey = decodeBase64(opened.restrictedSessionBirth.sessionDataKey);
             if (moves) {
