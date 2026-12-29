@@ -68,7 +68,7 @@ describe('Bots that visited', () => {
     const openDeployment = vi.fn(async () => {});
     const site = { ...FATHOM, ...address };
     const page = mounted = await mountSeo(() => <SeoSiteReferrals site={site} now={TODAY} report={null}
-      searchRevision={null} onAgent={() => {}} onChooseGoal={() => {}} />, {
+      bingRead={{ kind: 'loading' }} onAgent={() => {}} onChooseGoal={() => {}} />, {
       openDeployment,
       executeAction: async ({ action }) => {
         if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
@@ -85,7 +85,7 @@ describe('Bots that visited', () => {
   it('shows Collector traces when product events are turned off', async () => {
     const site = { ...FATHOM, ...address };
     const page = mounted = await mountSeo(() => <SeoSiteReferrals site={site} now={TODAY} report={null}
-      searchRevision={null} onAgent={() => {}} onChooseGoal={() => {}} />, {
+      bingRead={{ kind: 'loading' }} onAgent={() => {}} onChooseGoal={() => {}} />, {
       executeAction: async ({ action }) => {
         if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
           return { ok: true, environment: { telemetryMachineId: 'collector' } };
@@ -103,7 +103,7 @@ describe('Bots that visited', () => {
     let failing = true;
     const site = { ...FATHOM, ...address };
     const page = mounted = await mountSeo(() => <SeoSiteReferrals site={site} now={TODAY} report={null}
-      searchRevision={null} onAgent={() => {}} onChooseGoal={() => {}} />, {
+      bingRead={{ kind: 'loading' }} onAgent={() => {}} onChooseGoal={() => {}} />, {
       executeAction: async ({ action }) => {
         if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
           return { ok: true, environment: { telemetryMachineId: 'collector' } };

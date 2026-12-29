@@ -86,7 +86,7 @@ import { findingSummary, indexNowReceipts, inspectionView, type SeoIndexNowRecei
 import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { SeoSiteMoveSurface, useSeoSitePlacement } from './SiteMove.js';
 import { SeoKeywordLibrarySurface, SeoSiteKeywordsSurface } from './KeywordsSurface.js';
-import { SeoSiteReferrals } from './ReferralsSurface.js';
+import { SeoSiteReferrals, useSeoBingReferrals } from './ReferralsSurface.js';
 import { SeoSiteSpeed } from './SpeedSurface.js';
 import { SeoSiteLearning } from './Learning.js';
 import { sourceSetup } from './sources.js';
@@ -340,6 +340,12 @@ export function SeoSiteSurface(
   // A Machine can come back with the same crawl and Search data. Reread its
   // placed Actions even when the history snapshot has nothing new to publish.
   const historyReadmission = cloud ? 0 : machineReadmission;
+  const bingReferrals = useSeoBingReferrals(site, now, {
+    active: active && !showSources && tab === 'growth' && growthTab === 'referrals',
+    searchRevision: cloud ? homeRevision : syncedAt,
+    placementRevision: historyPlacement?.revision,
+    readmission: historyReadmission,
+  });
   const [reportRead, retryReport] = useSeoRead(
     site && readReport
       ? (signal) =>
@@ -351,15 +357,17 @@ export function SeoSiteSurface(
       : null,
     [exec, site?.id, historyBaseline.reportRevision, historyReadmission],
     false,
-    site && JSON.stringify([SEO_ACTION_IDS.gscReport, site.serverId, siteId]),
+    { retainKey: site && JSON.stringify([SEO_ACTION_IDS.gscReport, site.serverId, siteId]) },
   );
   const hasSearchData = reportRead.kind === 'ready' && !!reportRead.value.latestFinalDate;
   const [countryChoices] = useSeoRead(
-    readReport && tab === 'overview' && site?.gscProperty && connectedAccount && hasSearchData
+    readReport && site?.gscProperty && connectedAccount && hasSearchData
       ? signal => exec<SeoCountryChoices>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount, countriesOnly: true }, signal)
       : null,
-    [exec, site?.id, site?.gscProperty, searchAccountId, historyBaseline.syncedAt],
+    [exec, site?.serverId, site?.id, site?.gscProperty, searchAccountId, historyBaseline.syncedAt,
+      historyPlacement?.revision, historyReadmission],
     true,
+    { active: !showSources && tab === 'overview' },
   );
   const [filteredReport, retryFilteredReport] = useSeoRead(
     site && readReport && connectedAccount && (device !== 'all' || country)
@@ -378,7 +386,7 @@ export function SeoSiteSurface(
       : null,
     [exec, site?.id, historyBaseline.auditRevision, historyReadmission],
     false,
-    site && JSON.stringify([SEO_ACTION_IDS.audit, site.serverId, siteId]),
+    { retainKey: site && JSON.stringify([SEO_ACTION_IDS.audit, site.serverId, siteId]) },
   );
 
   const diffPaging = useSeoPagedRead<SeoDiff, string>(
@@ -924,7 +932,7 @@ export function SeoSiteSurface(
             }
             onOpenPage={(url) => void hostApi.openExternalLink(url)}
             referrals={growthTab === 'referrals' ? (
-              <SeoSiteReferrals site={site} now={now} report={report} searchRevision={cloud ? homeRevision : syncedAt} onAgent={openAgent}
+              <SeoSiteReferrals site={site} now={now} report={report} bingRead={bingReferrals} onAgent={openAgent}
                 onChooseGoal={() => setSiteForm('edit')} />
             ) : null}
             playbooks={{

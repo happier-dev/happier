@@ -1905,6 +1905,41 @@ describe('the site surface', () => {
     mounted = undefined;
   });
 
+  it('reads each Cloud Overview projection once and reuses it on tab return', async () => {
+    const site = SITES[0]!;
+    const boundary = handlers(false, []);
+    const requests: string[] = [];
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      async executeAction(call) {
+        const { localId } = call.action as { localId: string };
+        requests.push(isCountryChoices(call.input) ? 'gsc country choices' : localId);
+        if (localId === SEO_ACTION_IDS.sitePlacement) return json({
+          placement: { placement: { kind: 'cloud' }, revision: 1 }, rebindPending: false,
+        });
+        if (localId === SEO_ACTION_IDS.crawlsList) return json({ items: CRAWLS, searchSyncedAt: NOW });
+        if (isCountryChoices(call.input)) return json({ countries: ['GBR'] });
+        return boundary.executeAction(call);
+      },
+    }, { siteId: site.id }, 'plain');
+    await vi.waitFor(() => {
+      expect(mounted!.text()).toContain('11.7k');
+      expect(mounted!.text()).toContain('Fix 3 critical with agent');
+      expect(mounted!.text()).toContain('All countries');
+    });
+    expect([...requests].sort()).toEqual([
+      SEO_ACTION_IDS.sitesList, SEO_ACTION_IDS.sitePlacement, SEO_ACTION_IDS.crawlsList,
+      SEO_ACTION_IDS.audit, SEO_ACTION_IDS.gscReport, 'gsc country choices',
+    ].sort());
+
+    requests.length = 0;
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+    expect(requests).toEqual([]);
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Overview' })));
+    expect(mounted.text()).toContain('All countries');
+    expect(requests).toEqual([]);
+  });
+
   it('uses the rail site result without listing sites again', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(boundary.executeAction);
@@ -3097,10 +3132,12 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }));
   });
 
-  it.each(['machine', 'cloud'] as const)('updates open Referrals when a Bing sync settles on %s', async (placement) => {
+  it.each(['machine', 'cloud'] as const)('reuses Bing on Referrals return and updates after sync on %s', async (placement) => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl, bingConnectedAccountId: 'bing-account' };
     let clicks = 3;
+    const bingReads: unknown[] = [];
+    const syncs: unknown[] = [];
     let content = history;
     let change: (() => void) | undefined;
     const surface: typeof renderSeoSurface = context => cloneElement(
@@ -3120,15 +3157,30 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         if (localId === SEO_ACTION_IDS.sitePlacement) return json({ placement: { revision: 1,
           placement: placement === 'cloud' ? { kind: 'cloud' } : { kind: 'machine', machineId: site.homeMachineId } } });
         if (localId === SEO_ACTION_IDS.crawlsList && placement === 'cloud') return json({ items: CRAWLS, searchSyncedAt: null });
+        if (localId === SEO_ACTION_IDS.searchSync) {
+          syncs.push(call.input);
+          clicks = 8;
+          return json({ source: 'bing', dailyRows: 1, dimensionRows: 0 });
+        }
         if (localId !== SEO_ACTION_IDS.searchReport) return boundary.executeAction(call);
+        bingReads.push(call.input);
         return json({ source: 'bing', property: site.bingProperty, dimensions: [],
           daily: [{ date: '2026-12-02', clicks, impressions: 19, ctr: 0, position: 4 }] });
       },
     }, { siteId: site.id });
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    expect(bingReads).toEqual([]);
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
     await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing3'));
-    clicks = 8;
+    expect(bingReads).toEqual([expect.objectContaining({ siteId: site.id, source: 'bing' })]);
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Overview' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing3'));
+    expect.soft(bingReads).toHaveLength(1);
+    bingReads.length = 0;
+
+    await selectSiteAction(mounted, 'Sync Bing Webmaster now');
+    expect(syncs).toEqual([expect.objectContaining({ siteId: site.id, source: 'bing' })]);
     if (placement === 'cloud') {
       expect(change).toBeTypeOf('function');
       await act(async () => change?.());
@@ -3138,6 +3190,44 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       await act(async () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, content.digest));
     }
     await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing8'));
+    expect(bingReads).toHaveLength(1);
+  });
+
+  it.each(['no stored Bing data', 'unknown_action'] as const)('keeps Referrals usable when Home returns %s', async response => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl };
+    let bingReads = 0;
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      async executeAction(call) {
+        const { localId } = call.action as { localId: string };
+        if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
+        if (localId === SEO_ACTION_IDS.sitePlacement) return json({
+          placement: { placement: { kind: 'cloud' }, revision: 1 }, rebindPending: false,
+        });
+        if (localId === SEO_ACTION_IDS.crawlsList) return json({ items: CRAWLS, searchSyncedAt: NOW });
+        if (localId !== SEO_ACTION_IDS.searchReport) return boundary.executeAction(call);
+        bingReads += 1;
+        if (response === 'unknown_action' && bingReads === 1) throw new PluginError({ code: response });
+        const daily = response === 'unknown_action'
+          ? [{ date: '2026-12-02', clicks: 4, impressions: 19, ctr: 0, position: 4 }]
+          : [];
+        return json({ source: 'bing', property: site.bingProperty, dimensions: [], daily });
+      },
+    }, { siteId: site.id }, 'plain');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await vi.waitFor(() => {
+      expect(bingReads).toBe(1);
+      expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing—');
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Overview' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await vi.waitFor(() => {
+      const expected = response === 'unknown_action' ? 'Bing4' : 'Bing—';
+      expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain(expected);
+    });
+    expect(bingReads).toBe(response === 'unknown_action' ? 2 : 1);
   });
 
   it.each([

@@ -18,7 +18,7 @@ import {
   unknown,
   type SeoMeasure,
 } from './sources.js';
-import { errorCode, seoFailure, useSeoRead, type SeoFailure } from './useSeoRead.js';
+import { errorCode, seoFailure, useSeoRead, type Read, type SeoFailure } from './useSeoRead.js';
 import { readSocialAvailability } from './socialAvailability.js';
 
 const DAY = 86_400_000;
@@ -28,6 +28,37 @@ const unavailableAnalytics = new Set([
   'hosted_analytics_not_configured', 'hosted_analytics_not_included',
 ]);
 type DailyClicks = readonly Readonly<{ date: string; clicks: number }>[];
+type BingReferrals = Readonly<{ daily: DailyClicks }>;
+
+function referralWindow(now: number) {
+  const until = Math.floor(now / DAY) * DAY + DAY;
+  return { since: until - WINDOW_DAYS * DAY, until };
+}
+
+export function useSeoBingReferrals(site: Site | undefined, now: number, inputs: Readonly<{
+  active: boolean;
+  searchRevision: number | null;
+  placementRevision: number | undefined;
+  readmission: number;
+}>) {
+  const host = usePluginHostApi();
+  const { since, until } = referralWindow(now);
+  const [read] = useSeoRead(
+    site?.bingProperty
+      ? (signal) => host.executeAction(
+          { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.searchReport },
+          { siteId: site.id, source: 'bing', startDate: new Date(since).toISOString().slice(0, 10),
+            endDate: new Date(until - DAY).toISOString().slice(0, 10) } as never,
+          { signal },
+        ) as Promise<BingReferrals>
+      : null,
+    [host, site?.serverId, site?.id, site?.bingProperty, since, until,
+      inputs.searchRevision, inputs.placementRevision, inputs.readmission],
+    false,
+    { active: inputs.active },
+  );
+  return read;
+}
 
 const sumClicks = (days: readonly Readonly<{ clicks: number | null }>[]) =>
   days.reduce<number | null>(
@@ -47,20 +78,15 @@ export function SeoSiteReferrals(
     now: number;
     /** The Search Console report the page already read; null while it loads or when none is connected. */
     report: SeoReport | null;
-    /** When this Site's stored Search or Bing history last changed. */
-    searchRevision: number | null;
+    bingRead: Read<BingReferrals>;
     onAgent: (intent: SeoAgentIntent) => void;
     onChooseGoal: () => void;
   }>,
 ) {
   const text = usePluginTranslation();
-  const { site } = props;
+  const { site, bingRead } = props;
   const host = usePluginHostApi();
-  const today = Math.floor(props.now / DAY) * DAY;
-  const until = today + DAY;
-  const since = until - WINDOW_DAYS * DAY;
-  const startDate = new Date(since).toISOString().slice(0, 10);
-  const endDate = new Date(today).toISOString().slice(0, 10);
+  const { since, until } = referralWindow(props.now);
   const environmentId = site.environmentId ?? null;
   const goalEvent = site.conversionGoalEvent ?? null;
   const [socialNavigationUnavailable, setSocialNavigationUnavailable] = React.useState(false);
@@ -73,17 +99,6 @@ export function SeoSiteReferrals(
     });
   };
 
-  const [bingRead] = useSeoRead(
-    site.bingProperty
-      ? (signal) =>
-          host.executeAction(
-            { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.searchReport },
-            { siteId: site.id, source: 'bing', startDate, endDate } as never,
-            { signal },
-          ) as Promise<{ daily: DailyClicks }>
-      : null,
-    [host, site.id, site.bingProperty, startDate, endDate, props.searchRevision],
-  );
   const [channelRead, retryChannels] = useSeoRead(
     environmentId
       ? async (signal) => {

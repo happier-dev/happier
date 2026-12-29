@@ -32,16 +32,26 @@ export function useSeoRead<T>(
   read: ((signal: AbortSignal) => Promise<T>) | null,
   deps: readonly unknown[],
   resetOnRead = false,
-  retainKey?: string,
+  options?: Readonly<{ retainKey?: string; active?: boolean }>,
 ): [Read<T>, () => void, (value: T) => void] {
   const text = usePluginTranslation();
   const hostScope = usePluginUiEphemeralSharedScope();
+  const { active, retainKey } = options ?? {};
   const scope = retainKey === undefined ? null : hostScope;
-  const [state, setState] = useState<{ scope: typeof scope; key: typeof retainKey; read: Read<T> }>();
+  const [state, setState] = useState<{
+    scope: typeof scope;
+    key: typeof retainKey;
+    read: Read<T>;
+    completedInputs?: readonly unknown[];
+  }>();
   const [attempt, setAttempt] = useState(0);
-  const receive = useCallback((value: T) => setState({ scope, key: retainKey, read: { kind: 'ready', value } }),
-    [scope, retainKey]);
+  const receive = useCallback((value: T, completedInputs?: readonly unknown[]) =>
+    setState({ scope, key: retainKey, read: { kind: 'ready', value }, completedInputs }), [scope, retainKey]);
+  const inputs = [...deps, attempt, read === null, resetOnRead, scope, retainKey];
   useEffect(() => {
+    if (active === false) return;
+    // A tab can pause a read and reuse a settled result when it opens on the same inputs.
+    if (active === true && state?.completedInputs?.every((input, index) => Object.is(input, inputs[index]))) return;
     const lease = retainKey === undefined ? null : scope?.acquire(retainKey, () => {
       const value: { latest?: T } = {};
       return { value, retainWhenIdle: true, dispose: () => { delete value.latest; } };
@@ -55,7 +65,7 @@ export function useSeoRead<T>(
       (value) => {
         if (controller.signal.aborted) return;
         if (lease) lease.value.latest = value;
-        receive(value);
+        receive(value, active === true ? inputs : undefined);
       },
       (error) => {
         if (!controller.signal.aborted) setState({ scope, key: retainKey,
@@ -67,7 +77,7 @@ export function useSeoRead<T>(
       lease?.release();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller names the read's inputs.
-  }, [...deps, attempt, read === null, resetOnRead, scope, retainKey]);
+  }, [...inputs, active]);
   const current = state && state.scope === scope && state.key === retainKey ? state.read : { kind: 'loading' as const };
   return [current, useCallback(() => setAttempt((value) => value + 1), []), receive];
 }
