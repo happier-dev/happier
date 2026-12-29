@@ -138,11 +138,9 @@ function endpointUrl(endpoint: string, path: string): string {
   return `${endpoint.replace(/\/+$/u, '')}${path}`;
 }
 
-class CliAccountDirectoryLabelUnavailableError extends Error {}
-
 /**
  * Cross the private-label boundary exactly once, before cli-common receives
- * Directory homes. A bootstrap Home can have no label yet.
+ * Directory homes. A missing or unreadable label leaves the address usable.
  */
 async function openAccountDirectoryHomes(input: Readonly<{
   homes: readonly AccountDirectoryHomeEntryV1[];
@@ -163,7 +161,6 @@ async function openAccountDirectoryHomes(input: Readonly<{
       readPolicy: { kind: 'account-owned', contentEncryptionMode: input.accountContentEncryptionMode },
       credentials: input.credentials,
     });
-    if (!label) throw new CliAccountDirectoryLabelUnavailableError();
     return OpenedAccountDirectoryHomeEntryV1Schema.parse({ ...home, label });
   }));
   input.signal?.throwIfAborted();
@@ -877,9 +874,6 @@ export async function runCliAccountServiceSetupEntry(
           scope: 'account_service',
           encryption: credential.accountContentPrivateKey ?? null,
         });
-        if (accountContentEncryptionMode === 'e2ee' && !credential.accountContentPrivateKey) {
-          throw new CliAccountDirectoryLabelUnavailableError();
-        }
         const rawDirectory = AccountDirectoryHomesResponseV1Schema.parse(await jsonRequest(
           endpointUrl(requestOrigin, ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1),
           { headers: { Authorization: `Bearer ${credential.token}` }, signal },
@@ -908,6 +902,9 @@ export async function runCliAccountServiceSetupEntry(
           }));
         } finally {
           clearRecoverySelectedResealHistory(history?.history);
+        }
+        if (homes.some((home, index) => home.label === null && rawDirectory.homes[index]?.label != null)) {
+          announce("Some Homes are listed by address because their names can't be read here.");
         }
         const directory = { ...rawDirectory, homes };
         const completeCommittedHomeCredential = async (inputValue: Readonly<{

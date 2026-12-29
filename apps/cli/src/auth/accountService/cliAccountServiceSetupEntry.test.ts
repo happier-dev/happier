@@ -798,34 +798,94 @@ describe('production CLI Account Service approval continuation', () => {
     expect(acquireTerminalAuthEnrollmentRuntimeMock).not.toHaveBeenCalled();
   });
 
-  it('refuses a Plain Directory Home label under the captured E2EE Account mode before enrollment', async () => {
+  it.each(['plain', 'e2ee'] as const)('uses the address for a Home with no Directory label on a saved %s sign-in', async (mode) => {
+    const requests: string[] = [];
+    const harness = await configureProductionJourney({ immediateRedemption: true, directoryEncryptionMode: mode, directoryLabel: null, requests });
+
+    await expect(runCliAccountServiceSetupEntry({
+      timeoutMs: 10_000,
+      continueMachineAndService: harness.continueMachineAndService,
+    })).resolves.toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
+
+    expect(requests.filter(path => path === '/v1/account-directory/homes')).toHaveLength(1);
+    expect((await listServerProfiles()).find(
+      (profile) => profile.homeConnectionDescriptor?.homeServerIdentityId === home.homeServerIdentityId,
+    )?.name).toBe(new URL(home.canonicalServerUrl).hostname);
+  });
+
+  it('lists Homes after certificate sign-in and only requests material when entering the encrypted Home', async () => {
+    const requests: string[] = [];
+    const harness = await configureProductionJourney({
+      selection: 'chooser',
+      immediateRedemption: true,
+      mode: 'e2ee',
+      directoryEncryptionMode: 'e2ee',
+      directoryLabel: await encryptedDirectoryLabelForAccountKey(new Uint8Array(32).fill(47)),
+      requests,
+      directorySignIn: (path) => path === '/v1/auth/mtls'
+        ? Response.json({ success: true, token: 'account-service-token' })
+        : undefined,
+    });
+    fetchCliHomeAuthEntryMock.mockResolvedValue({
+      kind: 'ready',
+      projection: {
+        v: 1, scope: { kind: 'home' }, state: 'ready',
+        actions: [{ kind: 'authenticate', origin: 'home', methodId: 'mtls', action: 'login', mode: 'keyed', presentation: { displayName: 'Certificate' } }],
+        autoRedirect: { methodId: 'mtls', action: 'login', mode: 'keyed' },
+      },
+    });
+    const signIn = authenticateCliAccountServiceActual.fn!;
+    const promptSecretInputFn = vi.fn(async () => { throw new Error('Unexpected Account Service unlock'); });
+    const input = {
+      promptInputFn: async () => '1',
+      promptSecretInputFn,
+      timeoutMs: 10_000,
+      continueMachineAndService: harness.continueMachineAndService,
+    };
+    const previousAuth = authenticateCliAccountServiceMock.getMockImplementation();
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    authenticateCliAccountServiceMock.mockImplementation((auth, deps) =>
+      signIn(auth as Parameters<typeof signIn>[0], deps as Parameters<typeof signIn>[1]));
+    try {
+      promptMultipleChoiceMock.mockResolvedValueOnce('cancel');
+      await expect(runCliAccountServiceSetupEntry(input)).resolves.toEqual({ kind: 'cancelled' });
+      expect(harness.assertionRequestCount()).toBe(0);
+      expect(promptMultipleChoiceMock.mock.calls[0]?.[0]).toContain(home.canonicalServerUrl);
+      expect(stdout.mock.calls.map(([line]) => String(line)).join('')).toMatch(/listed by address/i);
+
+      promptMultipleChoiceMock.mockResolvedValueOnce(home.homeServerIdentityId);
+      await expect(runCliAccountServiceSetupEntry(input)).resolves.toMatchObject({
+        kind: 'home_material_required',
+        homeServerIdentityId: home.homeServerIdentityId,
+        reason: 'missing_material',
+      });
+      expect(requests.filter(path => path === '/v1/auth/mtls')).toHaveLength(1);
+      expect(requests.filter(path => path === '/v1/account-directory/homes')).toHaveLength(2);
+      expect(harness.assertionRequestCount()).toBe(1);
+      expect(promptSecretInputFn).not.toHaveBeenCalled();
+      expect(registerMachineWithAuthenticatedHomeRuntimeMock).not.toHaveBeenCalled();
+    } finally {
+      stdout.mockRestore();
+      authenticateCliAccountServiceMock.mockReset();
+      if (previousAuth) authenticateCliAccountServiceMock.mockImplementation(previousAuth);
+    }
+  });
+
+  it.each(['wrong mode', 'missing recipient envelope'] as const)('uses the address when a Directory label has %s', async (reason) => {
     const accountContentPrivateKey = new Uint8Array(32).fill(43);
+    const encrypted = reason === 'missing recipient envelope'
+      ? await encryptedDirectoryLabelForAccountKey(accountContentPrivateKey)
+      : null;
     const harness = await configureProductionJourney({
       immediateRedemption: true,
       accountContentPrivateKey,
       directoryEncryptionMode: 'e2ee',
-      directoryLabel: plainDirectoryLabel('Stale Home label'),
+      directoryLabel: encrypted
+        ? { ...encrypted, recipientEnvelope: null }
+        : plainDirectoryLabel('Stale Home label'),
     });
 
     await expect(runCliAccountServiceSetupEntry({
-      endpoint: accountService.endpoint,
-      promptInputFn: async () => 'k',
-      promptSecretInputFn: async () => encodeBase64(new Uint8Array(32), 'base64url'),
-      timeoutMs: 10_000,
-      continueMachineAndService: harness.continueMachineAndService,
-    })).resolves.toEqual({ kind: 'account_service_unavailable' });
-
-    expect(harness.assertionRequestCount()).toBe(0);
-    expect(acquireTerminalAuthEnrollmentRuntimeMock).not.toHaveBeenCalled();
-  });
-
-  it('uses the address for a Home with no Directory label', async () => {
-    const harness = await configureProductionJourney({ immediateRedemption: true, directoryLabel: null });
-
-    await expect(runCliAccountServiceSetupEntry({
-      endpoint: accountService.endpoint,
-      promptInputFn: async () => 'k',
-      promptSecretInputFn: async () => encodeBase64(new Uint8Array(32), 'base64url'),
       timeoutMs: 10_000,
       continueMachineAndService: harness.continueMachineAndService,
     })).resolves.toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
@@ -833,25 +893,6 @@ describe('production CLI Account Service approval continuation', () => {
     expect((await listServerProfiles()).find(
       (profile) => profile.homeConnectionDescriptor?.homeServerIdentityId === home.homeServerIdentityId,
     )?.name).toBe(new URL(home.canonicalServerUrl).hostname);
-  });
-
-  it('fails closed before enrollment when an E2EE Directory label lacks this reader envelope', async () => {
-    const encrypted = await encryptedDirectoryLabelForAccountKey(new Uint8Array(32).fill(47));
-    const harness = await configureProductionJourney({
-      immediateRedemption: true,
-      directoryLabel: { ...encrypted, recipientEnvelope: null },
-    });
-
-    await expect(runCliAccountServiceSetupEntry({
-      endpoint: accountService.endpoint,
-      promptInputFn: async () => 'k',
-      promptSecretInputFn: async () => encodeBase64(new Uint8Array(32), 'base64url'),
-      timeoutMs: 10_000,
-      continueMachineAndService: harness.continueMachineAndService,
-    })).resolves.toEqual({ kind: 'account_service_unavailable' });
-
-    expect(harness.assertionRequestCount()).toBe(0);
-    expect(acquireTerminalAuthEnrollmentRuntimeMock).not.toHaveBeenCalled();
   });
 
   it.each([
