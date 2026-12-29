@@ -13,7 +13,7 @@ import {
 import { managedPlacementAudienceInTx } from "@/app/teams/managedPlacementAudience";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { compareHomeAuthenticationPolicyMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
-import { checkHomeAuthenticationPolicyRetainsLoginRoutesInTx } from "@/app/auth/methods/effectiveAccountLoginMethods";
+import { checkHomeAuthenticationPolicyRetainsLoginRoutesInTx, isEnabledTeamProofAction } from "@/app/auth/methods/effectiveAccountLoginMethods";
 import { isAuthEmailDeliveryReady } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { resolveGitHubAuthRestrictionsFromEnv } from "@/app/auth/providers/github/restrictions";
 import { validateManagedIdentityNetworkPolicyForSave } from "@/app/auth/providers/managed/managedIdentityNetworkPolicyValidation";
@@ -350,11 +350,12 @@ async function assessAuthenticationPolicyChangeInTx(
         const teams = await readTeamsUsingHomeIdentityMethodsInTx(tx, ["mtls"]);
         if (teams.get("mtls")?.length) return { valid: false, code: "home_policy_certificate_required_by_team" };
     }
-    const hasLogin = (decisions: readonly EffectiveAuthMethodDecision[], methodId: string) => decisions.some(
-        decision => decision.id === methodId && decision.actions.some(action => action.id === "login" && action.enabled),
-    );
-    const withdrawn = new Set(["email_password", "key_challenge"].filter(methodId =>
-        hasLogin(currentDecisions, methodId) && !hasLogin(effective.decisions, methodId)));
+    const hasTeamProofAction = (decision: EffectiveAuthMethodDecision) =>
+        decision.actions.some(isEnabledTeamProofAction);
+    const prospectiveTeamProofIds = new Set(effective.decisions.filter(hasTeamProofAction).map(decision => decision.id));
+    const withdrawn = new Set(currentDecisions
+        .filter(decision => decision.id !== "mtls" && hasTeamProofAction(decision) && !prospectiveTeamProofIds.has(decision.id))
+        .map(decision => decision.id));
     if (withdrawn.size > 0) {
         const teams = await tx.team.findMany({
             where: { archivedAt: null },

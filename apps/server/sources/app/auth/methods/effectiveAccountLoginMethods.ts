@@ -277,6 +277,10 @@ function matchesAccountLoginActionMode(
     return action.mode === "either" || action.mode === loginMode;
 }
 
+export function isEnabledTeamProofAction(action: EffectiveAuthMethodDecision["actions"][number]): boolean {
+    return action.enabled && (action.id === "login" || action.id === "connect");
+}
+
 function resolveAccountAuthenticationRoutesForDecisions(
     decisions: readonly EffectiveAuthMethodDecision[],
     facts: AccountLoginViabilityFacts,
@@ -286,8 +290,8 @@ function resolveAccountAuthenticationRoutesForDecisions(
     const lastHomeAdministratorUnknown = facts.isLastHomeAdministrator === undefined;
     const methodAvailable = (methodId: string): boolean => decisions.some((decision) =>
         decision.id === methodId.trim().toLowerCase()
-        && decision.actions.some((action) => action.enabled
-            && (action.id === "login" || intent === "team_proof" && action.id === "connect")
+        && decision.actions.some((action) =>
+            (intent === "team_proof" ? isEnabledTeamProofAction(action) : action.enabled && action.id === "login")
             && matchesAccountLoginActionMode(action, decision.id, facts.encryptionMode)));
 
     if (!facts.accountActive) {
