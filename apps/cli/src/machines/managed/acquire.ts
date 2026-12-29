@@ -1908,7 +1908,13 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         const options = choices.flatMap(choice => 'nativeServicePath' in choice
                             ? [] : [{ value: choice.value, label: choice.label }]);
                         return { purpose: { consumer: provider.contribution, purpose: authorization.purpose.purpose }, options };
-                    }));
+                    })).catch(error => {
+                        signal.throwIfAborted();
+                        // Catalog entries can stand alone. A specific form needs
+                        // its complete options or the refusal that prevented them.
+                        if (request.contribution) throw error;
+                        return undefined;
+                    });
                 } });
             }
             if (action === 'machines.provisioners.check' || action === 'machines.provisioners.options') {

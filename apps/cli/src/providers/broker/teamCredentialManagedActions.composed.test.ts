@@ -86,6 +86,8 @@ import { PLUGIN_MANIFEST as AGENT37 } from '../../../../../packages/plugins/mach
 import { PLUGIN_MANIFEST as BOAT } from '../../../../../packages/plugins/machine-boat/src/manifest';
 import { PLUGIN_MANIFEST as HETZNER } from '../../../../../packages/plugins/machine-hetzner/src/index';
 import { PLUGIN_MANIFEST as DIGITALOCEAN } from '../../../../../packages/plugins/machine-digitalocean/src/manifest';
+import { PLUGIN_MANIFEST as DOCKER } from '../../../../../packages/plugins/machine-docker-sandboxes/src/manifest';
+import { DOCKER_SANDBOXES_PROVISIONER_ID } from '../../../../../packages/plugins/machine-docker-sandboxes/src/machine/provider';
 
 import { createLightSqliteHarness, createAccountTokenForTests } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
@@ -235,9 +237,10 @@ describe('two-Account Team provisioner managed entry point', () => {
   }
 
   it.for([
-    { name: 'shared controller', ownedE2ee: false },
-    { name: 'owned E2EE controller from Hetzner Configure', ownedE2ee: true },
-  ])('lists only the admitted requester’s Hetzner options on the $name', async ({ ownedE2ee }, test) => {
+    { name: 'shared controller', ownedE2ee: false, rejectCatalog: false },
+    { name: 'owned E2EE controller from Hetzner Configure', ownedE2ee: true, rejectCatalog: false },
+    { name: 'refused Team metadata on owned controller', ownedE2ee: true, rejectCatalog: true },
+  ])('$name lists only the admitted requester’s Hetzner options', async ({ ownedE2ee, rejectCatalog }, test) => {
     const { signal, onTestFinished } = test;
     await openHome(test, 'shared-controller-catalog-');
     const service = HETZNER.contributes.connectedAccountDescriptors[0]!;
@@ -322,7 +325,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       machineId: broker.id, installationId: brokerInstallationId, keys: brokerKeys });
     if (ownedE2ee) await presence.connect({ baseUrl: serverUrl, accountId: owner.id,
       machineId: shared.machine.id, installationId, keys: signing });
-    const openingRuntime = createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [HETZNER.id],
+    const openingRuntime = createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: rejectCatalog ? [HETZNER.id, DOCKER.id] : [HETZNER.id],
       scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } } });
     onTestFinished(async () => {
       const runtime = await openingRuntime.catch(() => undefined);
@@ -439,6 +442,22 @@ describe('two-Account Team provisioner managed entry point', () => {
       };
       const account = await captureLazyActionAccountContext(profile.id, signal);
       onTestFinished(() => account.dispose());
+      if (rejectCatalog) {
+        const readCatalog = (catalogInput: { homeId: string; controller: typeof controller; contribution?: typeof contribution }) =>
+          executeManagedMachineNativeAction({ account, actionId, input: catalogInput, signal,
+            context: { surface: 'ui', authority: 'present_user', actionRequestId: crypto.randomUUID() } });
+        expect.soft(await readCatalog({ homeId, controller })).toMatchObject({ ok: true, result: {
+          provisioners: expect.arrayContaining([
+            expect.objectContaining({ contribution }),
+            expect.objectContaining({ contribution: { pluginId: DOCKER.id, localId: DOCKER_SANDBOXES_PROVISIONER_ID } }),
+          ]),
+        } });
+        expect(await readCatalog(input)).toMatchObject({
+          ok: false, errorCode: 'action_forbidden',
+          failureCause: { phase: 'home.authorization.effect_family', httpStatus: 401 },
+        });
+        return;
+      }
       const result = await executeManagedMachineNativeAction({ account, actionId, input, signal,
         context: { surface: 'ui', authority: 'present_user', actionRequestId: crypto.randomUUID() } });
       expect(result).toMatchObject({ ok: true, result: { provisioners: [{ contribution, credentialPurposes: [
