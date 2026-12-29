@@ -228,13 +228,7 @@ const ScopeRows = React.memo(function ScopeRows(props: ScopeRowsProps) {
             { count: list.total },
           )}
           showChevron
-          onPress={() =>
-            data.open(
-              props.place.place.t === 'machine' && skills
-                ? `${collectionRoute}?machine=${encodeURIComponent(props.place.place.machineId)}`
-                : collectionRoute,
-            )
-          }
+          onPress={() => data.open(collectionRoute)}
         />
       ) : null}
       </PageDirectoryRowsContext.Provider>
