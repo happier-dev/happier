@@ -2969,6 +2969,16 @@ describe('createActionExecutor (session control)', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
   });
 
+  it('reports the blocked Pending input as the wait failure', async () => {
+    const executor = createExecutor({
+      sessionWaitIdle: async () => ({ ok: false, code: 'delivery_blocked' }),
+    });
+
+    await expect(executor.execute('session.wait.idle', { sessionId: 's1' }, {
+      surface: 'cli',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'delivery_blocked', error: 'delivery_blocked' });
+  });
+
   it('executes session.wait.idle via deps.sessionWaitIdle', async () => {
     const sessionWaitIdle = vi.fn(async () => ({
       ok: true as const,

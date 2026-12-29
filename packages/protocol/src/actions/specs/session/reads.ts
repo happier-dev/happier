@@ -128,6 +128,7 @@ export const SessionWaitIdleResultSchema = lazyZodSchema(() => z.union([
       'session_lookup_timeout',
       'unsupported',
       'encryption_material_unavailable',
+      'delivery_blocked',
       'timeout',
       'cancelled',
     ]),
