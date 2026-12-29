@@ -43,6 +43,8 @@ import {
 import { CLAUDE_UNIFIED_TUI_RUNTIME_CONTROL_FEATURE_ID } from '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/types';
 import { createFakeControlPort } from '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/fakeControlPort';
 import { createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import type { ClaudeHookPluginHooks } from '../../../../../packages/plugins/claude/src/agent/hooks/settings';
+import { createSessionHooksService } from '@/plugins/runtime/hooks/session/service';
 import * as hostServiceOwners from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionHostServiceOwners';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
 import { mapPluginExternalTerminalSourceItem } from '@/session/external/pluginExternalSessionsAdapter';
@@ -122,7 +124,6 @@ const withTerminal = (
   recordedComposer = false,
 ) => withClaudeEngine(async engine => {
   const terminal = createTerminalHostFixture();
-  if (retained) vi.mocked(terminal.service.adoptExistingHost!).mockResolvedValue(terminal.handle);
   const transcript = createManualTranscriptFollowFixture();
   const { settings } = createPluginContextFixture(terminal.service, createEventsFixture().service, {
     settingsValues: {
@@ -131,7 +132,22 @@ const withTerminal = (
     },
   });
   const owners = createSessionHostServiceOwners();
+  const hookFiles = createSessionHooksService({
+    happyHomeDir: join(engine.cwd, 'happier-home'),
+    hasCapability: capability => capability === 'sessionHooks',
+  });
   let hooks: Parameters<typeof owners.sessionHooks.startServer>[0] | undefined;
+  let retainedPluginDir: string | null = null;
+  let installedHooks: ClaudeHookPluginHooks['hooks'] = {};
+  async function loadHooks(pluginDir: string | null) {
+    installedHooks = pluginDir
+      ? (JSON.parse(await readFile(join(pluginDir, 'hooks', 'hooks.json'), 'utf8')) as ClaudeHookPluginHooks).hooks
+      : {};
+  }
+  if (retained) vi.mocked(terminal.service.adoptExistingHost!).mockImplementation(async () => {
+    await loadHooks(retainedPluginDir);
+    return terminal.handle;
+  });
   const prompts: TerminalVendor['prompts'] = [];
   let providerSessionId = '';
   let resumed: string | null = null;
@@ -303,8 +319,15 @@ const withTerminal = (
     };
     return { status: 'following', startingCursor: cursor, subscription: { dispose: () => { pushSource = undefined; } } };
   };
-  const hook = async (payload: Record<string, unknown>) => {
-    await hooks?.onSessionHook?.(providerSessionId, { ...scope(), ...payload });
+  const hook = async (payload: Record<string, unknown> & { hook_event_name: string }) => {
+    if (installedHooks[payload.hook_event_name]) {
+      await hooks?.onSessionHook?.(providerSessionId, { ...scope(), ...payload });
+    }
+  };
+  const permissionHook = async (payload: Record<string, unknown> & { hook_event_name: string }) => {
+    if (installedHooks[payload.hook_event_name]) {
+      return await hooks?.onPermissionHook?.(payload, { signal: new AbortController().signal });
+    }
   };
   const row = async (payload: Record<string, unknown>, deliver = true) => {
     const uuid = randomUUID();
@@ -321,6 +344,8 @@ const withTerminal = (
   };
   vi.mocked(terminal.service.createOrAttachHost).mockImplementation(async ({ launch }) => {
     const args = launch?.args ?? [];
+    const pluginArg = args.indexOf('--plugin-dir');
+    await loadHooks(pluginArg === -1 ? null : args[pluginArg + 1] ?? null);
     const permissionIndex = args.indexOf('--permission-mode');
     permissionMode = permissionIndex === -1 ? 'default' : args[permissionIndex + 1]!;
     resumed = args.includes('--resume') ? args[args.indexOf('--resume') + 1] ?? null : null;
@@ -409,10 +434,18 @@ const withTerminal = (
         || (liveControls && key === CLAUDE_UNIFIED_TUI_RUNTIME_CONTROL_FEATURE_ID) },
       terminalHost: terminal.service,
       transcripts: { fileFollow: transcript.service.fileFollow },
-      sessionHooks: { ...owners.sessionHooks, startServer: async request => {
-        hooks = request;
-        return owners.sessionHooks.startServer(request);
-      } },
+      sessionHooks: {
+        ...owners.sessionHooks,
+        createPluginDir: async request => {
+          retainedPluginDir = await hookFiles.createPluginDir(request);
+          return retainedPluginDir;
+        },
+        disposePluginDir: hookFiles.disposePluginDir,
+        startServer: async request => {
+          hooks = request;
+          return owners.sessionHooks.startServer(request);
+        },
+      },
     },
     vendor: {
       ...engine.vendor, prompts, get running() { return running; }, get stops() { return stops; },
@@ -537,8 +570,7 @@ const withTerminal = (
           { type: 'tool_use', id: requestId, name, input: toolInput },
         ], stop_reason: 'tool_use' } });
         permissionScreen = screen;
-        await hooks?.onPermissionHook?.({ hook_event_name: 'PermissionRequest', ...tool },
-          { signal: new AbortController().signal });
+        await permissionHook({ hook_event_name: 'PermissionRequest', ...tool });
         return {
           requestId,
           async complete(decision) {
@@ -580,7 +612,7 @@ const withTerminal = (
           tool_use_id: randomUUID(), permission_mode: permissionMode };
         const before = { hook_event_name: 'PreToolUse', ...tool };
         await hook(before);
-        await hooks?.onPermissionHook?.(before, { signal: new AbortController().signal });
+        await permissionHook(before);
         questionScreen = screen;
         submitQuestion = async () => {
           questionScreen = undefined;
@@ -602,8 +634,7 @@ const withTerminal = (
           { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
           ...(outside ? [{ type: 'addDirectories', directories: [join(engine.cwd, '../outside')], destination: 'session' }] : []),
         ] : [];
-        const reply = await hooks?.onPermissionHook?.({ hook_event_name: 'PermissionRequest', ...tool, permission_suggestions },
-          { signal: new AbortController().signal });
+        const reply = await permissionHook({ hook_event_name: 'PermissionRequest', ...tool, permission_suggestions });
         const decision = reply?.hookSpecificOutput?.decision;
         if (decision?.behavior !== 'allow') return 'refused';
         const newMode = decision.updatedPermissions?.find(update => update.type === 'setMode')?.mode;
