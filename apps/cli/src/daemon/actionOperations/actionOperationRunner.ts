@@ -233,7 +233,7 @@ export function createActionOperationRunner(deps: Readonly<{
     // Observation does not change executable input or the retained creation identity.
     const { observeSessionCommit, ...spawnIdentity } = { observeSessionCommit: undefined, ...spawnSelection };
     const terminalSpawnObserver = action.actionId === 'session.spawn_new' && observeSessionCommit !== true;
-    const approvedDeploymentObserver = action.actionId === 'deployments.deploy' && Boolean(request.approvedActionReplay);
+    const approvedDeploymentObserver = isDeploymentRolloutActionIdV1(action.actionId) && Boolean(request.approvedActionReplay);
     const observeInvocation = async (operationId: string, invocation: Pick<ActiveInvocation, 'result' | 'acceptance'>): Promise<ActionExecuteResult> => {
       if (request.response === 'admission') {
         void invocation.result.catch(() => undefined);
