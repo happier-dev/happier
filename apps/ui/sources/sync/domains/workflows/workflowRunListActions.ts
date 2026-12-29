@@ -312,8 +312,8 @@ export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): Workflo
     if (id.startsWith('automation:')) return { automationId: id.slice('automation:'.length) };
     if (id.startsWith('trigger:')) return { triggerId: id.slice('trigger:'.length) };
     if (id.startsWith('destination:')) return { targetSessionId: id.slice('destination:'.length), ...buildWorkflowRunListFilter('active') };
-    // The caller's own Runs only: what other people run on a Machine is its manager's separate read.
     if (id.startsWith('machine-history:')) return { machineId: id.slice('machine-history:'.length) };
+    // The caller's own Runs only: what other people run on a Machine is its manager's separate read.
     if (id.startsWith('machine:')) return { machineId: id.slice('machine:'.length), starter: 'current_account', ...buildWorkflowRunListFilter('active') };
     if (id.startsWith('under:')) return { underSessionId: id.slice('under:'.length) };
     switch (id) {

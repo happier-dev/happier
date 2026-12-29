@@ -1080,7 +1080,10 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it('says when Debug opens a repository Workflow whose step was removed at 390 px', async () => {
+    it.each([
+        { name: 'whose step was removed', scope: [], notice: 'debug-removed' },
+        { name: 'for a step inside a child Workflow', scope: [{ kind: 'workflow' as const, blockId: 'child' }], notice: 'debug-child-step' },
+    ])('names the step when Debug opens a repository Workflow $name at 390 px', async ({ scope, notice }) => {
         viewport.width = 390;
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
@@ -1097,12 +1100,12 @@ describe('editor workflow composer', () => {
         });
         runBoundaries.set(new URL(appliedHome.serverUrl).origin, read);
         const debugRun = { runId: 'original-run', sourceAttemptId: 'failed-attempt',
-            fromOccurrencePath: { blockId: 'deleted-step', scope: [] }, stepLabel: 'Original step title' };
+            fromOccurrencePath: { blockId: 'deleted-step', scope }, stepLabel: 'Original step title' };
         const screen = await renderScreen(<AppPaneProvider>
             <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project, debugRun }, lifetime)} lifetime={lifetime} />
         </AppPaneProvider>);
         try {
-            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-repository-editor-debug-removed')).not.toBeNull());
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`workflow-repository-editor-${notice}`)).not.toBeNull());
             expect(screen.findByTestId('workflow-repository-editor-step-io-close')).toBeNull();
         } finally {
             await screen.unmount();

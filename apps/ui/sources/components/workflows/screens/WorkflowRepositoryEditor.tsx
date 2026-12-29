@@ -574,10 +574,12 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onTestRun={editable ? onTestRun : undefined} testRunPending={startTest.composerProps !== null}
         testRunAnchorRef={testRunAnchorRef} testRunId={testRun?.runId} testRunDefinition={testRun?.definition}
         saveStatus={props.pending ? { kind: 'saving' } : props.dirty ? { kind: 'unsaved' } : { kind: 'saved', savedAtMs: null }}
-        savePending={props.pending} menuActions={menuActions} reviewNotice={debugRun !== undefined && debugBlockRemoved ? <>
+        savePending={props.pending} menuActions={menuActions} reviewNotice={debugRun !== undefined && (debugBlockId === null || debugBlockRemoved) ? <>
             {props.notice}
-            <SurfaceStateCard size="line" kind="warning" testID="workflow-repository-editor-debug-removed"
-                title={t('workflows.editor.removedBlock', { block: debugRun.stepLabel ?? debugRun.fromOccurrencePath.blockId })} />
+            <SurfaceStateCard size="line" kind="warning" testID={debugBlockRemoved ? 'workflow-repository-editor-debug-removed' : 'workflow-repository-editor-debug-child-step'}
+                title={debugBlockRemoved
+                    ? t('workflows.editor.removedBlock', { block: debugRun.stepLabel ?? debugRun.fromOccurrencePath.blockId })
+                    : t('workflows.run.failedStepOnlySentence', { step: debugRun.stepLabel ?? debugRun.fromOccurrencePath.blockId })} />
         </> : props.notice}
         debugRun={debugRun} onBackToRun={props.onBackToRun}
         testIDPrefix="workflow-repository-editor" /></RepositoryWorkflowSaveBuffers.Provider>;
