@@ -383,7 +383,7 @@ function formatDeclaredFieldDraft(
 function parseDeclaredFieldDraft(
     field: PluginProjectionEditableSettingField,
     draft: unknown,
-): Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false }> {
+): Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false; errorCode?: string }> {
     if (field.control === 'switch') {
         return typeof draft === 'boolean' ? { ok: true, value: draft } : { ok: false };
     }
@@ -397,7 +397,7 @@ function parseDeclaredFieldDraft(
         }
         const value = Number(draft);
         if (!Number.isFinite(value) || (field.valueType === 'integer' && !Number.isInteger(value))) {
-            return { ok: false };
+            return { ok: false, errorCode: field.valueType === 'integer' ? 'whole_number_required' : 'number_required' };
         }
         return { ok: true, value };
     }
@@ -412,7 +412,7 @@ function parseDeclaredFieldDraft(
         try {
             return { ok: true, value: JSON.parse(draft) };
         } catch {
-            return { ok: false };
+            return { ok: false, errorCode: 'json_required' };
         }
     }
     return { ok: true, value: draft };
@@ -1446,6 +1446,7 @@ function useScopedPluginSettingsFieldModels(
                     declarationIdentity: identity,
                     draftVersion: activeDraft.version,
                     status: 'failed',
+                    ...(parsed.errorCode ? { errorCode: parsed.errorCode } : {}),
                 };
                 const next: FieldModelErrors = { ...previous, [field.key]: entry };
                 return next;

@@ -391,6 +391,7 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
                 await act(async () => { screen.pressByTestId(saveId); });
                 expect(ordinarySettingsBoundary.write).not.toHaveBeenCalled();
                 expect(screen.findByTestId(errorId)).not.toBeNull();
+                expect(screen.getTextContent()).toContain('Enter a whole number.');
                 expect(screen.findByTestId(fieldId)?.props.value).toBe('2.5');
 
                 ordinarySettingsBoundary.write.mockResolvedValueOnce({ status: 'ready', snapshot: {

@@ -15,7 +15,7 @@ import { lightTheme } from '@/theme';
  */
 const LETTER_MARKS = [
   // Brands whose rules ask for permission first or rule this use out
-  'happier.klipy', 'happier.language.typescript', 'happier.secret-source.onepassword', 'happier.secret-source.vault',
+  'happier.database.bigquery', 'happier.database.clickhouse', 'happier.klipy', 'happier.language.typescript', 'happier.secret-source.onepassword', 'happier.secret-source.vault',
   // Ours
   'happier.app-context', 'happier.backup.destinations', 'happier.bot.templates',
   'happier.deployment.templates', 'happier.devcontainer', 'happier.language.markdown',

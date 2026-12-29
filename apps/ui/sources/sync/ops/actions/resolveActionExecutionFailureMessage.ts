@@ -888,6 +888,9 @@ export function resolveSideChatFailureMessage(reason?: string): string {
 /** A failed plugin-setting save: the owner's typed refusal in its Settings copy, any other failure in the generic save sentence. */
 export function presentPluginSettingSaveFailure(refusalCode: string | null | undefined): string {
     const generic = t('settingsPlugins.genericSettingsSaveError');
+    if (refusalCode === 'whole_number_required') return t('connectedServices.detail.groupActions.invalidPriorityBody');
+    if (refusalCode === 'number_required') return t('settingsAgents.invalidNumber');
+    if (refusalCode === 'json_required') return t('settingsAgents.invalidJson');
     return refusalCode ? resolveActionExecutionErrorMessage({ code: refusalCode }, generic) : generic;
 }
 

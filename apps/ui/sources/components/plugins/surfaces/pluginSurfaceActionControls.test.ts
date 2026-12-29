@@ -260,9 +260,13 @@ it.each([2, 20])('reads the Machine role once for %i controls and keeps a guest\
     expect(controls.getSlotSnapshot()).toEqual([]);
     expect(canManageActions).not.toHaveBeenCalled();
     for (let index = 0; index < count; index += 1) {
-        await controls.handleRequest({ method: 'actionControl', payload: { kind: 'bind', subscriptionId: `control-${index}`,
-            action: index === 0 ? 'own' : `other-${index}`, presentation: { title: `Control ${index}` } } } as PluginUiHostApiRequestEnvelopeV1,
-        { actionControlSubscription: { retain: () => {}, publish: () => {} } });
+        await controls.handleRequest({
+            version: 1, requestId: `req:bind:${index}`, method: 'actionControl',
+            surface: { pluginId: 'example.plugin', contributionId: 'entry', surfaceId: 'surfacePlacement:example.plugin:entry',
+                placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+            payload: { kind: 'bind', subscriptionId: `control-${index}`,
+                action: index === 0 ? 'own' : `other-${index}`, presentation: { title: `Control ${index}` } },
+        }, { actionControlSubscription: { retain: () => {}, publish: () => {} } });
     }
     const read = () => {
         canManageActions.mockClear();
