@@ -1405,7 +1405,7 @@ export function registerExternalActionRoutes(
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
                 if (restrictedWorkflowStart && body.data.envelope.v === 1
-                    && computeActionInputApprovalDigestV1(actionId.data, body.data.envelope.input) !== body.data.workflowRequesterConfirmation?.inputDigest) {
+                    && computeActionInputApprovalDigestV1(WORKFLOW_RUN_START_ACTION_ID_V1, body.data.envelope.input) !== body.data.workflowRequesterConfirmation?.inputDigest) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
                 if (actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && requesterMode?.mode === 'e2ee'
