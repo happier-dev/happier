@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import type { ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createCliApprovalActionDeps } from './cliActionDeps';
 
 function createDeps() {
@@ -33,7 +33,7 @@ it('creates an inventory Delete Ask from an Agent without a retained Machine cen
   let stored: ApprovalRequestV2 | undefined;
   const executor = createActionExecutor({
     ...createDeps(),
-    approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'inventory-ask' }; },
+    approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'inventory-ask' }; },
     managedInventoryDelete: async () => { throw new Error('unexpected_unapproved_delete'); },
   });
   const result = await executor.execute('machines.managed.delete', input, {

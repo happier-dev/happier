@@ -8,7 +8,7 @@ import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/manage
 import axios from '@/api/client/credentialAxios';
 import { ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { digestManagedControllerPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { digestManagedControllerPresetContentV1, ManagedControllerSubmitInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { MachineProvisionerNativeExecResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -420,7 +420,9 @@ describe('Session-target authority for managed provider channel roles', () => {
                     const started = concurrentRows.get(id);
                     if (started) {
                         if (path.endsWith('/submit')) {
-                            submittedWarmStarts.push((body as { presetContent: typeof content }).presetContent.v.preparationExecution);
+                            const { presetContent: submittedPreset } = ManagedControllerSubmitInputV1Schema.parse(body);
+                            if (submittedPreset?.t !== 'plain') throw new Error('Expected plain preset content in the warm Start submission');
+                            submittedWarmStarts.push(ManagedMachinePresetContentV1Schema.parse(submittedPreset.v).preparationExecution);
                             const submitted = { ...started, allocation: 'may-exist' as const };
                             concurrentRows.set(id, submitted);
                             return { status: 200, data: { submitted: true, machine: submitted } };
