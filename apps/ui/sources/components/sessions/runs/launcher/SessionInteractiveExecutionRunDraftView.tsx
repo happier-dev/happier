@@ -2,6 +2,7 @@ import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessio
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ExecutionRunAgentModelPicker } from './ExecutionRunAgentModelPicker';
 import { ExecutionRunEngineRunnerPicker } from './ExecutionRunEngineRunnerPicker';
@@ -73,7 +74,12 @@ import { randomUUID } from '@/platform/randomUUID';
 import {
     sessionExecutionRunList,
 } from '@/sync/ops/sessionExecutionRuns';
-import { writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import {
+    captureSessionDraftLaunchCurrentness,
+    clearSessionDraftLaunchCurrentness,
+    readSessionDraftLaunchCapture,
+    writeExistingSessionDraft,
+} from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { sync } from '@/sync/sync';
 import { describePermissionChoice, getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
@@ -788,6 +794,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             throw new Error(t('common.loading'));
         }
         const selectionCapture = launcherDraft.captureSelection();
+        const sharedStart = usesSessionSelection && accountLifetime && props.sessionId !== null
+            ? { scope: accountLifetime.scope, address: { kind: 'session' as const, sessionId: props.sessionId },
+                userAttemptId: identity.correlationId }
+            : null;
         const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
         const startOptions = usesSessionSelection
             ? { ok: true as const, options: { intent: 'delegate' as const, retentionPolicy: 'resumable' as const,
@@ -838,21 +848,29 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     // reconciled; a Discussion launch keeps its selection provenance.
                     ...(launchOrigin ? { launchOrigin } : {}),
                 };
-                const started = usesSessionSelection
-                    ? await startSharedSessionDraft(startInput, identity.correlationId)
-                    : await startAction('execution.run.start',
-                        childSelection ? applyExecutionRunChildSelection(startInput, childSelection) : startInput,
-                        identity.correlationId, launchOrigin);
+                // A reopened draft can observe its issued start, but cannot replay it.
+                const recovering = sharedStart && readSessionDraftLaunchCapture(sharedStart);
+                const started = recovering
+                    ? null
+                    : sharedStart
+                        ? await startSharedSessionDraft(startInput, identity.correlationId, () => {
+                            captureSessionDraftLaunchCurrentness(sharedStart);
+                        })
+                        : await startAction('execution.run.start',
+                            childSelection ? applyExecutionRunChildSelection(startInput, childSelection) : startInput,
+                            identity.correlationId, launchOrigin);
                 startIssued = true;
-                const parsedStart = started.ok ? ExecutionRunStartResponseSchema.safeParse(started.result) : null;
+                const knownNoRun = started && !started.ok
+                    && readExecutionRunStartRunCreation(started.details) === 'noRunCreated';
+                const parsedStart = started?.ok ? ExecutionRunStartResponseSchema.safeParse(started.result) : null;
                 if (parsedStart?.success) {
                     runId = parsedStart.data.runId;
-                } else if (started.ok || readExecutionRunStartRunCreation(started.details) !== 'noRunCreated') {
+                } else if (knownNoRun) {
+                    if (sharedStart) clearSessionDraftLaunchCurrentness(sharedStart);
+                } else {
                     runId = await findCorrelatedRun();
                 }
                 if (!runId) {
-                    const knownNoRun = !started.ok
-                        && readExecutionRunStartRunCreation(started.details) === 'noRunCreated';
                     // The Agent can't follow this Session's route (D9): the draft stays and the
                     // chooser asks for its default or an exact model; that choice is a fresh start.
                     if (knownNoRun && !usesSessionSelection && childChoice.offer(readExecutionRunChildChoice(started), (selection) => submitConversationStartRef.current?.(submission, selection) ?? Promise.resolve())) {
@@ -878,6 +896,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             }
 
             // Until the message is accepted, the Run's own draft holds all of it, the quote included.
+            const runInputAttempt = {
+                scope: accountLifetime.scope,
+                address: { kind: 'run' as const, sessionId: props.sessionId, runId },
+                userAttemptId: submission.localId,
+            };
             const unsent = withSelectionContext(selectionContext, submission.draft);
             writeExistingSessionDraft({
                 scope: accountLifetime.scope,
@@ -889,11 +912,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     attachments: [...submission.draft.attachments],
                 },
             });
+            captureSessionDraftLaunchCurrentness(runInputAttempt);
             const runDraftOwner = createRepositoryComposerDocumentOwner({
                 scope: accountLifetime.scope,
                 scopeLifetime: accountLifetime,
                 ref: { kind: 'participantMessage', sessionId: props.sessionId, instanceId: identity.inputLocalId },
-                address: { kind: 'run', sessionId: props.sessionId, runId },
+                address: runInputAttempt.address,
                 isCurrent: accountLifetime.isCurrent,
             });
             const acceptedCurrentness = runDraftOwner.captureCurrentness();
@@ -916,6 +940,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     callerSurface: 'participant_composer',
                     onOutboundHandoff: () => {
                         handedOff = true;
+                        clearSessionDraftLaunchCurrentness(runInputAttempt);
+                        if (sharedStart) clearSessionDraftLaunchCurrentness(sharedStart);
                         const residual = submission.onOutboundHandoff();
                         launcherDraft.clearAcceptedSelection(selectionCapture, residual);
                         promoteAcceptedComposerDocument({
@@ -943,8 +969,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         ?? (failureLabelKey && cause !== null && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string'
                             ? { ok: false as const, errorCode: cause.code, error: cause.code }
                             : message);
-                if (!handedOff && runDraftPromotion) {
-                    const current = submission.readCurrentDraft();
+                const current = submission.readCurrentDraft();
+                const originalInput = pluginJsonValuesEqual(submission.draft, current);
+                if (!handedOff && runDraftPromotion && !originalInput) {
                     const unsent = withSelectionContext(selectionContext, current);
                     promoteAcceptedComposerDocument({
                         residual: {
@@ -956,9 +983,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         destinationAcceptedCurrentness: runDraftPromotion.acceptedCurrentness,
                     });
                 }
-                notifyRunStarted(runIdRef.current, handedOff ? undefined : { retryInputLocalId: submission.localId,
+                notifyRunStarted(runIdRef.current, handedOff ? undefined : {
+                    retryInputLocalId: submission.localId,
                     ...(inputFailure === undefined ? {} : { inputFailure }),
-                    ...(props.sessionId === null ? { initialText: submission.readCurrentDraft().text } : {}) });
+                    ...(props.sessionId === null ? { initialText: current.text } : {}) });
                 setPhase('idle');
             } else if (!startIssued) {
                 // The refusal happened before any start reached the Home, so nothing can
@@ -1717,6 +1745,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     onPress={() => {
                         runIdRef.current = null;
                         notifiedRunIdRef.current = null;
+                        if (usesSessionSelection && accountLifetime && props.sessionId !== null) {
+                            clearSessionDraftLaunchCurrentness({ scope: accountLifetime.scope,
+                                address: { kind: 'session', sessionId: props.sessionId }, userAttemptId: identity.correlationId });
+                        }
                         setIdentity(createDraftIdentity());
                         setError(null);
                         setPhase('idle');

@@ -1008,14 +1008,6 @@ describe('happier session send --run (targeted execution-run convergence)', () =
     expect(input.message).toBe('Hello');
   });
 
-  it('produces one canonical Action input for the root, nested and compatibility spellings', async () => {
-    const root = await canonicalInputFor(['send', 'sess-1', 'Hello', '--run', 'run-9', '--local-id', 'lid-1']);
-    const nested = await canonicalInputFor(['send', 'sess-1', 'Hello', '--run', 'run-9', '--local-id', 'lid-1']);
-    const compatibility = await canonicalInputFor(['run', 'send', 'sess-1', 'run-9', 'Hello', '--local-id', 'lid-1']);
-    expect(nested).toEqual(root);
-    expect(compatibility).toEqual(root);
-  });
-
   it('never strips the recipient or retries as a main-Session send when admission refuses the target', async () => {
     execute.mockResolvedValueOnce({
       ok: false,

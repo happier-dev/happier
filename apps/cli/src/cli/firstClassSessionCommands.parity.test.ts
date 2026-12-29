@@ -276,6 +276,33 @@ describe('first-class session command parity', () => {
     expect(firstClass.readStoredCredentialsCalls).toBe(1);
   });
 
+  it('sends to the exact Run through root, nested and compatibility commands', async () => {
+    const target = {
+      command: 'send',
+      nestedPath: ['send'],
+      args: [sessionId, 'Hello', '--run', 'run-9', '--local-id', 'local-1', '--json'],
+    } satisfies ParityCase;
+    const root = await runFirstClass(target);
+    const nested = await runNested(target);
+    const compatibility = await runNested({
+      ...target,
+      nestedPath: ['run', 'send'],
+      args: [sessionId, 'run-9', 'Hello', '--local-id', 'local-1', '--json'],
+    });
+
+    for (const invocation of [root, nested, compatibility]) {
+      expect(invocation.exitCode, invocation.stdout).toBe(0);
+      expect(invocation.actionCalls.map(([action, input]) => [action, input])).toEqual([
+        ['session.message.send', expect.objectContaining({
+          sessionId, message: 'Hello', localId: 'local-1', recipient: { kind: 'execution_run', runId: 'run-9' },
+        })],
+      ]);
+    }
+    expect(normalizeActionCallsForParity(nested.actionCalls)).toEqual(normalizeActionCallsForParity(root.actionCalls));
+    expect(normalizeActionCallsForParity(compatibility.actionCalls)).toEqual(normalizeActionCallsForParity(root.actionCalls));
+    expect(nested.stdout).toBe(root.stdout);
+  });
+
   it('reports the offending option with canonical usage through nested and first-class commands', async () => {
     const parityCase: ParityCase = {
       command: 'list',

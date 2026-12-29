@@ -2349,13 +2349,14 @@ export class SessionDraftRepository {
     readSessionDraftLaunchCapture(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
-        userAttemptId: string;
+        userAttemptId?: string;
     }>): SessionDraftLaunchCurrentnessCapture | null {
         const supplement = this.readReplica(params.scope, params.address)?.localSupplement;
         const capture = supplement?.launchCurrentnessCapture;
+        const userAttemptId = params.userAttemptId?.trim() ?? supplement?.launchUserAttemptId;
         return capture
-            && supplement?.launchUserAttemptId === params.userAttemptId.trim()
-            && capture.userAttemptId === params.userAttemptId.trim()
+            && supplement?.launchUserAttemptId === userAttemptId
+            && capture.userAttemptId === userAttemptId
             && addressesEqual(capture.currentness.address, params.address)
             ? capture
             : null;

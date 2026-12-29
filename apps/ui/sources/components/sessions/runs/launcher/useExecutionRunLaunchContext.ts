@@ -213,12 +213,12 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 ...(launchOrigin ? { executionRunLaunchOrigin: launchOrigin } : {}),
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) });
     }, [admitExactTarget, executor.execute, machineId, prepareStartInput, sessionId, workspace?.machineId]);
-    const startSharedSessionDraft = React.useCallback(async (input: SharedSessionRunDraftStart, readinessOperationId: string): Promise<ActionExecuteResult> => {
+    const startSharedSessionDraft = React.useCallback(async (input: SharedSessionRunDraftStart, readinessOperationId: string, onIssued: () => void): Promise<ActionExecuteResult> => {
         if (!sessionId) throw new Error(t('common.unavailable'));
         await admitExactTarget({ secretReferenceOverlay: false, teamCredentialModel: false }, readinessOperationId, undefined, true);
         const result = await sessionExecutionRunStart(sessionId, input, {
             usesSessionSelection: true, serverId, scope: accountLifetime?.scope,
-            signal: executor.getSignal(),
+            signal: executor.getSignal(), onIssued,
         });
         return parseActionExecuteFailure('ok' in result ? { ...result, errorCode: result.errorCode ?? 'action_failed' } : null)
             ?? { ok: true, result };

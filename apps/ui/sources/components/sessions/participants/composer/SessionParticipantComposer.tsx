@@ -104,7 +104,15 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { randomUUID } from '@/platform/randomUUID';
-import { ensureSessionDraftAddressesHydrated, getSessionDraftSnapshot, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import {
+    areSessionDraftCurrentnessCapturesEqual,
+    captureSessionDraftCurrentness,
+    clearSessionDraftLaunchCurrentness,
+    ensureSessionDraftAddressesHydrated,
+    getSessionDraftSnapshot,
+    readSessionDraftLaunchCapture,
+    subscribeSessionDraft,
+} from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveParticipantRoutedSend } from '@/sync/domains/input/participants/resolveParticipantRoutedSend';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
@@ -781,6 +789,13 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             return;
         }
         const submittedCurrentness = preserveDraft ? null : participantComposerDocumentOwner.captureCurrentness();
+        const runDraft = submittedCurrentness && runDraftAddress?.kind === 'run' && composerAccountLifetime
+            ? { scope: composerAccountLifetime.scope, address: runDraftAddress }
+            : null;
+        const firstInput = runDraft && readSessionDraftLaunchCapture(runDraft);
+        const firstInputRetry = firstInput && runDraft
+            && areSessionDraftCurrentnessCapturesEqual(firstInput.currentness, captureSessionDraftCurrentness(runDraft))
+            ? firstInput : null;
         const releaseAttachmentDrafts = preserveDraft ? undefined : transferDraftManager.retainDraftsForSubmit();
         // A detached Run has no Session upload drafts. Hold its captured text before yielding to another send.
         const submittedTransferDrafts = preserveDraft || detachedRunComposer ? [] : await transferDraftManager.prepareDraftsForSubmit().catch(error => {
@@ -794,7 +809,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         }
         const submittedTransferDraftIds = new Set(submittedTransferDrafts.map((draft) => draft.id));
         // A separate expression is its own send occurrence.
-        const submissionLocalId = (preserveDraft ? null : draftIdentity.pendingLocalId) ?? randomUUID();
+        const pendingLocalId = draftIdentity.pendingLocalId === firstInput?.userAttemptId
+            ? firstInputRetry?.userAttemptId : draftIdentity.pendingLocalId;
+        const submissionLocalId = (preserveDraft ? null : firstInputRetry?.userAttemptId ?? pendingLocalId) ?? randomUUID();
         if (!preserveDraft) draftIdentity.pendingLocalId = submissionLocalId;
         const releaseDraftIdentity = () => {
             if (draftIdentity.pendingLocalId === submissionLocalId) draftIdentity.pendingLocalId = null;
@@ -825,6 +842,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     const onOutboundHandoff = () => {
                         if (!preserveDraft) {
                             releaseDraftIdentity();
+                            if (runDraft && firstInputRetry) {
+                                clearSessionDraftLaunchCurrentness({ ...runDraft, userAttemptId: firstInputRetry.userAttemptId });
+                            }
                             if (!detachedRunComposer && props.executionRunRequestedAction) {
                                 props.onExecutionRunRequestedActionSent?.(props.executionRunRequestedAction);
                             }
@@ -1085,6 +1105,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         participantComposerDocumentOwner,
         participantComposerPresentation.scopeSignal,
         readParticipantComposerSnapshot,
+        runDraftAddress,
         runRecipientId,
         transferDraftManager.applyDraftPatch,
         transferDraftManager.getDraftsSnapshot,

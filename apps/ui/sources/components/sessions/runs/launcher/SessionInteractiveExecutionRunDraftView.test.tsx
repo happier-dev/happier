@@ -3277,6 +3277,52 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toHaveLength(1);
         await waitFor(() => expect(admittedRunId()).toBe('run_found'));
     });
+    it.each([false, true])('lets a shared editor retry a known start refusal (reopen: %s)', async (reopen) => {
+        getStorage().setState(state => ({ sessions: { session_1: createSessionFixture({
+            ...state.sessions.session_1!, access: createSessionAccessFixture('edit'),
+        }) } }));
+        startResults.push(noRun(), started());
+        await mount();
+        await send();
+        expect(emittedStarts).toHaveLength(1);
+        expect(outbound).toEqual([]);
+        if (reopen) {
+            await screen.unmount();
+            await mount();
+        }
+        expect(input().props.value).toBe('Inspect this');
+        await act(async () => { await sendButton().props.onPress(); });
+        await waitFor(() => expect(outbound).toHaveLength(1));
+        expect(emittedStarts).toHaveLength(2);
+        expect(emittedStarts[1]?.launchOrigin).toEqual(emittedStarts[0]?.launchOrigin);
+        expect(outbound[0]?.input).toMatchObject({
+            message: 'Inspect this', recipient: { kind: 'execution_run', runId: 'run_1' },
+        });
+    });
+    it('rejoins a shared Run whose start answer was lost before the launcher closed', async () => {
+        getStorage().setState(state => ({ sessions: { session_1: createSessionFixture({
+            ...state.sessions.session_1!, access: createSessionAccessFixture('edit'),
+        }) } }));
+        startResults.push(uncertain(), started('duplicate_run'));
+        await mount();
+        const localId = composer().initialLocalId;
+        await send();
+        expect(emittedStarts).toHaveLength(1);
+        expect(outbound).toEqual([]);
+        await screen.unmount();
+
+        listedRuns = [run('run_1', emittedStarts[0]?.launchOrigin)];
+        const opened = vi.fn();
+        await mount({ onRunStarted: opened });
+        expect(input().props.value).toBe('Inspect this');
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        await act(async () => { await sendButton().props.onPress(); });
+        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', undefined, { title: 'Inspect this' }));
+        expect(emittedStarts).toHaveLength(1);
+        expect(outbound.map(({ input }) => input)).toEqual([expect.objectContaining({
+            localId, message: 'Inspect this', recipient: { kind: 'execution_run', runId: 'run_1' },
+        })]);
+    });
     it('does not guess when correlation has zero matches and leaves authored text intact', async () => {
         startResults.push(uncertain());
         await mount();
@@ -3752,7 +3798,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toHaveLength(1);
         expect(draft()?.document.composer.text.value).toBe('Selected discussion messages\n\nWhy did this fail?');
     });
-    it('shows the refused first question in the Run pane and retries the same message', async () => {
+    it.each([false, true])('lets a shared editor retry the Run’s refused first message (reopen: %s)', async (reopen) => {
+        getStorage().setState(state => ({ sessions: { session_1: createSessionFixture({
+            ...state.sessions.session_1!, access: createSessionAccessFixture('edit'),
+        }) } }));
         admissionFailure = true;
         const baseTransport = transport.call.getMockImplementation()!;
         transport.call.mockImplementation(async request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET
@@ -3765,7 +3814,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 },
             } }
             : baseTransport(request));
-        const { createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab } = await import('./executionRunLauncherModel');
+        const { createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab, createExecutionRunDetailsTab } = await import('./executionRunLauncherModel');
         const initial = createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({
             source: { kind: 'discussion', serverId, discussionId: 'discussion_1', messageIds: ['message_1'], draftCorrelationId: 'selection_1' },
             sessionId: 'session_1', initialText: 'Selected discussion messages',
@@ -3776,8 +3825,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             scopeId: 'session:session_1', sessionId: 'session_1', serverId, openFileTab: vi.fn(),
             getStartEditingFileHandler: () => vi.fn(), sessionScreenTestIdsEnabled: false, closeDetailsTab: vi.fn(),
         });
-        function Host() {
-            const [tab, setTab] = React.useState<DetailsTabState>({ ...initial, isPinned: true, isPreview: false });
+        function Host({ openedTab = initial }: { openedTab?: DetailsTab }) {
+            const [tab, setTab] = React.useState<DetailsTabState>({ ...openedTab, isPinned: true, isPreview: false });
             const surfaceInput = { tab, scope, region: 'details' as const, active: true,
                 descriptor: { surfaceId: 'session:session_1:details:run', resourceKey: tab.key, scope,
                     region: 'details' as const, status: 'available' as const },
@@ -3794,6 +3843,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(outbound).toHaveLength(1);
 
         admissionFailure = false;
+        if (reopen) {
+            await screen.unmount();
+            screen = await renderScreen(<Host openedTab={createExecutionRunDetailsTab('run_1')} />);
+            await waitFor(() => expect(input().props.value).toBe(question));
+        }
         await waitFor(() => expect(composer().isSendDisabled).toBe(false));
         await act(async () => { await sendButton().props.onPress(); });
         await waitFor(() => expect(outbound).toHaveLength(2));
