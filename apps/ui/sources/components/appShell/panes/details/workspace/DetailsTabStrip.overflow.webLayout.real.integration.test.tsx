@@ -28,7 +28,6 @@ const tabs = ['elm', 'blue', 'copper', 'cedar', 'amber'].map((key): DetailsTabSt
 const noop = () => {};
 const pane = { setActiveDetailsTab: noop, pinDetailsTab: noop, unpinDetailsTab: noop, closeDetailsTab: noop };
 const viewport = { width: 1440, height: 900 };
-const DirectionalView = View as React.ComponentType<React.ComponentProps<typeof View> & { dir: 'ltr' | 'rtl' }>;
 
 async function withStrip(
     direction: 'ltr' | 'rtl',
@@ -67,12 +66,12 @@ async function withStrip(
     const draw = (activeTabKey: string, entries: readonly DetailsTabState[] = tabs) => act(async () => {
         root.render(
             <View style={{ marginLeft: 859, width: 532 }}>
-                <DirectionalView dir={direction} style={{ flexDirection: 'row', alignItems: 'center', height: 36, gap: 2 }}>
+                <View {...{ dir: direction }} style={{ flexDirection: 'row', alignItems: 'center', height: 36, gap: 2 }}>
                     <DetailsTabStrip pane={pane}
                         group={{ id: 'group:1', tabs: entries, tabKeys: entries.map(tab => tab.key), activeTabKey, isFocused: true }}
                         testIds={{ tab: key => 'tab-' + key, tabClose: key => 'close-' + key }} />
                     <Pressable testID="pane-actions" accessibilityLabel="Pane actions" style={{ width: 92, height: 32 }} />
-                </DirectionalView>
+                </View>
             </View>,
         );
     });

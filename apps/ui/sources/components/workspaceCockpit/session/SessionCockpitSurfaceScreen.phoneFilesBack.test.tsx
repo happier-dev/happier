@@ -361,7 +361,7 @@ it.each(['addressed-home', 'home-resolved-by-read', 'stack-addressed-home', 'sta
             externalSessions: false, inbox: false, workflows: false, friends: false,
         } });
 
-        let restored: ReturnType<typeof useAppPaneScope>['scopeState'];
+        let restored: ReturnType<typeof useAppPaneScope>['scopeState'] | undefined;
         function PaneProbe() {
             restored = useAppPaneScope(scopeId).scopeState;
             return null;
@@ -386,7 +386,7 @@ it.each(['addressed-home', 'home-resolved-by-read', 'stack-addressed-home', 'sta
         expect(fixture.storage.getState().sessions[sessionId]).toBeUndefined();
         expect(screen.findHostByTestId('workspace-destination-body-loading-rows')).not.toBeNull();
         expect(restored?.details.isOpen).toBe(false);
-        expect(restored?.details.groups.flatMap(group => group.tabs)).toContainEqual(expect.objectContaining({ key: savedTab.key, isPinned: true }));
+        expect(restored?.details.groups?.flatMap(group => group.tabs)).toContainEqual(expect.objectContaining({ key: savedTab.key, isPinned: true }));
         expect(restored?.details).toMatchObject({ focusedGroupId: saved.scopes[scopeId].details.focusedGroupId,
             maximizedGroupId: saved.scopes[scopeId].details.maximizedGroupId });
         await act(async () => { releaseRead.resolve(); });
@@ -397,7 +397,7 @@ it.each(['addressed-home', 'home-resolved-by-read', 'stack-addressed-home', 'sta
         await vi.waitFor(() => expect(screen.findHostByTestId('file-details-scroll')).not.toBeNull());
         const visible = restored?.details;
         expect(visible?.activeTabKey).toBe(tab.key);
-        expect(visible?.groups.flatMap(group => group.tabs)).toContainEqual(expect.objectContaining({ key: savedTab.key, isPinned: true }));
+        expect(visible?.groups?.flatMap(group => group.tabs)).toContainEqual(expect.objectContaining({ key: savedTab.key, isPinned: true }));
         if (!stack) expect(visible?.groups).toHaveLength(2);
         expect(window.location.pathname).toBe(pathname);
         expect(new URL(window.location.href).searchParams.get('path')).toBe(path);
@@ -405,7 +405,7 @@ it.each(['addressed-home', 'home-resolved-by-read', 'stack-addressed-home', 'sta
             const paneLayout = JSON.stringify({
                 focused: restored?.details.focusedGroupId,
                 maximized: restored?.details.maximizedGroupId,
-                groups: restored?.details.groups.map(group => [group.id, group.activeTabKey]),
+                groups: restored?.details.groups?.map(group => [group.id, group.activeTabKey]),
                 filePresented: isPresented(screen.findAllHostsByTestId('file-details-scroll')),
             });
             expect(isPresented(screen.findAllHostsByTestId('file-details-scroll')), paneLayout).toBe(true);

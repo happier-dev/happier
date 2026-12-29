@@ -951,7 +951,7 @@ function useRevealedActiveTab(activeTabKey: string | null, tabCount?: number) {
     const viewport = React.useRef({ x: 0, width: 0 });
     const readWebScroller = React.useCallback((): HTMLElement | null => {
         if (Platform.OS !== 'web') return null;
-        const node = scrollRef.current?.getScrollableNode?.();
+        const node: unknown = scrollRef.current?.getScrollableNode?.();
         return typeof HTMLElement !== 'undefined' && node instanceof HTMLElement ? node : null;
     }, []);
     const readViewport = React.useCallback(() => {
