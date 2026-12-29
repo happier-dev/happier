@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { ChangeEntrySchema, type ChangeEntry } from '@happier-dev/protocol/changes';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ApiMachineClient } from '@/api/apiMachine';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './managedMachinePolicyRuntime';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { db } from '../../../../server/sources/storage/db';
@@ -54,10 +55,15 @@ it('consumes a committed managed-row invalidation for its controller without wak
     const client = new ApiMachineClient('fixture-token', machine);
     const classifiedManagedChanges: unknown[] = [];
     client.onManagedMachinePolicyInvalidated(change => { classifiedManagedChanges.push(change); });
-    const censuses: number[] = [];
+    const censuses: unknown[] = [];
+    let nextCensus = createDeferred<unknown>();
     const signing = nacl.sign.keyPair();
-    vi.spyOn(axios, 'post').mockImplementation(async () => {
-        censuses.push(1);
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        if (new URL(url).pathname !== '/v1/machines/managed/controller/policies') {
+            throw new Error('Unexpected policy invalidation POST');
+        }
+        censuses.push(body);
+        nextCensus.resolve(body);
         return { status: 200, data: { machines: [], targets: [] } };
     });
     const runtime = createDaemonManagedMachinePolicyRuntime({ apiMachine: client,
@@ -65,6 +71,7 @@ it('consumes a committed managed-row invalidation for its controller without wak
             controller: { machineId: controller.id, installationId: controller.installationId! },
             custodianAccountId: account.id, privateKey: signing.secretKey,
             token: 'fixture-token', serverUrl: 'https://policy.example', signal, managedIds }),
+        onUnavailable: error => nextCensus.resolve(error),
         executePolicy: async () => { throw new Error('No policy work'); } });
     const sync = (current = client) => (current as unknown as {
         syncChangesOnConnect(options: { reason: 'live' }): Promise<void>;
@@ -72,13 +79,21 @@ it('consumes a committed managed-row invalidation for its controller without wak
     try {
         changes = [{ ...produced, entityId: 'unrelated', hint: null }];
         await sync();
+        expect(classifiedManagedChanges).toEqual([]);
         expect(censuses).toHaveLength(0);
         changes = [produced];
         await sync();
-        expect(censuses).toHaveLength(1);
         expect(classifiedManagedChanges).toEqual([{ kind: 'managed', managedIds: [row.id] }]);
+        // Feed sync ends before the scheduler's signed HTTP request. The first
+        // request refreshes controller observations before scoped reads begin.
+        const initialCensus = await nextCensus.promise;
+        expect(initialCensus).toMatchObject({ controller: { machineId: controller.id } });
+        expect(initialCensus).not.toHaveProperty('managedIds');
+        expect(censuses).toHaveLength(1);
+        nextCensus = createDeferred();
         changes = [{ ...produced, hint: { managedMachinePolicy: true, machineId: 'other-controller' } }];
         await sync();
+        expect(classifiedManagedChanges).toEqual([{ kind: 'managed', managedIds: [row.id] }]);
         expect(censuses).toHaveLength(1);
         changes = [{ ...produced, kind: 'machine', entityId: controller.id, hint: null }];
         await sync();
@@ -136,6 +151,7 @@ it('consumes a committed managed-row invalidation for its controller without wak
         changes = [ChangeEntrySchema.parse({ cursor: accountOwnedChange.cursor, kind: accountOwnedChange.kind,
             entityId: accountOwnedChange.entityId, changedAt: accountOwnedChange.changedAt.getTime(), hint: accountOwnedChange.hint })];
         await sync();
+        expect(await nextCensus.promise).toMatchObject({ controller: { machineId: controller.id }, managedIds: [row.id] });
         expect(censuses).toHaveLength(2);
         expect(classifiedManagedChanges).toContainEqual({ kind: 'managed', managedIds: [row.id] });
     } finally {
