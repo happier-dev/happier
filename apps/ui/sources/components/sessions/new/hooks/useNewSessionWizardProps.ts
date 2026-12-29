@@ -101,6 +101,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     selectedBackendEntry?: NewSessionWizardAgentProps['selectedBackendEntry'];
     modelOptions: ReadonlyArray<{ value: ModelMode; label: string; description: string }>;
     modelOptionsProbe?: NewSessionWizardAgentProps['modelOptionsProbe'];
+    modelCatalogReadsOnOpen?: NewSessionWizardAgentProps['modelCatalogReadsOnOpen'];
     onModelPickerOpenChange?: NewSessionWizardAgentProps['onModelPickerOpenChange'];
     onAgentPickerVisibilityChange?: NewSessionWizardAgentProps['onAgentPickerVisibilityChange'];
     modelPickerPresentation?: NewSessionWizardAgentProps['modelPickerPresentation'];
@@ -444,6 +445,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             selectedBackendEntry: params.selectedBackendEntry,
             modelOptions: params.modelOptions,
             modelOptionsProbe: params.modelOptionsProbe,
+            modelCatalogReadsOnOpen: params.modelCatalogReadsOnOpen,
             onModelPickerOpenChange: params.onModelPickerOpenChange,
             onAgentPickerVisibilityChange: params.onAgentPickerVisibilityChange,
             modelPickerPresentation: params.modelPickerPresentation,
@@ -526,6 +528,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.hiddenNativeModelKeys,
         params.modelOptions,
         params.modelOptionsProbe,
+        params.modelCatalogReadsOnOpen,
         params.onModelPickerOpenChange,
         params.onAgentPickerVisibilityChange,
         params.modelPickerPresentation,

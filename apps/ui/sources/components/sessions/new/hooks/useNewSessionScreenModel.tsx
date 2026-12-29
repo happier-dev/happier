@@ -2521,9 +2521,21 @@ export function useNewSessionScreenModel(input?: Readonly<{
         : discoveredConnectedAccountDefaultsStatus;
     const cloudAccountDeclaration = cloudAccountPurpose === undefined ? undefined
         : connectedServicesAgent?.connectedAccounts?.find(declaration => declaration.purpose === cloudAccountPurpose);
-    const cloudAccountChoice = cloudAccountDeclaration && connectedServicesBindingsPayload?.bindingsByServiceId[
-        buildQualifiedPluginContributionKey(cloudAccountDeclaration.service)
-    ];
+    const cloudAccountServiceKey = cloudAccountDeclaration && buildQualifiedPluginContributionKey(cloudAccountDeclaration.service);
+    const cloudAccountChoice = cloudAccountServiceKey ? connectedServicesBindingsPayload?.bindingsByServiceId[cloudAccountServiceKey] : undefined;
+    const homeCloudModelScope = selectedAgentSettingsLifetime?.scope;
+    const homeCloudModelAccountId = cloudAccountChoice?.source === 'connected' && cloudAccountChoice.selection === 'profile'
+        ? cloudAccountChoice.profileId : undefined;
+    const homeCloudModels = React.useMemo(() => {
+        if (!homeCloudPurpose || !cloudModelDescriptor || !canonicalAgentTarget || !homeCloudModelScope
+            || !cloudAccountServiceKey || !homeCloudModelAccountId) return undefined;
+        return {
+            scope: homeCloudModelScope, connectedAccountId: homeCloudModelAccountId, serviceKey: cloudAccountServiceKey,
+            selection: { agentTarget: canonicalAgentTarget, connectedServices: { v: 2 as const, bindingsByServiceId: {
+                [cloudAccountServiceKey]: { source: 'connected' as const, selection: 'profile' as const, profileId: homeCloudModelAccountId },
+            } } },
+        };
+    }, [homeCloudPurpose, cloudModelDescriptor, canonicalAgentTarget, homeCloudModelScope, cloudAccountServiceKey, homeCloudModelAccountId]);
     const cloudEnvironment = cloudUi?.environment;
     const cloudProviderIdentity = cloudAccountDeclaration && cloudAccountChoice?.source === 'connected' && cloudAccountChoice.selection === 'profile'
         ? readProviderIdentity({ service: cloudAccountDeclaration.service, accountId: cloudAccountChoice.profileId }) : undefined;
@@ -2639,6 +2651,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         unavailableConfiguredDefaultModel,
         modelOptions,
         modelOptionsProbeState,
+        homeModelDiscovery,
         acpSessionModeOptions,
         acpSessionModeProbeState,
         acpConfigOptions,
@@ -2649,12 +2662,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         backendTarget,
         modelId: modelMode,
         runtimeDescriptorV1: cloudModelDescriptor,
+        homeCloudModels,
         cloudSession: cloudSelected ? { modeOptions: cloudModes ?? [] } : undefined,
         runtimeCarrierAgentId: selectedRuntimeCarrierAgentId,
         selectedProfileId,
         pluginSettings: effectiveAgentPluginSettings,
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
-        selectedMachineId: modelMachineId,
+        selectedMachineId: homeCloudPurpose ? null : modelMachineId,
         capabilityServerId,
         cwd: agentCatalogPath,
         includeConfiguredDefaultModel,
@@ -3905,6 +3919,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamModels,
         selectedConnectedServices: cloudModelDescriptor ? connectedServicesBindingsPayload : modelCatalogConnectedServices,
         selectedRuntimeDescriptor: cloudModelDescriptor,
+        selectedModelDiscovery: homeModelDiscovery,
     });
 
     const cloudCode: CloudCodePickerProps | undefined = managedMachineSelection || managedPlacementPreset
@@ -5960,6 +5975,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             selectedBackendEntry,
             modelOptions,
             modelOptionsProbeState,
+            modelCatalogReadsOnOpen: homeCloudModels !== undefined,
             onModelPickerOpenChange: setWizardModelPickerOpen,
             onAgentPickerVisibilityChange: setAgentInventoryDemanded,
             modelPickerPresentation,

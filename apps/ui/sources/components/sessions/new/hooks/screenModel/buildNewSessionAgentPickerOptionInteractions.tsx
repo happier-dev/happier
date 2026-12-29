@@ -31,6 +31,7 @@ type BuildNewSessionAgentPickerOptionInteractionsParams = Readonly<{
         onToggle: () => void;
     }>;
     providerProjection?: NewSessionEngineOptionDetailProps['providerProjection'];
+    modelDiscovery?: NewSessionEngineOptionDetailProps['modelDiscovery'];
     accountCatalog?: boolean;
     teamModels?: NewSessionEngineOptionDetailProps['teamModels'];
     nativeSourceLabel?: NewSessionEngineOptionDetailProps['nativeSourceLabel'];
@@ -103,6 +104,7 @@ export function buildNewSessionAgentPickerOptionInteractions(
                 includeConfiguredDefaultModel: params.includeConfiguredDefaultModel,
                         refreshProbe: params.refreshProbe,
                 modelSummary: params.modelSummary,
+                modelDiscovery: params.modelDiscovery,
                 selection,
                 reconcileSelection: false,
                 includeProviderConnectedAccounts: true,

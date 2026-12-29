@@ -11,7 +11,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -23,6 +23,8 @@ import { isHeadlessSessionOpenResumeInputV1 } from '@happier-dev/protocol/action
 import { SessionSendMessagePublicInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executeAdmittedHomeCloudSend } from '@/app/session/cloud/executeAdmittedHomeCloudSend';
+import { AgentsModelsListInputSchema } from '@happier-dev/protocol/actions/specs/agentCatalog';
+import { readHomeCloudAgentModels } from '@/app/session/cloud/readHomeCloudAgentModels';
 import { readRetainedHomeCloudAction } from '@/app/session/cloud/readRetainedHomeCloudAction';
 import { reopenAdmittedHomeCloudSession, wakeIdleHomeCloudSession } from '@/app/session/cloud/reopenAdmittedHomeCloudSession';
 import { readEncryptionFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
@@ -1864,6 +1866,46 @@ export function registerExternalActionRoutes(
                 if (!isPluginError(error)) throw error;
                 return { ok: false, ...normalizeActionExecutorThrownError(error, actionId.data) };
             };
+            const readHomeCloudPolicy = async () => {
+                const policy = readEncryptionFeatureEnv(await readRequestHomeEnv(request));
+                const modeRejection = admitRequestedSessionEncryptionMode({
+                    storagePolicy: policy.storagePolicy,
+                    requestedEncryptionMode: 'plain',
+                });
+                return { policy, modeRejection };
+            };
+            if (actionId.data === AGENT_MODELS_LIST_ACTION_ID_V1
+                && typeof envelope.input === 'object' && envelope.input !== null && 'homeCloud' in envelope.input) {
+                if (!canUseHomeSession || !rawEnvelope?.success || envelope.target
+                    || requestPrincipal !== principal || request.authTokenKind !== 'account'
+                    || !isVerifiedPresentPersonRequest(request)) {
+                    return sendExternalActionHttpError(reply, 'present_user_required', envelope.requestId);
+                }
+                const input = AgentsModelsListInputSchema.safeParse(envelope.input);
+                if (!input.success) return sendHomeRead(actionInputValidationFailure(input.error), envelope.requestId);
+                if (!input.data.homeCloud) return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
+                const admission = await admitHeadlessAction({
+                    actionId: AGENT_MODELS_LIST_ACTION_ID_V1, actionInput: input.data, principal, surface: 'api',
+                });
+                if (!admission.ok) return sendHomeRead({
+                    ok: false, errorCode: admission.errorCode, error: admission.errorCode,
+                }, envelope.requestId);
+                const { modeRejection } = await readHomeCloudPolicy();
+                if (modeRejection?.reason === 'encryption-mode-not-allowed') return sendHomeRead({
+                    ok: false, errorCode: modeRejection.code, error: modeRejection.code, effectAttempted: false,
+                }, envelope.requestId);
+                try {
+                    const result = await readHomeCloudAgentModels({
+                        selection: input.data.homeCloud, limit: input.data.limit,
+                        requester: captureHomeCloudActionRequester(request, principal, envelope.requestId),
+                        accountEncryptionMode: admission.encryptionMode, signal: lifetime.signal,
+                        reportCleanupFailure: reportHomeCloudCleanupFailure,
+                    });
+                    return sendHomeRead({ ok: true, result }, envelope.requestId);
+                } catch (error) {
+                    return sendHomeRead(homeCloudFailure(error), envelope.requestId);
+                }
+            }
             const open = canUseHomeSession && actionId.data === SESSION_OPEN_ACTION_ID_V1
                 && isHeadlessSessionOpenResumeInputV1(envelope.input) ? SessionOpenInputSchema.safeParse(envelope.input) : undefined;
             const send = canUseHomeSession && actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1
@@ -1991,12 +2033,7 @@ export function registerExternalActionRoutes(
                 if (!admission.ok) return sendHomeRead({
                     ok: false, errorCode: admission.errorCode, error: admission.errorCode,
                 }, envelope.requestId);
-                const homeEnv = await readRequestHomeEnv(request);
-                const policy = readEncryptionFeatureEnv(homeEnv);
-                const modeRejection = admitRequestedSessionEncryptionMode({
-                    storagePolicy: policy.storagePolicy,
-                    requestedEncryptionMode: 'plain',
-                });
+                const { policy, modeRejection } = await readHomeCloudPolicy();
                 if (modeRejection?.reason === 'encryption-mode-not-allowed') {
                     return sendHomeRead({
                         ok: false, errorCode: modeRejection.code, error: modeRejection.code, effectAttempted: false,

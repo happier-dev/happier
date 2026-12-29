@@ -20,6 +20,7 @@ import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } f
 import { createExistingSessionDirectoryPreflightResult } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createEmptyAccountBootstrapHttpResponse, createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createUnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
+import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, type LocalStorageMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -2544,7 +2545,8 @@ describe('multi-Home Session creation composition', () => {
         }
     });
 
-    it('selects Cursor Cloud in Where and opens the vendor model picker as the requester', async () => {
+    it.each(['Machine', 'Home', 'Home wizard section', 'Home wizard footer'] as const)(
+        'opens the Cursor vendor model picker on the %s as the requester', async entryPoint => {
         const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
         const { AgentModelsProbeObservationSchema } = await import('@happier-dev/protocol/capabilities');
         const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
@@ -2568,11 +2570,78 @@ describe('multi-Home Session creation composition', () => {
         accountHttpSettings = { useEnhancedSessionWizard: true, backendEnabledByTargetKey: { [targetKey]: true } };
         const machineId = 'machine-b';
         const requests: unknown[] = [];
-        const availableModels = [{ id: 'vendor-cloud-model', name: 'Cursor hosted fixture model', searchRank: 0 }];
+        const onHome = entryPoint !== 'Machine';
+        const wizardSection = entryPoint === 'Home wizard section';
+        const wizardFooter = entryPoint === 'Home wizard footer';
+        const availableModels = [{ id: 'vendor-cloud-model', name: 'Cursor hosted fixture model', searchRank: 0 },
+            ...Array.from({ length: wizardSection ? 8 : 0 }, (_, index) => ({
+                id: `vendor-model-${index + 2}`, name: `Cursor hosted model ${index + 2}`, searchRank: index + 1,
+            }))];
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
-        const { homeAScopeId, credentials } = await arrangeFocusedHomeA('cursor-cloud-catalog', {
+        const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
+        const { qualifyPluginContributionReferenceV1 } = await import('@happier-dev/protocol/plugins/contribution-identity');
+        const purpose = declaration.connectedAccounts!.find(item => item.materializationKinds?.includes('httpHeaders'))!;
+        const service = qualifyPluginContributionReferenceV1(purpose.service, identity.pluginId);
+        const accountId = 'cursor-owner-account';
+        const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+        const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+        const connectedProfile = AccountProfileSchema.parse({ id: 'account-a', connectedAccountsV4: [{
+            ref: { service, accountId }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+            status: 'connected', kind: 'token', authenticationModeId: 'api-key',
+            configurationReady: true, configurationRevision: null, displayName: 'Cursor Cloud', providerIdentity: {}, expiresAt: null,
+        }] });
+        const purposes = createConnectedPurposeCatalogHttpBoundary({ initialValue: {
+            v: 1, bindings: [{ purpose: { consumer: identity, purpose: purpose.purpose },
+                target: { kind: 'account', account: { service, accountId } } }],
+        } });
+        const result = {
+            source: 'dynamic', items: availableModels.map(({ id, name, searchRank }) => ({ id, label: name, searchRank })),
+            probeObservation: AgentModelsProbeObservationSchema.parse({ agentId: qualifiedId, source: 'dynamic', availableModels,
+                supportsFreeform: false, runtimeDescriptorV1Accepted: true }),
+        };
+        let refusal: 'cloud_credential_missing' | 'credential_unavailable' | undefined =
+            wizardSection || wizardFooter ? undefined : 'cloud_credential_missing';
+        const { homeAScopeId, credentials } = await arrangeFocusedHomeA(`cursor-cloud-catalog-${entryPoint.toLowerCase().replaceAll(' ', '-')}`, {
             applyConnectionManager: true,
             beforeActivateHome: async (home) => {
+                if (onHome) {
+                    const { projectExternalActionResponseEnvelopeV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+                    const { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1');
+                    const { buildServerFeaturesResponse } = await import('@/hooks/server/serverFeaturesTestUtils');
+                    const features = buildServerFeaturesResponse();
+                    features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
+                    features.capabilities.encryption.storagePolicy = 'optional';
+                    sessionHttpBoundary = async (rawUrl, init) => {
+                        const url = new URL(rawUrl);
+                        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+                            return Response.json({ ...features, features: { ...features.features,
+                                encryption: { ...features.features.encryption, plaintextStorage: { enabled: true } },
+                            }, capabilities: { ...features.capabilities,
+                                serverIdentity: { serverIdentityId: home.serverIdentityId },
+                                accountStoredContentCompatibility: {
+                                    v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                                    currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                                    declarationTransport: 'http-header-and-socket-auth-v1',
+                                },
+                            } });
+                        }
+                        if (url.pathname === '/v1/actions/agents.models.list') {
+                            const authorization = new Headers(init?.headers).get('authorization') ?? '';
+                            expect(parseToken(authorization.replace(/^Bearer /, ''))).toBe('account-a');
+                            const { input, requestId } = JSON.parse(String(init?.body));
+                            requests.push(input);
+                            // Stop an adaptive layout loop on the second read so the count assertion can report it.
+                            const readRefusal = refusal ?? (wizardSection && requests.length > 1 ? 'credential_unavailable' : undefined);
+                            return Response.json(projectExternalActionResponseEnvelopeV1({
+                                v: 1, actionId: 'agents.models.list', requestId,
+                                execution: readRefusal ? { ok: false, errorCode: readRefusal, error: readRefusal } : { ok: true, result },
+                            }));
+                        }
+                        if (url.pathname === '/v1/account/profile') return Response.json(connectedProfile);
+                        return await purposes.handle(rawUrl, init) ?? coreHttp(url.pathname);
+                    };
+                    return;
+                }
                 const http = await createExternalActionAccountHttpBoundary({
                     serverUrl: home.serverUrl, serverIdentityId: home.serverIdentityId!, accountId: 'account-a',
                     machineId, actionId: 'agents.models.list', tokenEpoch: 1, requesterInvocation: 'required',
@@ -2580,9 +2649,7 @@ describe('multi-Home Session creation composition', () => {
                     execute(input, context) {
                         expect(parseToken(context.requesterAccountContext.token)).toBe('account-a');
                         requests.push(input);
-                        return { source: 'dynamic', items: [{ id: 'vendor-cloud-model', label: 'Cursor hosted fixture model', searchRank: 0 }],
-                            probeObservation: AgentModelsProbeObservationSchema.parse({ agentId: qualifiedId, source: 'dynamic', availableModels,
-                                supportsFreeform: false, runtimeDescriptorV1Accepted: true }) };
+                        return result;
                     },
                 });
                 sessionHttpBoundary = async (url, init) => await http.handle(new URL(url), init) ?? coreHttp(new URL(url).pathname);
@@ -2590,28 +2657,46 @@ describe('multi-Home Session creation composition', () => {
         });
         await vi.waitFor(() => {
             expect(storage.getState().settings.useEnhancedSessionWizard).toBe(true);
-            expect(storage.getState().machines[machineId]?.id).toBe(machineId);
+            if (onHome) expect(storage.getState().machines[machineId]).toBeUndefined();
+            else expect(storage.getState().machines[machineId]?.id).toBe(machineId);
         });
-        routeBoundary.params = { machineId, spawnServerId: homeAScopeId, backendTarget: JSON.stringify(agentTarget), backendTargetKey: targetKey };
+        if (onHome) {
+            // The profile can persist the default public descriptor before this fixture equips the Home.
+            const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            expect(await getServerFeaturesSnapshot({ serverId: homeAScopeId, force: true })).toMatchObject({
+                status: 'ready', features: { features: { encryption: { plaintextStorage: { enabled: true } } } },
+            });
+        }
+        routeBoundary.params = { ...(onHome ? {} : { machineId }), spawnServerId: homeAScopeId,
+            backendTarget: JSON.stringify(agentTarget), backendTargetKey: targetKey };
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         storage.getState().activateProfileScope(scope);
         await storage.getState().activateSettingsScope(scope);
         storage.getState().applySettings(storage.getState().settings, 1);
         const draftId = crypto.randomUUID();
         const { Pressable } = await import('react-native');
+        const { NewSessionWizard } = await import('../components/NewSessionWizard');
+        const { OverlayPortalHost, OverlayPortalProvider } = await import('@/components/ui/popover/OverlayPortal');
         const { NewSessionModelSelectionContent } = await import('../components/NewSessionModelSelectionContent');
         const { createPersonalSessionModelSelection } = await import('@happier-dev/protocol/providers/selection/v2');
 
         function ComposerInputPickers() {
             const model = useNewSessionScreenModel({ draftId });
-            const [open, setOpen] = React.useState<'where' | 'model' | null>(null);
+            const [open, setOpen] = React.useState<'where' | 'model' | 'wizard' | null>(null);
             const where = model.variant === 'wizard' ? model.wizardProps.footer.machinePopover : model.simpleProps.machinePopover;
             const agent = model.variant === 'wizard' ? model.wizardProps.agent : null;
             const selectedAgent = agent?.agentPickerSelectedOptionId;
             const close = React.useCallback(() => setOpen(null), []);
+            if (open === 'wizard' && model.variant === 'wizard') {
+                return <NewSessionWizard {...model.wizardProps}
+                    sectionPresentation={wizardFooter ? { models: 'dropdown' } : model.wizardProps.sectionPresentation}
+                />;
+            }
             return <>
+                <Pressable testID="c11-show-wizard" onPress={() => setOpen('wizard')} />
                 <Pressable testID="c11-open-where" accessibilityLabel={selectedAgent} onPress={() => { where?.onRequestOpen?.(); setOpen('where'); }} />
                 <Pressable testID="c11-open-model" onPress={() => setOpen('model')} />
+                <Pressable testID="c11-close-model" onPress={close} />
                 {agent ? <View testID="c11-picked-model"
                     accessibilityLabel={agent.modelSelection?.ref.modelId ?? agent.modelMode} /> : null}
                 {open === 'where' && (typeof where?.renderContent === 'function'
@@ -2637,7 +2722,20 @@ describe('multi-Home Session creation composition', () => {
             </>;
         }
 
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ComposerInputPickers /></InjectedAuthProvider>);
+        const composer = <InjectedAuthProvider credentials={credentials}><ComposerInputPickers /></InjectedAuthProvider>;
+        const restorePopoverGlobals = wizardSection || wizardFooter ? withPopoverWebGlobals() : undefined;
+        onTestFinished(() => restorePopoverGlobals?.());
+        const screen = wizardSection || wizardFooter
+            ? await renderScreen(<OverlayPortalProvider>{composer}<OverlayPortalHost /></OverlayPortalProvider>, {
+                // Test Renderer has no browser geometry for the popover anchor.
+                createNodeMock: () => ({
+                    offsetTop: 0, offsetHeight: 44,
+                    getBoundingClientRect: () => ({ x: 80, y: 120, left: 80, top: 120, width: 44, height: 44, right: 124, bottom: 164 }),
+                    focus: () => {}, blur: () => {}, addEventListener: () => {}, removeEventListener: () => {},
+                    ownerDocument: { addEventListener: () => {}, removeEventListener: () => {} },
+                }),
+            })
+            : await renderScreen(composer);
         try {
             expect(screen.findByTestId('c11-open-where')?.props.accessibilityLabel).toBe(targetKey);
             await screen.pressByTestIdAsync('c11-open-where');
@@ -2645,18 +2743,86 @@ describe('multi-Home Session creation composition', () => {
             expect(screen.findByTestId('new-session-where-agent-cloud'), 'Cursor Cloud can be selected in Where').not.toBeNull();
             await screen.pressByTestIdAsync('new-session-where-agent-cloud');
             expect(screen.findByTestId('new-session-where-cloud-step')).not.toBeNull();
+            if (onHome) {
+                const { SelectionList } = await import('@/components/ui/selectionList');
+                await screen.pressByTestIdAsync('new-session-where-cloud-controller');
+                await vi.waitFor(() => {
+                    const { sections } = screen.findByType(SelectionList).props.rootStep;
+                    const rows = sections.flatMap(section => section.kind === 'static' ? section.options : []);
+                    expect(rows, screen.getTextContent()).toContainEqual(expect.objectContaining({
+                        testID: 'new-session-where-cloud-home', selected: true,
+                    }));
+                });
+                await vi.waitFor(() => {
+                    expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready', stale: false });
+                    expect(storage.getState().profile.connectedAccountsV4).toEqual(connectedProfile.connectedAccountsV4);
+                });
+            }
             expect(requests).toEqual([]);
+
+            if (wizardSection || wizardFooter) {
+                await screen.pressByTestIdAsync('c11-show-wizard');
+                const triggerId = 'new-session-model-dropdown-trigger';
+                if (wizardSection) {
+                    const trigger = screen.findByTestId(triggerId);
+                    if (trigger) await screen.pressByTestIdAsync(triggerId);
+                } else {
+                    expect(screen.findByTestId(triggerId)?.props.accessibilityState?.expanded).not.toBe(true);
+                    expect(requests).toEqual([]);
+                    await screen.pressByTestIdAsync('agent-input-agent-chip');
+                }
+                await vi.waitFor(() => expect(requests).toHaveLength(1));
+                await act(async () => { reportPopoverContentLayout(screen.tree, { width: 420, height: 400 }); });
+                await vi.waitFor(() => {
+                    expect(requests).toHaveLength(1);
+                    expect(screen.getTextContent()).toContain('Cursor hosted fixture model');
+                });
+                if (wizardSection) expect(screen.getTextContent()).toContain('Cursor hosted model 9');
+                await flushHookEffects({ frames: 2, cycles: 4 });
+                expect(requests).toHaveLength(1);
+                return;
+            }
 
             await screen.pressByTestIdAsync('c11-open-model');
             const modelKey = sessionModelSelectionKey({ agentTargetKey: targetKey, providerConnectionId: null, modelId: 'vendor-cloud-model' });
-            await vi.waitFor(() => expect(requests).toEqual([expect.objectContaining({
-                probe: expect.objectContaining({ runtimeDescriptorV1: {
-                    v: 1, agentId: qualifiedId, agent: { source: 'cloud' },
-                } }),
-            })]));
+            if (onHome) {
+                const homeInput = { homeCloud: { agentTarget, connectedServices: { v: 2, bindingsByServiceId: {
+                    [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'profile', profileId: accountId },
+                } } } };
+                await vi.waitFor(() => expect(requests, screen.getTextContent()).toEqual([homeInput]));
+                expect(screen.findByTestId(`model-picker-overlay-option:${modelKey}`)).toBeNull();
+                expect(screen.findByTestId('model-picker-overlay-probe-failure')).toBeNull();
+                await screen.pressByTestIdAsync('c11-close-model');
+                refusal = 'credential_unavailable';
+                await screen.pressByTestIdAsync('c11-open-model');
+                await vi.waitFor(() => expect(requests).toEqual([homeInput, homeInput]));
+                await vi.waitFor(() => {
+                    const retry = screen.findByTestId('model-picker-overlay-refresh');
+                    expect(retry).not.toBeNull();
+                    expect(retry?.props.disabled).not.toBe(true);
+                    expect(screen.getTextContent()).toContain('credential_unavailable');
+                });
+                refusal = undefined;
+                await screen.pressByTestIdAsync('model-picker-overlay-refresh');
+                await vi.waitFor(() => expect(requests).toEqual([homeInput, homeInput, homeInput]));
+            } else {
+                await vi.waitFor(() => expect(requests).toEqual([expect.objectContaining({
+                    probe: expect.objectContaining({ runtimeDescriptorV1: {
+                        v: 1, agentId: qualifiedId, agent: { source: 'cloud' },
+                    } }),
+                })]));
+            }
             await vi.waitFor(() => expect(screen.findByTestId(`model-picker-overlay-option:${modelKey}`)).not.toBeNull());
             await screen.pressByTestIdAsync(`model-picker-overlay-option:${modelKey}`);
             await vi.waitFor(() => expect(screen.findByTestId('c11-picked-model')?.props.accessibilityLabel).toBe('vendor-cloud-model'));
+            if (onHome) {
+                await screen.pressByTestIdAsync('c11-close-model');
+                refusal = 'cloud_credential_missing';
+                await screen.pressByTestIdAsync('c11-open-model');
+                expect(screen.findByTestId(`model-picker-overlay-option:${modelKey}`)).toBeNull();
+                await vi.waitFor(() => expect(requests).toHaveLength(4));
+                expect(screen.findByTestId(`model-picker-overlay-option:${modelKey}`)).toBeNull();
+            }
         } finally { await screen.unmount(); }
     });
 

@@ -71,13 +71,8 @@ export async function prepareAdmittedHomeCloudRuntime(params: Readonly<{
         if (!descriptor || descriptor.agent.source !== 'cloud') {
             throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
         }
-        const snapshot = agent.projectCredentialBinding(params.connectedServices ?? { v: 2, bindingsByServiceId: {} });
-        const binding = snapshot.bindings.find(item => item.purpose.purpose === agent.cloudPurpose.purpose);
-        if (binding?.target.kind !== 'account' || snapshot.directMaterialOrigins?.length) {
-            throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
-        }
-
-        const ref = binding.target.account;
+        const binding = agent.resolveCredentialBinding(params.connectedServices);
+        const ref = binding.account;
         const credentialSelection = await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
             ownerAccountId, ref, accountEncryptionMode: params.accountEncryptionMode,
         }), { transactionClass: 'home-cloud-session-selection', singleStatementRead: params.accountEncryptionMode !== 'e2ee' });
@@ -88,7 +83,7 @@ export async function prepareAdmittedHomeCloudRuntime(params: Readonly<{
             descriptor,
             providerSessionId: selection.kind === 'retained' ? selection.providerSessionId
                 : selection.launch.kind === 'resume' ? selection.launch.providerSessionId : undefined,
-            connectedAccounts: [{ purpose: binding.purpose.purpose, account: ref }],
+            connectedAccounts: [binding],
             credentialSelection,
         };
     } catch (error) {

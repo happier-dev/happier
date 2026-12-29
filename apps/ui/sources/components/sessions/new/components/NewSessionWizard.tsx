@@ -174,6 +174,7 @@ export interface NewSessionWizardAgentProps {
     selectedBackendEntry?: ResolvedBackendCatalogEntry | null;
     modelOptions: ReadonlyArray<{ value: ModelMode; label: string; description: string }>;
     modelOptionsProbe?: React.ComponentProps<typeof AgentInput>['modelOptionsOverrideProbe'];
+    modelCatalogReadsOnOpen?: boolean;
     onModelPickerOpenChange?: (open: boolean) => void;
     onAgentPickerVisibilityChange?: React.ComponentProps<typeof AgentInput>['onAgentPickerVisibilityChange'];
     modelPickerPresentation?: React.ComponentProps<typeof AgentInput>['modelPickerPresentation'];
@@ -637,9 +638,11 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         sectionPresentation.backends,
         backendOptionCount > 6 ? 'compact' : 'expanded',
     );
+    // A catalog read on open must keep the same picker mounted when its rows arrive.
     const modelPresentation = resolveWizardAdaptivePresentation(
         sectionPresentation.models,
-        modelOptions.length + (providerModelGroups ?? []).reduce((count, group) => count + group.rows.length, 0) > 8
+        props.agent.modelCatalogReadsOnOpen
+            || modelOptions.length + (providerModelGroups ?? []).reduce((count, group) => count + group.rows.length, 0) > 8
             ? 'compact'
             : 'expanded',
     );

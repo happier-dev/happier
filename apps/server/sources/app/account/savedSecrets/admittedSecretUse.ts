@@ -109,6 +109,37 @@ export async function mintHomeCloudSecretUseInTx(tx: Tx, input: Readonly<{
     return { ok: true, value };
 }
 
+/** One read for the signed-in owner who selected this cloud model catalog. */
+export async function mintHomeCloudModelListSecretUseInTx(tx: Tx, input: Readonly<{
+    requesterAccountId: string;
+    requestId: string;
+    ref: QualifiedConnectedAccountRef;
+    accountEncryptionMode: 'plain' | 'e2ee';
+}>): Promise<Readonly<{ ok: true; value: AdmittedHomeCloudSecretUse }>
+    | Readonly<{ ok: false; error: 'cloud_credential_missing' }>> {
+    const { readOwnedHomeCloudCredentialSelectionInTx } = await import('./savedSecretResourceService');
+    const { requesterAccountId, requestId, ref, accountEncryptionMode } = input;
+    const selection = await readOwnedHomeCloudCredentialSelectionInTx(tx, {
+        ownerAccountId: requesterAccountId, ref, accountEncryptionMode,
+    });
+    if (!selection) return { ok: false, error: 'cloud_credential_missing' };
+    return { ok: true, value: Object.freeze({
+        [ADMITTED_SECRET_USE_BRAND]: true as const,
+        domainOwner: 'home_cloud_session',
+        transaction: tx,
+        service: 'always_on',
+        purpose: 'cloud_session',
+        workerIdentity: 'home_cloud_model_list',
+        jobId: requestId,
+        bindingId: ref.accountId,
+        ownerAccountId: requesterAccountId,
+        requesterAccountId,
+        resourceId: selection.resourceId,
+        expectedRevision: selection.revision,
+        ref,
+    }) };
+}
+
 /** One read for the computer that holds this Run. `sealHeldRunSignIns` has read that claim in the same transaction. */
 export function mintHeldRunSecretUseInTx(tx: Tx, input: Readonly<{
     grant: Readonly<{ accountId: string; runId: string; managedId: string }>;

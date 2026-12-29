@@ -4,8 +4,9 @@ import { resolveNativeCloudSessionSource } from '@happier-dev/agent-session-host
 import { resolveHomeCloudBundledAgentId, type HomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
 import { createPluginRegistrationScope } from '@happier-dev/cli-common/plugins/registration';
 import { captureStaticRegistrationMethod } from '@happier-dev/cli-common/plugins/registration/staticCapture';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { DefinedPlugin } from '@happier-dev/plugin-sdk';
-import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntimeFactory, AgentRuntimeRegistrationOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
@@ -60,7 +61,7 @@ export async function activateHomeCloudAgent(
         cleanup = await activate(scope.api);
         const registrations = scope.commit();
         const registration = registrations.find(item => item.family === 'agents' && item.localId === identity.localId);
-        const rawFactory = registration?.value;
+        const rawFactory = registration?.family === 'agents' ? registration.value : undefined;
         if (typeof rawFactory !== 'object' || rawFactory === null) return await unavailable();
         const factory = captureStaticRegistrationMethod<AgentRuntimeFactory>(rawFactory, 'factory', 'Agent runtime factory', false);
         if (!factory) return await unavailable();
@@ -94,18 +95,24 @@ export async function activateHomeCloudAgent(
             identity: { pluginId: manifest.id, pluginVersion: manifest.version, agentId },
             localId: identity.localId,
             sessions,
+            cloudModels: (rawFactory as AgentRuntimeRegistrationOptions).preflightSessionControls?.cloudModels,
             capabilities: { ...declaration.capabilities, sessions: declaration.capabilities.sessions },
             resolveCloudSource: (
                 selection: Parameters<typeof resolveNativeCloudSessionSource>[1],
             ) => resolveNativeCloudSessionSource(sessions, selection),
             cloudPurpose,
             credentialService,
-            projectCredentialBinding(bindings: ConnectedServiceBindingsV2) {
-                return projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
+            resolveCredentialBinding(bindings?: ConnectedServiceBindingsV2) {
+                const snapshot = projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
                     consumer: identity,
                     declarations: [accountPurpose],
-                    bindings,
+                    bindings: bindings ?? { v: 2, bindingsByServiceId: {} },
                 });
+                const binding = snapshot.bindings.find(item => item.purpose.purpose === cloudPurpose.purpose);
+                if (binding?.target.kind !== 'account' || snapshot.directMaterialOrigins?.length) {
+                    throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
+                }
+                return { purpose: binding.purpose.purpose, account: binding.target.account };
             },
             credential: { materialize, refresh },
             dispose,

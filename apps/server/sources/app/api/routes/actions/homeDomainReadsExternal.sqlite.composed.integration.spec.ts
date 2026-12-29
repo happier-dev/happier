@@ -5,6 +5,7 @@ import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev
 import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import Fastify from 'fastify';
+import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -336,6 +337,102 @@ describe('External Home-domain reads on an encrypted Account', () => {
         await homeCloud?.close();
         await app?.close();
         await harness?.close();
+    });
+
+    it('lists the Home vendor catalog only for the signed-in owner after Allow', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const headers = async (id: string) => ({
+            authorization: `Bearer ${await createAccountTokenForTests(id, { kind: 'account', authority: 'present_user', signIn: 'new' })}`,
+        });
+        const ownerHeaders = await headers(owner.id);
+        const otherHeaders = await headers(other.id);
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: randomUUID() };
+        const key = 'cursor-models-fixture-key';
+        const connected = await mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+            content: { t: 'plain', v: QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values: { apiKey: key } }) },
+            metadata: { scopes: [] },
+        });
+        expect(connected.status).toBe('written');
+        const input = {
+            homeCloud: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: ref.accountId },
+                } },
+            },
+        };
+        const vendor = vi.fn<typeof fetch>(async (request, init) => {
+            const url = new URL(request instanceof Request ? request.url : request);
+            expect(url.href).toBe('https://api.cursor.com/v1/models');
+            expect(new Headers(request instanceof Request ? request.headers : init?.headers).get('authorization'))
+                .toBe(`Basic ${Buffer.from(`${key}:`).toString('base64')}`);
+            return Response.json({ items: [{ id: 'vendor-model', displayName: 'Home vendor model', description: key }] });
+        });
+        vi.stubGlobal('fetch', vendor);
+        try {
+            const read = (authHeaders = ownerHeaders) => invoke(AGENT_MODELS_LIST_ACTION_ID_V1, input, authHeaders);
+            const noAllow = await read();
+            expect(noAllow.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+            expect(vendor).not.toHaveBeenCalled();
+            const saved = await app.inject({
+                method: 'POST', url: '/v1/account/saved-secrets/resources', headers: ownerHeaders,
+                payload: {
+                    resourceId: randomUUID(), displayName: 'Cursor Cloud', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 3, name: 'Cursor Cloud', kind: 'token',
+                        source: { kind: 'qualified-connected-account', ref },
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+                    } },
+                    termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const selected = await read();
+            expect(selected.statusCode, selected.body).toBe(200);
+            expect(selected.json()).toMatchObject({ execution: { ok: true, result: {
+                items: [{ id: 'vendor-model', label: 'Home vendor model' }],
+            } } });
+            expect(selected.body).not.toContain(key);
+            expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+            expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
+            expect((await read(otherHeaders)).json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+            const otherRef = { homeCloud: { ...input.homeCloud, connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: randomUUID() },
+            } } } };
+            const mismatched = await invoke(AGENT_MODELS_LIST_ACTION_ID_V1, otherRef, ownerHeaders);
+            expect(mismatched.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+            const guest = await invoke(AGENT_MODELS_LIST_ACTION_ID_V1, input, {});
+            expect(guest.statusCode).toBe(401);
+            vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'required_e2ee');
+            expect((await read()).json()).toMatchObject({ execution: { ok: false, errorCode: 'storage_policy_requires_e2ee' } });
+            expect(vendor).toHaveBeenCalledTimes(1);
+            vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+            vendor.mockResolvedValueOnce(Response.json({ error: { message: key } }, { status: 401 }));
+            const failed = await read();
+            expect(failed.json()).toMatchObject({ execution: { ok: false, errorCode: 'credential_unavailable' } });
+            expect(failed.body).not.toContain(key);
+            expect(vendor).toHaveBeenCalledTimes(2);
+
+            const vendorMessage = 'Cursor rejected the catalog while processing private fixture data';
+            vendor.mockResolvedValueOnce(Response.json({
+                error: { code: 'PRIVATE_CURSOR_CODE', message: vendorMessage, requestId: 'private-cursor-request' },
+            }, { status: 400, headers: { 'Retry-After': '12' } }));
+            const refusal = await read();
+            expect(refusal.statusCode).toBe(200);
+            expect(refusal.body).not.toContain(vendorMessage);
+            expect(refusal.json()).toMatchObject({ execution: {
+                ok: false, errorCode: 'provider_request_rejected',
+                failureCause: { errorCode: 'provider_request_rejected', httpStatus: 400 },
+            } });
+            expect(refusal.body).not.toContain('PRIVATE_CURSOR_CODE');
+            expect(refusal.body).not.toContain('private-cursor-request');
+            expect(refusal.json().execution.details).toMatchObject({ details: { retryAfterMs: 12000 } });
+            expect(vendor).toHaveBeenCalledTimes(3);
+        } finally {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+        }
     });
 
     it.each(casesWithStrictRefusals)('preserves the typed credential refusal for $actionId', async ({ actionId, input }) => {

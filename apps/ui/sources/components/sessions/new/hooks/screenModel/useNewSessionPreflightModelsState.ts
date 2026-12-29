@@ -7,7 +7,9 @@ import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { discoverMachineModels } from '@/sync/ops/modelDiscovery';
+import { discoverHomeCloudModels, discoverMachineModels } from '@/sync/ops/modelDiscovery';
+import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     getModelOptionsForAgentTypeOrPreflight,
     type PreflightModelList,
@@ -43,7 +45,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { t } from '@/text';
 
-/** With no Machine nobody can list the vendor's models, so the answer is an unpublished catalog: its default or a typed ID. */
+/** Static fallback before a vendor catalog can be read. */
 const UNLISTED_CLOUD_MODELS: PreflightModelList = {
     availableModels: [],
     supportsFreeform: true,
@@ -57,6 +59,12 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     providerConnectionId?: string | null;
     runtimeCarrierAgentId?: string | null;
     selectedMachineId: string | null;
+    homeCloudModels?: Readonly<{
+        scope: ServerAccountScope;
+        selection: HomeCloudModelsListSelection;
+        connectedAccountId: string;
+        serviceKey: string;
+    }>;
     capabilityServerId: string;
     cwd?: string | null;
     includeConfiguredDefaultModel?: boolean;
@@ -179,23 +187,32 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         [probeContextKey],
     );
     const usesHostedCatalog = probeContextCapabilityParams?.runtimeDescriptorV1?.agent.source === 'cloud';
-    const hostedCatalogUnlisted = usesHostedCatalog && !params.selectedMachineId;
+    const { homeCloudModels } = params;
+    const hostedCatalogUnlisted = usesHostedCatalog && !params.selectedMachineId && !homeCloudModels;
     const modelSuccessCacheMaxAgeMs = modelListContext?.modelSuccessCacheMaxAgeMs ?? undefined;
 
+    const homeCatalogKey = React.useMemo(() => homeCloudModels ? {
+        accountId: homeCloudModels.scope.accountId,
+        connectedAccountId: homeCloudModels.connectedAccountId,
+        serviceKey: homeCloudModels.serviceKey,
+    } : undefined, [homeCloudModels]);
+    const catalogServerId = homeCloudModels?.scope.serverId ?? params.capabilityServerId;
     const preflightModelsKey = React.useMemo(() => {
         if (!backendTargetKey || !agentType) return null;
         return buildDynamicModelProbeCacheKey({
             machineId: params.selectedMachineId,
+            homeCloud: homeCatalogKey,
             targetKey: backendTargetKey,
             providerConnectionId: params.providerConnectionId ?? null,
-            serverId: params.capabilityServerId,
-            cwd: params.cwd ?? null,
-            extraKeySuffixParts: probeContextCacheKeySuffixParts,
+            serverId: catalogServerId,
+            cwd: homeCatalogKey ? null : params.cwd ?? null,
+            extraKeySuffixParts: homeCatalogKey ? undefined : probeContextCacheKeySuffixParts,
         });
-    }, [agentType, backendTargetKey, params.capabilityServerId, params.cwd, params.providerConnectionId, params.selectedMachineId, probeContextCacheKeySuffixParts]);
+    }, [agentType, backendTargetKey, catalogServerId, homeCatalogKey, params.cwd, params.providerConnectionId, params.selectedMachineId, probeContextCacheKeySuffixParts]);
 
     // The identity of the rows this hook holds. A config-only re-key reads again but keeps showing them.
     const catalogScopeKey = React.useMemo(() => {
+        if (homeCatalogKey) return preflightModelsKey;
         if (!backendTargetKey || !agentType) return null;
         return buildDynamicModelProbeCacheKey({
             machineId: params.selectedMachineId,
@@ -205,7 +222,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             cwd: params.cwd ?? null,
             extraKeySuffixParts: withoutNewSessionConfigOptionKeyParts(probeContextCacheKeySuffixParts),
         });
-    }, [agentType, backendTargetKey, params.capabilityServerId, params.cwd, params.providerConnectionId, params.selectedMachineId, probeContextCacheKeySuffixParts]);
+    }, [agentType, backendTargetKey, homeCatalogKey, params.capabilityServerId, params.cwd, params.providerConnectionId, params.selectedMachineId, preflightModelsKey, probeContextCacheKeySuffixParts]);
 
     React.useEffect(() => {
         const core = agentType ? getAgentCore(agentType) : null;
@@ -234,18 +251,27 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             setConfiguredModel(configured && entry?.kind === 'success'
                 ? { key: preflightModelsKey, model: configured, observedAt: entry.updatedAt }
                 : null);
-            if (entry?.kind === 'success') {
+            if (homeCloudModels && (entry?.kind !== 'success' || entry.errorUpdatedAt !== undefined)) {
+                setPreflightModels(null);
+                preflightModelsRef.current = null;
+                setPreflightModelsTargetKey(null);
+                setRefreshedAt(null);
+            } else if (entry?.kind === 'success') {
                 setPreflightModels(entry.value);
                 preflightModelsRef.current = entry.value;
                 setPreflightModelsTargetKey(backendTargetKey);
-                setRefreshedAt(entry.staticFallback || entry.value.unavailable ? null : entry.updatedAt);
+                setRefreshedAt(entry.staticFallback || entry.value.unavailable
+                    || entry.value.failureCause?.code === CLOUD_MODEL_CATALOG_NOT_PUBLISHED ? null : entry.updatedAt);
             }
             setModelDiscoveryFailed(entry?.kind === 'error' || (entry?.kind === 'success' && entry.errorUpdatedAt !== undefined));
             setSpawnFailure(entry?.spawnFailure ?? null);
             setFailure({ reason: entry?.reason, errorCode: entry?.errorCode, retryable: entry?.retryable,
                 requestDisposition: entry?.requestDisposition, failureCause: entry?.failureCause });
         };
-        if (cacheEntry?.kind === 'success') {
+        if (homeCloudModels) {
+            // Every opening uses the Home's current consent decision before showing its catalog.
+            applyEntry(null);
+        } else if (cacheEntry?.kind === 'success') {
             applyEntry(cacheEntry);
         } else {
             if (!scopeStable) {
@@ -260,7 +286,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         const scheduleRetry = (entry: DynamicModelProbeCacheEntry | null) => {
             if (retryTimeout) clearTimeout(retryTimeout);
             retryTimeout = null;
-            if (!enabled || !presentation.get()) return;
+            if (homeCloudModels || !enabled || !presentation.get()) return;
             const retryAt = dynamicModelProbeRetryAt(entry);
             if (retryAt === null) return;
             // The cache owns the fast-retry budget for every consumer of this catalog;
@@ -276,7 +302,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             let cancelled = false;
             const controller = new AbortController();
             let firstObserver = false;
-            const unsubscribe = subscribeDynamicModelProbeCache(preflightModelsKey, () => {
+            const unsubscribe = homeCloudModels ? undefined : subscribeDynamicModelProbeCache(preflightModelsKey, () => {
                 const entry = readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs);
                 applyEntry(entry);
                 scheduleRetry(entry);
@@ -288,8 +314,8 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             // unavailable/unknown outcomes keep their existing retry/Action policy.
             const cacheEntry = readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs);
             // A catalog that changed while hidden is shown as soon as the surface is presented again.
-            if (cacheEntry !== appliedEntry) applyEntry(cacheEntry);
-            const revalidate = cacheEntry?.kind === 'success' && dynamicModelProbeRetryAt(cacheEntry) === null
+            if (!homeCloudModels && cacheEntry !== appliedEntry) applyEntry(cacheEntry);
+            const revalidate = Boolean(homeCloudModels) || cacheEntry?.kind === 'success' && dynamicModelProbeRetryAt(cacheEntry) === null
                 && cacheEntry.reason !== 'outcomeUnknown' && cacheEntry.retryable !== false
                 && (firstObserver || isDynamicModelProbePending(preflightModelsKey));
             if (!force && !revalidate && isDynamicModelProbeCacheFresh(cacheEntry)) {
@@ -297,7 +323,10 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             } else {
                 setProbePhase(preflightModelsRef.current ? 'refreshing' : 'loading');
                 const cwd = typeof params.cwd === 'string' ? params.cwd.trim() : '';
-                void discoverMachineModels({
+                const discovery = homeCloudModels ? discoverHomeCloudModels({
+                    cacheKey: preflightModelsKey, scope: homeCloudModels.scope,
+                    selection: homeCloudModels.selection, signal: controller.signal,
+                }) : discoverMachineModels({
                     cacheKey: preflightModelsKey,
                     agentType,
                     machineId: params.selectedMachineId!,
@@ -314,7 +343,8 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
                         ...(cwd ? { cwd } : {}),
                         ...(includeConfiguredDefaultModelRef.current && cwd ? { includeConfiguredDefaultModel: true } : {}),
                     },
-                }).then((entry) => {
+                });
+                void discovery.then((entry) => {
                     if (cancelled) return;
                     applyEntry(entry);
                     setProbePhase('idle');
@@ -326,20 +356,22 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             return () => {
                 cancelled = true;
                 controller.abort();
-                unsubscribe();
+                unsubscribe?.();
                 if (retryTimeout) clearTimeout(retryTimeout);
             };
         });
-    }, [agentType, backendTargetForProbe, backendTargetKey, preflightModelsKey, modelSuccessCacheMaxAgeMs, enabled, hostedCatalogUnlisted, presentation, params.capabilityServerId, params.cwd, params.selectedMachineId, refreshNonce, retryNonce, probeContextCapabilityParams]);
+    }, [agentType, backendTargetForProbe, backendTargetKey, preflightModelsKey, modelSuccessCacheMaxAgeMs, enabled, homeCloudModels, hostedCatalogUnlisted, presentation, params.capabilityServerId, params.cwd, params.selectedMachineId, refreshNonce, retryNonce, probeContextCapabilityParams]);
 
     const hasCurrentIdentity = lastCacheKeyRef.current === catalogScopeKey;
     // A remounted picker renders before its effect can adopt the retained
     // snapshot. Read that exact current key so the first frame keeps its rows.
-    const retainedEntry = dynamicProbeEnabled && !hasCurrentIdentity && preflightModelsKey
+    const retainedEntry = !homeCloudModels && dynamicProbeEnabled && !hasCurrentIdentity && preflightModelsKey
         ? readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs) : null;
-    const currentModels = hostedCatalogUnlisted ? UNLISTED_CLOUD_MODELS : hasCurrentIdentity ? preflightModels
+    const observedModels = hasCurrentIdentity ? preflightModels
         : retainedEntry?.kind === 'success' ? retainedEntry.value : null;
-    const currentModelsTargetKey = hostedCatalogUnlisted ? backendTargetKey : hasCurrentIdentity ? preflightModelsTargetKey : backendTargetKey;
+    const currentModels = hostedCatalogUnlisted || (homeCloudModels && !observedModels) ? UNLISTED_CLOUD_MODELS : observedModels;
+    const currentModelsTargetKey = currentModels === UNLISTED_CLOUD_MODELS ? backendTargetKey
+        : hasCurrentIdentity ? preflightModelsTargetKey : backendTargetKey;
     const modelOptions = React.useMemo(
         () => {
             if (!agentType) {
@@ -356,6 +388,8 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         [agentType, backendTargetKey, connectedAccountSelected, currentModels, currentModelsTargetKey, usesHostedCatalog],
     );
 
+    const canRefresh = !homeCloudModels || modelDiscoveryFailed
+        || (observedModels != null && observedModels.failureCause?.code !== CLOUD_MODEL_CATALOG_NOT_PUBLISHED);
     const namesPending = dynamicProbeEnabled && !currentModels && !(hasCurrentIdentity && modelDiscoveryFailed);
     const retainedModelName = React.useCallback((modelId: string) => (
         preflightModelsKey ? findRetainedDynamicModelName(preflightModelsKey, modelId) : null
@@ -392,9 +426,9 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             spawnFailure: hasCurrentIdentity ? spawnFailure : null,
             ...(hasCurrentIdentity ? failure : {}),
             ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
-            ...(dynamicProbeEnabled && preflightModelsKey && enabled && !hostedCatalogUnlisted ? { onRefresh } : {}),
+            ...(dynamicProbeEnabled && preflightModelsKey && enabled && !hostedCatalogUnlisted && canRefresh ? { onRefresh } : {}),
         };
-    }, [agentType, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, teamCatalogSelected, connectedAccountSelected, params.capabilityServerId, params.selectedMachineId]);
+    }, [agentType, canRefresh, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, teamCatalogSelected, connectedAccountSelected, params.capabilityServerId, params.selectedMachineId]);
     const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed
         && configuredModel?.key === preflightModelsKey && configuredModel.observedAt === refreshedAt ? configuredModel.model : null;
     return { usesNativeCatalog: !teamCatalogSelected && !usesHostedCatalog, connectedAccountSelected, preflightModels: currentModels,

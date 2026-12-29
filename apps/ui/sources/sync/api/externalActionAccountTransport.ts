@@ -16,7 +16,8 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
@@ -97,7 +98,7 @@ import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/provi
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
-import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureActionAccountTransport, captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
@@ -895,6 +896,34 @@ function readPlainResponse(payload: unknown, actionId: string, requestId: string
     const parsed = parseExternalActionResponseEnvelopeV1(payload);
     return parsed && parsed.actionId === actionId && parsed.requestId === requestId
         ? readExternalActionResponseExecutionV1(parsed) : failure(invalid);
+}
+
+export async function executeAccountHomeCloudModelsList(params: Readonly<{
+    scope: ServerAccountScope;
+    selection: HomeCloudModelsListSelection;
+    signal: AbortSignal;
+}>): Promise<ActionExecuteResult> {
+    const { scope, selection, signal } = params;
+    const account = await captureActionAccountTransport(scope, signal);
+    const actionId = AGENT_MODELS_LIST_ACTION_ID_V1;
+    const requestId = randomUUID();
+    try {
+        const input = projectNativeJsonValueForTransport({ homeCloud: selection });
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input });
+        const response = await account.request(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(envelope), signal,
+        }, { includeAuth: true, retry: 'none', recoveryRead: true, requestOrigin: ACTION_REQUEST_ORIGIN, requestTraceId: requestId });
+        const payload: unknown = await response.json();
+        signal.throwIfAborted();
+        if (!account.accountLifetime.isCurrent()) return failure('action_account_scope_changed');
+        if (response.ok) return readPlainResponse(payload, actionId, requestId, 'invalid_action_output');
+        const refusal = ExternalActionHttpErrorSchema.safeParse(payload);
+        if (!refusal.success || 'requestId' in refusal.data && refusal.data.requestId !== undefined
+            && refusal.data.requestId !== requestId) return failure('invalid_action_output');
+        return projectExternalActionHttpFailureV1(refusal.data);
+    } finally {
+        account.dispose();
+    }
 }
 
 function readHomeCloudStartCredentialRef({ agentTarget: { identity }, connectedServices }: SessionSpawnNewHomeActionInputV2) {
