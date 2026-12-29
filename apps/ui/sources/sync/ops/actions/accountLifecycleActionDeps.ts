@@ -157,7 +157,7 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 });
                 context.signal?.throwIfAborted();
                 account.assertCurrent();
-                const confirmed = await Modal.confirm(presentation.title, presentation.summary ?? undefined, {
+                const confirmed = await Modal.confirm(presentation.title ?? t('homeGovernance.erasureDeleteAnyway'), presentation.summary ?? undefined, {
                     confirmText: t('homeGovernance.erasureDeleteAnyway'), destructive: true,
                 });
                 return confirmed ? teamItemsEnding.map(({ artifactId }) => artifactId) : null;

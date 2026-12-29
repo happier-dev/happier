@@ -3,7 +3,7 @@ import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/proto
 import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
-import { OWN_SERVER_DEPLOYMENT_TARGET_V1, readCreatedPlatformResourceName, resolvePublishTargetRecommendation, type PublishTargetRecommendationInput } from '@happier-dev/deployments';
+import { OWN_SERVER_DEPLOYMENT_TARGET_V1, readCreatedPlatformResourceName, resolvePublishTargetRecommendation, selectDeploymentRuntimeTargetLinkV1, type PublishTargetRecommendationInput } from '@happier-dev/deployments';
 import { isSyncedCoreMachineRoleActive } from '@/sync/domains/machines/roles/machineRoles';
 import { deploymentRecommendationDescription, deploymentRecommendationReason } from './deploymentRecommendationDescription';
 import { projectDeploymentConfigurePreflightV1 } from './deploymentPreflightWarnings';
@@ -1548,7 +1548,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         const { environment, content: { definition } } = detail;
         const ref = definition.kind === 'repository' ? definition.ref : null;
         const projectSource = [source, attachProjectRead.source?.source].find(candidate => candidate?.id === existing.projectSourceId);
-        const hostedRequest = readHostedDeploymentTarget(detail, existing.targetLinkId,
+        const hostedRequest = readHostedDeploymentTarget({ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail) }, existing.targetLinkId,
           { operation: 'vercel.deploy', branch: ref ?? undefined }, { source: projectSource });
         let sentDeploy = false;
         const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
