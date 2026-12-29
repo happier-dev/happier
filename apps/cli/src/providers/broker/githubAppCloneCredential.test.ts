@@ -1,9 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import tweetnacl from 'tweetnacl';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import * as installationStore from '@/daemon/identity/store';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { GITHUB_APP_CLONE_CREDENTIAL_PATH_V1 } from '@happier-dev/protocol/identity/githubApps';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
@@ -53,6 +56,10 @@ describe('GitHub App clone credential transport', () => {
     });
     it('sends the original requester proof to Home and opens the sealed token only on the controller', async () => {
         const pair = tweetnacl.sign.keyPair();
+        const destination = await machineSecretGrantTestKeys(pair.secretKey.subarray(0, 32));
+        const kem = await loadXWingDraft11();
+        const storedSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+        onTestFinished(() => storedSeed.mockRestore());
         const installation = { machineId: 'controller-machine', identity: { version: 1 as const,
             installationId: 'controller-installation', createdAt: 1,
             publicKey: Buffer.from(pair.publicKey).toString('base64url'),
@@ -65,8 +72,9 @@ describe('GitHub App clone credential transport', () => {
             for await (const chunk of request) chunks.push(Buffer.from(chunk));
             requests.push({ path: request.url, body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
                 signature: request.headers[PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1] as string | undefined });
-            const sealedCredential = sealBoxBundle({ plaintext: new TextEncoder().encode(JSON.stringify(credential)),
-                recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(pair.publicKey), randomBytes });
+            const sealedCredential = sealXWingBoxV1({ plaintext: new TextEncoder().encode(JSON.stringify(credential)),
+                recipientPublicKey: destination.xWingPublicKey, kem, randomBytes,
+                purpose: 'team-credential', context: new TextEncoder().encode(GITHUB_APP_CLONE_CREDENTIAL_PATH_V1) });
             response.writeHead(200, { 'content-type': 'application/json' });
             response.end(JSON.stringify({ ok: true, sealedCredential: Buffer.from(sealedCredential).toString('base64') }));
         });

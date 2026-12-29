@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import {
     GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
     GitHubAppCloneCredentialRequestV1Schema,
@@ -22,6 +22,7 @@ import { projectExternalActionIssuerFailure } from '@/api/externalActionIssuerRe
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readCurrentMachineInstallation, type CurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
@@ -44,9 +45,9 @@ export async function readGitHubAppCloneCredential(input: Readonly<{
         requesterOperation: input.requesterOperation,
     });
     if (!body.success) return { ok: false, code: 'invalid_request' };
+    const path = GITHUB_APP_CLONE_CREDENTIAL_PATH_V1;
     let response: unknown;
     try {
-        const path = GITHUB_APP_CLONE_CREDENTIAL_PATH_V1;
         const publisher = signPluginInstallationPublisherHeader({ identity, machineId, path, body: body.data });
         const result = await axios.post(`${input.serverHttpBaseUrl}${path}`, body.data, {
             headers: { Authorization: `Bearer ${input.custodyToken}`,
@@ -63,15 +64,12 @@ export async function readGitHubAppCloneCredential(input: Readonly<{
     const parsed = GitHubAppCloneCredentialResponseV1Schema.safeParse(response);
     if (!parsed.success) return { ok: false, code: 'github_credential_unavailable' };
     if (!parsed.data.ok) return parsed.data;
+    const { sealedCredential } = parsed.data;
     try {
-        const seed = decodeBase64(identity.privateKey, 'base64url');
-        const secret = deriveBoxSecretKeyFromSeed(seed.subarray(0, 32));
-        seed.fill(0);
-        const clear = (() => {
-            try { return openBoxBundleWithSecretKey({ bundle: decodeBase64(parsed.data.sealedCredential, 'base64'),
-                recipientSecretKey: secret }); }
-            finally { secret.fill(0); }
-        })();
+        const clear = await withInstallationXWingIdentity(identity, opener => openXWingBoxV1({
+            ...opener, envelope: decodeBase64(sealedCredential, 'base64'),
+            purpose: 'team-credential', context: new TextEncoder().encode(path),
+        }));
         if (!clear) return { ok: false, code: 'github_credential_unavailable' };
         try {
             const credential = GitHubAppCloneCredentialV1Schema.parse(JSON.parse(new TextDecoder().decode(clear)));

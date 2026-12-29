@@ -106,7 +106,8 @@ import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/prot
 import { ProviderAccountUsageDaySummaryBatchFrameV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { ProviderBrokerQuotaAdmissionResponseV4Schema, ProviderBrokerQuotaOpenResponseV4Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createProviderAccountUsageRecordKey, createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
 import {
     mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx,
@@ -562,6 +563,7 @@ describe('Team credential Provider broker admission', () => {
             } });
         }
         const brokerInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        const brokerRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(61));
         const workerInstallation = tweetnacl.sign.keyPair();
         const installationId = crypto.randomUUID();
         await db.machine.update({ where: { accountId_id: { accountId: fixture.requester.id, id: fixture.worker.id } }, data: {
@@ -572,6 +574,7 @@ describe('Team credential Provider broker admission', () => {
         } });
         await db.machine.update({ where: { accountId_id: { accountId: fixture.custodian.id, id: fixture.broker.id } }, data: {
             installationPublicKey: new Uint8Array(brokerInstallation.publicKey),
+            installationXWingPublicKey: Uint8Array.from(brokerRecipient.publicKey),
             operationProtocolCapabilities: {
                 irohMachineEndpoint: { protocolVersions: [1], endpointId: '2'.repeat(64) },
                 providerBrokerIngress: { protocolVersions: [1, 4] },
@@ -797,9 +800,9 @@ describe('Team credential Provider broker admission', () => {
                 expect(accepted.statusCode, accepted.body).toBe(200);
                 const admission = ProviderBrokerQuotaAdmissionResponseV4Schema.parse(accepted.json());
                 if (!admission.ok) throw new Error(admission.reasonCode);
-                const sealed = openBoxBundleWithSecretKey({
-                    bundle: Buffer.from(admission.sealedSources, 'base64'),
-                    recipientSecretKey: deriveBoxSecretKeyFromSeed(brokerInstallation.secretKey.subarray(0, 32)),
+                const sealed = await openXWingBoxV1WithPortableKem({
+                    envelope: Buffer.from(admission.sealedSources, 'base64'), recipient: brokerRecipient, purpose: 'team-credential',
+                    context: new TextEncoder().encode(authority.payload.grantId),
                 });
                 expect(sealed).not.toBeNull();
                 const expectedSources = secondResourceId ? ['private-first-account', 'private-second-account'] : ['private-first-account'];
@@ -835,6 +838,7 @@ describe('Team credential Provider broker admission', () => {
                         id: `second-broker-${fixture.custodian.id}`, accountId: fixture.custodian.id, metadata: '{}',
                         kind: 'persistent', active: true, operationProtocolCapabilitiesRevision: 1,
                         installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20)).publicKey),
+                        installationXWingPublicKey: Uint8Array.from((await createXWingDraft11Recipient(new Uint8Array(32).fill(62))).publicKey),
                         operationProtocolCapabilities: {
                             irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) },
                             providerBrokerIngress: { protocolVersions: [1, 4] },

@@ -4664,10 +4664,7 @@ export async function startDaemon(
                     credentials,
                     shareAdmission: teamCredentialShareAdmission,
                     admit: (authority, signal) => api.admitTeamCredentialProviderBrokerRequest({ v: 4, authority }, { signal }),
-                    readInstallationPrivateKey: () => {
-                      const installation = readInstallationIdentityIfExistsSync();
-                      return installation ? Buffer.from(installation.privateKey, 'base64url') : null;
-                    },
+                    readInstallation: readInstallationIdentityIfExistsSync,
                   }),
                   watcherReads: createTeamCredentialBrokerWatcherRead({ purposeBindings: connectedAccountPurposeBindingRuntime }),
                   actionOperations: {

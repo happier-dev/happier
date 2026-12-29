@@ -1,4 +1,5 @@
-import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { z } from 'zod/mini';
 import { TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialConnectedPoolSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { projectComparableQuotaContribution, readQuotaRefusal } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
@@ -8,6 +9,7 @@ import { createProviderAccountUsageRecoveryReader } from '@happier-dev/protocol/
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { readProviderAccountUsageQuotaV4 } from '@/daemon/connectedServices/accountUsage/readQuota';
+import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInstalledControllerCodec';
 import type { StoredCredentials } from '@/persistence';
 import { TeamCredentialShareRefusedError, type TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 
@@ -18,7 +20,7 @@ const QuotaSources = z.array(z.strictObject({ teamId: z.string(), resourceId: z.
 export function createTeamCredentialQuotaContributionReader(input: Readonly<{
     credentials: StoredCredentials;
     admit(authority: SignedProviderBrokerQuotaRouteGrantV4, signal: AbortSignal): Promise<ProviderBrokerQuotaAdmissionResponseV4>;
-    readInstallationPrivateKey(): Uint8Array | null;
+    readInstallation(): Pick<MachineInstallationIdentityV1, 'installationId' | 'publicKey'> | null;
     shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
     now?: () => number;
 }>) {
@@ -31,14 +33,17 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
         try {
             const admission = await input.admit(authority, signal);
             if (!admission.ok) return admission;
-            const installationPrivateKey = input.readInstallationPrivateKey();
-            if (!installationPrivateKey) return { ok: false, reasonCode: 'quota_unavailable' };
-            const material = openBoxBundleWithSecretKey({
-                bundle: Buffer.from(admission.sealedSources, 'base64'),
-                recipientSecretKey: deriveBoxSecretKeyFromSeed(installationPrivateKey.subarray(0, 32)),
-            });
+            const installation = input.readInstallation();
+            if (!installation) return { ok: false, reasonCode: 'quota_unavailable' };
+            const material = await withInstallationXWingIdentity(installation, opener => openXWingBoxV1({
+                ...opener, envelope: Buffer.from(admission.sealedSources, 'base64'),
+                purpose: 'team-credential', context: new TextEncoder().encode(authority.payload.grantId),
+            }));
             if (!material) return { ok: false, reasonCode: 'quota_unavailable' };
-            const decoded = QuotaSources.safeParse(JSON.parse(new TextDecoder().decode(material)));
+            const decoded = (() => {
+                try { return QuotaSources.safeParse(JSON.parse(new TextDecoder().decode(material))); }
+                finally { material.fill(0); }
+            })();
             if (!decoded.success) return { ok: false, reasonCode: 'quota_unavailable' };
             const storage = await resolveCliAccountContentStorageContext({ credentials: input.credentials, usage: 'identity', signal });
             if (storage.mode !== 'e2ee') return { ok: false, reasonCode: 'quota_unavailable' };

@@ -122,7 +122,7 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
     expectedMachineId?: string;
     onResolvedMachineAccountId?: (accountId: string) => void;
     onResolvedVerifiedMachine?: (machine: VerifiedPluginInstallationPublisherMachine) => void;
-    onVerifiedInstallationPublicKey?: (publicKey: Uint8Array) => void;
+    onVerifiedInstallationXWingPublicKey?: (publicKey: Uint8Array) => void;
     request: Readonly<{
         method?: string;
         headers?: Record<string, string | string[] | undefined>;
@@ -170,6 +170,7 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             ...(includeVerifiedMachine ? { kind: true, account: { select: { encryptionMode: true } } } : {}),
             installationId: true,
             installationPublicKey: true,
+            ...(params.onVerifiedInstallationXWingPublicKey ? { installationXWingPublicKey: true } : {}),
             replacedByMachineId: true,
             revokedAt: true,
         },
@@ -211,7 +212,9 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             "Plugin installation publisher proof signature is invalid",
         );
     }
-    params.onVerifiedInstallationPublicKey?.(publicKey);
+    if (params.onVerifiedInstallationXWingPublicKey && machine.installationXWingPublicKey) {
+        params.onVerifiedInstallationXWingPublicKey(machine.installationXWingPublicKey);
+    }
     if (params.onResolvedMachineAccountId) {
         params.onResolvedMachineAccountId((machine as Readonly<{ accountId: string }>).accountId);
     }
@@ -330,7 +333,7 @@ export async function verifyPluginInstallationPublisherHeader(params: RequesterO
     expectedMachineId?: string;
     onResolvedMachineAccountId?: (accountId: string) => void;
     onResolvedVerifiedMachine?: (machine: VerifiedPluginInstallationPublisherMachine) => void;
-    onVerifiedInstallationPublicKey?: (publicKey: Uint8Array) => void;
+    onVerifiedInstallationXWingPublicKey?: (publicKey: Uint8Array) => void;
     requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
     allowsRequesterAdmittedAction?: (actionId: string) => boolean;
     settlement?: PluginInstallationPublisherSettlementCaller;

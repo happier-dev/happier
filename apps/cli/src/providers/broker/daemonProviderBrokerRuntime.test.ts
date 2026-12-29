@@ -60,7 +60,10 @@ import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_PRIVATE_ENDPOINT_PA
 import { createBrokerProviderRegistry, requestThroughApplicationTarget as requestThroughBrokerApplication } from './providerBroker.testkit';
 import type { ProviderConnectionRegistryReader } from './providerConnectionSource';
 import { createTeamCredentialQuotaReader } from './teamCredentialQuotaClient';
-import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import * as installationStore from '@/daemon/identity/store';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { createTeamCredentialQuotaContributionReader } from './teamCredentialQuotaRead';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import { createProviderBrokerQuotaRouteGrantSigningInputV4, PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
@@ -292,13 +295,19 @@ it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }]
 
 it('projects sealed PAU through a signed quota carrier for the actual recipient Action and combines Plain windows', async () => {
   const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(48));
-  const custodianInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(93));
+  const keys = await machineSecretGrantTestKeys(new Uint8Array(32).fill(93));
+  const custodianInstallation = { installationId: 'quota-fixture', publicKey: keys.wire.publicKey };
+  const kem = await loadXWingDraft11();
+  const grantId = 'quota-grant';
+  const storedSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+  onTestFinished(() => storedSeed.mockRestore());
   const roots = [{ keyId: 'quota-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }];
-  const sealedSources = Buffer.from(sealBoxBundle({ plaintext: Buffer.from(JSON.stringify([{ teamId: 'team-1', resourceId: 'resource-1', source }])),
-    recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(custodianInstallation.publicKey),
+  const sealedSources = Buffer.from(sealXWingBoxV1({ plaintext: Buffer.from(JSON.stringify([{ teamId: 'team-1', resourceId: 'resource-1', source }])),
+    recipientPublicKey: keys.xWingPublicKey, kem,
+    purpose: 'team-credential', context: new TextEncoder().encode(grantId),
     randomBytes: length => new Uint8Array(length).fill(13),
   })).toString('base64');
-  const payload = { v: 4, grantId: 'quota-grant', aud: PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
+  const payload = { v: 4, grantId, aud: PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
     issuedAt: 100, expiresAt: 200, teamId: 'team-1', resourceId: 'resource-1',
     sealedAdmission: Buffer.from('opaque Home admission witness').toString('base64'),
     consumer: { kind: 'quota_read', sessionId: 'actual-recipient-session' }, initiator: authority.payload.initiator, target: authority.payload.target,
@@ -346,7 +355,7 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
         return quotaVisible ? { ok: true, sealedSources } : { ok: false, reasonCode: 'quota_hidden' };
       },
       shareAdmission: recordedShareAdmission([shareEntry({ teamId: 'team-1', resourceId: 'resource-1', source })]),
-      readInstallationPrivateKey: () => custodianInstallation.secretKey,
+      readInstallation: () => custodianInstallation,
       now: () => 150 }),
     createRequestId: () => 'unused',
   });

@@ -5,7 +5,10 @@ import { expect, onTestFinished, vi } from 'vitest';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import * as installationStore from '@/daemon/identity/store';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { GITHUB_APP_CLONE_CREDENTIAL_PATH_V1 } from '@happier-dev/protocol/identity/githubApps';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import type { CurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
@@ -79,6 +82,10 @@ export async function startRunRepositoryHome(input: Readonly<{ mode: 'plain' | '
   answer?: (request: Readonly<{ method: string; path: string; body: unknown }>) => Promise<{ status: number; data: unknown } | undefined>;
 }>) {
   const pair = tweetnacl.sign.keyPair();
+  const destination = await machineSecretGrantTestKeys(pair.secretKey.subarray(0, 32));
+  const kem = await loadXWingDraft11();
+  const storedSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+  onTestFinished(() => storedSeed.mockRestore());
   const installation: CurrentMachineInstallation = { machineId, identity: { version: 1, installationId, createdAt: 1,
     publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') } };
   const admitted = new Map<string, { accountId: string; selection: unknown }>();
@@ -116,9 +123,10 @@ export async function startRunRepositoryHome(input: Readonly<{ mode: 'plain' | '
       expect(issue.selection).toEqual(proof?.selection);
       if (input.refuse) return answer(403, { ok: false, code: input.refuse });
       issuedFor.push(proof!.accountId);
-      const sealed = sealBoxBundle({ plaintext: new TextEncoder().encode(JSON.stringify({ token: RUN_REPOSITORY.appToken,
+      const sealed = sealXWingBoxV1({ plaintext: new TextEncoder().encode(JSON.stringify({ token: RUN_REPOSITORY.appToken,
         expiresAtMs: Date.now() + 60_000, githubInstallationId: '123', botLogin: 'fixture[bot]' })),
-        recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(pair.publicKey), randomBytes });
+        recipientPublicKey: destination.xWingPublicKey, kem, randomBytes,
+        purpose: 'team-credential', context: new TextEncoder().encode(GITHUB_APP_CLONE_CREDENTIAL_PATH_V1) });
       return answer(200, { ok: true, sealedCredential: Buffer.from(sealed).toString('base64') });
     }
     const other = await input.answer?.({ method: request.method ?? 'GET', path, body });

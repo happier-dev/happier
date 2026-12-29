@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
-import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -47,9 +48,7 @@ export function registerGitHubAppCloneCredentialRoute(app: Fastify): void {
                 allowsRequesterAdmittedAction: actionId => isProjectWorkspaceSyncOpenActionV1(actionId)
                     || isSessionSpawnNewActionIdV1(actionId),
                 onVerifiedRequesterAuthentication: authentication => { requesterAuthentication = authentication; },
-                onVerifiedInstallationPublicKey: key => {
-                    recipientPublicKey = deriveBoxPublicKeyFromEd25519PublicKey(key);
-                },
+                onVerifiedInstallationXWingPublicKey: key => { recipientPublicKey = key; },
             });
             const requesterAccountId = publisher?.requesterOperation?.accountId;
             if (!requesterAccountId || !recipientPublicKey) {
@@ -81,7 +80,10 @@ export function registerGitHubAppCloneCredentialRoute(app: Fastify): void {
             }
             const plaintext = Buffer.from(JSON.stringify(issued.credential));
             try {
-                const bundle = sealBoxBundle({ plaintext, recipientPublicKey, randomBytes });
+                const bundle = sealXWingBoxV1({
+                    plaintext, recipientPublicKey, randomBytes, kem: await loadXWingDraft11(),
+                    purpose: 'team-credential', context: new TextEncoder().encode(path),
+                });
                 return reply.send({ ok: true, sealedCredential: Buffer.from(bundle).toString('base64') });
             } finally {
                 plaintext.fill(0);

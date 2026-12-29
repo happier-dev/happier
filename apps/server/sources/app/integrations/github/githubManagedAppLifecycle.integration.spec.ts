@@ -1,5 +1,5 @@
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 
@@ -30,7 +30,8 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
 import { registerTeamCredentialProviderBrokerRoutes } from '@/app/teams/credentials/providerBrokerRoutes';
 import { registerGitHubAppCloneCredentialRoute } from './githubAppCloneCredentialRoute';
@@ -677,7 +678,9 @@ it('hands a Team repository credential only to the proved daemon for the admitte
     const installationId = randomUUID();
     const keyPair = tweetnacl.sign.keyPair();
     await createTrustedMachineInstallation({ accountId: custodian.id, machineId, installationId, keyPair });
+    const recipient = await createXWingDraft11Recipient(randomBytes(32));
     await db.machine.update({ where: { id: machineId }, data: {
+        installationXWingPublicKey: Uint8Array.from(recipient.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'channels', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/custodian', happyHomeDir: '/home/custodian/.happier' }),
         daemonState: encodePlainMachineStoredContent({ status: 'running' }),
@@ -767,11 +770,7 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         expect(issued.body).not.toContain('covers:99');
         const result = GitHubChannelRepositoryCredentialResponseV1Schema.parse(issued.json());
         if (!result.ok) throw new Error(result.code);
-        const bundle = Buffer.from(result.sealedCredential, 'base64');
-        const opened = openBoxBundleWithSecretKey({ bundle,
-            recipientSecretKey: deriveBoxSecretKeyFromSeed(keyPair.secretKey.subarray(0, 32)) });
-        expect(JSON.parse(new TextDecoder().decode(opened!))).toMatchObject({ token: 'covers:99',
-            githubInstallationId: '1845', botLogin: 'channels-broker[bot]' });
+
         serveGitHubRepositories({ repositories: [{ id: 99, full_name: 'Acme/repository', default_branch: 'main', private: true }],
             readers: { 'Acme/repository': [8802] } });
         const cloneBody = { selection: { installationId: installation.id, repositoryId: 99 },
@@ -825,10 +824,16 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         expect(clone.body).not.toContain('covers:99');
         const cloneResult = GitHubAppCloneCredentialResponseV1Schema.parse(clone.json());
         if (!cloneResult.ok) throw new Error(cloneResult.code);
-        expect(JSON.parse(new TextDecoder().decode(openBoxBundleWithSecretKey({
-            bundle: Buffer.from(cloneResult.sealedCredential, 'base64'),
-            recipientSecretKey: deriveBoxSecretKeyFromSeed(keyPair.secretKey.subarray(0, 32)),
-        })!))).toMatchObject({ token: 'covers:99' });
+        const open = async (sealed: string, route: string) => {
+            const opened = await openXWingBoxV1WithPortableKem({
+                envelope: Buffer.from(sealed, 'base64'), recipient, purpose: 'team-credential', context: new TextEncoder().encode(route),
+            });
+            if (!opened) throw new Error(`Missing installation-sealed credential for ${route}`);
+            return JSON.parse(new TextDecoder().decode(opened));
+        };
+        await expect(open(cloneResult.sealedCredential, GITHUB_APP_CLONE_CREDENTIAL_PATH_V1)).resolves.toMatchObject({ token: 'covers:99' });
+        await expect(open(result.sealedCredential, GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1)).resolves.toMatchObject({ token: 'covers:99',
+            githubInstallationId: '1845', botLogin: 'channels-broker[bot]' });
         const foreignBody = { ...cloneBody, requesterOperation: await admittedOperation(foreign, 'clone') };
         const foreignClone = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
             payload: foreignBody, headers: { authorization: `Bearer ${token}`,

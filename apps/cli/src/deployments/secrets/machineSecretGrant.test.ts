@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519';
 import { EnvironmentVariableBindingV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { deriveBoxPublicKeyFromSeed, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -98,7 +98,7 @@ describe('installed Machine grant custody', () => {
         // The pre-X-Wing classical box to the installation Ed25519 key is neither written nor read.
         const plaintext = new TextEncoder().encode(JSON.stringify({ subject, content }));
         const classical = { ...subject, sealedContent: encodeBase64(sealBoxBundle({ plaintext,
-            recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(installation.publicKey),
+            recipientPublicKey: deriveBoxPublicKeyFromSeed(installation.seed),
             randomBytes: length => new Uint8Array(randomBytes(length)) })) };
         expect(await custody.openMachineSecretGrant({ ...identity, grant: classical })).toBeNull();
     });
