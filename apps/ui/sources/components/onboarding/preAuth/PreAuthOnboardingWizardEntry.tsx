@@ -41,7 +41,6 @@ import {
 import { readWebServerEntry } from '@/sync/domains/server/serverProfiles';
 import { consumeWebServerUrlOverrideFromLocation } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
 import { beginHomeArrival, cancelHomeArrival, failHomeArrival, whenHomeArrivalEnds } from '@/components/hub/homeArrival';
-import { useWizardBrowserBack } from './useWizardBrowserBack';
 
 export type PreAuthOnboardingWizardEntryProps = Readonly<{
     testID?: string;
@@ -303,8 +302,6 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
     };
 
     const controller = useOnboardingWizardController(wizardSurfaceProps);
-    useWizardBrowserBack(!auth.isAuthenticated && wizardPresented,
-        controller.stepId, controller.onBack ?? undefined);
     const wizardFallback = (
         <OnboardingWizardSurfacePresentation
             {...wizardSurfaceProps}
@@ -329,6 +326,8 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
                 planet={planet}
                 showMobileWordmark={!!props.recovery}
                 onBack={props.recovery ? props.onRecoveryBack : controller.onBack ?? undefined}
+                backLocked={!props.recovery && controller.navigationLocked}
+                wizardBrowserBack={!props.recovery && !auth.isAuthenticated && wizardPresented}
                 footerAccessory={props.recovery ? undefined : workflowFooterAccessory}
                 testID={shellTestID}
             >

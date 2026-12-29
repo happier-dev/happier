@@ -16,6 +16,8 @@ import { useHomeArrival } from '@/components/hub/homeArrival';
 import { BrandWordmark } from './BrandWordmark';
 import { useArrivalWordsFade, useOpeningWordsFade } from './useArrivalFade';
 import { WelcomeFooterLinks } from './WelcomeFooterLinks';
+import { useWizardBrowserBack } from '../preAuth/useWizardBrowserBack';
+
 import { STEP_ROW_BUTTON_PX, StepBackContext, StepRowBackButton, UNAUTH_BACK_TEST_ID, useStepBackSlot, WIDE_STEP_COLUMN_PX, WideStepColumnContext } from './stepBack';
 
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
@@ -88,6 +90,8 @@ export type WorkflowPanelProps = Readonly<{
     /** Shows the compact mobile product mark on focused public entry flows. */
     showMobileWordmark?: boolean;
     onBack?: () => void;
+    backLocked?: boolean;
+    wizardBrowserBack?: boolean;
     transitionKey: string;
     warmStepMotion?: boolean;
     presentation?: WorkflowPanelPresentation;
@@ -122,13 +126,17 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const isFullBleed = props.presentation === 'fullBleed';
     const focused = useOptionalScreenIsFocused();
     const { slot: backSlot, inRow } = useStepBackSlot(focused ? props.onBack : undefined, isMobile || isFullBleed ? 'platform' : 'row');
+    const backLocked = focused && props.backLocked === true;
+    useWizardBrowserBack(
+        focused && props.wizardBrowserBack === true, props.transitionKey, props.isWelcomeStep, backSlot?.onBack, backLocked,
+    );
     // Android Back and Escape use the same slot as the visible control.
-    useNativeBackLayerBackHandler(backSlot !== null, () => {
+    useNativeBackLayerBackHandler(backSlot !== null || backLocked, () => {
         backSlot?.onBack();
         return true;
     });
     useEscapeLayer({
-        enabled: backSlot !== null,
+        enabled: backSlot !== null || backLocked,
         priority: ESCAPE_LAYER_PRIORITIES.pane,
         onEscape: () => backSlot?.onBack(),
     });

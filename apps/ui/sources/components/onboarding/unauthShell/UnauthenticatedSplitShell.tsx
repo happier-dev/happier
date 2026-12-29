@@ -46,6 +46,8 @@ export type UnauthenticatedSplitShellProps = Readonly<{
      * Back navigation callback. If undefined, no back chevron is rendered.
      */
     onBack?: () => void;
+    backLocked?: boolean;
+    wizardBrowserBack?: boolean;
 
     /**
      * Controls the workflow pane's mobile padding. Use `fullBleed` only for
@@ -120,6 +122,8 @@ export const UnauthenticatedSplitShell = React.memo(function UnauthenticatedSpli
                 planetState={planetState}
                 showMobileWordmark={props.showMobileWordmark}
                 onBack={props.onBack}
+                backLocked={props.backLocked}
+                wizardBrowserBack={props.wizardBrowserBack}
                 transitionKey={props.stepId}
                 warmStepMotion={props.warmStepMotion}
                 presentation={presentation}

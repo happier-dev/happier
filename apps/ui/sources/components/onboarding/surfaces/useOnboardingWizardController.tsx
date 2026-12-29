@@ -1355,7 +1355,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         showBack: Boolean(resolvedOnBack),
         showSkip: activeSkipOverride ? !activeSkipOverride.hidden : undefined,
         navigationLocked: restoreNavigationLocked,
-        onBack: resolvedOnBack,
+        onBack: restoreNavigationLocked ? null : resolvedOnBack,
         onSkip: onSkip ?? null,
         onPrimary: onPrimary ?? null,
         primaryLabel: activePrimaryOverride?.label ?? primaryLabel,

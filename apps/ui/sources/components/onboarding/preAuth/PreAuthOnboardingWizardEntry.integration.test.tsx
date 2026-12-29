@@ -719,10 +719,13 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         expect([...generatedAsyncBytes[0]!]).toEqual(new Array(32).fill(0));
     });
 
-    it('discards the closed Restore entry on Forward so the next native Back can leave Welcome', async () => {
+    it('uses browser Back for the active Restore way and keeps a claimed Restore in place', async () => {
         const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/previous' });
         try {
             const { history } = browser.window;
+            Object.defineProperty(browser.window.navigator, 'mediaDevices', {
+                value: { getUserMedia: vi.fn().mockRejectedValue(new Error('Camera unavailable')) },
+            });
             history.pushState({ id: 'welcome' }, '', '/');
             let settleTraversal: (() => void) | undefined;
             browser.window.addEventListener('popstate', () => {
@@ -743,6 +746,24 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
 
             await screen.pressByTestIdAsync('welcome-scan-existing-home');
             await vi.waitFor(() => expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy());
+
+            const pasteAction = screen.findByTestId('restore-enter-pairing-link')
+                ? 'restore-enter-pairing-link' : 'restore-scan-paste-link';
+            await screen.pressByTestIdAsync(pasteAction);
+            expect(screen.findByTestId('restore-sign-in-use-camera')).toBeTruthy();
+            await traverse('back');
+            expect(screen.findByTestId('restore-sign-in-use-camera')).toBeNull();
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy();
+
+            const { RestoreIndexEmbedded } = await import('../restore/RestoreIndexEmbedded');
+            const restore = screen.findByType(RestoreIndexEmbedded);
+            await act(async () => restore.props.onNavigationLockChange(true));
+            const back = screen.findByTestId(UNAUTH_BACK_TEST_ID);
+            if (back && !back.props.disabled) await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy();
+            await traverse('back');
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy();
+            await act(async () => restore.props.onNavigationLockChange(false));
 
             await traverse('back');
             expect(browser.window.location.pathname).toBe('/');
