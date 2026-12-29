@@ -3746,6 +3746,7 @@ const actionConfirmationTranslations = { fr: {
         homeUnavailable: 'Cette approbation appartient à un Home indisponible sur cet appareil. Reconnecte ce Home pour prendre une décision.',
         turnedOffTitle: ({ action }) => `L’action « ${action} » est désactivée`,
         turnedOffMessage: 'Réactive-la dans Réglages → Actions pour l’utiliser ici.',
+        turnedOffShortMessage: 'Cette action est désactivée',
         turnedOffUnnamedMessage: 'Cette action est désactivée. Réactive-la dans Réglages → Actions pour l’utiliser ici.',
         turnedOffReadMessage: 'Cette action est désactivée, donc rien n’a été chargé. Tu peux la réactiver dans Réglages → Actions.',
         openActionSettings: 'Ouvrir le réglage',

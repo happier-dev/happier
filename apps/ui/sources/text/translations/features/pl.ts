@@ -3722,6 +3722,7 @@ const actionConfirmationTranslations = { pl: {
         homeUnavailable: 'To zatwierdzenie należy do Home niedostępnego na tym urządzeniu. Połącz ten Home ponownie, aby podjąć decyzję.',
         turnedOffTitle: ({ action }) => `Akcja „${action}” jest wyłączona`,
         turnedOffMessage: 'Włącz ją ponownie w Ustawienia → Akcje, aby użyć jej tutaj.',
+        turnedOffShortMessage: 'Ta akcja jest wyłączona',
         turnedOffUnnamedMessage: 'Ta akcja jest wyłączona. Włącz ją ponownie w Ustawienia → Akcje, aby użyć jej tutaj.',
         turnedOffReadMessage: 'Ta akcja jest wyłączona, więc nic nie zostało wczytane. Możesz ją ponownie włączyć w Ustawienia → Akcje.',
         openActionSettings: 'Otwórz ustawienie',

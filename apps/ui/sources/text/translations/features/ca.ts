@@ -3710,6 +3710,7 @@ const actionConfirmationTranslations = { ca: {
         homeUnavailable: 'Aquesta aprovació pertany a un Home que no està disponible en aquest dispositiu. Torna a connectar aquest Home per decidir.',
         turnedOffTitle: ({ action }) => `L’acció «${action}» està desactivada`,
         turnedOffMessage: 'Torna-la a activar a Configuració → Accions per fer-la servir aquí.',
+        turnedOffShortMessage: 'Aquesta acció està desactivada',
         turnedOffUnnamedMessage: 'Aquesta acció està desactivada. Torna-la a activar a Configuració → Accions per fer-la servir aquí.',
         turnedOffReadMessage: 'Aquesta acció està desactivada, així que no s’ha carregat res. Pots tornar-la a activar a Configuració → Accions.',
         openActionSettings: 'Obre la configuració',

@@ -84,7 +84,8 @@ export function resolveToolActionFailure(tool: ToolCall): ToolActionFailurePrese
         outcome: refused ? 'refused' : 'failed',
         code: failure.code,
         cause: failure.cause,
-        message: failure.message,
+        message: failure.code === 'action_disabled' && failure.cause === 'unsupported_surface'
+            ? t('actionConfirmations.turnedOffShortMessage') : failure.message,
         ...(failure.messageTrust ? { messageTrust: failure.messageTrust } : {}),
         summary: featureSummary ?? formatApprovalDecisionFailureLabel(failure.code) ?? (failure.code === 'codex_tool_restriction_unsupported_auth'
             ? t('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth') : resolveCauseSummary(failure.cause))

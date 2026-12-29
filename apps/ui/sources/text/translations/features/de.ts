@@ -3723,6 +3723,7 @@ const actionConfirmationTranslations = { de: {
         homeUnavailable: 'Diese Freigabe gehört zu einem Home, das auf diesem Gerät nicht verfügbar ist. Verbinde dieses Home erneut, um zu entscheiden.',
         turnedOffTitle: ({ action }) => `Die Aktion „${action}“ ist ausgeschaltet`,
         turnedOffMessage: 'Schalte sie unter Einstellungen → Aktionen wieder ein, um sie hier zu nutzen.',
+        turnedOffShortMessage: 'Diese Aktion ist ausgeschaltet',
         turnedOffUnnamedMessage: 'Diese Aktion ist ausgeschaltet. Schalte sie unter Einstellungen → Aktionen wieder ein, um sie hier zu nutzen.',
         turnedOffReadMessage: 'Diese Aktion ist ausgeschaltet, deshalb wurde nichts geladen. Du kannst sie unter Einstellungen → Aktionen wieder einschalten.',
         openActionSettings: 'Einstellung öffnen',

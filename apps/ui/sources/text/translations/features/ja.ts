@@ -3668,6 +3668,7 @@ const actionConfirmationTranslations = { ja: {
         homeUnavailable: 'この承認は、このデバイスでは利用できない Home に属しています。判断するには、その Home を再接続してください。',
         turnedOffTitle: ({ action }) => `「${action}」はオフです`,
         turnedOffMessage: '設定 → アクションでオンに戻すと、ここで使えます。',
+        turnedOffShortMessage: 'このアクションはオフです',
         turnedOffUnnamedMessage: 'このアクションはオフです。設定 → アクションでオンに戻すと、ここで使えます。',
         turnedOffReadMessage: 'このアクションはオフになっているため、何も読み込まれませんでした。設定 → アクションで再びオンにできます。',
         openActionSettings: '設定を開く',

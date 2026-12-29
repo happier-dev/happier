@@ -3613,6 +3613,7 @@ const actionConfirmationTranslations = { 'zh-Hans': {
         homeUnavailable: '此批准属于本设备上不可用的 Home。请重新连接该 Home 后再作决定。',
         turnedOffTitle: ({ action }) => `“${action}”已关闭`,
         turnedOffMessage: '在“设置 → 操作”中重新开启，即可在这里使用。',
+        turnedOffShortMessage: '此操作已关闭',
         turnedOffUnnamedMessage: '此操作已关闭。在“设置 → 操作”中重新开启，即可在这里使用。',
         turnedOffReadMessage: '此操作已关闭，因此未加载任何内容。你可以在“设置 → 操作”中重新开启。',
         openActionSettings: '打开设置',

@@ -3704,6 +3704,7 @@ const actionConfirmationTranslations = { pt: {
         homeUnavailable: 'Esta aprovação pertence a um Home indisponível neste dispositivo. Volte a ligar esse Home para decidir.',
         turnedOffTitle: ({ action }) => `A ação «${action}» está desativada`,
         turnedOffMessage: 'Volta a ativá-la em Definições → Ações para a usares aqui.',
+        turnedOffShortMessage: 'Esta ação está desativada',
         turnedOffUnnamedMessage: 'Esta ação está desativada. Volta a ativá-la em Definições → Ações para a usares aqui.',
         turnedOffReadMessage: 'Esta ação está desativada, por isso nada foi carregado. Podes voltar a ativá-la em Definições → Ações.',
         openActionSettings: 'Abrir definição',

@@ -109,7 +109,7 @@ it.each([
         name: 'mcp__happier__action_execute', state: 'error',
         input: { actionId, input: {} }, description: null, createdAt: 1, startedAt: 1, completedAt: 2,
         result: { content: [{ type: 'text', text: JSON.stringify({
-            ok: false, errorCode: 'action_disabled', error: 'action_disabled', details,
+            ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details,
         }) }], structuredContent: null },
     };
     for (const language of ['en', 'de'] as const) {
@@ -122,6 +122,10 @@ it.each([
                 expect.soft(shown).toContain(t(copyKey));
                 if (reason === 'unsupported_surface') {
                     expect.soft(shown).not.toContain(t('actionConfirmations.turnedOffUnnamedMessage'));
+                    if (language === 'de') {
+                        expect.soft(shown).toContain('Diese Aktion ist ausgeschaltet');
+                        expect.soft(shown).not.toContain('Action is disabled');
+                    }
                 }
             } finally {
                 await screen.unmount();
