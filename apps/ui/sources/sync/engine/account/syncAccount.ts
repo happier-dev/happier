@@ -7,7 +7,7 @@ import { deletePushToken as deletePushTokenApi, fetchPushTokenRegistrationProjec
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { Profile } from '@/sync/domains/profiles/profile';
 import { tryParseProfile } from '@/sync/domains/profiles/profile';
-import { applySettings as mergeSettings, SUPPORTED_SCHEMA_VERSION, type Settings } from '@/sync/domains/settings/settings';
+import { SUPPORTED_SCHEMA_VERSION } from '@/sync/domains/settings/settings';
 import {
     areAccountSettingsScopesEqual,
     type AccountSettingsScope,
@@ -213,7 +213,6 @@ export async function handleUpdateAccountSocketUpdate(params: {
     settingsScope?: AccountSettingsScope | null;
     applySettingsForScope?: (scope: AccountSettingsScope, settings: any, version: number) => void;
     getLocalSettings?: () => unknown;
-    getPendingSettings?: () => Partial<Settings>;
     shouldContinue?: () => boolean;
     log: { log: (message: string) => void };
 }): Promise<void> {
@@ -364,15 +363,7 @@ export async function handleUpdateAccountSocketUpdate(params: {
                     + `we support v${SUPPORTED_SCHEMA_VERSION}. Update app for full functionality.`,
             );
         }
-        // A live document can arrive while a choice on this device still awaits its write.
-        const pending = params.getPendingSettings?.();
-        const pendingPrivacyChoice: Partial<Settings> = {
-            ...(pending?.analyticsOptOut === undefined ? {} : { analyticsOptOut: pending.analyticsOptOut }),
-            ...(pending?.crashReportsOptOut === undefined ? {} : { crashReportsOptOut: pending.crashReportsOptOut }),
-        };
-        applyAccountSettings(Object.keys(pendingPrivacyChoice).length > 0
-            ? mergeSettings(normalizedSettings, pendingPrivacyChoice)
-            : normalizedSettings, paramsForSettings.version);
+        applyAccountSettings(normalizedSettings, paramsForSettings.version);
         // The socket carries the full document: catalog wakes for this write read it here, not over HTTP.
         if (settingsScope) retainAccountSettingsRawSnapshot(settingsScope, paramsForSettings.version, opened.raw);
         if (

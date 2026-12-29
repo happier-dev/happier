@@ -5,12 +5,11 @@ import type { SessionListRenderableSession } from '../../domains/session/listing
 import type { Machine, Session } from '../../domains/state/storageTypes';
 import type { SessionListIndexItem } from '../../domains/sessionList/sessionListIndex';
 import { applyLocalSettings, type LocalSettings } from '../../domains/settings/localSettings';
-import { applySettings, markFastDefaultSettingsSnapshot, isFastDefaultSettingsSnapshot, projectRuntimeAccountSettings, settingsDefaults, settingsParse, type Settings } from '../../domains/settings/settings';
+import { applySettings, markFastDefaultSettingsSnapshot, isFastDefaultSettingsSnapshot, projectRuntimeAccountSettings, settingsDefaults, type Settings } from '../../domains/settings/settings';
 import {
-    loadAccountSettings,
     prepareAccountSettingsScopeForActivation,
-    saveAccountSettings,
-    cacheAccountSettings,
+    resolveAccountSettings,
+    saveResolvedAccountSettings,
     saveActiveAccountSettingsScope,
 } from '../../domains/state/accountSettingsPersistence';
 import {
@@ -94,12 +93,13 @@ export type SettingsDomain = {
     /** Server-produced status for the accepted Settings version; never persisted as a preference. */
     settingsRemoteAlertPolicyStatus: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'] | null;
     localSettings: LocalSettings;
-    /** `pendingSettings`: this App's unsaved choices, kept when a newer saved document is carried forward. */
+    /** `pendingSettings`: this App's changes still waiting for the Home; without it, those kept on this device. */
     applySettingsLocal: (delta: Partial<Settings>, pendingOnDevice?: boolean, pendingSettings?: Partial<Settings>) => void;
     applySettings: (settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
     activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => Promise<void>;
     clearSettingsScope: () => void;
-    applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'], pendingSettings?: Partial<Settings>) => void;
+    /** Returns false if this device could not store them. */
+    applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'], pendingSettings?: Partial<Settings>) => boolean;
     /**
      * `persist: false` applies a runtime-only value (the embed's text scale): the store changes, the
      * device's saved local settings and their change events do not.
@@ -221,21 +221,6 @@ function buildSettingsProjectionState<S extends SettingsDomain & SettingsDomainD
     };
 }
 
-function loadParsedAccountSettings(scope: AccountSettingsScope): { settings: Settings; version: number | null } {
-    const loaded = loadAccountSettings(scope);
-    return {
-        settings: settingsParse(loaded.settings),
-        version: loaded.version,
-    };
-}
-
-/** Another tab may have saved a newer version than the one this App knows; its document wins, with this App's own unsaved choices. */
-function readNewerSavedSettings(scope: AccountSettingsScope, knownVersion: number, pendingSettings: Partial<Settings> = {},
-    saved = loadAccountSettings(scope)): { settings: Settings; version: number } | null {
-    return saved.version != null && saved.version > knownVersion
-        ? { settings: applySettings(settingsParse(saved.settings), pendingSettings), version: saved.version } : null;
-}
-
 export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDependencies>({
     set,
     get,
@@ -286,6 +271,8 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
         : parsedSettings;
     safeSetPreferredLanguageFromSettings(settings.preferredLanguage);
     const localSettings = loadLocalSettings();
+    /** The document the Home accepted, below the settings shown with the changes still waiting. */
+    const acceptedBelow = new WeakMap<Settings, Settings>();
 
     function projectSettings(state: S, incoming: Settings, nextVersion: number | null, nextScope: AccountSettingsScope | null,
         remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']): S {
@@ -311,13 +298,29 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                     setPreferredLanguageFromSettings(selected);
                     if (getPreferredLanguage() === previousLanguage) return current;
                     // Activation and the existing settings subscription notification are atomic.
-                    return { ...current, settings: projectRuntimeAccountSettings({ ...current.settings }) };
+                    const settings = projectRuntimeAccountSettings({ ...current.settings });
+                    acceptedBelow.set(settings, acceptedBelow.get(current.settings) ?? current.settings);
+                    return { ...current, settings };
                 });
             }).catch((error: unknown) => {
                 console.error('Failed to load preferred language; keeping the current locale:', error);
             });
         }
         return projected;
+    }
+
+    /** Every change of an Account's settings: computed afresh from the newest accepted document and what still waits. */
+    function settle(state: S, scope: AccountSettingsScope, event: Omit<Parameters<typeof resolveAccountSettings>[1], 'held'>,
+        durableElsewhere = false, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']): { state: S; stored: boolean } {
+        const isActiveScope = areAccountSettingsScopesEqual(state.settingsScope, scope);
+        const resolved = resolveAccountSettings(scope, { ...event, ...(isActiveScope
+            ? { held: { settings: acceptedBelow.get(state.settings) ?? state.settings, version: state.settingsVersion } } : {}) });
+        const stored = saveResolvedAccountSettings(scope, resolved, durableElsewhere);
+        if (!isActiveScope) return { state, stored };
+        const projected = projectSettings(state, resolved.settings, resolved.version, scope,
+            resolved.tookIncoming ? remoteAlertPolicyStatus : undefined);
+        acceptedBelow.set(projected.settings, resolved.accepted);
+        return { state: projected, stored };
     }
 
     return {
@@ -329,25 +332,20 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
         localSettings,
         applySettingsLocal: (delta, pendingOnDevice, pendingSettings) =>
             set((state) => {
-                const newer = state.settingsScope
-                    ? readNewerSavedSettings(state.settingsScope, state.settingsVersion ?? 0, pendingSettings) : null;
-                const settingsVersion = newer?.version ?? state.settingsVersion;
-                const newSettings = applySettings(newer?.settings ?? state.settings, delta);
-                const reconciledSettings = reconcileSettingsReferences(state.settings, newSettings);
-                if (reconciledSettings === state.settings && !newer) {
-                    return state;
-                }
                 if (state.settingsScope) {
-                    const persist = pendingOnDevice ? cacheAccountSettings : saveAccountSettings;
-                    persist(state.settingsScope, reconciledSettings, settingsVersion ?? 0);
-                } else {
-                    saveSettings(reconciledSettings, state.settingsVersion ?? 0);
+                    return settle(state, state.settingsScope, { local: delta, waiting: pendingSettings }, pendingOnDevice).state;
                 }
-                return projectSettings(state, reconciledSettings, settingsVersion, state.settingsScope);
+                const newSettings = reconcileSettingsReferences(state.settings, applySettings(state.settings, delta));
+                if (newSettings === state.settings) return state;
+                saveSettings(newSettings, state.settingsVersion ?? 0);
+                return projectSettings(state, newSettings, state.settingsVersion, null);
             }),
         applySettings: (nextSettings, nextVersion, remoteAlertPolicyStatus) => {
             const { settingsScope, applySettingsForScope } = get();
-            if (settingsScope) return applySettingsForScope(settingsScope, nextSettings, nextVersion, remoteAlertPolicyStatus);
+            if (settingsScope) {
+                applySettingsForScope(settingsScope, nextSettings, nextVersion, remoteAlertPolicyStatus);
+                return;
+            }
             set((state) => {
                 if (state.settingsVersion === nextVersion && remoteAlertPolicyStatus !== undefined) {
                     return projectSettings(state, state.settings, nextVersion, null, remoteAlertPolicyStatus);
@@ -363,12 +361,14 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
             await prepareAccountSettingsScopeForActivation(scope, legacyScopes);
             prepareAccountProfileScopeForActivation(scope, legacyScopes);
             set((state) => {
-                const loaded = loadParsedAccountSettings(scope);
+                const { settings, accepted, version } = resolveAccountSettings(scope, {});
                 if (legacyScopes.some(legacyScope => areAccountSettingsScopesEqual(
                     readThemeProfileLegacyAccountScope(), legacyScope,
                 ))) writeThemeProfileLegacyAccountScope(scope);
                 saveActiveAccountSettingsScope(scope);
-                return projectSettings(state, loaded.settings, loaded.version, scope);
+                const projected = projectSettings(state, settings, version, scope);
+                acceptedBelow.set(projected.settings, accepted);
+                return projected;
             });
         },
         clearSettingsScope: () =>
@@ -376,24 +376,15 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                 saveActiveAccountSettingsScope(null);
                 return projectSettings(state, settingsDefaults, null, null);
             }),
-        applySettingsForScope: (scope, nextSettings, nextVersion, remoteAlertPolicyStatus, pendingSettings) =>
+        applySettingsForScope: (scope, settings, version, remoteAlertPolicyStatus, pendingSettings) => {
+            let stored = false;
             set((state) => {
-                const isActiveScope = areAccountSettingsScopesEqual(state.settingsScope, scope);
-                const saved = loadAccountSettings(scope);
-                if (saved.version == null || saved.version < nextVersion) {
-                    cacheAccountSettings(scope, nextSettings, nextVersion);
-                } else if (!isActiveScope || (state.settingsVersion !== null && state.settingsVersion >= nextVersion)) {
-                    if (isActiveScope && state.settingsVersion === nextVersion && remoteAlertPolicyStatus !== undefined) {
-                        return projectSettings(state, state.settings, nextVersion, scope, remoteAlertPolicyStatus);
-                    }
-                    return state;
-                }
-                if (!isActiveScope) return state;
-                // Another tab may have saved this version already, or a newer one that a late update must not undo.
-                const newer = readNewerSavedSettings(scope, nextVersion, pendingSettings, saved);
-                if (newer) return projectSettings(state, newer.settings, newer.version, scope);
-                return projectSettings(state, nextSettings, nextVersion, scope, remoteAlertPolicyStatus);
-            }),
+                const settled = settle(state, scope, { incoming: { settings, version }, waiting: pendingSettings }, true, remoteAlertPolicyStatus);
+                stored = settled.stored;
+                return settled.state;
+            });
+            return stored;
+        },
         applyLocalSettings: (delta, options) =>
             set((state) => {
                 const previousLocalSettings = state.localSettings;

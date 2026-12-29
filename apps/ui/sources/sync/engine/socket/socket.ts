@@ -2177,7 +2177,6 @@ export async function handleUpdateContainer(params: {
             applySettingsForScope: (scope, settings, version) =>
                 shouldContinue() ? storage.getState().applySettingsForScope(scope, settings, version, accountUpdate.remoteAlertPolicyStatus, params.getPendingSettings?.()) : undefined,
             getLocalSettings: () => storage.getState().settings,
-            getPendingSettings: params.getPendingSettings,
             log,
         });
     } else if (updateData.body.t === 'new-machine') {

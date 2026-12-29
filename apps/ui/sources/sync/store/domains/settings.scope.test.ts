@@ -190,13 +190,14 @@ describe('createSettingsDomain scoped account settings', () => {
         expect(readLastUsedBackendSelection(scopeA).lastUsedAgent).toBe('codex');
         expect(getState().settings.lastUsedAgent).toBeNull();
         expect(getState().settings.terminalConnectLegacySecretExportEnabled).toBe(true);
-        expect(getState().settings.analyticsOptOut).toBe(settingsDefaults.analyticsOptOut);
+        // The person's change still waits for the Home and counts here already.
+        expect(getState().settings.analyticsOptOut).toBe(true);
         expect(store.has('settings')).toBe(false);
         expect(store.has('pending-settings')).toBe(false);
         expect(loadAccountSettings(scopeA)).toMatchObject({
             settings: expect.objectContaining({
                 terminalConnectLegacySecretExportEnabled: true,
-                analyticsOptOut: settingsDefaults.analyticsOptOut,
+                analyticsOptOut: true,
             }),
             version: null,
         });
@@ -251,13 +252,12 @@ describe('createSettingsDomain scoped account settings', () => {
 
         expect(readLastUsedBackendSelection(scopeA).lastUsedAgent).toBe('codex');
         expect(getState().settings.lastUsedAgent).toBeNull();
-        expect(getState().settings.analyticsOptOut).toBe(settingsDefaults.analyticsOptOut);
+        // The person's change still waits for the Home and counts here already.
+        expect(getState().settings.analyticsOptOut).toBe(true);
         expect(store.has('settings')).toBe(false);
         expect(store.has('pending-settings')).toBe(false);
         expect(loadAccountSettings(scopeA)).toMatchObject({
-            settings: expect.objectContaining({
-                analyticsOptOut: settingsDefaults.analyticsOptOut,
-            }),
+            settings: expect.objectContaining({ analyticsOptOut: true }),
             version: null,
         });
         expect(loadAccountSettings(scopeA).settings).not.toHaveProperty('lastUsedAgent');
@@ -303,7 +303,7 @@ describe('createSettingsDomain scoped account settings', () => {
 
         expect(loadAccountSettings(scopeA)).toMatchObject({
             settings: expect.objectContaining({ analyticsOptOut: true }),
-            version: 0,
+            version: null,
         });
         expect(loadAccountSettings(scopeB)).toMatchObject({
             settings: expect.objectContaining({ analyticsOptOut: false }),

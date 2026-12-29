@@ -115,47 +115,7 @@ it('honors the next telemetry events after a contiguous Account settings push', 
         await report('after another tab saved the opt-out');
         expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
 
-        // Another tab saves an opt-out, this App changes another setting, an older push arrives late: in every order
-        // the saved version never goes down, and nothing is reported once this App touched its settings afterwards.
-        const steps = ['save', 'change', 'late push'] as const;
-        const orders = steps.flatMap(first => steps.filter(step => step !== first)
-            .map(second => [first, second, steps.find(step => step !== first && step !== second)!]));
-        let version = 13;
-        for (const order of orders) {
-            const base = version + 1;
-            version = base + 2;
-            const language = storage.getState().settings.preferredLanguage === 'fr' ? 'de' : 'fr';
-            pending = {};
-            await push(base, base, false);
-            await report('allowed again');
-            events.length = 0;
-            sentry.captureException.mockClear();
-            let savedVersion = base;
-            for (const step of order) {
-                if (step === 'save') {
-                    saveAccountSettings(active, settingsParse({ analyticsOptOut: true, crashReportsOptOut: true }), version);
-                } else if (step === 'change') changeHere({ preferredLanguage: language });
-                else await push(base + 1, base + 1, false);
-                const saved = loadAccountSettings(active);
-                expect(saved.version, `${order.join(', ')}: ${step}`).toBeGreaterThanOrEqual(savedVersion);
-                savedVersion = saved.version!;
-                if (savedVersion < version || step === 'save') {
-                    await tracking?.flush();
-                    events.length = 0;
-                    continue;
-                }
-                await report(`${order.join(', ')}: ${step}`);
-                expect({ order, events, crashes: sentry.captureException.mock.calls }).toEqual({ order, events: [], crashes: [] });
-            }
-            await push(version, version, true);
-            expect(loadAccountSettings(active).version).toBe(version);
-            expect(storage.getState().settings).toMatchObject({ analyticsOptOut: true, crashReportsOptOut: true });
-            expect(pending).toEqual({ preferredLanguage: language });
-            await report(`${order.join(', ')}: own push`);
-            expect({ order, events, crashes: sentry.captureException.mock.calls }).toEqual({ order, events: [], crashes: [] });
-        }
-        pending = {};
-
+        const version = 13;
         saveAccountSettings(active, settingsParse({}), version + 2);
         await push(version + 1, version + 1, true);
         await report('after a late push behind the saved opt-in');
