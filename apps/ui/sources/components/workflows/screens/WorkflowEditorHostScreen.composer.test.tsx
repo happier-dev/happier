@@ -1080,6 +1080,82 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it.each(['start the unsaved draft', 'report an incomplete draft'] as const)('repository Test run can %s', async scenario => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { router } = await import('expo-router');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const path = '.happier/workflows/test-draft.yaml';
+        const workflow = `repo:${path}`;
+        const project = { machineId: 'machine-1', directory: '/repo' };
+        const definition = createWorkflowDefinitionFixture({ blocks: [
+            { kind: 'wait', id: 'review', document: { text: 'Saved contents', references: [], attachments: [] } },
+        ] });
+        const document = { kind: 'happier.workflow', version: 1, title: 'Repository draft', definition } as const;
+        const read = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: () => ({ workflow, path, digest: 'a'.repeat(64), consent: 'trusted', document,
+                yaml: 'kind: happier.workflow' }),
+        });
+        const start = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
+        if (!start) throw new Error('Expected the Run start boundary');
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, { ...read,
+            async handle(url, init) { return await read.handle(url, init) ?? start.handle(url, init); } });
+        home.answer(appliedHome.serverId, storageRoute, { status: 404, body: { error: 'run_not_found' } });
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
+        const screen = await renderScreen(<AppPaneProvider>
+            <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
+        </AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        try {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            const body = () => screen.root.findByType(WorkflowEditorBody);
+            const draft = body().props.draftStore.get();
+            const step = draft.blocks[0];
+            if (step?.kind !== 'wait') throw new Error('Expected the repository Wait step');
+            if (scenario === 'report an incomplete draft') {
+                const { firstBlockingWorkflowIssue, validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
+                const { formatWorkflowIssueText } = await import('../editor/workflowIssueText');
+                const incomplete = { ...draft, blocks: [] };
+                const issue = firstBlockingWorkflowIssue(validateWorkflowEditorDraft(incomplete));
+                if (!issue) throw new Error('Expected a blocking draft issue');
+                await act(async () => body().props.onChange(incomplete));
+                await screen.pressByTestIdAsync('workflow-repository-editor-view:flow');
+                await screen.pressByTestIdAsync('workflow-repository-editor-test-run');
+                await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-repository-editor-flow-unavailable')?.props.children).toBe(formatWorkflowIssueText(issue, incomplete)));
+                expect(startRequests()).toHaveLength(0);
+                return;
+            }
+            await act(async () => body().props.onChange({ ...draft, blocks: [{ ...step, document: {
+                text: 'Unsaved changes', references: [], attachments: [],
+            } }] }));
+            expect(screen.findHostByTestId('workflow-repository-editor-run-now')?.props.disabled).toBe(true);
+            vi.mocked(router.push).mockClear();
+            await screen.pressByTestIdAsync('workflow-repository-editor-test-run');
+            await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+            const runButton = await vi.waitFor(() => {
+                const button = screen.findHostByTestId('workflow-run-inputs-run');
+                expect(button?.props.disabled).toBe(false);
+                return button!;
+            });
+            expect(startRequests()).toHaveLength(0);
+            await act(async () => { invokeTestInstanceHandler(runButton, 'onPress'); });
+            await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
+            expect(startRequests()[0]).toMatchObject({
+                source: { kind: 'inline', definition: { blocks: [{ id: 'review', document: { text: 'Unsaved changes' } }] } },
+            });
+            await waitForHomeGovernance(() => expect(body().props.testRunId).toBe(startRequests()[0]?.runId));
+            expect(body().props.draftStore.get().blocks[0].document.text).toBe('Unsaved changes');
+            expect(router.push).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('treats the original YAML as an edit after a visual save', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');

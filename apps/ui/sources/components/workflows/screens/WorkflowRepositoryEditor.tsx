@@ -18,7 +18,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, firstBlockingWorkflowIssue, toWorkflowRunDefinition, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
 import { readRepositoryWorkflowEditorSeed } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { useWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -37,10 +37,13 @@ import { WorkspaceLocalChangesBody } from '@/components/projects/scm/WorkspaceLo
 import { saveRepositoryWorkflowEditorDefinition } from '../editor/saveWorkflowEditorDefinition';
 import { repositoryWorkflowTitle, resolveRepositoryWorkflowProblem } from '../presentation/repositoryWorkflowPresentation';
 import { WorkflowStartDetailsBody } from '../run/WorkflowStartDetails';
+import { useWorkflowComposerStart } from '../run/useWorkflowComposerStart';
+import { useWorkflowRunComposerModal } from '../run/useWorkflowRunComposerModal';
 import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { useWorkflowEditorHistory, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
 import { readWorkflowDocumentClipboard, reviewImportedWorkflowDocument, useCopyWorkflowDocument, workflowClipboardMenuActions } from '../editor/workflowEditorInterchange';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { WorkflowManualStartClause } from '../sentence/WorkflowSentenceView';
 import { describeWorkflowInputRepair } from '../presentation/workflowBlockedReasonText';
 import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
@@ -326,6 +329,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         </>} machineName={machineName}
         pending={pending} authorized={authorized} dirty={dirty} setDirty={setVisualDirty} readFile={readFile}
         onSave={(readDraft, compareConflict) => save({ readDraft, compareConflict })}
+        onTestPreparationError={error => { if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error)); }}
         onShowYaml={showYaml}
         onRun={() => { if (isCurrent()) setRun(true); }}
         menuActions={[
@@ -385,6 +389,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     authorized: boolean;
     setDirty: (dirty: boolean) => void;
     onSave: (readDraft: ReadVisualDraft, compareConflict: () => void) => Promise<boolean>;
+    onTestPreparationError: (error: unknown) => void;
     onShowYaml: (readDraft: () => Promise<string | null>) => Promise<void>;
     onRun: () => void;
     readFile: ReadComparisonFile;
@@ -495,11 +500,16 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         ...workflowClipboardMenuActions('workflow-repository-editor', copy, editable ? paste : undefined),
         ...(props.menuActions ?? []),
     ];
-    const readCheckedDefinition = async () => {
+    const readCheckedDefinition = async (revealIssue = false) => {
         if (field.current?.() === false) return null;
         if (code.current !== null) await code.current();
         const validation = readValidation.current?.();
-        return validation?.valid ? validation.normalizedDefinition ?? null : null;
+        if (validation?.valid) return validation.normalizedDefinition ?? null;
+        if (revealIssue && validation && mounted.current && props.lifetime.isCurrent()) {
+            const issue = firstBlockingWorkflowIssue(validation);
+            if (issue !== null) commands.current?.revealIssue(formatWorkflowIssueText(issue, draftStore.get()));
+        }
+        return null;
     };
     const saveDraft = useEventCallback(async () => {
         let writtenSnapshot = savedSnapshot.current;
@@ -511,6 +521,29 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
                 : { kind: props.document.kind, version: props.document.version, ...authored, definition };
         }, () => { void compareWithFile({ afterSaveConflict: true }); });
         if (saved && mounted.current) savedSnapshot.current = writtenSnapshot;
+    });
+    const [testRun, setTestRun] = React.useState<Readonly<{
+        runId: string;
+        definition: Parameters<typeof toWorkflowRunDefinition>[0];
+    }> | null>(null);
+    const testRunAnchorRef = React.useRef<View>(null);
+    const startTest = useWorkflowComposerStart({
+        project: props.seed.project,
+        accountLifetime: props.lifetime,
+        testRun: true,
+        onStarted: (result, _serverId, definition) => setTestRun({ runId: result.run.id, definition }),
+    });
+    useWorkflowRunComposerModal({ open: startTest.composerProps !== null, props: startTest.composerProps,
+        accountLifetime: props.lifetime, anchorRef: testRunAnchorRef, waitForStart: true });
+    const onTestRun = useEventCallback(async () => {
+        const checked = await readCheckedDefinition(true).catch(error => {
+            if (mounted.current) props.onTestPreparationError(error);
+            return null;
+        });
+        if (checked === null || !mounted.current || !props.lifetime.isCurrent()) return;
+        const definition = toWorkflowRunDefinition(checked);
+        startTest.start({ name: draftStore.get().name, description: authored.description ?? '', definition,
+            source: { kind: 'inline', definition } });
     });
     return <RepositoryWorkflowSaveBuffers.Provider value={buffers}><WorkflowEditorBody accountLifetime={props.lifetime} draftStore={draftStore}
         commandsRef={commands} documentPresentation={{ editable }}
@@ -528,6 +561,8 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onSave={props.dirty && editable ? () => { void saveDraft(); } : undefined}
         onRunNow={() => { if (!props.dirty && !props.pending) props.onRun(); }}
         runPending={props.dirty || props.pending || !props.authorized}
+        onTestRun={editable ? onTestRun : undefined} testRunPending={startTest.composerProps !== null}
+        testRunAnchorRef={testRunAnchorRef} testRunId={testRun?.runId} testRunDefinition={testRun?.definition}
         saveStatus={props.pending ? { kind: 'saving' } : props.dirty ? { kind: 'unsaved' } : { kind: 'saved', savedAtMs: null }}
         savePending={props.pending} menuActions={menuActions} reviewNotice={props.notice}
         testIDPrefix="workflow-repository-editor" /></RepositoryWorkflowSaveBuffers.Provider>;

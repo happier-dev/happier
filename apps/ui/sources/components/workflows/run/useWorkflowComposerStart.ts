@@ -27,6 +27,7 @@ type InlineStartSelection = Pick<WorkflowStartSelection, 'name' | 'description' 
 type PendingStart = Readonly<{
     entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'] }>;
     lifetime: ActiveServerAccountScopeLifetime;
+    testRun?: true;
     subject?: WorkflowRunNowRequest['subject'];
     taskInputs?: Readonly<Record<string, JsonValue>>;
     reviewedInputs: WorkflowPluginSourceV1['definition']['inputs'];
@@ -60,7 +61,8 @@ export function useWorkflowComposerStart(params: Readonly<{
     /** Stable contextual Start identity; direct instance consumers may omit it. */
     intentKey?: string;
     prepareOrigin?: PendingStart['prepareOrigin'];
-    onStarted: (result: WorkflowRunStartResultV1, serverId: string) => void;
+    testRun?: true;
+    onStarted: (result: WorkflowRunStartResultV1, serverId: string, definition: PendingStart['entry']['definition']) => void;
 }>) {
     const [pending, setPending] = React.useState<PendingStart | null>(null);
     const pendingRef = React.useRef(pending);
@@ -117,7 +119,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         if (admitted === null || !isCurrent()) return;
         pendingRunIdRef.current = null;
         setPending(null);
-        onStartedRef.current(admitted, selected.lifetime.scope.serverId);
+        onStartedRef.current(admitted, selected.lifetime.scope.serverId, entry.definition);
     }, [mounted, params.intentKey, params.project, runNow]);
 
     const start = React.useCallback((
@@ -164,7 +166,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             && (options?.reuseInputs || sameStrictJsonValue(dismissed.source, entry.source, { omitUndefinedObjectMembers: true })) ? dismissed : null;
         const next = { entry, lifetime, values: retained?.values ?? draft, rawTextValues: retained?.rawTextValues ?? draft,
             roleOverrides: retained?.roleOverrides, visibleTeamId: retained?.visibleTeamId, project: options?.project ?? params.project,
-            subject: params.subject, taskInputs, reviewedInputs, origin: { current: params.origin },
+            subject: params.subject, taskInputs, reviewedInputs, origin: { current: params.origin }, testRun: params.testRun,
             originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,
             retainedDraft: text, mainInputName: main?.name ?? null, prepareOrigin: params.prepareOrigin };
         pendingRef.current = next;
@@ -172,7 +174,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             roleOverrides: next.roleOverrides, visibleTeamId: next.visibleTeamId });
         setPending(next);
         return true;
-    }, [clearRefusal, directory, params.accountLifetime, params.intentKey, params.onComplete, params.origin, params.originSession, params.prepareOrigin, params.project, params.subject, runNow]);
+    }, [clearRefusal, directory, params.accountLifetime, params.intentKey, params.onComplete, params.origin, params.originSession, params.prepareOrigin, params.project, params.subject, params.testRun, runNow]);
 
     const cancel = React.useCallback(() => {
         pendingRef.current = null;
@@ -230,6 +232,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         visibleTeamId: pending.visibleTeamId,
         onChangeVisibleTeamId: changeVisibleTeamId,
         workflowName: pending.entry.title,
+        testRun: pending.testRun,
         preview: pending.entry.description,
         machineId: pending.project?.machineId,
         directory: pending.project?.directory,

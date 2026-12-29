@@ -455,6 +455,7 @@ export type WorkflowEditorBodyProps = Readonly<{
     onRunNow?: () => void;
     /** Runs the saved revision for real without replacing or saving this draft. */
     onTestRun?: () => void;
+    testRunPending?: boolean;
     /** This editor's latest test run, whose step outputs the Step I/O overlay shows when no Run is debugged. */
     testRunId?: string | null;
     testRunDefinition?: WorkflowDefinitionV1 | null;
@@ -1888,6 +1889,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // under it, and Test run waits in `⋯` as on a phone. No name is cut, whatever the language.
     const bandFolded = toolBand && bandNarrow;
     const testRunBeside = toolBand && !bandNarrow;
+    const testRunPending = props.testRunPending ?? runPending;
     // A phone's bar holds one primary: Undo and Redo lead "…", so an edit never pushes Run now out of it (FINAL-1211).
     const phoneHistory = phoneNavigation && hasPageCommands ? props.history : undefined;
     const { canUndo, canRedo } = useWorkflowEditorHistoryAvailability(phoneHistory);
@@ -1899,7 +1901,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         // On a phone Test run is an occasional check in `⋯`, its launcher anchored to that menu. The wide band
         // draws it as the bordered secondary beside Run now (lab `wc-eh`).
         ...(props.onTestRun !== undefined && !testRunBeside ? [{ id: 'test-run', title: t('workflows.testRun.title'),
-            testID: `${testIDPrefix}-test-run`, disabled: runPending === true,
+            testID: `${testIDPrefix}-test-run`, disabled: testRunPending === true,
             onSelect: props.onTestRun }] : []),
         // Workflow settings: the transient drawer (a sheet on a phone), closed with Esc.
         { id: 'workflow-settings', title: t('workflows.run.stepIo.workflowSettings'), testID: `${testIDPrefix}-workflow-settings`,
@@ -1976,7 +1978,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <View ref={props.testRunAnchorRef} collapsable={false}>
             <RoundButton testID={`${testIDPrefix}-test-run`} display="secondary" title={t('workflows.testRun.title')}
                 leading={<Icon name="flask" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
-                disabled={runPending === true} onPress={props.onTestRun} />
+                disabled={testRunPending === true} onPress={props.onTestRun} />
         </View>
     );
     const band = !toolBand ? null : {
