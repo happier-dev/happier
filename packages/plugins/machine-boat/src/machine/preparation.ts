@@ -51,8 +51,14 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
   const effect = (path: string, body: unknown) => http(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   async function pause() { signal?.throwIfAborted(); await wait(); signal?.throwIfAborted(); }
   function failure(error: unknown, operation: Operation, fallback: string) {
-    return projectMachineProvisionerActionFailure(error, () => unknown(operation, signal?.aborted || error instanceof DOMException && error.name === 'AbortError'
-      ? 'cancelled' : error instanceof BoatNativeError ? error.code : fallback));
+    return projectMachineProvisionerActionFailure(error, () => {
+      if (error instanceof BoatNativeError && error.code === 'native_delete_blocked') {
+        const { deletion: _deletion, ...builder } = operation;
+        return unknown(builder, error.code);
+      }
+      return unknown(operation, signal?.aborted || error instanceof DOMException && error.name === 'AbortError'
+        ? 'cancelled' : error instanceof BoatNativeError ? error.code : fallback);
+    });
   }
   async function locate(operation: Operation): Promise<Operation> {
     if (operation.sandboxId) return operation;

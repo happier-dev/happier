@@ -1,34 +1,35 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
-import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { readManagedMachinePresetPreparationPreferenceV1,
+    type ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { ManagedMachinePresetListResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import type { StoredCredentials } from '@/persistence';
+import { createManagedPresetHydrator } from './presetHydration';
 import { withUnattendedPresetPreparationDeliveryV1, type UnattendedPresetPreparationEvidenceV1 } from '@happier-dev/protocol/actions/managedPresetPreparationApproval';
-import { ActionExecuteFailureSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { MachinePresetActionOutputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
-import { ManagedMachinePresetGetResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { dispatchOriginalAccountAction, readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, readExternalActionRequesterInvocation, type ReadInstalledMachine } from '@/api/externalActionExecutionAuthorization';
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
-import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { ManagedMachineControllerError } from './controllerErrors';
 import type { ManagedMachineReconciliationInput } from './reconcile';
-import { createManagedPresetHydrator, type ManagedPresetHydrator } from './presetHydration';
 
-type PreparationProviderFacts = Pick<UnattendedPresetPreparationEvidenceV1,
+type PreparationProviderFacts = Pick<Extract<UnattendedPresetPreparationEvidenceV1, { savedRebuildConsent?: undefined }>,
     'provisionerBilling' | 'selectedBilling' | 'placement' | 'prices'>;
+type PreparationDelivery = Pick<UnattendedPresetPreparationEvidenceV1, 'accountId' | 'installationId'>
+    & (PreparationProviderFacts | Readonly<{ savedRebuildConsent: true }>);
 
 type FirstUsePreparation = Readonly<{
     input: ManagedMachineReconciliationInput['input'];
     options: ManagedMachineReconciliationInput['options'];
     machine: ManagedMachineReconciliationInput['machine'];
-    hydrator: ManagedPresetHydrator;
 }>;
 
 function prepareAdmissionUnavailable(phase: 'prepare.admission_ports' | 'prepare.operation_result'): ManagedMachineControllerError {
@@ -49,8 +50,8 @@ function readPrepareAdmissionStage(error: unknown) {
 }
 
 /** First-use preparation can spend only the starter's existing requester custody. */
-export async function rebuildManagedPresetAtFirstUse(params: FirstUsePreparation, background?: Omit<UnattendedPresetPreparationEvidenceV1, 'input'>): Promise<boolean> {
-    const { input, options, machine, hydrator } = params;
+async function dispatchFirstUsePreparation(params: FirstUsePreparation, background: PreparationDelivery): Promise<boolean> {
+    const { input, options, machine } = params;
     const context = options.context;
     const authorization = context?.externalActionExecutionAuthorization;
     const requester = readRequesterAccountActionContext(authorization);
@@ -72,11 +73,10 @@ export async function rebuildManagedPresetAtFirstUse(params: FirstUsePreparation
                 credentials: requester.credentials, serverHttpBaseUrl: requester.serverHttpBaseUrl,
                 serverIdentityId: machine.homeId, authority: childAuthority, requesterCustody: authorization,
                 invocation: readExternalActionRequesterInvocation({ ...childContext, authority: childAuthority }), signal: options.signal,
-                ...(background ? {
-                    withMachineDelivery: (childAuthorization, deliver) => withUnattendedPresetPreparationDeliveryV1(
-                        childAuthorization, { ...background, input: preparation }, deliver),
-                } : {}) });
-            return observeManagedChildApprovalExecution({ execution, ...(background ? {} : { context: childContext }), signal: options.signal,
+                withMachineDelivery: (childAuthorization, deliver) => withUnattendedPresetPreparationDeliveryV1(
+                    childAuthorization, { ...background, input: preparation }, deliver),
+            });
+            return observeManagedChildApprovalExecution({ execution, signal: options.signal,
                 expectedOrigin: { actionId, requestId: childContext.actionRequestId!, accountId: authorization.binding.accountId,
                     serverIdentityId: machine.homeId, machineId: target.machineId },
                 isCurrent: requester.isCustodyCurrent ?? requester.isCurrent,
@@ -92,28 +92,6 @@ export async function rebuildManagedPresetAtFirstUse(params: FirstUsePreparation
     const terminal = completed ? readActionOperationTerminalResultV1(completed) : null;
     if (!terminal) throw prepareAdmissionUnavailable('prepare.operation_result');
     if (!terminal.ok) throw ManagedMachineControllerError.fromActionFailure(terminal, MACHINE_PRESET_PREPARE_ACTION_ID_V1);
-    if (background) return true;
-    const authority = readExternalActionBindingAuthority(authorization.binding, context.authority);
-    const readContext: ActionExecutorContext = { surface: context.surface, authority, actionCaller: context.actionCaller };
-    const deps = createAccountServerActionDeps({ token: requester.credentials.token, credentials: requester.credentials,
-        serverId: context.serverId ?? configuration.activeServerId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
-        serverIdentityId: machine.homeId, isCredentialCurrent: requester.isCustodyCurrent ?? requester.isCurrent });
-    const readPreset = async () => {
-        const result = await deps.machinePresetAction!({ actionId: 'machines.presets.get',
-            input: { homeId: machine.homeId, id: machine.preset!.id }, context: readContext, signal: options.signal });
-        const failure = ActionExecuteFailureSchema.safeParse(result);
-        if (failure.success) throw ManagedMachineControllerError.fromActionFailure(failure.data, 'machines.presets.get');
-        return ManagedMachinePresetGetResultV1Schema.parse(result);
-    };
-    const requesterHydrator = createManagedPresetHydrator({ ...input, credentials: requester.credentials,
-        serverUrl: requester.serverHttpBaseUrl });
-    const completedPreset = await readPreset();
-    if (completedPreset.kind !== 'found') throw new ManagedMachineControllerError('credential_unavailable');
-    await requesterHydrator.withPresetDefinition(completedPreset.preset, async completedContent => {
-        const prepared = completedContent.prepared;
-        if (!prepared) throw new ManagedMachineControllerError('credential_unavailable');
-        await hydrator.replacePreparation(machine, prepared, options.signal);
-    }, options.signal);
     return true;
 }
 
@@ -127,6 +105,7 @@ export function scheduleManagedPresetPreparationAtFirstUse(params: FirstUsePrepa
     credentialConfigurations: ManagedMachinePresetPreparationBindingV1['credentialConfigurations'];
     readCliIdentity(signal: AbortSignal): Promise<string>;
     providerFacts: PreparationProviderFacts;
+    savedRebuildConsent?: true;
 }>): void {
     const { input, machine, options } = params;
     const signal = input.preparationShutdownSignal;
@@ -165,7 +144,8 @@ export function scheduleManagedPresetPreparationAtFirstUse(params: FirstUsePrepa
             const binding = createManagedMachinePresetPreparationBindingV1({ content: params.content,
                 credentialConfigurations: params.credentialConfigurations, machineId: controller.machineId, cliIdentity });
             const prior = params.content.prepared;
-            if ((prior?.status === 'failed' || prior?.status === 'cancelled') && sameStrictJsonValue(prior.binding, binding)) return;
+            const status = prior?.status;
+            if (prior && (status === 'failed' || status === 'cancelled') && sameStrictJsonValue(prior.binding, binding)) return;
 
             const identity = createCanonicalJsonSigningInput(projectNativeJsonValueForTransport({
                 homeId: machine.homeId, presetId, controller, binding,
@@ -175,9 +155,10 @@ export function scheduleManagedPresetPreparationAtFirstUse(params: FirstUsePrepa
             ownedAttempts.add(key);
 
             phase = 'execute_prepare';
-            const started = await rebuildManagedPresetAtFirstUse({ ...params, options: { ...options, signal,
+            const evidence = params.savedRebuildConsent ? { savedRebuildConsent: true as const } : params.providerFacts;
+            const started = await dispatchFirstUsePreparation({ ...params, options: { ...options, signal,
                 context: { ...context, externalActionExecutionAuthorization: retained.authorization },
-            } }, { ...params.providerFacts, accountId: original.binding.accountId, installationId: original.binding.installationId });
+            } }, { ...evidence, accountId: original.binding.accountId, installationId: original.binding.installationId });
             if (!started) {
                 // A Home refusal before effect does not consume this image's build.
                 ownedAttempts.delete(key);
@@ -189,4 +170,73 @@ export function scheduleManagedPresetPreparationAtFirstUse(params: FirstUsePrepa
             await retained.dispose().catch(error => report(error, 'release_requester'));
         }
     })().catch(error => report(error, 'retain_requester'));
+}
+
+/** The online builder revisits the current saved choices once per daemon start. */
+export async function rebuildManagedPresetsAfterUpdate(params: Readonly<{
+    credentials: StoredCredentials;
+    accountId: string;
+    installationId: string;
+    homeId: string;
+    machineId: string;
+    serverId: string;
+    serverUrl: string;
+    signal: AbortSignal;
+    list: NonNullable<ActionExecutorDeps['machinePresetAction']>;
+    readMachine: ReadInstalledMachine;
+    waitForCompletion: NonNullable<ManagedMachineReconciliationInput['input']['waitForActionOperationCompletion']>;
+}>): Promise<void> {
+    const { credentials, accountId, installationId, homeId, machineId, serverId, serverUrl, signal } = params;
+    const authority = 'account_automation' as const;
+    const surface = 'rpc' as const;
+    const caller = { kind: 'host' as const };
+    const context = { authority, surface, actionCaller: caller, serverId, serverIdentityId: homeId };
+    const hydrator = createManagedPresetHydrator({ credentials, serverUrl });
+    const target = { kind: 'machine' as const, machineId };
+    let cursor: string | undefined;
+    do {
+        signal.throwIfAborted();
+        const rawPage = await params.list({ actionId: 'machines.presets.list', input: { homeId, ...(cursor ? { cursor } : {}) },
+            context, signal });
+        const page = ManagedMachinePresetListResultV1Schema.safeParse(rawPage);
+        if (!page.success || page.data.kind !== 'listed') return;
+        cursor = page.data.cursor;
+        for (const preset of page.data.presets) {
+            signal.throwIfAborted();
+            if (preset.archivedAt !== undefined || (preset.owner.kind === 'account' && preset.owner.accountId !== accountId)) continue;
+            try {
+                const rebuild = await hydrator.withPresetDefinition(preset, async content => {
+                    const status = content.prepared?.status;
+                    const preference = readManagedMachinePresetPreparationPreferenceV1(content.launch?.provider, content.preparation);
+                    return preference?.enabled === true && preference.whenHappierUpdates === 'rebuild-automatically'
+                        && content.prepared?.binding.machineId === machineId
+                        && (status === 'ready' || status === 'building' || content.prepared.previousImage !== undefined);
+                }, signal, { requireAccountAuthorship: true, verifyPresetTeam: true });
+                if (!rebuild) continue;
+                const input = { homeId, id: preset.id, expectedRevision: preset.revision, machineId };
+                const result = await dispatchOriginalAccountAction({ actionId: MACHINE_PRESET_PREPARE_ACTION_ID_V1, input,
+                    requestId: randomUUID(), target, credentials, readExecutorMachine: params.readMachine,
+                    serverHttpBaseUrl: serverUrl, serverIdentityId: homeId, authority, invocation: { caller, authority, surface }, signal,
+                    withMachineDelivery: (authorization, deliver) => withUnattendedPresetPreparationDeliveryV1(
+                        authorization, { input, accountId, installationId, savedRebuildConsent: true }, deliver),
+                });
+                if (!result?.ok) {
+                    // Team listings include members with read access. Home checks Manage before dispatch.
+                    if (preset.owner.kind === 'team' && result?.errorCode === 'credential_scope_denied'
+                        && result.effectAttempted === false) continue;
+                    logger.warnLocalFile('[managed-preset.background-prepare] Startup admission refused', {
+                        presetId: preset.id, code: result?.errorCode, phase: result?.failureCause?.phase,
+                    });
+                    continue;
+                }
+                const accepted = MachinePresetActionOutputSchemasV1[MACHINE_PRESET_PREPARE_ACTION_ID_V1].safeParse(result.result);
+                if (accepted.success) await params.waitForCompletion({ accountId, machineId }, accepted.data.operationId);
+            } catch (error) {
+                if (signal.aborted) return;
+                logger.warnLocalFile('[managed-preset.background-prepare] Startup preparation failed', {
+                    presetId: preset.id, ...readUnexpectedActionErrorDiagnosticV1(error),
+                });
+            }
+        }
+    } while (cursor);
 }

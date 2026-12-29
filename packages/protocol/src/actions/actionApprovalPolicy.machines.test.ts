@@ -33,6 +33,23 @@ describe('unattended Machine preset preparation', () => {
     });
   });
 
+  it('accepts a paid build only with saved rebuild consent bound to the exact admission', () => {
+    const evidence = { accountId: 'requester', installationId: 'installation', input,
+      provisionerBilling: { ...local, location: 'cloud' as const }, placement: 'remote' as const,
+      prices: [{ amount: '1' }], savedRebuildConsent: true as const };
+    const args = { actionId, spec: getActionSpec(actionId), input, settings: normalizeActionsSettingsV1({ v: 1 }),
+      context: { surface: 'agent', authority: 'account_automation',
+        externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+          v: 1, token: 'home-signed-child', binding,
+        }) } satisfies ActionExecutorContext,
+      unattendedPresetPreparation: evidence };
+    expect(resolveActionApprovalRouting(args).required).toBe(false);
+    expect(resolveActionApprovalRouting({ ...args, input: { ...input, expectedRevision: 8 } }).required).toBe(true);
+    expect(resolveActionApprovalRouting({ ...args, settings: normalizeActionsSettingsV1({
+      v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+    }) }).required).toBe(true);
+  });
+
   it.each([
     ['local', local, 'controller-local', [], binding, 'unattended_local_preset_preparation'],
     ['cloud', { ...local, location: 'cloud' }, 'controller-local', [], binding, 'interactive_approval_required'],

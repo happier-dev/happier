@@ -430,7 +430,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             try {
                 return await withBoundDriver(params, signal, async (_driver, _credentials, host) =>
                     await prepareMachinePresetOnHost({ ...request, signal, context: { ...request.context, signal } },
-                        { ...host, machineId: params.machineId, serverBaseUrl: params.serverBaseUrl }));
+                        { ...host, machineId: params.machineId, serverBaseUrl: params.serverBaseUrl, daemonShutdownSignal: shutdown }));
             } catch (error) {
                 // The generic executor hides a thrown error's code; this owner's typed failure keeps it, as its siblings do.
                 if (error instanceof ManagedMachineControllerError) return error.toActionFailure(MACHINE_PRESET_PREPARE_ACTION_ID_V1);

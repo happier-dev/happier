@@ -2464,9 +2464,14 @@ A ready artifact matching the saved preparation binding supplies the complete
 launch choices. The provider checks native availability when it uses those
 choices. Launch or setup changes still select a cold launch. The optional encrypted
 `preparation.whenHappierUpdates` preference defaults to `update-at-start`.
-`rebuild-automatically` requests the existing finite Prepare on first use after
-a supplier CLI identity change. Outside fresh Lima Session placement, a refusal
-leaves the selected warm launch and CLI replacement in place.
+`rebuild-automatically` lets the online builder prepare stale images when the
+daemon starts and also allows background Prepare at first use. Both preferences
+launch a still-usable old image with CLI replacement while a build is pending.
+The prepared record carries one previous image when replacement is active or
+its cleanup is outstanding. Older strict readers reject the unknown previous
+image field before a write or cleanup can drop either image reference. Once replacement and retirement settle successfully,
+the owner writes the ordinary ready record and older readers can use it again.
+Earlier admitted launch snapshots keep their existing format.
 
 Fresh Lima Session sandboxes reuse a current prepared image by default. If
 the preset has no usable prepared image recorded, the Session starts cold and

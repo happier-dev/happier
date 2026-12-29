@@ -58,8 +58,7 @@ import { initializeManagedMachineEnrollmentPolicies } from './enrollmentPolicy';
 import { readManagedOpaquePresetReview } from './presetHydration';
 import type { ManagedPresetHydrator } from './presetHydration';
 import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
-import { readManagedMachinePresetPreparationV1, resolveManagedMachinePresetPreparationV1,
-    type ManagedMachinePresetPreparationDecisionV1 } from '@happier-dev/cli-common/machines/managed';
+import { resolveManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed';
 import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { resolveManagedGuestCliBuildIdentity, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { readManagedGuestCliLocalBuildPayloadMetadata } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
@@ -69,7 +68,7 @@ import { readMachineProvisionerActionRolesV1,
     type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { rebuildManagedPresetAtFirstUse, scheduleManagedPresetPreparationAtFirstUse } from './presetPreparationRebuild';
+import { scheduleManagedPresetPreparationAtFirstUse } from './presetPreparationRebuild';
 import { selectManagedPresetPreparationCliDelivery } from './presetPreparationCli';
 import { logger } from '@/ui/logger';
 
@@ -671,7 +670,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
         prepareAcquire: async (machine, configuration, captureConfiguration) => {
             const hydrator = params.hydrator;
             if (!hydrator?.isOpaque(machine) || !retainedProvisioner) return { machine };
-            let content = hydrator.readPresetDefinition(machine);
+            const content = hydrator.readPresetDefinition(machine);
             if (!content?.launch || !machine.preset) throw new ManagedMachineControllerError('credential_unavailable');
             if (!configuration && preparationEnabled) configuration = await captureConfiguration();
             if (!configuration) return { machine };
@@ -690,12 +689,12 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                     })).identity;
                     const authoredContent = content;
                     let selectedCliIdentity: string | undefined;
-                    const prepareLater = () => {
-                        if (backgroundPreparation && authoredContent.launch && credentialConfigurations) {
+                    const prepareLater = (savedRebuildConsent?: true) => {
+                        if ((savedRebuildConsent || backgroundPreparation) && authoredContent.launch && credentialConfigurations) {
                             const definition = { ...authoredContent, launch: authoredContent.launch };
                             const credentials = credentialConfigurations;
-                            schedulePreparation = () => scheduleManagedPresetPreparationAtFirstUse({
-                                input: params.input, options: params.options, machine, hydrator, content: definition,
+                            schedulePreparation ??= () => scheduleManagedPresetPreparationAtFirstUse({
+                                input: params.input, options: params.options, machine, content: definition, savedRebuildConsent,
                                 credentialConfigurations: credentials,
                                 providerFacts: { provisionerBilling: retainedProvisioner.definition.billing,
                                     selectedBilling: projection.billing, prices: projection.prices,
@@ -709,19 +708,11 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                         const initial = await resolveManagedMachinePresetPreparationV1({ content: { ...content, preparation }, credentialConfigurations: credentialConfigurations!,
                             readCliIdentity: () => readCliIdentity(params.options.signal) });
                         if (initial.kind !== 'cold') selectedCliIdentity = initial.cliIdentity;
-                        let decision: ManagedMachinePresetPreparationDecisionV1 = initial;
                         if (initial.kind === 'cold' && initial.reason !== 'building' && initial.reason !== 'disabled') prepareLater();
-                        if (initial.kind === 'rebuild' && backgroundPreparation) prepareLater();
-                        if (initial.kind === 'rebuild' && !backgroundPreparation) {
-                            const rebuilt = await rebuildManagedPresetAtFirstUse({ input: params.input, options: params.options, machine, hydrator });
-                            if (rebuilt) {
-                                content = hydrator.readPresetDefinition(machine)!;
-                                decision = readManagedMachinePresetPreparationV1({ content, preparationDefaults: retainedProvisioner.definition.preparation,
-                                    cliIdentity: initial.cliIdentity, credentialConfigurations: credentialConfigurations! });
-                            } else {
-                                decision = { ...initial, kind: 'warm', updateCli: true };
-                            }
-                        }
+                        if (initial.kind === 'rebuild') prepareLater(true);
+                        const decision = initial.kind === 'rebuild'
+                            ? { ...initial, kind: 'warm' as const, updateCli: true as const }
+                            : initial;
                         if (decision.kind === 'warm') {
                             const preparedLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
                                 descriptor: retainedProvisioner.definition, artifact: decision.artifact });

@@ -5,7 +5,9 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { ManagedMachinePresetGetResultV1Schema, PresetMutationResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { readManagedMachinePresetPreparationPreferenceV1,
+    type ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { readUnattendedPresetPreparationEvidenceV1 } from '@happier-dev/protocol/actions/managedPresetPreparationApproval';
 import { MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1,
     readMachineProvisionerSelectionForLaunchV1, readMachineProvisionerActionRolesV1,
     type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -43,12 +45,13 @@ type PrepareRequest = Parameters<NonNullable<ActionExecutorDeps['machinePresetPr
 /** Installed host binding for the preset owner's existing finite operation. */
 export async function prepareMachinePresetOnHost(request: PrepareRequest, host: Readonly<{
     homeId: string; machineId: string; installationId: string; serverBaseUrl: string;
-    registry: ResolvedExecutablePluginRuntimeRegistry; isCurrent(): boolean;
+    registry: ResolvedExecutablePluginRuntimeRegistry; isCurrent(): boolean; daemonShutdownSignal?: AbortSignal;
     readCredentialConfigurationRevision: ConnectedAccountPurposeBindingOwner['readCredentialConfigurationRevision'];
 }>) {
     const { input, context, signal } = request;
     const authorization = context.externalActionExecutionAuthorization;
     const requester = readRequesterAccountActionContext(authorization);
+    const automaticRebuild = readUnattendedPresetPreparationEvidenceV1(authorization)?.savedRebuildConsent;
     const acceptance = context.operationAcceptance;
     const execute = context.executeHostReviewedChildAction;
     if (!authorization || authorization.binding.actionId !== MACHINE_PRESET_PREPARE_ACTION_ID_V1
@@ -159,6 +162,12 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         if (!content.launch) throw new ManagedMachineControllerError('credential_unavailable');
         context.operationOwnerUpdate?.update({ subjectLabel: content.name });
         const qualified = qualify(content.launch);
+        const preparation = readManagedMachinePresetPreparationPreferenceV1(content.launch.provider, content.preparation,
+            qualified.provisioner.preparation);
+        if (automaticRebuild && (preset.archivedAt !== undefined || preset.revision !== input.expectedRevision
+            || preparation?.enabled !== true || preparation.whenHappierUpdates !== 'rebuild-automatically')) {
+            throw new ManagedMachineControllerError('request_conflict');
+        }
         const credentialConfigurations = await captureManagedMachineRoleCredentialConfigurationsV1({
             authorizations: bindRole(qualified, 'preparationBuild').selected,
             readCredentialConfigurationRevision: host.readCredentialConfigurationRevision,
@@ -181,7 +190,9 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         };
         // Recovery needs the current supplier identity, not a newly archived payload.
         // Reuse this selected guest if the preset owner decides a rebuild is needed.
-        const recoveryGuest = content.prepared?.status === 'building' ? await readGuest(content.launch) : undefined;
+        const incumbentStatus = content.prepared?.status;
+        const recoveryGuest = incumbentStatus === 'building' || content.preparation?.whenHappierUpdates === 'rebuild-automatically'
+            ? await readGuest(content.launch) : undefined;
         const cliIdentity = recoveryGuest ? (await resolveManagedGuestCliBuildIdentity({ homeUrl: host.serverBaseUrl,
             ...recoveryGuest, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
             homeFetchImpl: fetchWithConfiguredHomeTransport,
@@ -192,7 +203,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         let firstRead = true;
         const result = await settleManagedMachinePresetPreparationOperationV1({ operationId: acceptance.operationId,
             expectedRevision: input.expectedRevision, machineId: host.machineId, custody, credentialConfigurations,
-            preparationDefaults: qualified.provisioner.preparation,
+            preparationDefaults: qualified.provisioner.preparation, automaticRebuild, daemonShutdownSignal: host.daemonShutdownSignal,
             readDestroyExecution: async launch => {
                 const destroyId = qualify(launch).provisioner.preparation?.actions.destroy;
                 const destroy = host.registry.contributes.actions.find(candidate => candidate.pluginId === launch.provider.pluginId
@@ -227,7 +238,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
                 destroy: async (body, root) => MachineProvisionerPreparationDestroyResultV1Schema.parse(await invoke(qualify(root.launch), 'preparationDestroy', body, ownedConfigurations(root))),
             },
         });
-        if (result.kind !== 'ready') {
+        if (result.kind !== 'ready' && result.kind !== 'unchanged') {
             const prepared = 'prepared' in result ? result.prepared : undefined;
             const code = 'code' in result ? result.code : prepared?.code
                 ?? (result.kind === 'conflict' ? 'request_conflict' : 'cancelled');

@@ -4514,17 +4514,20 @@ keeps the physical launch warm and selects CLI replacement through the existing
 installer. Fresh Session and standalone Create machine consume the same prepared
 execution decision. Standalone enrollment reuses the matching executable when
 present and still prepares the daemon account, pairs and verifies the service.
-The retained build identity is provenance, not image freshness. The encrypted
-preset's `preparation.whenHappierUpdates` defaults to `update-at-start`. With
-`rebuild-automatically`, first use after a CLI identity change runs the existing
-finite Prepare only when the Session starter can Manage the preset, under their
-own admission and the normal cost review. A Team Use member keeps the warm image
-and CLI replacement. There is no background timer or poller. Running Prepare
-requires retained requester Account custody. A foreign controller with only its
-existing codec keeps the warm image and CLI replacement even for a starter who
-can Manage; the controller never borrows author or daemon sign-in for this action.
-A new Prepare replaces the old owned artifact within its new admission. Archive removes the preset’s
-prepared image through the same operation owner and native destroy, while the
+The encrypted preset's `preparation.whenHappierUpdates` defaults to
+`update-at-start`. With `rebuild-automatically`, the online builder on daemon
+startup checks its saved presets and uses the existing finite Prepare for stale
+images in sequence. Archived presets and presets set to `update-at-start` are
+skipped. A CLI-only change uses the warm image and existing CLI installer in
+both modes. With automatic rebuild enabled, first use can also schedule Prepare
+in the background using the starter's retained requester custody and a signed
+Home Manage admission for that preset revision. The saved automatic choice
+authorizes eligible paid builds. A Team Use member or a foreign controller
+with only codec custody can still use the warm launch and CLI replacement.
+Prepare retains the old artifact until publication of the ready replacement.
+An automatic failure leaves the prior image usable and records the attempted
+CLI identity. Archive removes both owned artifacts through the same operation
+owner and native destroy, while the
 preset rows, revisions and capacity retain their reversible behavior. Restore
 returns it cold; only an explicit Prepare rebuilds the image. When native
 cleanup observes that the exact artifact is absent and the Build identity

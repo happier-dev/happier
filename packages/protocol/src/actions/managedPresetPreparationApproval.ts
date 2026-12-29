@@ -9,11 +9,13 @@ export type UnattendedPresetPreparationEvidenceV1 = Readonly<{
   accountId: string;
   installationId: string;
   input: MachinePresetActionInputV1<typeof MACHINE_PRESET_PREPARE_ACTION_ID_V1>;
+}> & (Readonly<{ savedRebuildConsent: true }> | Readonly<{
+  savedRebuildConsent?: undefined;
   provisionerBilling: BillingCapabilitiesV1;
   selectedBilling?: BillingCapabilitiesV1;
   placement: NonNullable<MachineProvisionerContributionV1['sessionPlacement']>['kind'] | null;
   prices: readonly Pick<MachineProvisionerSelectionProjectionV1['prices'][number], 'amount'>[];
-}>;
+}>);
 
 export type UnattendedPresetPreparationPolicyV1 = Readonly<{
   kind: 'unattended_local_preset_preparation' | 'interactive_approval_required' | 'stale_preparation_admission';
@@ -66,8 +68,9 @@ export function resolveUnattendedPresetPreparationPolicyV1(
     || !sameStrictJsonValue(input, evidence.input)) {
     return { kind: 'stale_preparation_admission' };
   }
-  if (interactiveApprovalRequired || evidence.placement !== 'controller-local' || !isLocalUnbilled(evidence.provisionerBilling)
-    || evidence.selectedBilling && !isLocalUnbilled(evidence.selectedBilling) || !evidence.prices.every(isZeroPrice)) {
+  if (interactiveApprovalRequired || (!evidence.savedRebuildConsent && (evidence.placement !== 'controller-local'
+    || !isLocalUnbilled(evidence.provisionerBilling) || (evidence.selectedBilling && !isLocalUnbilled(evidence.selectedBilling))
+    || !evidence.prices.every(isZeroPrice)))) {
     return { kind: 'interactive_approval_required' };
   }
   return { kind: 'unattended_local_preset_preparation' };

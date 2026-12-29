@@ -44,6 +44,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createExecutionRunLiveWorkProducer } from './executionRunRegistry';
 import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './startup/managedMachinePolicyRuntime';
+import { rebuildManagedPresetsAfterUpdate } from '@/machines/managed/presetPreparationRebuild';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { createRecoveredSessionMachineControlReconciler } from './sessions/reconcileRecoveredSessionMachineControl';
 import { settleRequesterPendingSessionPreparationRefusal } from './sessions/pendingSessionActivationRecovery';
@@ -976,6 +977,7 @@ export async function startDaemon(
       }
       return await client.postAgentDiscussionMessage(publication, options);
     };
+    let startedPresetPreparation = false;
     let managedMachinePolicyRuntime: ReturnType<typeof createDaemonManagedMachinePolicyRuntime> | null = null;
     let confidentialSecretFill: ReturnType<typeof api.createConfidentialSecretFillExecutor> | null = null;
     let confidentialActionInputs: ReturnType<typeof api.createConfidentialActionInputsExecutor> | null = null;
@@ -5107,6 +5109,26 @@ export async function startDaemon(
           }
           await sessionMachineControlRecovery.reconcilePending();
           await refreshServerFeaturesAndBrowserRouteOwners();
+          const preparationClient = apiMachineForSessions;
+          const preparationHost = readInstallationIdentityIfExistsSync();
+          if (!startedPresetPreparation && preparationClient && preparationHost && externalActionAccountId) {
+            void (async () => {
+              const origin = await resolveCurrentMachineExecutionOriginContext(daemonWorkSignal);
+              if (!origin || preparationClient !== apiMachineForSessions || startedPresetPreparation) return;
+              startedPresetPreparation = true;
+              const serverUrl = readDaemonHomeServerHttpBaseUrl();
+              const account = createAccountServerActionDeps({ credentials, token: credentials.token,
+                serverId: configuration.activeServerId, serverHttpBaseUrl: serverUrl, serverIdentityId: origin.serverIdentityId });
+              await rebuildManagedPresetsAfterUpdate({ credentials, accountId: externalActionAccountId,
+                installationId: preparationHost.installationId, homeId: origin.serverIdentityId, machineId: origin.machineId,
+                serverId: configuration.activeServerId, serverUrl, signal: daemonWorkSignal, list: account.machinePresetAction!,
+                readMachine: (id, options) => api.getMachine(id, options),
+                waitForCompletion: (...args) => preparationClient.waitForActionOperationCompletion(...args),
+              });
+            })().catch(error => {
+              if (!daemonWorkSignal.aborted) logger.warn('[DAEMON RUN] Failed to reconcile prepared preset images', error);
+            });
+          }
           renewKeptWorkflowAccountsAtStart?.();
           renewKeptWorkflowAccountsAtStart = undefined;
           pluginRuntimeOwner.reportCurrentAvailability();

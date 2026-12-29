@@ -1,4 +1,10 @@
 import { createHash } from 'node:crypto';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { MachineProvisionerPreparationBuildResultV1Schema, MachineProvisionerPreparationInspectInputV1Schema,
+  MachineProvisionerPreparationInspectResultV1Schema, MachineProvisionerPreparationDestroyInputV1Schema,
+  MachineProvisionerPreparationDestroyResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { advanceManagedMachinePresetPreparationOperationV1, archiveManagedMachinePreset,
+  type ManagedMachinePresetPreparationStorageV1 } from '../../../cli-common/src/machines/managed/presetPreparationOperation.js';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 import * as entry from './index.js';
@@ -17,6 +23,7 @@ const response = (status: number, value: unknown) => ({ status, body: new TextEn
 function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: boolean; foreign?: boolean; refused?: boolean; failed?: boolean; setupExitCode?: number; deletePending?: boolean; deleteBlocked?: boolean; firstDeleteReadUnavailable?: boolean } = {}) {
   let guest = false, saved = false, status = 'saving', waits = 0, deletionAccepted = false;
   let firstDeleteReadUnavailable = options.firstDeleteReadUnavailable;
+  let deleteBlocked = options.deleteBlocked, rejectStaleDeletionRead = false;
   const calls: Request[] = [];
   const snapshot = () => ({ name, sourceSandboxId: options.foreign ? 'bx_abcdefgh' : 'bx_23456789', snapshotId: 'snap-one', createdAt: '2026-11-15T00:00:00Z', status });
   const request = async (request: Request) => {
@@ -31,14 +38,17 @@ function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: bo
     }
     if (path.endsWith('/sandboxes')) return response(200, { ok: true, type: 'sandbox.list', sandboxes: guest ? [{ id: 'bx_23456789' }] : [] });
     if (path.endsWith('/sandboxes/bx_23456789')) {
-      if (method === 'DELETE') { deletionAccepted = true; if (!options.deletePending && !options.deleteBlocked) guest = false; return response(202, { ok: true, type: 'sandbox.deleting', operation: { id: 'bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'sandbox', targetId: 'bx_23456789', status: 'pending' } }); }
+      if (method === 'DELETE') { deletionAccepted = true; if (!options.deletePending && !deleteBlocked) guest = false; return response(202, { ok: true, type: 'sandbox.deleting', operation: { id: 'bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'sandbox', targetId: 'bx_23456789', status: 'pending' } }); }
       if (deletionAccepted && firstDeleteReadUnavailable) {
         firstDeleteReadUnavailable = false;
         return response(503, { ok: false, code: 'service_unavailable' });
       }
       return guest ? response(200, { ok: true, type: 'sandbox.info', sandbox: { id: 'bx_23456789', state: options.failed ? 'cancelled' : 'ready' } }) : response(404, { ok: false, code: 'not_found' });
     }
-    if (path.includes('/deletion-operations/')) return response(200, { ok: true, type: 'deletion.operation', operation: { id: 'bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'sandbox', targetId: 'bx_23456789', status: options.deleteBlocked ? 'blocked' : 'pending' } });
+    if (path.includes('/deletion-operations/')) {
+      if (rejectStaleDeletionRead) throw new PluginError({ code: 'fixture_stale_deletion_read' });
+      return response(200, { ok: true, type: 'deletion.operation', operation: { id: 'bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'sandbox', targetId: 'bx_23456789', status: deleteBlocked ? 'blocked' : 'pending' } });
+    }
     if (path.endsWith('/files/upload-url')) return response(200, { ok: true, type: 'file.upload_url', url: 'https://upload.example/private', method: 'PUT', expiresAt: '2026-11-15T00:15:00Z', path: JSON.parse(new TextDecoder().decode(request.body)).path });
     if (path.endsWith('/commands') && method === 'POST') {
       if (options.lost === 'command') throw new TypeError('lost reply');
@@ -60,7 +70,7 @@ function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: bo
     http: { request: async (input: Request) => ({ finalUrl: input.url, headers: {}, ...await request(input) }) },
     machineProvisioners: { waitForNativeObservation: async () => { waits++; status = 'ready'; if (deletionAccepted) guest = false; if (options.cancelled) throw new DOMException('Cancelled', 'AbortError'); } },
   } as unknown as PluginTestServicesFixture;
-  return { calls, services, finishDeletion: () => { if (deletionAccepted) guest = false; }, setReady: () => { status = 'ready'; }, hasGuest: () => guest, hasSnapshot: () => saved, waits: () => waits };
+  return { calls, services, allowFreshDeletion: () => { deleteBlocked = false; rejectStaleDeletionRead = true; }, finishDeletion: () => { if (deletionAccepted) guest = false; }, setReady: () => { status = 'ready'; }, hasGuest: () => guest, hasSnapshot: () => saved, waits: () => waits };
 }
 
 describe('Boat native preparation through public Actions', () => {
@@ -177,6 +187,73 @@ describe('Boat native preparation through public Actions', () => {
       expect(await restarted.invokeAction('prepare-destroy', { nativeOperation: second.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(deletes()).toHaveLength(1);
     } finally { await restarted.dispose(); }
+  });
+
+  it('Archives a blocked build cleanup by submitting a fresh builder deletion', async () => {
+    const native = fixture({ deleteBlocked: true });
+    const upload = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: native.services });
+    const custody = { mode: 'plain' } as const;
+    let row: Awaited<ReturnType<ManagedMachinePresetPreparationStorageV1['read']>> = {
+      id: 'preset', homeId: 'home', revision: 1, owner: { kind: 'account', accountId: 'owner' },
+      contentEncryptionMode: 'plain', recipients: [],
+      content: { t: 'plain', v: { v: 1, name: 'Boat preset', preparation: { enabled: true },
+        launch: { ...input.input.launch, name: 'Guest' } } },
+    };
+    const storage: ManagedMachinePresetPreparationStorageV1 = {
+      read: async () => row,
+      compareAndSwap: async replacement => {
+        if (replacement.expectedRevision !== row.revision) return { kind: 'conflict', currentRevision: row.revision };
+        row = { ...row, revision: row.revision + 1, content: replacement.content, recipients: replacement.recipients };
+        return { kind: 'saved', preset: row };
+      },
+    };
+    try {
+      const build = await advanceManagedMachinePresetPreparationOperationV1({ operationId, machineId: 'fixture-host',
+        expectedRevision: row.revision, credentialConfigurations: [], storage, custody, composeBuild: async () => ({ input: input.input }),
+        native: {
+          build: async body => MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', body, { surface: 'plugin' })),
+          inspect: async body => MachineProvisionerPreparationInspectResultV1Schema.parse(await kit.invokeAction('prepare-inspect', body, { surface: 'plugin' })),
+          destroy: async body => MachineProvisionerPreparationDestroyResultV1Schema.parse(await kit.invokeAction('prepare-destroy', body, { surface: 'plugin' })),
+        } });
+      expect(build).toMatchObject({ kind: 'failed', prepared: { status: 'failed', code: 'native_delete_blocked',
+        nativeOperationRef: { value: { sandboxId: 'bx_23456789' } } } });
+      expect(native.hasGuest()).toBe(true);
+      const remove = () => archiveManagedMachinePreset({ expectedRevision: row.revision, storage,
+        withCustody: (_preset, run) => run(custody),
+        resolveCleanup: async () => ({ invoke: (role, body) => role === 'preparationDestroy'
+          ? kit.invokeAction('prepare-destroy', MachineProvisionerPreparationDestroyInputV1Schema.parse(body), { surface: 'plugin' })
+          : kit.invokeAction('prepare-inspect', MachineProvisionerPreparationInspectInputV1Schema.parse(body), { surface: 'plugin' }) }),
+        archive: async revision => ({ archived: revision === row.revision }),
+      });
+      const deletes = () => native.calls.filter(call => call.method === 'DELETE'
+        && new URL(call.url).pathname.endsWith('/sandboxes/bx_23456789')).length;
+      const beforeArchive = deletes();
+      await expect(remove()).rejects.toMatchObject({ code: 'native_delete_blocked' });
+      expect(deletes()).toBe(beforeArchive + 1);
+      expect(native.hasGuest()).toBe(true);
+      native.allowFreshDeletion();
+      await expect(remove()).resolves.toEqual({ archived: true });
+      expect(deletes()).toBe(beforeArchive + 2);
+      expect(native.hasGuest()).toBe(false);
+      expect(native.hasSnapshot()).toBe(false);
+    } finally { upload.mockRestore(); await kit.dispose(); }
+  });
+
+  it('keeps the builder without a blocked deletion handle when Archive cleanup is refused by Boat', async () => {
+    const native = fixture({ lost: 'save', deleteBlocked: true });
+    const upload = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: native.services });
+    try {
+      const built = await kit.invokeAction('prepare-build', input, { surface: 'plugin' });
+      if (built.kind !== 'unknown') throw new Error('Expected retained builder');
+      native.setReady();
+      const blocked = await kit.invokeAction('prepare-destroy', { nativeOperation: built.nativeOperationRef }, { surface: 'plugin' });
+      expect(blocked).toMatchObject({ kind: 'unknown', code: 'native_delete_blocked',
+        nativeOperationRef: { value: { sandboxId: 'bx_23456789' } } });
+      expect(blocked.kind === 'unknown' && blocked.nativeOperationRef.value).not.toHaveProperty('deletion');
+      expect(native.hasGuest()).toBe(true);
+    } finally { upload.mockRestore(); await kit.dispose(); }
   });
 
   it.each(['foreign', 'refused', 'failed', 'cancelled', 'deletePending', 'deleteBlocked'] as const)('retains safe cleanup identity for %s without false success', async key => {

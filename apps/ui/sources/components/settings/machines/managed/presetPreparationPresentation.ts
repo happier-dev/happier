@@ -102,7 +102,9 @@ export function describePresetPreparationFailure(
   prepared: PresetPreparedImage | null,
   operation: Pick<ActionOperationSnapshotV1, 'operationId' | 'state' | 'error'> | null,
 ): Readonly<{ reason: string; detail: string | null }> | null {
-  if (prepared?.status === 'failed' && (operation === null || operation.operationId === prepared.operationId)) {
+  if (prepared && (prepared.status === 'failed'
+    || prepared.previousImage && prepared.code === 'native_delete_blocked')
+    && (operation === null || operation.operationId === prepared.operationId)) {
     return {
       reason: describePreparationCause(prepared.code, prepared.nativeCause),
       detail: prepared.code ? describeManagedNativeFailureDiagnostic(prepared.code, prepared.nativeCause) : null,

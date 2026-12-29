@@ -16,8 +16,7 @@ import { ManagedMachinePresetContentV1Schema, ManagedMachinePresetStoredContentV
     openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1,
     resolveManagedMachinePresetResizeOverrideV1,
     rewrapManagedMachinePresetRecipientsV1,
-    replaceManagedMachinePresetPreparationV1, withManagedMachinePresetRecipientDataKeyV1,
-    type ManagedMachinePresetPreparedWriteV1,
+    withManagedMachinePresetRecipientDataKeyV1,
     type ManagedMachinePresetContentV1, type ManagedMachinePresetNativeControlResultV1,
     type ManagedMachinePresetStoredContentCarrierV1, type ManagedMachinePresetStoredContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { ManagedMachinePresetRecipientProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentCarrierV1';
@@ -545,33 +544,6 @@ export function createManagedPresetHydrator(input: Readonly<{
             ...(prepared.presetRecipients === undefined ? {} : { presetRecipients: prepared.presetRecipients }) };
     }
 
-    /** Import only the completed image into the already admitted Machine snapshot. */
-    async function replacePreparation(machine: ManagedMachineFullV1, prepared: ManagedMachinePresetPreparedWriteV1,
-        signal?: AbortSignal): Promise<void> {
-        const snapshot = snapshots.get(machine.id);
-        if (!snapshot || !machine.preset || !samePreset(snapshot.preset, machine.preset)) {
-            throw new ManagedMachineControllerError('credential_unavailable');
-        }
-        const replacement = await withVerifiedAccount(machine.preset.contentEncryptionMode, 'seal', signal, account => {
-            const common = { presetId: snapshot.preset.id, content: snapshot.content,
-                expectedOperationId: snapshot.opened.prepared?.operationId ?? null, prepared };
-            if (snapshot.preset.contentEncryptionMode === 'plain') return replaceManagedMachinePresetPreparationV1({ ...common, mode: 'plain' });
-            if (account.openDataKey) {
-                return withManagedMachinePresetRecipientDataKeyV1({
-                    projection: projectManagedMachinePresetForRecipientV1({
-                        content: snapshot.content, recipients: snapshot.recipients, recipientAccountId: account.accountId,
-                    }),
-                    openDataKey: account.openDataKey,
-                }, dataKey => replaceManagedMachinePresetPreparationV1({ ...common, mode: 'e2ee', dataKey, randomBytes }));
-            }
-            return account.accountKey === undefined ? null : replaceManagedMachinePresetPreparationV1({ ...common, mode: 'e2ee',
-                    recipients: snapshot.recipients, accountId: account.accountId, accountKey: account.accountKey, randomBytes });
-        });
-        if (!replacement) throw new ManagedMachineControllerError('credential_unavailable');
-        snapshots.set(machine.id, { ...snapshot, content: replacement.content,
-            opened: { ...snapshot.opened, prepared: replacement.prepared } });
-    }
-
     async function preparePresetContentReport(machine: ManagedMachineFullV1, report: PresetReportInput,
         signal?: AbortSignal): Promise<ManagedMachinePresetStoredContentV1> {
         return (await preparePresetReport(machine, report, signal)).content;
@@ -739,7 +711,7 @@ export function createManagedPresetHydrator(input: Readonly<{
     }
 
     return { open, openSnapshot, retainOpenedSnapshot, withPresetDefinition, openRecipientProjection, openRead, openReadWithPresetFiles, withE2eePresetRecipientOpener, withE2eeAccountKey, withPreparationCustody, openE2eeDataKey, readRecipientCensus, normalize, prepareAdmissionAcquire, prepareResize, preparePresetContentReport, prepareBoundSetupReport, prepareControllerReport, prepareResizeReport,
-        preparePresetAcquireContent, replacePreparation, rememberReviewedFacts, readReviewedFacts, readSetupDefinition, readPresetDefinition, isOpaque, structural, projectEnrollmentCorrelation };
+        preparePresetAcquireContent, rememberReviewedFacts, readReviewedFacts, readSetupDefinition, readPresetDefinition, isOpaque, structural, projectEnrollmentCorrelation };
 }
 
 export type ManagedPresetHydrator = ReturnType<typeof createManagedPresetHydrator>;
