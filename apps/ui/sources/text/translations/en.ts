@@ -4493,6 +4493,8 @@ const enSettings = {
   permissionsSubtitle: 'Permission mode and approval behavior',
   filesSourceControl: 'Files & source control',
   filesSourceControlSubtitle: 'Editor, diffs, and source control integration',
+  reviews: 'Reviews',
+  reviewsSubtitle: 'How AI explains changes to you, and how reviews are scored.',
   workspaces: 'Workspaces',
   workspacesSubtitle: 'Manage linked workspaces, locations, and checkouts',
 

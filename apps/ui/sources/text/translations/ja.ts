@@ -5489,6 +5489,8 @@ export const ja: TranslationStructure = {
     permissionsSubtitle: '権限モードと承認の動作',
     filesSourceControl: 'ファイルとソース管理',
     filesSourceControlSubtitle: 'エディタ、差分、ソース管理連携',
+    reviews: 'レビュー',
+    reviewsSubtitle: 'AIによる変更の説明と、レビューの採点方法を設定します。',
     workspaces: 'ワークスペース',
     workspacesSubtitle: 'リンク済みワークスペース、場所、チェックアウトを管理',
 

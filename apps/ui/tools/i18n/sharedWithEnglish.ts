@@ -70,7 +70,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'pause', 'payload', 'performance', 'person', 'phase', 'pixel', 'plan', 'planet', 'plugin', 'plugins', 'pool',
         'pools', 'port', 'ports', 'position', 'preset', 'promotion', 'prompt', 'prompts', 'provider', 'pull', 'push',
         'radar', 'reasoner', 'reasoning', 'rebase', 'region', 'registries', 'registry', 'relay', 'release', 'remote',
-        'remotes', 'replay', 'repository', 'review', 'revision', 'rich', 'rollout', 'route', 'runs', 'runtime', 'safe',
+        'remotes', 'replay', 'repository', 'review', 'reviews', 'revision', 'rich', 'rollout', 'route', 'runs', 'runtime', 'safe',
         'sand', 'sandbox', 'sandboxes', 'schema', 'scopes', 'secret', 'secrets', 'server', 'session', 'sessions',
         'setsessionmode', 'sherpa', 'signal', 'simulator', 'skill', 'skills', 'skyline', 'social', 'socket',
         'software', 'sparklines', 'spinner', 'stack', 'standard', 'start', 'stashes', 'status', 'stderr', 'stdio',

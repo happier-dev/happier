@@ -5149,6 +5149,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     permissionsSubtitle: 'Modo de permisos y comportamiento de aprobación',
     filesSourceControl: 'Archivos y control de código fuente',
     filesSourceControlSubtitle: 'Editor, diffs e integración con el control de código fuente',
+    reviews: 'Revisiones',
+    reviewsSubtitle: 'Cómo la IA te explica los cambios y cómo se puntúan las revisiones.',
     workspaces: 'Espacios de trabajo',
     workspacesSubtitle: 'Gestiona espacios de trabajo vinculados, ubicaciones y copias de trabajo',
 

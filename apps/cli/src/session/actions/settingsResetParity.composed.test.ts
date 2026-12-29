@@ -13,6 +13,7 @@ type UiResetHost = Readonly<{
   readSettings(): Readonly<Record<string, unknown>>;
   readStoredSettings(): Readonly<Record<string, unknown>>;
   sourceControlAnchors: readonly string[];
+  reviewAnchors: readonly string[];
   changeUnrelatedSetting(): void;
 }>;
 type UiResetHarnessModule = Readonly<{
@@ -119,21 +120,25 @@ describe('public Settings reset parity', () => {
     expect(host.readStoredSettings()).toEqual({ favoriteMachines: ['unrelated'] });
   });
 
-  it('covers the authored Source control catalog and keeps saved results at their Machine owner', async () => {
+  it('covers the authored Source control and Reviews catalogs and keeps saved results at their Machine owner', async () => {
     const uiHost = uiHarness.createSettingsResetParityHost({ initial: {}, mutationSnapshot: {}, mutationServices: services });
     const anchorFor = (id: string) => id === 'askWithoutSessionTarget' ? `files.${id}` : `sourceControl.${id}`;
-    // The model for commit messages is set on the background tasks page; its address stayed the same.
+    // The model for commit messages is set on the background tasks page, the walkthrough and quality
+    // preferences on Reviews; their addresses stayed the same.
     expect([...Object.keys(values).filter(id => id !== 'commitMessageAgent').map(anchorFor), 'sourceControl.savedWalkthroughs',
       'sourceControl.aiSuggestionsUsage', 'sourceControl.gitIdentity', 'files.trackAgentEdits', 'files.imageBackground'].sort())
-      .toEqual([...uiHost.sourceControlAnchors].sort());
+      .toEqual([...uiHost.sourceControlAnchors, ...uiHost.reviewAnchors].sort());
     const cli = executor(createCliSettingsDeclarationAction({}));
-    const authoredAnchors = new Set(uiHost.sourceControlAnchors);
+    const authoredAnchors = new Set([...uiHost.sourceControlAnchors, ...uiHost.reviewAnchors]);
     const catalogs: SettingsDeclarationDescriptorV1[][] = [];
     for (const [owner, surface] of [[cli, 'cli'], [executor(uiHost.settingsDeclarationAction), 'ui']] as const) {
-      const list = await owner.execute('settings.list', { pageId: 'sourceControl' }, { surface });
-      if (!list.ok) throw new Error(JSON.stringify(list));
-      const listed = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(list.result);
-      const authored = listed.items.filter(item => authoredAnchors.has(item.anchor));
+      const listed: SettingsDeclarationDescriptorV1[] = [];
+      for (const pageId of ['sourceControl', 'reviews']) {
+        const list = await owner.execute('settings.list', { pageId }, { surface });
+        if (!list.ok) throw new Error(JSON.stringify(list));
+        listed.push(...SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(list.result).items);
+      }
+      const authored = listed.filter(item => authoredAnchors.has(item.anchor));
       expect(authored.map(item => item.anchor).sort()).toEqual([...authoredAnchors].sort());
       catalogs.push(authored);
       expect(await owner.execute('settings.get', { anchor: 'sourceControl.savedWalkthroughs' }, { surface }))

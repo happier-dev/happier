@@ -11,6 +11,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { REVIEWS_SETTINGS } from '@/components/settings/reviews/reviewsSettings';
 import type { ScmDiffSummaryFailurePresentation } from '@/sync/domains/scm/diffSummary/state';
 import { t } from '@/text';
 import { SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS } from '@/hooks/session/useSessionExecutionRunLaunchability';
@@ -126,7 +128,7 @@ export function useSummaryModelChoice(): Readonly<{ choosing: boolean; choose: (
 /** Opens the setting that turns Explain changes on: the next step of a refusal for it being off. */
 export function useOpenExplainChangesSetting(): () => void {
     const router = useRouter();
-    return React.useCallback(() => { router.push(SETTINGS_ROUTES.sourceControl as never); }, [router]);
+    return React.useCallback(() => { router.push(buildSettingHref(SETTINGS_ROUTES.reviews, REVIEWS_SETTINGS.settings.explainChanges) as never); }, [router]);
 }
 
 /**

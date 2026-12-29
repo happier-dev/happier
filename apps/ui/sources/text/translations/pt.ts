@@ -5258,6 +5258,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       permissionsSubtitle: 'Modo de permissões e comportamento de aprovações',
     filesSourceControl: 'Arquivos e controle de código-fonte',
     filesSourceControlSubtitle: 'Editor, diffs e integração com controle de código-fonte',
+    reviews: 'Revisões',
+    reviewsSubtitle: 'Como a IA explica as alterações para você e como as revisões são pontuadas.',
     workspaces: 'Espaços de trabalho',
     workspacesSubtitle: 'Gerencie workspaces vinculados, locais e checkouts',
 

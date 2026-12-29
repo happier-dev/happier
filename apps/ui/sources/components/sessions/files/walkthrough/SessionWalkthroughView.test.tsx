@@ -1565,7 +1565,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
         expect(generationCalls()).toEqual([]);
         expect(screen.getTextContent()).toContain('“Explain changes” is off.');
         await screen.pressByTestIdAsync('walkthrough-start-options-enable-explain');
-        expect(boundary.router!.spies.push).toHaveBeenCalledWith('/settings/source-control');
+        expect(boundary.router!.spies.push).toHaveBeenCalledWith('/settings/reviews?setting=sourceControl.explainChanges');
         // Turning it on clears the refusal and Start works again.
         await act(async () => getStorage().setState((state) => ({ settings: { ...state.settings, 'scm.diffSummary.enabled': true } })));
         await vi.waitFor(() => expect(screen.findByTestId('walkthrough-start')?.props.disabled).toBe(false));

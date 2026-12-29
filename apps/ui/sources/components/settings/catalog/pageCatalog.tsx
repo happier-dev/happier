@@ -531,6 +531,14 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         icon: ({ theme }) => <Icon name="git-branch" size={16} color={theme.colors.text.secondary} />,
                     },
                     {
+                        id: 'reviews',
+                        titleKey: 'settings.reviews',
+                        subtitleKey: 'settings.reviewsSubtitle',
+                        route: SETTINGS_ROUTES.reviews,
+                        keywordsKey: 'settingsSearchKeywords.reviews',
+                        icon: ({ theme }) => <Icon name="git-pull-request" size={16} color={theme.colors.text.secondary} />,
+                    },
+                    {
                         id: 'attachments',
                         titleKey: 'settings.attachments',
                         subtitleKey: 'settings.attachmentsSubtitle',

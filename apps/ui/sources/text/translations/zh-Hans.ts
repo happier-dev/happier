@@ -4920,6 +4920,8 @@ export const zhHans: TranslationStructure = {
     permissionsSubtitle: '权限模式与批准行为',
     filesSourceControl: '文件与源代码管理',
     filesSourceControlSubtitle: '编辑器、差异对比与源代码管理集成',
+    reviews: '评审',
+    reviewsSubtitle: 'AI 如何向你解释变更，以及评审如何评分。',
     workspaces: '工作区',
     workspacesSubtitle: '管理已关联的工作区、位置和签出',
 

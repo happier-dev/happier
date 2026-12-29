@@ -4996,6 +4996,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       permissionsSubtitle: 'Tryb uprawnień i zachowanie zatwierdzeń',
       filesSourceControl: 'Pliki i kontrola źródeł',
       filesSourceControlSubtitle: 'Edytor, diffy i integracja z kontrolą źródeł',
+      reviews: 'Przeglądy',
+      reviewsSubtitle: 'Jak AI wyjaśnia Ci zmiany i jak oceniane są przeglądy.',
       workspaces: 'Obszary robocze',
       workspacesSubtitle: 'Zarządzaj powiązanymi obszarami roboczymi, lokalizacjami i checkoutami',
 

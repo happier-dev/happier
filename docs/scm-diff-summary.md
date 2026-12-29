@@ -1428,7 +1428,8 @@ admission alone does not prove backend provisioning or saved linkage. Provenance
 changes only when the canonical host binds the new Run. Ask this session switches
 back to the Session Agent. There is no second composer or silent fresh reviewer.
 
-Source control settings retain `scm.diffSummary.*`. Explain changes defaults on;
+The Reviews page in Settings holds `scm.diffSummary.*` under its existing `sourceControl.*`
+anchors; a Source control link to one of them opens Reviews. Explain changes defaults on;
 Prepare after each turn defaults off and uses completed durable
 checkpoint receipts only, with the existing dedupe owner. It does not prefetch
 pending/PR sources. The machine result owner coalesces concurrent generation for

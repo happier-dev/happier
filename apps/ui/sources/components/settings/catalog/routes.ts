@@ -87,6 +87,7 @@ export const SETTINGS_ROUTES = {
     toolRendering: '/settings/session/tool-rendering',
     handoff: '/settings/session/handoff',
     sourceControl: '/settings/source-control',
+    reviews: '/settings/reviews',
     attachments: '/settings/attachments',
     servers: '/settings/server',
     serversAdd: '/settings/server/add',

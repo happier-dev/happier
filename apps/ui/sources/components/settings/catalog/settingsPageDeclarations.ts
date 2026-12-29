@@ -50,6 +50,7 @@ import { COORDINATION_SETTINGS } from '@/components/settings/coordination/coordi
 import { HANDOFF_SETTINGS } from '@/components/settings/session/handoffSettings';
 import { TOOL_RENDERING_SETTINGS } from '@/components/settings/session/toolRenderingSettings';
 import { SOURCE_CONTROL_SETTINGS } from '@/components/settings/sourceControl/sourceControlSettings';
+import { REVIEWS_SETTINGS } from '@/components/settings/reviews/reviewsSettings';
 import { HOMES_ADD_SETTINGS, SERVERS_SETTINGS } from '@/components/settings/server/serverSettings';
 import { SYSTEM_STATUS_SETTINGS } from '@/components/settings/systemStatus/systemStatusSettings';
 import { NOTIFICATIONS_SETTINGS } from '@/components/settings/notifications/notificationsSettings';
@@ -185,6 +186,7 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     HANDOFF_SETTINGS,
     TOOL_RENDERING_SETTINGS,
     SOURCE_CONTROL_SETTINGS,
+    REVIEWS_SETTINGS,
     SERVERS_SETTINGS,
     HOMES_ADD_SETTINGS,
     SYSTEM_STATUS_SETTINGS,

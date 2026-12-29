@@ -5089,6 +5089,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         permissionsSubtitle: 'Mode de permisos i comportament d’aprovació',
         filesSourceControl: 'Fitxers i control de versions',
         filesSourceControlSubtitle: 'Editor, diffs i integració amb el control de versions',
+        reviews: 'Revisions',
+        reviewsSubtitle: 'Com la IA t’explica els canvis i com es puntuen les revisions.',
         workspaces: 'Espais de treball',
         workspacesSubtitle: 'Gestiona espais de treball enllaçats, ubicacions i checkouts',
 

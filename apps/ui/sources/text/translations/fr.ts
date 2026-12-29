@@ -4975,6 +4975,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     permissionsSubtitle: 'Mode de permission et comportement des approbations',
     filesSourceControl: 'Fichiers et gestion de version',
     filesSourceControlSubtitle: 'Éditeur, diffs et intégration de la gestion de version',
+    reviews: 'Revues',
+    reviewsSubtitle: 'Comment l’IA t’explique les modifications et comment les revues sont notées.',
     workspaces: 'Espaces de travail',
     workspacesSubtitle: 'Gère les workspaces liés, les emplacements et les checkouts',
 

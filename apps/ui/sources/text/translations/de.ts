@@ -4777,6 +4777,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         permissionsSubtitle: 'Berechtigungsmodus und Freigabeverhalten',
         filesSourceControl: 'Dateien & Versionsverwaltung',
         filesSourceControlSubtitle: 'Editor, Diffs und Integration der Versionsverwaltung',
+        reviews: 'Reviews',
+        reviewsSubtitle: 'Wie dir KI Änderungen erklärt und wie Reviews bewertet werden.',
         workspaces: 'Workspaces',
         workspacesSubtitle: 'Verknüpfte Workspaces, Orte und Checkouts verwalten',
 

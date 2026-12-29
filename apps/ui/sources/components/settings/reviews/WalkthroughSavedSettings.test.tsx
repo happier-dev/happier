@@ -153,7 +153,7 @@ describe('Prepare walkthrough preference', () => {
         const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId="approval-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable />);
-        const clearButton = () => screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear');
+        const clearButton = () => screen.findHostByTestId('settings.reviews.savedWalkthroughs.clear');
         await vi.waitFor(() => expect(clearButton()?.props.disabled, screen.getTextContent()).toBe(false));
         expect(lists).toBe(1);
         const costText = t('walkthroughSettings.cost', { amount: new Intl.NumberFormat(undefined,
@@ -163,7 +163,7 @@ describe('Prepare walkthrough preference', () => {
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable={false} />);
         expect(lists).toBe(1);
-        await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.clear');
+        await screen.pressByTestIdAsync('settings.reviews.savedWalkthroughs.clear');
         if (policy === 'require') {
             await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
                 chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal' }),
@@ -214,7 +214,7 @@ describe('Prepare walkthrough preference', () => {
         const view = <WalkthroughSavedSettings explainEnabled machineId="retired-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable />;
-        const clearButtonId = 'settings.sourceControl.savedWalkthroughs.clear';
+        const clearButtonId = 'settings.reviews.savedWalkthroughs.clear';
         const screen = await renderSettingsView(view);
         await vi.waitFor(() => expect(screen.findHostByTestId(clearButtonId)?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync(clearButtonId);
@@ -278,15 +278,15 @@ describe('Prepare walkthrough preference', () => {
         const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId="cleanup-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable />);
-        await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear')?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.clear');
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings.reviews.savedWalkthroughs.clear')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('settings.reviews.savedWalkthroughs.clear');
         await vi.waitFor(() => expect(exists).toBe(false));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('walkthroughSettings.clearMarksCleanupFailed')));
-        expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear') === null).toBe(true);
-        await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retryMarksCleanup')?.props.disabled).toBe(false));
+        expect(screen.findHostByTestId('settings.reviews.savedWalkthroughs.clear') === null).toBe(true);
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings.reviews.savedWalkthroughs.retryMarksCleanup')?.props.disabled).toBe(false));
         const readsBeforeRetry = resultReads;
         cleanupUnavailable = false;
-        const retryButtonId = 'settings.sourceControl.savedWalkthroughs.retryMarksCleanup';
+        const retryButtonId = 'settings.reviews.savedWalkthroughs.retryMarksCleanup';
         if (retryPolicy === 'require') {
             const decline = createDeferred<boolean>();
             vi.mocked(Modal.confirm).mockReturnValueOnce(decline.promise);
@@ -368,16 +368,16 @@ describe('Prepare walkthrough preference', () => {
         const screen = await renderSettingsView(view('online'));
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.unavailableData'));
         await act(async () => { pending.resolve({ success: false, errorCode: 'result_unavailable', error: 'Saved inventory read failed' }); });
-        await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retry')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings.reviews.savedWalkthroughs.retry')).not.toBeNull());
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.unavailableData'));
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.costUnavailable'));
         await screen.update(view('unselected'));
-        expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retry') === null).toBe(true);
+        expect(screen.findHostByTestId('settings.reviews.savedWalkthroughs.retry') === null).toBe(true);
         await screen.update(view('online'));
-        await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retry')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings.reviews.savedWalkthroughs.retry')).not.toBeNull());
         boundary.list = async () => ({ success: true, results: [], count: 0, bytes: 0,
             sevenDayCost: { status: 'unavailable', pricedRunCount: 0, unpricedRunCount: 0, sinceMs: 0, untilMs: 1 } });
-        await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.retry');
+        await screen.pressByTestIdAsync('settings.reviews.savedWalkthroughs.retry');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0\u00A0B' })));
         await screen.update(view('offline'));
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.unavailableData'));
@@ -401,7 +401,7 @@ describe('Prepare walkthrough preference', () => {
             machineAvailability="online"
             prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable={false} />;
         const screen = await renderSettingsView(view('empty'));
-        const clear = () => screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear');
+        const clear = () => screen.findHostByTestId('settings.reviews.savedWalkthroughs.clear');
         // Nothing destructive is offered until the machine says there is something to clear.
         expect(clear()).toBeNull();
         await act(async () => { empty.resolve({ ...listed, results: [], count: 0, bytes: 0 }); });
@@ -412,7 +412,7 @@ describe('Prepare walkthrough preference', () => {
         await screen.update(view('populated'));
         await vi.waitFor(() => expect(clear()?.props.disabled).toBe(false));
         await screen.update(view('offline'));
-        await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retry')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings.reviews.savedWalkthroughs.retry')).not.toBeNull());
         expect(clear()).toBeNull();
         await screen.unmount();
     });
@@ -422,7 +422,7 @@ describe('Prepare walkthrough preference', () => {
             machineAvailability="unselected" prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable />);
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.chooseMachine'));
         expect(screen.getTextContent()).not.toContain(t('settingsSourceControl.page.routing.chooseMachineDescription'));
-        expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear')).toBeNull();
+        expect(screen.findHostByTestId('settings.reviews.savedWalkthroughs.clear')).toBeNull();
         await screen.unmount();
     });
 
@@ -431,7 +431,7 @@ describe('Prepare walkthrough preference', () => {
             machineAvailability="missing" prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable />);
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.waitingMachine', { machine: 'Studio Mac' }));
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.chooseMachine'));
-        expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear')).toBeNull();
+        expect(screen.findHostByTestId('settings.reviews.savedWalkthroughs.clear')).toBeNull();
         await screen.unmount();
     });
 

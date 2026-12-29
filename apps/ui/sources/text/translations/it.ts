@@ -5345,6 +5345,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       permissionsSubtitle: 'Modalità permessi e comportamento delle approvazioni',
       filesSourceControl: 'File e controllo sorgente',
       filesSourceControlSubtitle: 'Editor, diff e integrazione con il controllo sorgente',
+      reviews: 'Revisioni',
+      reviewsSubtitle: 'Come l’IA ti spiega le modifiche e come vengono valutate le revisioni.',
       workspaces: 'Workspace',
       workspacesSubtitle: 'Gestisci workspace collegati, posizioni e checkout',
 

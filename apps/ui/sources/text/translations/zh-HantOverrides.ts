@@ -5014,6 +5014,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         permissionsSubtitle: '權限模式與核准行為',
         filesSourceControl: '檔案與原始碼控制',
         filesSourceControlSubtitle: '編輯器、差異比較與原始碼控制整合',
+        reviews: '審查',
+        reviewsSubtitle: 'AI 如何向你說明變更，以及審查如何評分。',
         workspaces: '工作區',
         workspacesSubtitle: '管理已連結的工作區、位置與簽出',
 

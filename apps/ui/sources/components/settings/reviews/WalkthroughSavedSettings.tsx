@@ -5,7 +5,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { Switch } from '@/components/ui/forms/Switch';
 import { SettingRow } from '@/components/settings/shell/SettingRow';
-import { SOURCE_CONTROL_SETTINGS } from './sourceControlSettings';
+import { REVIEWS_SETTINGS } from './reviewsSettings';
 import { createScmDiffSummarySavedResultOperations } from '@/sync/ops/scmDiffSummary/savedResultOperations';
 import { isScmActionNotRun, normalizeUiScmFacadeResult } from '@/sync/ops/scm/scmActionInvocation';
 import { deleteSavedScmDiffSummaryResults } from '@/sync/ops/scmDiffSummary/generate';
@@ -118,20 +118,20 @@ export function WalkthroughSavedSettings(props: Readonly<{
         } finally { if (binding.isCurrent() && currentKey.current === key) setClearing(false); }
     };
     return <>
-        <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.prepareAfterTurn} showChevron={false} subtitleLines={0}
+        <SettingRow setting={REVIEWS_SETTINGS.settings.prepareAfterTurn} showChevron={false} subtitleLines={0}
             subtitle={[t('walkthroughSettings.prefetchDescription'), !props.explainEnabled ? t('walkthroughSettings.explainOffFirst') : props.modelAvailable ? null : t('walkthroughSettings.chooseModelFirst'), costText].filter(Boolean).join('\n')}
             rightElement={<Switch value={props.prepareAfterTurn} disabled={!props.explainEnabled || (!props.prepareAfterTurn && !props.modelAvailable)}
                 onValueChange={value => { if (!value || props.modelAvailable) props.onPrepareAfterTurn(value); }} />}
             onPress={() => { if (props.explainEnabled && (props.prepareAfterTurn || props.modelAvailable)) props.onPrepareAfterTurn(!props.prepareAfterTurn); }} />
-        <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.savedWalkthroughs} showChevron={false} subtitleLines={0}
+        <SettingRow setting={REVIEWS_SETTINGS.settings.savedWalkthroughs} showChevron={false} subtitleLines={0}
             subtitle={offline ? t('walkthroughSettings.unavailableData') : noMachine ? (props.machineAvailability === 'unselected' || !props.machineName ? t('walkthroughSettings.chooseMachine') : t('walkthroughSettings.waitingMachine', { machine: props.machineName })) : cleanupFailures.length > 0 ? t('walkthroughSettings.clearMarksCleanupFailed') : clearFailed ? t('walkthroughSettings.clearFailed') : available
                 ? t('walkthroughSettings.savedCount', { count: available.count, bytes: formatAppDataBytes(available.bytes, { kind: 'storage' }) })
                 : loading ? t('common.loading') : t('walkthroughSettings.loadFailed')}
             rightElement={noMachine ? null : cleanupFailures.length > 0 ? <RoundButton title={t('common.retry')} size="small" display="secondary"
-                testID="settings.sourceControl.savedWalkthroughs.retryMarksCleanup" disabled={clearing || offline}
+                testID="settings.reviews.savedWalkthroughs.retryMarksCleanup" disabled={clearing || offline}
                 loading={clearing} onPress={() => { void retryMarksCleanup(); }} /> : !offline && !loading && inventory?.success === false ? <RoundButton title={t('common.retry')} size="small" display="secondary"
-                testID="settings.sourceControl.savedWalkthroughs.retry" onPress={() => { void retry(); }} /> : !available || available.count === 0 ? null : <RoundButton title={t('walkthroughSettings.clear')} size="small" display="destructive"
-                testID="settings.sourceControl.savedWalkthroughs.clear" disabled={clearing || offline}
+                testID="settings.reviews.savedWalkthroughs.retry" onPress={() => { void retry(); }} /> : !available || available.count === 0 ? null : <RoundButton title={t('walkthroughSettings.clear')} size="small" display="destructive"
+                testID="settings.reviews.savedWalkthroughs.clear" disabled={clearing || offline}
                 loading={clearing} onPress={() => { void clear(); }} />} />
     </>;
 }

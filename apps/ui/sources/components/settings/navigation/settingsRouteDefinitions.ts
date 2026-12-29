@@ -235,6 +235,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'new', navigator: 'remote-hosts', titleKey: 'settingsRemoteHostsPage.newHostTitle' },
     { name: 'access', navigator: 'remote-hosts', titleKey: 'settingsRemoteHostsPage.accessTitle' },
     { name: 'report-issue', titleKey: 'settings.reportIssue' },
+    { name: 'reviews', titleKey: 'settings.reviews' },
     { name: 'secrets', titleKey: 'settings.secrets' },
     { name: 'server', titleKey: 'settings.servers' },
     { name: 'index', navigator: 'server', titleKey: 'settings.servers' },

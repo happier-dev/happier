@@ -83,6 +83,7 @@ export const SETTINGS_PAGE_IDS = {
     runs: 'runs',
 
     sourceControl: 'sourceControl',
+    reviews: 'reviews',
     attachments: 'attachments',
 
     servers: 'servers',

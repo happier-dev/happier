@@ -689,6 +689,27 @@ describe('useResolvedSettingsPageCatalog', () => {
         }
     });
 
+    it('finds the Review preferences on Reviews, under the anchors they always had', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            for (const [query, anchor] of [
+                ['walkthroughSettings.enabled', 'sourceControl.explainChanges'],
+                ['walkthroughSettings.model', 'sourceControl.summaryModel'],
+                ['walkthroughSettings.outputLanguage', 'sourceControl.outputLanguage'],
+                ['walkthroughSettings.investigateSurroundingFiles', 'sourceControl.investigateSurroundingFiles'],
+                ['walkthroughSettings.prefetch', 'sourceControl.prepareAfterTurn'],
+                ['walkthroughSettings.saved', 'sourceControl.savedWalkthroughs'],
+                ['walkthroughSettings.qualityScoreTitle', 'sourceControl.reviewQualityAggregation'],
+            ]) {
+                const found = hook.getCurrent().search(query!).filter(result => result.setting?.anchor === anchor);
+                expect(found, anchor).toEqual([expect.objectContaining({ id: 'reviews', route: `/settings/reviews?setting=${anchor}` })]);
+            }
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('uses the canonical external-sessions feature decision for navigation and search', async () => {
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
 

@@ -4870,6 +4870,8 @@ export const ru: TranslationStructure = {
     permissionsSubtitle: 'Режим разрешений и поведение подтверждений',
     filesSourceControl: 'Файлы и контроль версий',
     filesSourceControlSubtitle: 'Редактор, diff и интеграция с контролем версий',
+    reviews: 'Проверки',
+    reviewsSubtitle: 'Как ИИ объясняет вам изменения и как оцениваются проверки.',
     workspaces: 'Рабочие области',
     workspacesSubtitle: 'Управление связанными рабочими областями, расположениями и checkout',
 
