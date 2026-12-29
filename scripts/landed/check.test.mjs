@@ -865,6 +865,19 @@ test('a run that is cut off keeps the files that had passed', async t => {
   assert.match(page, /not run: tests of packages\/a: (?!finished)[^\n]*: src\/stuck\.test\.ts\n/u);
 });
 
+test('a report that is cut in half ends its own run and nothing else', async t => {
+  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('apps/stack/bin/hstack-exec', launcher.replace('unset NODE_TEST_CONTEXT', `bin=$copy/node_modules/.bin
+printf '#!/bin/sh\\nhead -c 100 "$1"\\n' >"$bin/cat"; chmod +x "$bin/cat"
+unset NODE_TEST_CONTEXT`));
+  file('one', "it('is one', () => expect(value).toBe(2));");
+  commit('test: add one', 'TWO');
+  const { open, ran } = await tests();
+  assert.equal(ran['packages/a/src/one.test.ts'], undefined);
+  assert.match(open['packages/a/src/one.test.ts'].reason, /its report is cut in half/u);
+});
+
 test('a run of Node tests that is cut off keeps the files that had passed', async t => {
   const { write, commit, tests } = await repositoryWithTests(t);
   write('packages/cli-common/registerSourceRuntime.mjs', '');

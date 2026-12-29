@@ -511,9 +511,12 @@ const COMPILED = /^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"ela
 const runningOn = output => /^\[hstack-exec\] running on (\S+)/mu.exec(output)?.[1];
 function result({ code, output }, minutes, worker) {
   const [reports, said] = [[], []];
-  for (const line of lines(output)) (/^\{"(?:numTotalTestSuites|graph)"/u.test(line) ? reports : said).push(line);
+  for (const line of lines(output)) {
+    if (!/^\{"(?:numTotalTestSuites|graph)"/u.test(line)) said.push(line);
+    else try { reports.push(JSON.parse(line)); } catch { said.push('its report is cut in half'); }
+  }
   const reason = code === 124 ? `stopped after ${minutes} minutes` : tail(said.join('\n')) || `exit ${code}`;
-  return { code, output, worker, reports: reports.map(line => JSON.parse(line)), reason: worker ? `${reason}, on ${worker}` : reason };
+  return { code, output, worker, reports, reason: worker ? `${reason}, on ${worker}` : reason };
 }
 
 /** Runs several commands one after the other in one run (`each` there), so that they ask for one place and share the packages
