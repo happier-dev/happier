@@ -948,14 +948,16 @@ export function createSep3415EventObserverManager(
     const initialBackoffMs = spec.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
     const maxBackoffMs = spec.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
 
+    function readSelectedEvent(rawEvent: McpEventEnvelopeV1): McpEventEnvelopeV1 | null {
+      const event = McpEventEnvelopeV1Schema.parse(rawEvent);
+      return event.name === spec.eventName ? event : null;
+    }
+
     async function processInboundEvent(
-      rawEvent: McpEventEnvelopeV1,
+      event: McpEventEnvelopeV1,
       processOptions?: Readonly<{ deferCursorSave?: boolean; haltCursorAdvance?: boolean }>,
     ): Promise<Sep3415EventSettlementDisposition & { cursor?: string | null }> {
       if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
-      const event = McpEventEnvelopeV1Schema.parse(rawEvent);
-      // Correlation routes the envelope here. Only the selected event marks progress.
-      if (event.name !== spec.eventName) return { kind: 'checkpointSafe' };
 
       const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
 
@@ -1153,7 +1155,10 @@ export function createSep3415EventObserverManager(
                 cursor: lastCursor,
               },
               {
-                onEvent: (event) => {
+                onEvent: (rawEvent) => {
+                  // Correlation routes the envelope here. Only the selected event marks progress.
+                  const event = readSelectedEvent(rawEvent);
+                  if (!event) return;
                   armHeartbeatWatchdog();
                   return enqueueStreamWork(async () => {
                     observing();
@@ -1289,11 +1294,13 @@ export function createSep3415EventObserverManager(
               let batchCursor: string | null = lastCursor;
               let batchCheckpointSafe = true;
               try {
-                for (const event of result.events) {
+                for (const rawEvent of result.events) {
                   if (signal.aborted) {
                     batchCheckpointSafe = false;
                     break;
                   }
+                  const event = readSelectedEvent(rawEvent);
+                  if (!event) continue;
                   const disposition = await processInboundEvent(event, { deferCursorSave: true });
                   if (disposition.kind !== 'checkpointSafe') {
                     batchCheckpointSafe = false;

@@ -2457,6 +2457,21 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       // Stream is STILL attempt 1 (not terminated or reconnected by recoverable error).
       expect(streamRequestIds).toHaveLength(1);
 
+      await server.notification({
+        method: 'notifications/events/event',
+        params: {
+          eventId: 'evt-other-event',
+          name: 'build.deleted',
+          timestamp: '2026-12-09T12:00:00.000Z',
+          data: { ok: true },
+          cursor: 'cur-other-event',
+          _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'recoverableEventError' });
+      expect(checkpointStore.cursors.get('trig-amend-1')).toBe('cur-active-1');
+
       // A quiet stream recovers on a heartbeat while there is no event to admit.
       await server.notification({
         method: 'notifications/events/heartbeat',
