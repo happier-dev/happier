@@ -160,7 +160,7 @@ describe('execution lifecycle restart recovery', () => {
         startSkills: [{ skillId: 'private-skill', files: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: 'dGVzdA==' }] }],
         mcp: { servers: [{ id: 'private-tools', name: 'private_tools', entry: {
           id: 'private-tools', name: 'private_tools', transport: 'http',
-          remote: { url: 'https://tools.example.test' }, env: {}, createdAt: 1, updatedAt: 1,
+          remote: { url: 'https://tools.example.test', headers: {} }, env: {}, createdAt: 1, updatedAt: 1,
         } }] },
       },
     };
