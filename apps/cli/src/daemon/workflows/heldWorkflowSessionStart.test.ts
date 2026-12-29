@@ -23,6 +23,7 @@ import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADE
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
+import * as daemonControl from '@/daemon/controlClient';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -548,6 +549,28 @@ describe('prepareHeldWorkflowSessionStart', () => {
         await expect(stop(bindPressedRestrictedStartToCredentials({ token, encryption: null }, runId, 'carol', null)))
           .resolves.toMatchObject({ kind: 'turn_cancel_unavailable' });
         expect(markedStopped).toEqual([localId]);
+
+        axios.defaults.adapter = async config => {
+          expect(new URL(String(config.url)).pathname).toBe(`/v2/sessions/${sessionId}/pending/${encodeURIComponent(localId)}/discard`);
+          return { status: 200, statusText: 'OK', headers: {}, config, data: { ok: true } };
+        };
+        // Loopback explicit Stop uses the installed Account. A pressed Run's
+        // admitted input is cancelled by the daemon that owns its local runner.
+        const explicitStop = vi.spyOn(daemonControl, 'stopDaemonSession')
+          .mockResolvedValue({ status: 'incomplete', reason: 'explicit_stop_failed' });
+        const retireSession = vi.fn(async (_sessionId: string) => ({ status: 'stopped' as const }));
+        try {
+          const cancel = (requester: StoredCredentials) => runWithServerHttpBaseUrl('http://home.test', () =>
+            cancelSessionInput({ credentials: requester, sessionId, localId }, undefined, retireSession));
+          const other = bindPressedRestrictedStartToCredentials({ token, encryption: null }, runId, 'carol', null);
+          await expect(cancel(other)).resolves.toMatchObject({ kind: 'turn_cancel_unavailable' });
+          expect(retireSession).not.toHaveBeenCalled();
+          await expect(cancel(credentials)).resolves.toEqual({ kind: 'session_stopped' });
+          expect(retireSession).toHaveBeenCalledExactlyOnceWith(sessionId);
+          expect(explicitStop).not.toHaveBeenCalled();
+        } finally {
+          explicitStop.mockRestore();
+        }
       } finally {
         axios.defaults.adapter = adapter;
       }

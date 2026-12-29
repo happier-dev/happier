@@ -925,6 +925,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         return { kind: 'needs_attention' as const, code: cancelled.code };
       }
       switch (cancelled.kind) {
+        case 'session_stopped':
         case 'wait_cancelled': return { kind: 'cancelled' as const, code: 'session_input_cancelled' };
         case 'pending_retired': return { kind: 'cancelled' as const, code: 'session_input_pending_retired' };
         case 'turn_cancel_requested':

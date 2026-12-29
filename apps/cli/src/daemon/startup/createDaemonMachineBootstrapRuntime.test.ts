@@ -1764,8 +1764,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       templateVersion: 1, armingGrantId: 'arming', sealedContent: 'sealed', originProof: { v: 1, accountSignature: Buffer.alloc(3309).toString('base64url') } } }));
     let shuttingDown = false;
     const firstStart = vi.spyOn(restrictedFirstStart, 'createInstalledRestrictedWorkflowFirstStartWorker');
-    const createCoordinator = vi.fn((_input: { enrolledRunAdmission?: { verifyMachineAdmissionCurrent: () => Promise<boolean> } }) =>
-      async () => ({ state: 'succeeded' as const }));
+    type CoordinatorInput = Parameters<NonNullable<Parameters<typeof createDaemonMachineBootstrapRuntime>[0]['createWorkflowRunCoordinatorForMachine']>>[0];
+    const createCoordinator = vi.fn((_input: CoordinatorInput) => async () => ({ state: 'succeeded' as const }));
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
       credentials: { token: `e30.${Buffer.from(JSON.stringify(claimsOfToken)).toString('base64url')}.fixture`, encryption: null },
       api: { machineSyncClient: () => ({}) } as never, resolveCurrentServerIdentityId: () => homeId,
@@ -1783,12 +1783,14 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     // The Run's steps get this computer's own admission for this Account, as long as the computer may work.
     await firstStart.mock.calls[0]![0].coordinate({ runId: 'run', accountCurrentness: { mode: 'e2ee' } } as never,
       { runDataKey: new Uint8Array(32), recipientKeyEnvelopes: [{ encryptedDataKey: 'key' }], ownerWriteRecipient: { publicKey: 'AA==' }, launchFacts: {} } as never);
-    const { enrolledRunAdmission } = createCoordinator.mock.calls[0]![0];
+    const { enrolledRunAdmission, resolveActionRequesterContext } = createCoordinator.mock.calls[0]![0];
     expect(enrolledRunAdmission).toMatchObject({ machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account',
       machineId: 'machine_1', installationId, encryptionMode: 'e2ee' } });
-    expect(await enrolledRunAdmission!.verifyMachineAdmissionCurrent()).toBe(true);
+    const requesterContext = await resolveActionRequesterContext?.();
+    expect(requesterContext?.machineAdmission).toEqual(enrolledRunAdmission!.machineAdmission);
+    expect(await requesterContext?.verifyMachineAdmissionCurrent?.()).toBe(true);
     shuttingDown = true;
-    expect(await enrolledRunAdmission!.verifyMachineAdmissionCurrent()).toBe(false);
+    expect(await requesterContext?.verifyMachineAdmissionCurrent?.()).toBe(false);
   }, 30_000);
 
   it('cancels a pending recovery storage request when the daemon shuts down', async () => {

@@ -885,6 +885,10 @@ export function createDaemonMachineBootstrapRuntime(
         if (!createCoordinator || !automationApiMachine || !isCurrent()) throw new Error('restricted_run_placement_unavailable');
         const run = await createCoordinator({
           machineId: runtimeMachineId, requesterWorkAttributionV1: runCredentials.attribution, enrolledRunAdmission,
+          resolveActionRequesterContext: async () => ({
+            machineAdmission: enrolledRunAdmission.machineAdmission,
+            verifyMachineAdmissionCurrent: enrolledRunAdmission.verifyMachineAdmissionCurrent,
+          }),
           ...options, onCommittedTransition: releaseCompletedWorkflowRuns, runCredentials,
           machineAdmissionTransport: (request, requestOptions) => automationApiMachine.enqueueSessionPendingByMachine(request, requestOptions),
           machineActionDirectTargetTransport: {

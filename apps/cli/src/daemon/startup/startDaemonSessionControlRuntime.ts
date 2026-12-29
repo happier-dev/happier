@@ -19714,7 +19714,18 @@ export async function startDaemonSessionControlRuntime(
     }) =>
       await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId }),
     readInputContinuation: sessionInputRecovery.readInputContinuation,
-    cancelWorkflowSessionInput: input => cancelSessionInput(input, sessionInputRecovery.cancel),
+    cancelWorkflowSessionInput: input => cancelSessionInput(input, sessionInputRecovery.cancel, async sessionId => {
+      // The Run's signed step admission and Pending retirement precede this callback.
+      // A scoped runner keeps its Stop locally instead of using the installed Account.
+      const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+      if (!startsOnlyByItsPerson(tracked)) return { status: 'incomplete', reason: 'tracked_runner_absent' };
+      return await stopSession(sessionId, {
+        stopIntent: 'explicit_stop',
+        stoppedByPerson: true,
+        expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
+          processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
+      }, undefined, undefined, params.credentials, true);
+    }),
     checkRuntimeAuthUsageLimitRecovery: async (input) => {
       runtimeAuthRecoveryScheduler.wakePendingVisibleEventDrain(input.sessionId);
       return await checkRuntimeAuthUsageLimitRecovery({ scheduler: runtimeAuthRecoveryScheduler, ...input });

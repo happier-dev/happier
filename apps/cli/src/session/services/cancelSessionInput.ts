@@ -7,6 +7,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { isAxiosError } from 'axios';
 
 import type { StoredCredentials } from '@/persistence';
+import { isTerminalHostPhysicallyRetiredStopResult, type StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { blockPendingQueueV2Delivery, discardPendingQueueV2Messages } from '@/api/session/pendingQueueV2Transport';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from './resolveSessionTransportContext';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
@@ -16,6 +17,7 @@ import type { SessionInputCancelExactTurnResultV1 } from '@happier-dev/protocol'
 
 export type CancelSessionInputResult =
   | Readonly<{ kind: 'pending_retired' }>
+  | Readonly<{ kind: 'session_stopped' }>
   | Readonly<{ kind: 'turn_cancel_requested' }>
   | Readonly<{ kind: 'wait_cancelled' }>
   | Readonly<{ kind: 'turn_cancel_refused'; status: Extract<SessionInputCancelExactTurnResultV1, { ok: false }>['status']; code: string }>
@@ -33,7 +35,10 @@ export async function cancelSessionInput(params: Readonly<{
   failureIssue?: SessionRuntimeIssueV1;
   /** The same Session as its caller opened it moments ago. */
   resolvedSessionTarget?: ResolvedSessionTransportTarget;
-}>, cancelRecoveryWait?: (input: SessionInputRecoveryFailure) => Promise<boolean>): Promise<CancelSessionInputResult> {
+}>,
+cancelRecoveryWait?: (input: SessionInputRecoveryFailure) => Promise<boolean>,
+stopPressedStepRunner?: (sessionId: string) => Promise<StopSessionResult>,
+): Promise<CancelSessionInputResult> {
   const enrolled = isEnrolledRunCredentials(params.credentials);
   if (enrolled && !await admitEnrolledStepSessionCalls(params).catch(() => false)) {
     return { kind: 'turn_cancel_unavailable', code: 'session_input_cancel_unavailable' };
@@ -63,6 +68,15 @@ export async function cancelSessionInput(params: Readonly<{
     return pendingStopped ? { kind: 'pending_retired' } : { kind: 'turn_cancel_refused', status: 'notCurrent', code: 'notCurrent' };
   }
 
+  // A signed pressed step runs in a Session created here for this Run.
+  // Stop its runtime after fencing the input so it cannot start on resume.
+  const stopPressedSession = async (): Promise<CancelSessionInputResult> => {
+    const stopped = await stopPressedStepRunner?.(params.sessionId).catch(() => null);
+    return stopped && isTerminalHostPhysicallyRetiredStopResult(stopped)
+      ? { kind: 'session_stopped' }
+      : { kind: 'turn_cancel_unavailable', code: 'session_input_cancel_unavailable' };
+  };
+
   try {
     await discardPendingQueueV2Messages({
       token: params.credentials.token,
@@ -70,7 +84,7 @@ export async function cancelSessionInput(params: Readonly<{
       localIds: [params.localId],
       reason: 'session_input_cancelled',
     });
-    return { kind: 'pending_retired' };
+    return params.credentials.pressedWorkflowRun ? await stopPressedSession() : { kind: 'pending_retired' };
   } catch (error) {
     if (!isAxiosError(error) || error.response?.status !== 404) throw error;
     const responseData: unknown = error.response.data;
@@ -83,6 +97,8 @@ export async function cancelSessionInput(params: Readonly<{
     if (responseData.error === 'session-not-found') return { kind: 'turn_cancel_unavailable', code: responseData.error };
     if (responseData.error !== 'not-found') throw error;
   }
+
+  if (params.credentials.pressedWorkflowRun) return await stopPressedSession();
 
   try {
     const step = enrolled ? await openEnrolledStepSession(params) : undefined;

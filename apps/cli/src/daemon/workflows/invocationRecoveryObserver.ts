@@ -1154,6 +1154,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         }
         switch (cancelled.kind) {
           case 'wait_cancelled': return { kind: 'cancelled', code: 'session_input_cancelled' };
+          case 'session_stopped': return { kind: 'cancelled', code: 'session_input_cancelled' };
           case 'pending_retired': return { kind: 'cancelled', code: 'session_input_pending_retired' };
           // Acknowledging a stop is not exact terminal evidence.
           case 'turn_cancel_requested': return { kind: 'unresolved', code: 'session_input_turn_cancel_requested', ...completion };
