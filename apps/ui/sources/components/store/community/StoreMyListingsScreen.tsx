@@ -74,7 +74,7 @@ import {
   readArtifactPublishedAs,
 } from '../publish/storePublication';
 import { StoreListingGalleryField } from '../publish/StoreListingGalleryField';
-import { EMPTY_STORE_LISTING_GALLERY, storeGalleryMetadata, type StoreListingGallery } from '../publish/storeListingGallery';
+import { storeGalleryMetadata, type StoreListingGallery } from '../publish/storeListingGallery';
 import { heldCopyScope } from './useHeldStoreCopy';
 import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { showStoreAppealSheet } from './StoreAppealSheet';
@@ -465,7 +465,9 @@ function RestrictedNotice(
   );
 }
 
-type DetailsDraft = StorePublishDraft;
+type DetailsDraft = StorePublishDraft & { gallery: StoreListingGallery };
+type GalleryEdit = (gallery: StoreListingGallery) => StoreListingGallery;
+type DetailsEdits = Partial<Omit<DetailsDraft, 'gallery'>> & { gallery?: readonly GalleryEdit[] };
 
 function draftOf(listing: MyListing): DetailsDraft {
   return {
@@ -506,8 +508,8 @@ function patchOf(
   const { cover, galleryKeys, galleryMedia } = storeGalleryMetadata(draft.gallery);
   if (galleryKeys.join('\n') !== listing.galleryKeys.join('\n')) {
     patch.galleryKeys = galleryKeys;
-    patch.cover = cover;
-  } else if (draft.gallery?.cover !== listing.cover && cover !== listing.cover) {
+  }
+  if (draft.gallery.cover !== listing.cover && cover !== listing.cover) {
     patch.cover = cover;
   }
   if (galleryMedia) patch.galleryMedia = galleryMedia;
@@ -661,15 +663,20 @@ function ListingDetail(
   const { destination, listing, onChange } = props;
   const { theme } = useUnistyles();
   const baseline = React.useMemo(() => draftOf(listing), [listing]);
-  const [edits, setEdits] = React.useState<Partial<DetailsDraft>>({});
-  const draft = { ...baseline, ...edits };
+  const [edits, setEdits] = React.useState<DetailsEdits>({});
+  // Apply the person’s gallery edits to the latest listing after a refresh.
+  const gallery = React.useMemo(
+    () => edits.gallery?.reduce((current, change) => change(current), baseline.gallery) ?? baseline.gallery,
+    [baseline.gallery, edits.gallery],
+  );
+  const draft = { ...baseline, ...edits, gallery };
   const [save, setSave] = React.useState<SavePhase>({ kind: 'idle' });
   const [edit, setEdit] = React.useState<ListingDetailEdit | null>(null);
   const toggleEdit = (field: ListingDetailEdit) => setEdit(current => current === field ? null : field);
   const [withdrawFailure, setWithdrawFailure] =
     React.useState<CommunityIndexPublisherFailure | null>(null);
   const update = React.useCallback(
-    <K extends keyof DetailsDraft>(key: K, value: DetailsDraft[K]) => {
+    <K extends keyof Omit<DetailsDraft, 'gallery'>>(key: K, value: DetailsDraft[K]) => {
       setEdits((current) => {
         if (value !== baseline[key]) return { ...current, [key]: value };
         if (!(key in current)) return current;
@@ -683,10 +690,10 @@ function ListingDetail(
     },
     [baseline],
   );
-  const updateGallery = React.useCallback((change: (gallery: StoreListingGallery) => StoreListingGallery) => {
-    setEdits(current => ({ ...current, gallery: change(current.gallery ?? baseline.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
+  const updateGallery = React.useCallback((change: GalleryEdit) => {
+    setEdits(current => ({ ...current, gallery: [...(current.gallery ?? []), change] }));
     setSave(current => current.kind === 'saving' ? current : { kind: 'idle' });
-  }, [baseline.gallery]);
+  }, []);
   const editable = (listing.status === 'live' || listing.status === 'restricted') && save.kind !== 'saving';
   const draftTags = draft.tags === baseline.tags ? listing.tags : readStoreListingTags(draft.tags);
   const patch = patchOf(listing, baseline, draft, draftTags);
@@ -873,7 +880,7 @@ function ListingDetail(
                 <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
                   <StoreListingGalleryField
                     unlabelled
-                    gallery={draft.gallery ?? EMPTY_STORE_LISTING_GALLERY}
+                    gallery={draft.gallery}
                     disabled={!editable || edit !== 'gallery'}
                     storedImageUrl={storedImageUrl}
                     onChange={updateGallery}

@@ -676,6 +676,133 @@ describe('Store → My listings', () => {
     }
   });
 
+  it.each(['cover', 'remove'] as const)('keeps a second editor’s added picture after a %s edit and New version refresh', async edit => {
+    const { DESIGN_SYSTEM_ARTIFACT_KIND_V1: kind } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    const { createValidPluginBrandPngFixture } = await import('@/dev/testkit/fixtures/pluginImageFixtures');
+    const { createArtifactStoreBoundary, createPlainArtifactHttpFixture, seedAdmittedArtifactRows } =
+      await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { registerCommunityIndexRoutes } = await import('../../../../../server/sources/app/api/routes/communityIndex/registerCommunityIndexRoutes');
+    const { withAuthenticatedTestApp } = await import('../../../../../server/sources/app/api/testkit/sqliteFastify');
+    const { db } = await import('../../../../../server/sources/storage/db');
+    const { createAccountTokenForTests, createLightSqliteHarness } = await import('../../../../../server/sources/testkit/lightSqliteHarness');
+    const database = await createLightSqliteHarness({
+      tempDirPrefix: 'happier-store-mine-cover-', initAuth: true, initEncrypt: true,
+      env: { HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' },
+    });
+    try {
+      const publisher = await db.account.create({ data: { publicKey: 'mounted-cover-publisher', homeRole: 'owner', encryptionMode: 'plain' } });
+      const token = await createAccountTokenForTests(publisher.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+      const headers = { authorization: `Bearer ${token}` };
+      const path = '/v1/community-index/listings/warm-paper';
+      const firstImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=', 'base64');
+      const secondImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
+      const thirdImage = Buffer.from(createValidPluginBrandPngFixture());
+      const mediaOf = (bytes: Buffer) => ({
+        key: createHash('sha256').update(bytes).digest('hex'), mediaType: 'image/png', contentBase64: bytes.toString('base64'),
+      });
+      const [first, second, third] = [mediaOf(firstImage), mediaOf(secondImage), mediaOf(thirdImage)];
+      const sourceBody = (designMarkdown: string) => JSON.stringify({
+        v: 1, kind, designMarkdown, tokenModes: [], provenance: [], specimens: [], assets: [],
+      });
+      const artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+      await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+        const created = await app.inject({
+          method: 'POST', url: '/v1/community-index/listings', headers,
+          payload: { slug: 'warm-paper', kind: 'designSystem', title: 'Warm Paper', version: '6',
+            summary: 'Print with warm neutrals', markdownDescription: '', tags: [], category: null,
+            license: 'CC0-1.0', publisherByline: 'Publisher', galleryMedia: [first, second],
+            galleryKeys: [first.key, second.key], cover: first.key,
+            payload: { kind: 'designSystem', state: 'published', version: '6',
+              contentBase64: Buffer.from(sourceBody('The old neutrals.')).toString('base64') } },
+        });
+        expect(created.statusCode, created.body).toBe(201);
+        const index = async (request: ServedHomeRequest): Promise<Response> => {
+          expect(request.headers.get('authorization')).toBeTruthy();
+          const url = request.url.pathname + request.url.search;
+          const response = await app.inject(request.method === 'GET' ? { method: 'GET', url, headers }
+            : { method: request.method === 'PATCH' ? 'PATCH' : 'POST', url,
+              headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(request.body) });
+          return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
+        };
+        const { screen: tabA, writes } = await open('warm-paper', false, undefined, LISTINGS, index,
+          (requestPath, init) => artifactBoundary.handle(requestPath, init));
+        try {
+          const source = {
+            id: '60d8d2b5-75a7-45ea-9fd8-421ddcbeb2ca', title: 'Warm Paper', isDecrypted: true as const,
+            access: 'owner' as const, ownerAccountId: accountId,
+            rawHeader: { kind, title: 'Warm Paper', publishedAs: { listingId: 'warm-paper', indexUrl: served!.homes.home!.id } },
+            body: sourceBody('Use the new warm neutrals.'), headerVersion: 1, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 2,
+          };
+          artifactBoundary.replaceStoredRow(createPlainArtifactHttpFixture(source, accountId));
+          await act(async () => {
+            getStorage().setState({ artifactsLoaded: true });
+            seedAdmittedArtifactRows([source], getStorage());
+          });
+          await vi.waitFor(() => {
+            expect(galleryOrder(tabA)).toEqual([first.key, second.key]);
+            expect(tabA.findByTestId('store.mine.publishVersion')).not.toBeNull();
+          }, { timeout: 5000 });
+          await tabA.pressByTestIdAsync('store.mine.details.edit.gallery');
+          if (edit === 'cover') {
+            await tabA.pressByTestIdAsync(`store.gallery.tile.${second.key}`);
+          } else {
+            await chooseGalleryImageAction(tabA, first.key, 'remove');
+          }
+          expect(galleryCoverState(tabA, second.key).chosen).toBe(true);
+
+          const tabB = await renderScreen(<StoreMyListingsScreen slug="warm-paper" />);
+          try {
+            await vi.waitFor(() => expect(galleryOrder(tabB)).toEqual([first.key, second.key]));
+            pickGalleryImages.mockResolvedValueOnce([
+              { kind: 'web', file: new File([new Uint8Array(thirdImage)], 'third.png', { type: 'image/png' }) },
+            ]);
+            await tabB.pressByTestIdAsync('store.mine.details.edit.gallery');
+            await tabB.pressByTestIdAsync('store.gallery.add');
+            await vi.waitFor(() => expect(galleryOrder(tabB)).toEqual([first.key, second.key, third.key]));
+            await tabB.pressByTestIdAsync('store.mine.details.save');
+            await vi.waitFor(() => expect(tabB.findByTestId('store.mine.details.saved')).not.toBeNull());
+          } finally {
+            await tabB.unmount();
+          }
+          const assetPath = `${path}/assets/${third.key}`;
+          expect((await app.inject(assetPath)).rawPayload).toEqual(thirdImage);
+
+          const alert = vi.mocked(Modal.alert);
+          alert.mockClear();
+          await tabA.pressByTestIdAsync('store.mine.publishVersion');
+          await vi.waitFor(() => expect(tabA.findByTestId('store.publish.primary') ?? alert.mock.lastCall).toBeTruthy(), { timeout: 5000 });
+          expect(alert.mock.lastCall?.[1]).toBeUndefined();
+          await vi.waitFor(() => expect(tabA.findByTestId('store.publish.primary')?.props.disabled).toBe(false), { timeout: 5000 });
+          await tabA.pressByTestIdAsync('store.publish.primary');
+          await vi.waitFor(() => expect(tabA.findByTestId('store.mine.version.7.current')).not.toBeNull(), { timeout: 5000 });
+          await act(async () => Modal.hideAll());
+          expect(galleryCoverState(tabA, second.key).chosen).toBe(true);
+          await tabA.pressByTestIdAsync('store.mine.details.save');
+          await vi.waitFor(() => expect(tabA.findByTestId('store.mine.details.saved')).not.toBeNull());
+
+          const read = await app.inject({ url: '/v1/community-index/mine?slug=warm-paper', headers });
+          expect(read.statusCode, read.body).toBe(200);
+          const saved = read.json<{ listings: { cover: string; galleryKeys: string[] }[] }>().listings[0]!;
+          const expectedKeys = edit === 'cover' ? [first.key, second.key, third.key] : [second.key, third.key];
+          expect(saved.cover).toEqual(second.key);
+          expect.soft(writes.at(-1)?.body, 'First editor’s patch after publishing version 7').toEqual({
+            cover: second.key,
+            ...(edit === 'remove' ? { galleryKeys: expectedKeys } : {}),
+          });
+          expect.soft(saved.galleryKeys, 'Stored picture membership after both saves').toEqual(expectedKeys);
+          expect.soft((await app.inject(`${path}/assets/${first.key}`)).statusCode).toBe(edit === 'remove' ? 404 : 200);
+          const storedAsset = await app.inject(assetPath);
+          expect.soft(storedAsset.statusCode, 'Third picture was readable before saving the cover').toBe(200);
+          expect.soft(storedAsset.rawPayload).toEqual(thirdImage);
+        } finally {
+          await tabA.unmount();
+        }
+      }, { authentication: 'real' });
+    } finally {
+      await database.close();
+    }
+  }, 120_000);
+
   it('reopens and edits a restricted gallery through the real Index without restoring public media', async () => {
     const { registerCommunityIndexRoutes } = await import('../../../../../server/sources/app/api/routes/communityIndex/registerCommunityIndexRoutes');
     const { withAuthenticatedTestApp } = await import('../../../../../server/sources/app/api/testkit/sqliteFastify');
