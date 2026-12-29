@@ -310,6 +310,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
             />
 
             <SlimProfilePromptBehaviorFields
+                scope={scope}
                 value={codingPromptBehaviorOverrides}
                 onChange={setCodingPromptBehaviorOverrides}
             />

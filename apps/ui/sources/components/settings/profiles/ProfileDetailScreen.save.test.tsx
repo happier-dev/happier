@@ -608,8 +608,10 @@ describe('Profile editor acknowledged save', () => {
         let savedRecord: ProfileRecordV1 | undefined;
         const homes = await serveAccountHomes({
             homes: [
-                { key: 'origin', serverUrl: 'https://preset-origin.test', accountId: 'draft-author' },
-                { key: 'focused', serverUrl: 'https://preset-focused.test', accountId: 'focused-user' },
+                { key: 'origin', serverUrl: 'https://preset-origin.test', accountId: 'draft-author',
+                    settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'session_agent', responseOptions: 'disabled' } } },
+                { key: 'focused', serverUrl: 'https://preset-focused.test', accountId: 'focused-user',
+                    settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'disabled', responseOptions: 'agent' } } },
             ],
             route: async ({ home, accountId, method, path, body, url }) => {
                 if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
@@ -650,6 +652,16 @@ describe('Profile editor acknowledged save', () => {
         navigation.replace.mockClear();
         const scope = { serverId: homes.homes.origin!.id, accountId: 'draft-author' };
         const focusedScope = { serverId: homes.homes.focused!.id, accountId: 'focused-user' };
+        const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+        const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        const { loadAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        await setActiveServer({ serverId: homes.homes.origin!.profileId });
+        await switchConnectionToActiveServer();
+        await vi.waitFor(() => expect(loadAccountSettings(scope).settings.codingPromptBehaviorV1).toMatchObject({
+            sessionTitleUpdates: 'session_agent', responseOptions: 'disabled',
+        }));
+        await setActiveServer({ serverId: homes.homes.focused!.profileId });
+        await switchConnectionToActiveServer();
         await vi.waitFor(() => expect(getActiveServerAccountScope()).toEqual(focusedScope));
         await prepareSessionDraftPersistenceStorage();
         const draftId = '40153ff5-8ac3-4ad9-8488-923ff06cf8a8';
@@ -664,6 +676,16 @@ describe('Profile editor acknowledged save', () => {
         const screen = await renderScreen(<NewProfileRoute />);
         await vi.waitFor(() => expect(screen.findByTestId('profile-slim-name')).not.toBeNull());
         expect(screen.findByType(LaunchProfileEditForm).props.scope).toEqual(scope);
+        const promptDefault = (testID: string) => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.itemTrigger?.itemProps?.testID === testID)?.props.itemTrigger?.subtitle;
+        await vi.waitFor(() => {
+            expect(promptDefault('profile-prompt-title-updates-trigger')).toBe(t('profiles.defaultPermissions.accountDefaultSubtitle', {
+                label: t('settingsBackgroundTasks.titleGeneratorAgent'),
+            }));
+            expect(promptDefault('profile-prompt-response-options-trigger')).toBe(t('profiles.defaultPermissions.accountDefaultSubtitle', {
+                label: t('common.disabled'),
+            }));
+        });
         await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Origin Preset'); });
         const menu = () => screen.findAll(node => node.type === DropdownMenu
             && node.props.itemTrigger?.itemProps?.testID === 'profile-slim-starts-as').at(0);
