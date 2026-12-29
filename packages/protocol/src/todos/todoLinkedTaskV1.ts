@@ -18,7 +18,7 @@ export async function writeTodoPullRequestHandoffV1(input: Readonly<{
   evidence?: TodoLinkedEvidenceReaderV1;
 }>) {
   const { todo, claimant, finish, branch, evidence } = input;
-  if (todo.state !== 'ready_for_review' || (finish.deployTo !== undefined && finish.sentryIssueId === undefined)) {
+  if (todo.state !== 'ready_for_review' || (finish.deployTo !== undefined && finish.sentryIssueRef === undefined)) {
     return { ok: false as const, reason: 'invalid_input' };
   }
   const pr = await evidence?.readPullRequest({ sessionId: claimant.sessionId, prRef: finish.prRef });
@@ -56,7 +56,7 @@ export async function settleTodoLinkedWorkV1(input: Readonly<{
   if (claim.kind === 'merge') return { ok: true as const,
     todo: { ...transitionTodoItemV1(todo, state, now), handoff: { ...handoff, mergeCommitSha } } };
 
-  if (!handoff.deployTo || !handoff.sentryIssueId) return { ok: false as const, reason: 'task_handoff_mismatch' };
+  if (!handoff.deployTo || !handoff.sentryIssueRef) return { ok: false as const, reason: 'task_handoff_mismatch' };
   const deployment = await evidence?.readDeployment({ serverId, environmentId: handoff.deployTo.environmentId, deploymentId: claim.deploymentId });
   if (!deployment) return { ok: false as const, reason: 'task_deployment_unavailable' };
   const outcome = deployment.state === 'succeeded' && claim.comparison !== 'regression' ? 'completed' : 'unstarted';

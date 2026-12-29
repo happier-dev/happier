@@ -1460,9 +1460,11 @@ and PR in its existing Account-mode content. The second option accepts an
 exact Task revision with `claim.kind: 'merge'` and `state: 'completed'`
 once SCM confirms that PR merged and reports its published commit.
 
-An incident handoff can include a `sentryIssueId` and a `deployTo` with the
-expected Environment and Project source. A later `claim.kind: 'deployment'`
-names the deployment receipt. The Task host reads the authorized receipt's
+An incident handoff retains the qualified `sentryIssueRef` from the Task's
+origin and a `deployTo` with the expected Environment and Project source.
+Settlement and retries use the issue ID, deployment and organization in that
+reference. A later `claim.kind: 'deployment'` names the deployment receipt.
+The Task host reads the authorized receipt's
 private investigation projection and compares its Environment, Project source,
 and verified revision with the handoff and merged commit. A previously verified
 merge supplies the retained commit. Success completes the Task. Failure reopens

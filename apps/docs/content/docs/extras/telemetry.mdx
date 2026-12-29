@@ -118,7 +118,8 @@ uses the receipt it compared to check whether the deployed commit contains the
 linked pull request's merge. A clean comparison completes the matching Task.
 A regression reopens it. When the Workflow can't verify that the deployment
 includes the merge, the Task stays Ready for review and the Run reports it as
-unsettled. The Task retains the pull request, Sentry issue ID, and deployment receipt.
+unsettled. The Task retains the pull request, the Sentry issue reference scoped
+to its deployment and organization, and the deployment receipt.
 
 Sentry is optional. After updating a Task, the Workflow uses your Sentry Action
 approval setting to resolve or reopen the linked issue. If the Sentry plugin is

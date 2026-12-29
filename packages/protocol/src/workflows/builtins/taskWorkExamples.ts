@@ -45,7 +45,7 @@ const taskWasRead: WorkflowCondition = { kind: 'exists', value: readVersion };
 const deploymentProjectSource = (scope?: WorkflowReferenceScope) => result('read-environment', ['environment', 'projectSourceId'], scope);
 
 type TaskAddress = Readonly<{ taskId: WorkflowValueReference; ownerAccountId: WorkflowValueReference }>;
-type TaskIssueLink = Readonly<{ read: WorkflowActionLeafV1; issueId: WorkflowValueReference; exists: WorkflowCondition }>;
+type TaskIssueLink = Readonly<{ read: WorkflowActionLeafV1; issueRef: WorkflowValueReference; exists: WorkflowCondition }>;
 
 function actionValueToken(index: number, label: string) {
   const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, String(index));
@@ -53,19 +53,19 @@ function actionValueToken(index: number, label: string) {
   return { kind: MENTION_KIND_V1.workflowInput, ref, label, token };
 }
 
-function claimResult(sentryIssueId?: WorkflowValueReference): WorkflowActionLeafV1['input'][string] {
+function claimResult(issue?: TaskIssueLink): WorkflowActionLeafV1['input'][string] {
   const pr = actionValueToken(0, 'Pull request URL');
   const finish = `{"kind":"result","finish":{"kind":"leave_in_review","prRef":{"url":${pr.token}}`;
-  if (sentryIssueId === undefined) {
+  if (issue === undefined) {
     return { kind: 'text', document: { text: `${finish}}}`, references: [pr] }, input: [scopedPr(settlementScope)] };
   }
-  const sentry = actionValueToken(1, 'Sentry issue ID');
+  const sentryRef = actionValueToken(1, 'Sentry issue reference');
   const environment = actionValueToken(2, 'Deployment Environment ID');
   const source = actionValueToken(3, 'Deployment Project Source ID');
   return { kind: 'text', document: {
-    text: `${finish},"sentryIssueId":${sentry.token},"deployTo":{"environmentId":${environment.token},"projectSourceId":${source.token}}}}`,
-    references: [pr, sentry, environment, source],
-  }, input: [scopedPr(settlementScope), sentryIssueId, input('environment', ['environmentId']),
+    text: `${finish},"sentryIssueRef":${sentryRef.token},"deployTo":{"environmentId":${environment.token},"projectSourceId":${source.token}}}}`,
+    references: [pr, sentryRef, environment, source],
+  }, input: [scopedPr(settlementScope), issue.issueRef, input('environment', ['environmentId']),
     deploymentProjectSource(settlementScope)] };
 }
 
@@ -138,7 +138,7 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], issueLink?: Task
     input: { ...address, expectedVersion, state: literal('ready_for_review'), claim: claimResult() },
   };
   const settlementSteps: WorkflowActionLeafV1[] = issueLink === undefined ? [finish] : [
-    { ...finish, onlyWhen: issueLink.exists, input: { ...finish.input, claim: claimResult(issueLink.issueId) } },
+    { ...finish, onlyWhen: issueLink.exists, input: { ...finish.input, claim: claimResult(issueLink) } },
     { ...finish, id: 'finish-task-without-issue', onlyWhen: { kind: 'not', condition: issueLink.exists } },
   ];
   const blocks: WorkflowBlock[] = [
@@ -309,12 +309,11 @@ const taskOrigin: WorkflowActionLeafV1 = {
   input: { v: literal(1), entryRef: input('taskEntry') },
 };
 const taskOriginField = (...path: string[]) => result(taskOrigin.id, ['originError', 'entryRef', ...path]);
-const linkedIssueId = taskOriginField('entryId');
 const incidentIssue: TaskIssueLink = {
   read: taskOrigin,
-  issueId: linkedIssueId,
+  issueRef: taskOriginField(),
   exists: { kind: 'all', conditions: [
-    { kind: 'exists', value: linkedIssueId },
+    { kind: 'exists', value: taskOriginField() },
     { kind: 'compare', operator: 'eq', left: taskOriginField('source', 'pluginId'), right: literal('happier.sentry') },
     { kind: 'compare', operator: 'eq', left: taskOriginField('kindId'), right: literal('error-issue') },
   ] },

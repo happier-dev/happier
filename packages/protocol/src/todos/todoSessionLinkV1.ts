@@ -25,7 +25,8 @@ const taskFinishMode = defineProtocolUnion([
   defineProtocolLiteral('leave_in_review'), defineProtocolLiteral('mark_completed_on_merge'),
 ]);
 const taskFinishFields = {
-  kind: taskFinishMode, prRef: taskPullRequest, sentryIssueId: taskIdentity.optional(), deployTo: taskDeploymentTarget.optional(),
+  kind: taskFinishMode, prRef: taskPullRequest,
+  sentryIssueRef: TriageEntryRefV1Schema.optional(), deployTo: taskDeploymentTarget.optional(),
 };
 const taskFinish = defineProtocolObject(taskFinishFields, { policy: 'closed' });
 const taskHandoff = defineProtocolObject({

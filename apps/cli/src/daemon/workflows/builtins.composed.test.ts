@@ -1052,7 +1052,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(watches).toEqual(ready ? [expect.objectContaining({ lifetimeSession: { sessionId: workSessionId } })] : []);
     expect(transitions.map(({ claim }) => claim)).toEqual([{ kind: 'take' }, ready ? {
       kind: 'result', finish: { kind: 'leave_in_review', prRef: { url: 'https://example.test/pr/1' },
-        ...(linked ? { sentryIssueId: 'sentry-issue', deployTo: { environmentId: environment.id, projectSourceId: environment.projectSourceId } } : {}) },
+        ...(linked ? { sentryIssueRef: { source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
+            collisionScope: 'fixture', entryId: 'sentry-issue' },
+          deployTo: { environmentId: environment.id, projectSourceId: environment.projectSourceId } } : {}) },
     } : { kind: 'release' }]);
     const evidence = JSON.stringify({ result, steps: h.store.list().filter(row => row.lifecycle !== 'completed')
       .map(({ blockId, lifecycle, reason }) => ({ blockId, lifecycle, reason })) });

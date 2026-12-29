@@ -23,6 +23,10 @@ import { PUBLISH_COMPARISON_LOCAL_ID, SENTRY_ISSUE_STATUS_ACTION, SENTRY_LIST_IN
 import { resolveDeploymentRegression } from './regressionComparison.js';
 import { TELEMETRY_REGRESSION_WORKFLOW_V1 } from './regressionWorkflow.js';
 
+const issueRef = (entryId: string) => ({
+    source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
+    collisionScope: 'sentry:example.test:1', entryId,
+});
 const notConnected = { kind: 'not_connected', summary: 'No Sentry account was chosen for issue status.' };
 const sentryBinding = { purpose: 'sentry-account-use', account: { service: { pluginId: 'happier.sentry', localId: 'sentry-account' }, accountId: 'primary' } };
 const discoveredSentry = TriageListInstancesResultV1Schema.parse({
@@ -141,7 +145,7 @@ describe('retained regression Actions', () => {
     ] as const)('reports incident settlement for %s', async outcome => {
         const prRef = { url: 'https://github.com/journey/app/pull/53' };
         const incident = { id: 'incident', ownerAccountId: 'owner', version: 7, handoff: {
-            taskId: 'incident', sentryIssueId: '53', prRef, deployTo: { environmentId: 'env', projectSourceId: 'source' },
+            taskId: 'incident', sentryIssueRef: issueRef('53'), prRef, deployTo: { environmentId: 'env', projectSourceId: 'source' },
         } };
         const canSettle = outcome !== 'other deployment' && outcome !== 'version conflict';
         let settled = false;
@@ -149,7 +153,7 @@ describe('retained regression Actions', () => {
             if (typeof id !== 'string') {
                 expect(id).toEqual(SENTRY_ISSUE_STATUS_ACTION);
                 expect(settled).toBe(true);
-                expect(input).toEqual({ v: 1, issueId: '53', status: 'unresolved' });
+                expect(input).toEqual({ v: 1, issueRef: issueRef('53'), status: 'unresolved' });
                 throw new PluginError({ code: outcome });
             }
             if (id === 'tasks.internal.list') return { status: 'ok', todos: (input as { state: string }).state === 'ready_for_review'
@@ -176,7 +180,7 @@ describe('retained regression Actions', () => {
                     details: { incidents: [], unsettled: [{ taskId: 'incident', reason: 'task_version_conflict' }] } });
             } else {
                 await expect(result).resolves.toEqual({ incidents: canSettle
-                    ? [{ taskId: 'incident', sentryIssueId: '53', prRef,
+                    ? [{ taskId: 'incident', sentryIssueRef: issueRef('53'), prRef,
                         sentry: { kind: 'not_connected', summary: expect.any(String) } }] : [],
                     ...(outcome === 'other deployment' ? { unsettled: [{ taskId: 'incident', reason: 'task_deployment_mismatch' }] } : {}) });
             }
@@ -199,8 +203,8 @@ describe('retained regression Actions', () => {
                 presentation: comparison === 'clean' ? 'resolved' : 'active', nativeLabel: issueStatus,
             }, facts: [] },
         } });
-        const handoff: { sentryIssueId: string; prRef: typeof prRef; deployTo: { environmentId: string; projectSourceId: string };
-            deploymentId?: string; mergeCommitSha?: string } = { sentryIssueId: '53', prRef, deployTo: { environmentId: 'env', projectSourceId: 'source' } };
+        const handoff: { sentryIssueRef: ReturnType<typeof issueRef>; prRef: typeof prRef; deployTo: { environmentId: string; projectSourceId: string };
+            deploymentId?: string; mergeCommitSha?: string } = { sentryIssueRef: issueRef('53'), prRef, deployTo: { environmentId: 'env', projectSourceId: 'source' } };
         let stale = { id: 'stale', ownerAccountId: 'owner', version: 7, state: 'ready_for_review', handoff };
         let healthy = { ...stale, id: 'healthy', state: initialState as string,
             handoff: initialState === 'completed' ? { ...handoff, mergeCommitSha: 'a'.repeat(40) } : handoff };
@@ -226,7 +230,7 @@ describe('retained regression Actions', () => {
                     return discoveredSentry;
                 }
                 expect(id).toEqual(SENTRY_ISSUE_STATUS_ACTION);
-                const status = { v: 1, issueId: '53', status: issueStatus };
+                const status = { v: 1, issueRef: issueRef('53'), status: issueStatus };
                 if (!('instance' in (input as object))) {
                     expect(input).toEqual(status);
                     return notConnected;
@@ -243,7 +247,7 @@ describe('retained regression Actions', () => {
             services: { actions: { execute } as unknown as PluginServices['actions'] } });
         try {
             const input = { environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison };
-            const incident = { taskId: 'healthy', sentryIssueId: '53', prRef };
+            const incident = { taskId: 'healthy', sentryIssueRef: issueRef('53'), prRef };
             const unsettled = [{ taskId: 'stale', reason: 'task_version_conflict' }];
             await expect(host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, input)).rejects.toMatchObject({
                 code: 'sentry-insufficient-permission', retryable: true, details: {
@@ -263,7 +267,7 @@ describe('retained regression Actions', () => {
         const incidents = Array.from({ length: 5 }, (_, index) => {
             const id = `incident-${index}`;
             return { id, ownerAccountId: 'owner', version: 7, handoff: {
-                taskId: id, sentryIssueId: String(100 + index), prRef: { url: 'https://github.com/journey/app/pull/53' },
+                taskId: id, sentryIssueRef: issueRef(String(100 + index)), prRef: { url: 'https://github.com/journey/app/pull/53' },
                 deployTo: { environmentId: 'env', projectSourceId: 'source' },
             } };
         });
@@ -278,8 +282,8 @@ describe('retained regression Actions', () => {
                     return discoveredSentry;
                 }
                 expect(id).toEqual(SENTRY_ISSUE_STATUS_ACTION);
-                if ((input as { issueId: string }).issueId === '100') {
-                    expect(input).toEqual({ v: 1, status: 'resolved', issueId: '100' });
+                if ((input as { issueRef: { entryId: string } }).issueRef.entryId === '100') {
+                    expect(input).toEqual({ v: 1, status: 'resolved', issueRef: issueRef('100') });
                     return approval;
                 }
                 if (!('instance' in (input as object))) return notConnected;
@@ -303,7 +307,7 @@ describe('retained regression Actions', () => {
                 environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison: 'clean',
             })).rejects.toMatchObject({ code: 'approval_required', retryable: true, details: {
                 incidents: incidents.map(({ id, handoff }) => ({
-                    taskId: id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef,
+                    taskId: id, sentryIssueRef: handoff.sentryIssueRef, prRef: handoff.prRef,
                     sentry: id === 'incident-0' ? approval
                         : { kind: 'not_connected', summary: 'The exact account did not have a connected organization.' },
                 })),
@@ -318,7 +322,7 @@ describe('retained regression Actions', () => {
         'no discovery selection', 'discovery disabled', 'a read-only discovery account covering more organizations',
     ] as const)('uses the saved status account with %s', async discoveryCase => {
         const prRef = { url: 'https://github.com/journey/app/pull/53' };
-        const task = { id: 'incident', handoff: { deploymentId: 'live', sentryIssueId: '53', prRef,
+        const task = { id: 'incident', handoff: { deploymentId: 'live', sentryIssueRef: issueRef('53'), prRef,
             deployTo: { environmentId: 'env', projectSourceId: 'source' } } };
         const applied = TriageTaskWriteResultV1Schema.parse({ kind: 'applied', observation: {
             kind: 'present', localRef: { kindId: 'error-issue', collisionScope: 'sentry:example.test:1', entryId: '53' },
@@ -345,9 +349,9 @@ describe('retained regression Actions', () => {
         try {
             await expect(host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, {
                 environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison: 'clean',
-            })).resolves.toEqual({ incidents: [{ taskId: task.id, sentryIssueId: '53', prRef, sentry: applied }] });
+            })).resolves.toEqual({ incidents: [{ taskId: task.id, sentryIssueRef: issueRef('53'), prRef, sentry: applied }] });
             expect(execute.mock.calls.filter(([id]) => typeof id !== 'string').map(([id, input]) => [id, input])).toEqual([
-                [SENTRY_ISSUE_STATUS_ACTION, { v: 1, issueId: '53', status: 'resolved' }],
+                [SENTRY_ISSUE_STATUS_ACTION, { v: 1, issueRef: issueRef('53'), status: 'resolved' }],
             ]);
         } finally { await host.dispose(); }
     });
@@ -356,7 +360,7 @@ describe('retained regression Actions', () => {
         'keeps the correct Sentry result when fallback discovery is %s', async kind => {
             const failure = { class: 'permission', code: 'sentry-insufficient-permission' };
             const prRef = { url: 'https://github.com/journey/app/pull/53' };
-            const task = { id: 'incident', handoff: { deploymentId: 'live', sentryIssueId: '53', prRef,
+            const task = { id: 'incident', handoff: { deploymentId: 'live', sentryIssueRef: issueRef('53'), prRef,
                 deployTo: { environmentId: 'env', projectSourceId: 'source' } } };
             if (discoveredSentry.kind !== 'complete') throw new Error('Expected complete Sentry discovery fixture');
             const approval = { kind: 'approval_request_created', actionId: 'action.invoke', artifactId: 'approval' };
@@ -364,7 +368,7 @@ describe('retained regression Actions', () => {
                 if (id === 'tasks.internal.list') return { status: 'ok', todos: (input as { state: string }).state === 'completed' ? [task] : [] };
                 if (typeof id !== 'string' && id.localId === SENTRY_ISSUE_STATUS_ACTION.localId) {
                     expect(id).toEqual(SENTRY_ISSUE_STATUS_ACTION);
-                    expect(input).toEqual({ v: 1, issueId: '53', status: 'resolved' });
+                    expect(input).toEqual({ v: 1, issueRef: issueRef('53'), status: 'resolved' });
                     return notConnected;
                 }
                 expect(id).toEqual(SENTRY_LIST_INSTANCES_ACTION);
@@ -384,7 +388,7 @@ describe('retained regression Actions', () => {
                 const result = host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, {
                     environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison: 'clean',
                 });
-                const incident = { taskId: task.id, sentryIssueId: '53', prRef };
+                const incident = { taskId: task.id, sentryIssueRef: issueRef('53'), prRef };
                 if (kind === 'empty' || kind === 'disabled' || kind === 'unavailable') {
                     await expect(result).resolves.toEqual({ incidents: [{ ...incident, sentry: notConnected }] });
                 } else {
@@ -393,7 +397,7 @@ describe('retained regression Actions', () => {
                         retryable: true, details: { incidents: [{ ...incident, sentry }] } });
                 }
                 expect(execute.mock.calls.filter(([id]) => typeof id !== 'string').map(([id, input]) => [id, input])).toEqual([
-                    [SENTRY_ISSUE_STATUS_ACTION, { v: 1, issueId: '53', status: 'resolved' }],
+                    [SENTRY_ISSUE_STATUS_ACTION, { v: 1, issueRef: issueRef('53'), status: 'resolved' }],
                     [SENTRY_LIST_INSTANCES_ACTION, { v: 1 }],
                 ]);
             } finally { await host.dispose(); }

@@ -309,12 +309,15 @@ describe('Sentry Triage source operations', () => {
 
   it.each(['resolved', 'unresolved'] as const)('sets a linked incident issue to %s through the registered write', async (status) => {
     const body = { status };
-    const harness = host({ origins: ['https://us.sentry.io'], responses: [organizationsCloudPage, issueDetail, { status: 200, headers: {}, body },
+    const previous = { ...issueDetail, body: { ...issueDetail.body, status: status === 'resolved' ? 'unresolved' : 'resolved' } };
+    const issueRef = { source: configuredInstance('https://us.sentry.io').instance.source, kindId: 'error-issue',
+      collisionScope: configuredInstance('https://us.sentry.io').localInstanceKey, entryId: issueDetail.body.id };
+    const harness = host({ origins: ['https://us.sentry.io'], responses: [organizationsCloudPage, previous, { status: 200, headers: {}, body },
       { ...issueDetail, body: { ...issueDetail.body, status } }] });
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
       module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: harness.context.services });
     try {
-      expect(await kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueId: issueDetail.body.id, status }))
+      expect(await kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueRef, status }))
         .toMatchObject({ kind: 'applied', observation: { localRef: { entryId: issueDetail.body.id } } });
       expect(harness.request.mock.calls.map(([request]) => request)).toMatchObject([
         { method: 'GET' }, { method: 'GET' },
@@ -325,11 +328,15 @@ describe('Sentry Triage source operations', () => {
 
   it('reports that no Sentry connection was available without writing an incident issue', async () => {
     const harness = host();
-    harness.listAccounts.mockResolvedValueOnce({ status: 'complete', accounts: [] });
+    const issueRef = { source: configuredInstance('https://us.sentry.io').instance.source, kindId: 'error-issue',
+      collisionScope: configuredInstance('https://us.sentry.io').localInstanceKey, entryId: issueDetail.body.id };
+    harness.listAccounts.mockRejectedValueOnce(new PluginError({
+      code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' },
+    }));
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
       module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: harness.context.services });
     try {
-      await expect(kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueId: issueDetail.body.id, status: 'resolved' }))
+      await expect(kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueRef, status: 'resolved' }))
         .resolves.toMatchObject({ kind: 'not_connected', summary: expect.stringMatching(/No connected Sentry/) });
       expect(harness.request).not.toHaveBeenCalled();
     } finally { await kit.dispose(); }

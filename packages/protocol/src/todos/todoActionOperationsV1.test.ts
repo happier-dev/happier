@@ -276,7 +276,7 @@ describe('Internal Task Action revisions', () => {
     const handoff = linkedTaskFixture();
     const deployTo = { environmentId: 'production', projectSourceId: 'project-source' };
     const result = { kind: 'result', report: 'Reviewed exact changes', finish: { kind: 'mark_completed_on_merge',
-      prRef: handoff.prRef, sentryIssueId: 'incident-6', deployTo } };
+      prRef: handoff.prRef, sentryIssueRef: incidentIssueRef('6'), deployTo } };
     handoff.pr = { ...handoff.pr, url: 'https://github.com/my-org/other/pull/2' };
     await expect(handoff.transition(1, 'ready_for_review', result)).resolves.toEqual({ status: 'refused', reason: 'task_pr_mismatch' });
     expect(handoff.current()).toMatchObject({ version: 1, todo: { state: 'started', attemptBinding: handoff.attempt } });
@@ -317,17 +317,20 @@ describe('Internal Task Action revisions', () => {
       const finish = collectWorkflowLeavesV1(starter.definition).find(leaf => leaf.id === 'finish-task');
       if (finish?.kind !== 'action' || finish.input.claim?.kind !== 'text') throw new Error('Missing incident finish claim');
       const binding = finish.input.claim;
+      const sentryIssueRef = incidentIssueRef('53');
       const claim = renderWorkflowActionTextV1(binding.document, 'json', index => {
         const reference = binding.input[index];
         if (reference?.kind === 'result' && reference.producer.blockId === 'work') return handoff.prRef.url;
-        if (reference?.kind === 'result' && reference.producer.blockId === 'read-task-origin') return 'incident-53';
+        if (reference?.kind === 'result' && reference.producer.blockId === 'read-task-origin') {
+          return sentryIssueRef;
+        }
         if (reference?.kind === 'result' && reference.producer.blockId === 'read-environment') return deployTo.projectSourceId;
         if (reference?.kind === 'input' && reference.name === 'environment') return deployTo.environmentId;
         throw new Error('Unexpected incident finish reference');
       });
       if (!claim.ok) throw new Error('Invalid incident finish claim');
       await expect(handoff.transition(1, 'ready_for_review', claim.value)).resolves.toMatchObject({ status: 'applied', todo: { state: 'ready_for_review', handoff: {
-        taskId: 'task', sentryIssueId: 'incident-53', prRef: handoff.prRef,
+        taskId: 'task', sentryIssueRef, prRef: handoff.prRef,
       } } });
       handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };
       await expect(handoff.transition(2, 'completed', { kind: 'merge' })).resolves.toEqual({ status: 'refused', reason: 'task_handoff_mismatch' });
@@ -341,7 +344,9 @@ describe('Internal Task Action revisions', () => {
       const wrongCommit = await handoff.transition(2, state, deploy);
       const beforeMatchingReceipt = handoff.current();
       handoff.deployment = receipt;
-      await expect(handoff.transition(2, state, deploy)).resolves.toMatchObject({ status: 'applied', todo: { version: 3, state } });
+      await expect(handoff.transition(2, state, deploy)).resolves.toMatchObject({ status: 'applied', todo: { version: 3, state,
+        handoff: { sentryIssueRef, deploymentId: 'deploy-6' },
+      } });
       for (const result of [wrongDeployment, wrongSource, wrongCommit]) {
         expect(result).toEqual({ status: 'refused', reason: 'task_deployment_mismatch' });
       }
@@ -355,7 +360,7 @@ describe('Internal Task Action revisions', () => {
     const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
     const deploymentSha = 'b'.repeat(40);
     await expect(handoff.transition(1, 'ready_for_review', { kind: 'result', finish: {
-      kind: 'leave_in_review', prRef: handoff.prRef, sentryIssueId: '123', deployTo,
+      kind: 'leave_in_review', prRef: handoff.prRef, sentryIssueRef: incidentIssueRef('123'), deployTo,
     } })).resolves.toMatchObject({ status: 'applied' });
     handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };
     handoff.deployment = { ...deployTo, deploymentId: 'deploy-b', state: 'succeeded', sha: deploymentSha };
@@ -372,7 +377,7 @@ describe('Internal Task Action revisions', () => {
     const handoff = linkedTaskFixture();
     const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
     await expect(handoff.transition(1, 'ready_for_review', { kind: 'result', finish: {
-      kind: 'leave_in_review', prRef: handoff.prRef, sentryIssueId: 'incident-53', deployTo,
+      kind: 'leave_in_review', prRef: handoff.prRef, sentryIssueRef: incidentIssueRef('53'), deployTo,
     } })).resolves.toMatchObject({ status: 'applied', todo: { version: 2 } });
     handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };
     handoff.deployment = { ...deployTo, deploymentId: 'deploy-6', state: 'succeeded', sha: handoff.sha };
@@ -385,9 +390,14 @@ describe('Internal Task Action revisions', () => {
       status: 'refused', reason: 'task_version_conflict',
     });
     await expect(handoff.transition(2, 'unstarted', claim)).resolves.toMatchObject({ status: 'applied', todo: {
-      version: 3, state: 'unstarted', handoff: { deploymentId: 'deploy-6', sentryIssueId: 'incident-53' },
+      version: 3, state: 'unstarted', handoff: { deploymentId: 'deploy-6', sentryIssueRef: incidentIssueRef('53') },
     } });
   });
+});
+
+const incidentIssueRef = (entryId: string) => ({
+  source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
+  collisionScope: 'sentry-home-and-organization', entryId,
 });
 
 function planGraphFixture() {

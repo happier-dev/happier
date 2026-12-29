@@ -407,17 +407,19 @@ describe('built-in workflow catalog', () => {
       const schema = zodSchemaToJsonSchemaObject(InternalTaskTransitionInputSchema, { target: 'draft-7', reused: 'ref' });
       const url = 'https://github.com/example/repository/pull/42';
       const issueId = 'sentry-issue-55';
+      const sentryIssueRef = { source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
+        collisionScope: 'sentry-organization', entryId: issueId };
       const incident = key === 'fix-an-incident';
       const pr = resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 2 });
       const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
       expect(finish.input.claim.input).toEqual(incident ? [pr,
-        resultReference('read-task-origin', ['originError', 'entryRef', 'entryId']),
+        resultReference('read-task-origin', ['originError', 'entryRef']),
         { kind: 'input', name: 'environment', path: ['environmentId'] },
         resultReference('read-environment', ['environment', 'projectSourceId'], { kind: 'outer', levels: 2 })] : [pr]);
       const rendered = renderWorkflowActionTextV1(finish.input.claim.document, readWorkflowActionFieldTextEncodingV1(schema, 'claim'),
-        index => [url, issueId, deployTo.environmentId, deployTo.projectSourceId][index]);
+        index => [url, sentryIssueRef, deployTo.environmentId, deployTo.projectSourceId][index]);
       expect(rendered).toEqual({ ok: true, value: { kind: 'result', finish: {
-        kind: 'leave_in_review', prRef: { url }, ...(incident ? { sentryIssueId: issueId, deployTo } : {}),
+        kind: 'leave_in_review', prRef: { url }, ...(incident ? { sentryIssueRef, deployTo } : {}),
       } } });
       if (incident) {
         const withoutIssue = leaves.find(block => block.id === 'finish-task-without-issue');

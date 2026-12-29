@@ -5,7 +5,8 @@ import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLEC
 import { databaseActionLocalIdV1, databaseActionMetadata, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import {
-    isTriageSourceConnectedAccountInstanceV1, triageSourceBindingComponentsV1, TriageListInstancesResultV1Schema,
+    buildTriageEntryRouteSegmentV1, isTriageSourceConnectedAccountInstanceV1,
+    type TriageEntryRefV1, triageSourceBindingComponentsV1, TriageListInstancesResultV1Schema,
     TriageTaskWriteResultV1Schema, type TriageSourceConnectedAccountBindingV1,
 } from '@happier-dev/triage-protocol/v1';
 import { selectFunnel } from './analytics/funnels.js';
@@ -59,7 +60,7 @@ async function discoverSentrySettlementBinding(context: PluginInvocationContext,
     if (firstFailure) return { kind: 'failed' as const, failure: firstFailure };
     if (!listing.candidates.length) return;
 
-    // The numeric write can establish uniqueness only within the exact account it receives.
+    // Keep the discovery fallback's existing requirement for one account covering the listing.
     const organizations = new Set(listing.candidates.map(candidate => candidate.localInstanceKey));
     const accounts = new Map<string, { binding: TriageSourceConnectedAccountBindingV1; organizations: Set<string> }>();
     for (const candidate of listing.candidates) {
@@ -129,9 +130,9 @@ export const telemetryRegressionActions = {
             const claim = { kind: 'deployment' as const, deploymentId, comparison };
             function linkedIncident(task: (typeof tasks)[number]) {
                 const handoff = task.handoff;
-                if (!handoff?.sentryIssueId || handoff.deployTo?.environmentId !== environmentId
+                if (!handoff?.sentryIssueRef || handoff.deployTo?.environmentId !== environmentId
                     || handoff.deployTo.projectSourceId !== projectSourceId) return undefined;
-                return { taskId: task.id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef };
+                return { taskId: task.id, sentryIssueRef: handoff.sentryIssueRef, prRef: handoff.prRef };
             }
             // The Task owner records this deployment with the transition. A retry can
             // finish Sentry for the same Task without changing its state again.
@@ -182,29 +183,34 @@ export const telemetryRegressionActions = {
             }
             const discover = () => discoverSentrySettlementBinding(context, options).catch(sentryActionFailure);
             let discovery: ReturnType<typeof discover> | undefined;
-            for (const incident of incidents) {
+            const issueResults = new Map<string, unknown>();
+            async function settleIssue(issueRef: TriageEntryRefV1) {
                 const input = {
-                    v: 1, issueId: incident.sentryIssueId, status: comparison === 'clean' ? 'resolved' : 'unresolved',
+                    v: 1, issueRef, status: comparison === 'clean' ? 'resolved' : 'unresolved',
                 };
-                let sentry: unknown;
                 try {
-                    sentry = await context.services.actions.execute(SENTRY_ISSUE_STATUS_ACTION, input, options);
+                    const sentry = await context.services.actions.execute(SENTRY_ISSUE_STATUS_ACTION, input, options);
                     if (sentry && typeof sentry === 'object' && 'kind' in sentry && sentry.kind === 'not_connected') {
                         discovery ??= discover();
                         const fallback = await discovery;
                         if (fallback?.kind === 'selected') {
-                            sentry = await context.services.actions.execute(SENTRY_ISSUE_STATUS_ACTION, {
+                            return await context.services.actions.execute(SENTRY_ISSUE_STATUS_ACTION, {
                                 ...input, instance: { binding: fallback.binding },
                             }, options);
-                        } else {
-                            sentry = fallback ?? sentry;
                         }
+                        return fallback ?? sentry;
                     }
+                    return sentry;
                 } catch (error) {
-                    sentry = sentryActionFailure(error) ?? {
+                    return sentryActionFailure(error) ?? {
                         kind: 'not_connected', summary: 'Sentry is not connected because the Sentry Action is unavailable.',
                     };
                 }
+            }
+            for (const incident of incidents) {
+                const key = buildTriageEntryRouteSegmentV1(incident.sentryIssueRef);
+                if (!issueResults.has(key)) issueResults.set(key, await settleIssue(incident.sentryIssueRef));
+                const sentry = issueResults.get(key);
                 if (isPluginActionApprovalRequestCreated(sentry)) {
                     retryCode ??= 'approval_required';
                 } else {

@@ -13,7 +13,6 @@
 
 import type { SentrySourceContext } from '../api/sentryApiClient.js';
 import type {
-  ConnectedAccountMetadataList,
   ConnectedAccountRef,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readTriageSourceAccountListingV1 } from '@happier-dev/triage-sources/runtime';
@@ -352,22 +351,23 @@ export async function listSentryInstances(
   context: SentrySourceContext,
 ): Promise<TriageListInstancesResultV1> {
   TriageListInstancesInputV1Schema.parse(input);
-  const nowMs = Date.now();
+  const result = await listSentryInstancesForPurpose(context);
+  return result.kind === 'unbound' ? { kind: 'complete', candidates: [], failures: [] } : result;
+}
 
-  // A purpose with no selected account has an empty authorized set: the host
-  // declines to list it, and calling that a Sentry failure would accuse a
-  // deployment this source never contacted while hiding the one thing the reader
-  // can act on. The shared owner is what decides that, so every source answers a
-  // first run the same way; every other refusal keeps propagating exactly as before.
+/** Preserve the binding owner's decision for status writes that may use discovery. */
+export async function listSentryInstancesForPurpose(
+  context: SentrySourceContext,
+): Promise<TriageListInstancesResultV1 | Readonly<{ kind: 'unbound' }>> {
+  const nowMs = Date.now();
   const outcome = await readTriageSourceAccountListingV1({
     connectedAccounts: context.services.connectedAccounts,
     purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE,
     signal: context.signal,
   });
   if (outcome.kind === 'failed') throw outcome.error;
-  const listed: ConnectedAccountMetadataList = outcome.kind === 'unbound'
-    ? { status: 'complete', accounts: [] }
-    : outcome.listing;
+  if (outcome.kind === 'unbound') return outcome;
+  const listed = outcome.listing;
 
   const accounts = [...listed.accounts]
     .sort((left, right) => compareAccounts(left.account, right.account));

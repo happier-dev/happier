@@ -10,8 +10,9 @@ import { resolveRegistryConnectedAccountActionPurposeBindingSnapshot } from '@/d
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/sentry/src/manifest';
-import { SENTRY_ACTION_IDS, SENTRY_CONNECTED_ACCOUNT_ID, SENTRY_CONNECTED_ACCOUNT_PURPOSE, SENTRY_PLUGIN_ID } from '../../../../../../../packages/plugins/sentry/src/sentryContracts';
+import { SENTRY_ACTION_IDS, SENTRY_CONTRIBUTION_ID, SENTRY_ENTRY_KIND_ID, SENTRY_CONNECTED_ACCOUNT_ID, SENTRY_CONNECTED_ACCOUNT_PURPOSE, SENTRY_PLUGIN_ID } from '../../../../../../../packages/plugins/sentry/src/sentryContracts';
 import { listSentryInstances } from '../../../../../../../packages/plugins/sentry/src/source/operations';
+import { deriveSentryCollisionScope } from '../../../../../../../packages/plugins/sentry/src/instances/sentryCollisionScope';
 import { resolveSentryIssue } from '../../../../../../../packages/plugins/sentry/src/source/writeOperations';
 import type { SentrySourceContext } from '../../../../../../../packages/plugins/sentry/src/api/sentryApiClient';
 import issueDetail from '../../../../../../../packages/plugins/sentry/src/fixtures/issueDetail.json';
@@ -99,8 +100,11 @@ describe('deployment settlement through Sentry discovery custody', () => {
         };
         let discoveryCalls = 0;
         const statusCalls: unknown[] = [];
+        const issueRef = { source: { pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_CONTRIBUTION_ID },
+            kindId: SENTRY_ENTRY_KIND_ID, collisionScope: deriveSentryCollisionScope({ deploymentOrigin: origin, organizationId: firstOrg.id }),
+            entryId: issueDetail.body.id };
         const task = { id: 'incident', ownerAccountId, handoff: {
-            deploymentId: 'deployment', sentryIssueId: issueDetail.body.id,
+            deploymentId: 'deployment', sentryIssueRef: issueRef,
             prRef: { url: 'https://github.com/journey/app/pull/53' },
             deployTo: { environmentId: 'environment', projectSourceId: 'project' },
         } };
@@ -163,7 +167,7 @@ describe('deployment settlement through Sentry discovery custody', () => {
             }
             expect(discoveryCalls).toBe(requester === ownerAccountId ? 1 : 0);
             expect(writes).toEqual(writeAs ? [`Bearer fixture-${writeAs}`] : []);
-            const status = { v: 1, issueId: issueDetail.body.id, status: 'resolved' };
+            const status = { v: 1, issueRef, status: 'resolved' };
             expect(statusCalls).toEqual([
                 status,
                 ...(writeAs ? [{ ...status,
