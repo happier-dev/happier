@@ -86,7 +86,6 @@ import { type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/ma
 import { MachineSetupApplyInputV1Schema, ManagedAcceptedV1Schema, managedMachineActionEndpointPathV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
-import { answerAdmittedManagedAcquireSignIn } from '@/machines/managed/installationResponse';
 import { bindManagedRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { configuration } from '@/configuration';
@@ -1990,6 +1989,7 @@ async function prepareOriginalAccountAction(
                 && operation.scope.machineId === controller.machineId)?.operationId;
             }
             if (!operationId) return fail(machine.startRefusal ?? 'action_operation_result_unavailable');
+            const { answerAdmittedManagedAcquireSignIn } = await import('@/machines/managed/installationResponse');
             await answerAdmittedManagedAcquireSignIn({ ...scope, serverUrl: homeUrl, serverId: configuration.activeServerId,
               admitted: { homeId: serverIdentityId, managedId, operationId }, readOperation });
             const settled = await readOperation({ actionId: ACTION_OPERATION_GET_ACTION_ID_V1,
