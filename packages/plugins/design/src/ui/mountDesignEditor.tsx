@@ -3173,6 +3173,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       && Object.entries(scene.files).every(([file, hash]) => basis.files[file] === hash);
   }
 
+  function checkoutRefreshFailureMessage(cause: unknown) {
+    return isDesignCheckoutOffline(cause) ? designCheckoutOfflineMessage(input.repoMachineName)
+      : failureText(cause, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'),
+        input.presentFailure, input.signal);
+  }
+
   async function refreshRepo() {
     if (!repo || repo.refreshing) return;
     const recovering = Boolean(repo.failure);
@@ -3195,9 +3201,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const undo = layerHistory.peek('undo');
       input.onStatus(undo && 'checkoutRefresh' in undo
         ? say('plugins.design.ui.loadedTheLatestFromThe', 'Loaded the latest from the checkout. Undo can restore your draft.') : '');
-    } catch (error) {
-      if (isDesignCheckoutOffline(error)) input.onStatus(designCheckoutOfflineMessage(input.repoMachineName));
-      else await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
+    } catch (cause) {
+      const message = await checkoutRefreshFailureMessage(cause);
+      if (!root || input.signal.aborted) return;
+      if (!repo.failure && isPluginError(cause) && (cause.code === 'source_unavailable' || isDesignCheckoutOffline(cause))) {
+        repo.failure = { cause, message };
+      }
+      input.onStatus(message);
     } finally {
       repo.refreshing = false;
       if (root && !input.signal.aborted) render();
@@ -3218,8 +3228,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       observeLibraries();
       render();
     } catch (cause) {
-      const message = await failureText(cause, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'),
-        input.presentFailure, input.signal);
+      const message = await checkoutRefreshFailureMessage(cause);
       if (!settled() || repo.basis !== basis) return;
       repo.failure = { cause, message };
       render();

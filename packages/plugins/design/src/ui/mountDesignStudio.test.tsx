@@ -2564,6 +2564,46 @@ it('keeps the repo draft available to copy when checkout write admission refuses
   expect(repoHeadline(studio.root).hasAttribute('contenteditable')).toBe(false);
 });
 
+it('copies the visible checkout after its first offline Refresh, then refreshes on reconnect', async () => {
+  let offline = false;
+  let reads = 0;
+  let head = repoOpen(repoWork('Visible before disconnect', 58), '1');
+  const create = vi.fn(async (_input: unknown) => ({ artifactId: 'offline-copy' }));
+  const studio = await mountStudio({ subPath: REPO_PATH, artifactUpload: {
+    stage() { throw new Error('Expected the local snapshot to have no media.'); },
+    create,
+  }, async workAction(id) {
+    if (id !== DESIGN_ACTION_IDS.read) throw new Error(`Unexpected checkout Action ${id}`);
+    reads++;
+    if (offline) throw new PluginError({ code: 'source_unavailable', message: 'The checkout Machine is offline.' });
+    return head;
+  } });
+  expect(repoHeadline(studio.root).textContent).toBe('Visible before disconnect');
+  offline = true;
+  await act(async () => button(studio.root, 'Refresh checkout').click());
+  await vi.waitFor(() => expect(studio.root.querySelector('#status')?.textContent).toBeTruthy());
+  const readsAtFailure = reads;
+  expect(readsAtFailure).toBe(2);
+
+  const recovery = studio.root.querySelector<HTMLElement>('.dce-repo-notice');
+  expect(recovery).not.toBeNull();
+  expect(repoHeadline(studio.root).textContent).toBe('Visible before disconnect');
+  await act(async () => button(recovery!, 'Save copy to Happier Home').click());
+  expect(reads).toBe(readsAtFailure);
+  expect(create).toHaveBeenCalledOnce();
+  const request = ArtifactActionInputSchemasV1['artifact.create'].parse(create.mock.calls[0]![0]);
+  if (!('body' in request) || typeof request.body !== 'string') throw new Error('Expected the local snapshot.');
+  const copy = DesignWorkV1Schema.parse(JSON.parse(request.body));
+  expect(copy.frames[FRAME]!.layerTree).toEqual(head.work.frames[FRAME]!.layerTree);
+  expect(button(studio.root, 'Open').hidden).toBe(false);
+
+  offline = false;
+  head = repoOpen(repoWork('After reconnect', 59), '2');
+  await act(async () => button(recovery!, 'Refresh').click());
+  await vi.waitFor(() => expect(repoHeadline(studio.root).textContent).toBe('After reconnect'));
+  expect(studio.root.querySelector('.dce-repo-notice')).toBeNull();
+});
+
 it('copies a refused checkout image replacement with its new SVG', async () => {
   const svg = (color: string) => new TextEncoder().encode(
     `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M1 1L4 4" fill="${color}"/></svg>`);
