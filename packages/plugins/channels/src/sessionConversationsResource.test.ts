@@ -482,15 +482,19 @@ describe('Channels Session conversations Resource', () => {
     expect(JSON.parse(resourceText(serialized))).toEqual({
       version: 1,
       root: {
-        kind: 'group',
-        title: { key: 'plugins.channels.session.title', fallback: 'External conversations' },
-        description: { key: 'plugins.channels.session.emptyDescription', fallback: 'Conversations bound to this Session will appear here.' },
-        children: [
-          { kind: 'status', label: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, value: '1' },
-          { kind: 'status', label: { key: 'plugins.channels.session.composerChipAttention', fallback: 'External delivery needs attention' }, value: '0' },
+        kind: 'metadata',
+        entries: [
+          { label: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, value: '1' },
         ],
       },
     });
+
+    const unbound = await SESSION_INFO_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session', sessionId: 'session-unbound' },
+      accountStorage: accountStorageFor(state, deliveries),
+    }));
+    expect(JSON.parse(resourceText(unbound)).root).toEqual({ kind: 'stack', children: [] });
   });
 
   it('publishes only the bindings whose canonical target is exactly this Session', async () => {
@@ -576,7 +580,7 @@ describe('Channels Session conversations Resource', () => {
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
     }));
-    expect(JSON.parse(resourceText(info)).root.children[1]).toMatchObject({ value: String(states.attention.count) });
+    expect(JSON.parse(resourceText(info)).root.entries[1]).toMatchObject({ value: String(states.attention.count) });
   });
 
   it('keeps a deliberately paused binding out of Session Info and Composer attention', async () => {
@@ -607,7 +611,7 @@ describe('Channels Session conversations Resource', () => {
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
     }));
-    expect(JSON.parse(resourceText(info)).root.children[1]).toMatchObject({ value: String(states.attention.count) });
+    expect(JSON.parse(resourceText(info)).root.entries).toHaveLength(1);
   });
 
   it('projects one paused transcript frontier with the exact recovery revisions', async () => {

@@ -14,13 +14,14 @@ export const SESSION_INFO_RESOURCE_RUNTIME: PluginDynamicResourceRuntime = {
     const { conversationCount, attentionCount } = await readChannelsSessionConversationsFacts(options);
     return JSON.stringify(definePluginDeclarativeDocumentV1({
       version: 1,
-      root: {
-        kind: 'group',
-        title: { key: 'plugins.channels.session.title', fallback: 'External conversations' },
-        description: { key: 'plugins.channels.session.emptyDescription', fallback: 'Conversations bound to this Session will appear here.' },
-        children: [
-          { kind: 'status', label: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, value: String(conversationCount) },
-          { kind: 'status', label: { key: 'plugins.channels.session.composerChipAttention', fallback: 'External delivery needs attention' }, value: String(attentionCount) },
+      // Like the Composer's chips: nothing to say, nothing shown.
+      root: conversationCount === 0 && attentionCount === 0 ? { kind: 'stack', children: [] } : {
+        kind: 'metadata',
+        entries: [
+          { label: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, value: String(conversationCount) },
+          ...(attentionCount === 0 ? [] : [
+            { label: { key: 'plugins.channels.session.composerChipAttention', fallback: 'External delivery needs attention' }, value: String(attentionCount) },
+          ]),
         ],
       },
     }));
