@@ -2013,17 +2013,17 @@ describe('saved queries in the Console', () => {
 
   it.each([
     { name: 'refreshes a mounted shared PostgreSQL View and retries a refused refresh', table: false, onBoard: false },
-    { name: 'reads a mounted PostgreSQL View detail with 4,001 filtered rows to the end', table: true, onBoard: false },
-    { name: 'reads a mounted PostgreSQL View Board table with 4,001 filtered rows to the end', table: true, onBoard: true },
+    { name: 'reads a mounted PostgreSQL View detail with 401 filtered rows to the end', table: true, onBoard: false },
+    { name: 'reads a mounted PostgreSQL View Board table with 401 filtered rows to the end', table: true, onBoard: true },
   ])('$name', async ({ table, onBoard }) => {
     vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
     cleanups.push(async () => { vi.useRealTimers(); postgres.connect.mockReset(); postgres.query.mockReset(); });
-    const sql = table ? `SELECT n AS report_row, repeat('x', 120) AS wide_text
-      FROM generate_series(0, 4003) AS rows(n)
+    const sql = table ? `SELECT n AS report_row, repeat('x', 3000) AS wide_text
+      FROM generate_series(0, 403) AS rows(n)
       WHERE n >= $3::integer AND n < $3::integer + (($2::bigint - $1::bigint) / 1000)
       ORDER BY n` : 'SELECT day AS period, orders FROM report_days';
     let orders = 81;
-    const filteredRows = Array.from({ length: 4_001 }, (_, index) => [String(index + 1), 'x'.repeat(120)]);
+    const filteredRows = Array.from({ length: 401 }, (_, index) => [String(index + 1), 'x'.repeat(3_000)]);
     postgres.query.mockImplementation(statement => table && statement.includes('generate_series') ? {
       fields: [{ name: 'report_row', dataTypeID: 23 }, { name: 'wide_text', dataTypeID: 25 }],
       rows: filteredRows, rowCount: filteredRows.length, command: 'SELECT',
@@ -2046,7 +2046,7 @@ describe('saved queries in the Console', () => {
     const viewer = { accountId: 'viewer-account', access: 'view' } as const;
     const artifactId = 'c55aa117-d21e-4d93-b7db-0171d8f6cd64';
     const from = Date.UTC(2026, 11, 9);
-    const range = { from, to: from + 4_001_000 };
+    const range = { from, to: from + 401_000 };
     const parameters = [integer('0'), integer('0'), integer('1')];
     const launchInput: { readonly [key: string]: JsonValue } = table ? { artifactId, range, parameters } : { artifactId };
     const artifact = ArtifactActionOutputSchemasV1['artifact.get'].parse({
