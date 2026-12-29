@@ -835,9 +835,10 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
-  it('finds a running step Session again after the App has taken over its private facts', async () => {
+  it('finds the same step Session before and after the daemon retires its live marker', async () => {
     await withGuestRun('guest', async f => {
-      const launched = await f.launch(await f.prepare());
+      const prepared = await f.prepare();
+      const launched = await f.launch(prepared);
       if (!launched.ok) throw new Error(JSON.stringify(launched.result));
       const { sessionId } = launched.session;
       const sessionCreationTag = deriveWorkflowSessionCreationTag(homeId, runId, `workflow:${runId}:step`);
@@ -851,18 +852,33 @@ describe('prepareHeldWorkflowSessionStart', () => {
       f.home.servesKeyCopy = true;
       const trackingKey = mintSessionTrackingKey();
       const runsFor = (accountId: string) => writeSessionMarker({ trackingKey, pid: process.pid, happySessionId: sessionId, startedBy: 'daemon',
-        metadata: { machineId, path: '/repo' },
-        scopedSessionRequester: { homeServerIdentityId: homeId, attribution: { serverId: homeId, accountId, machineId, installationId: f.installation.installationId } } });
-      const resolve = (creationKey?: string) => runWithServerHttpBaseUrl('http://home.test', () => resolveWorkflowAuthorizedSession({
-        credentials: f.held, sessionId, machineId, ...(creationKey ? { sessionCreationTag, creationKey } : {}) }));
+        metadata: { machineId, path: '/repo' }, respawn: { version: 1, directory: '/repo' },
+        scopedSessionRequester: { homeServerIdentityId: homeId, start: prepared.authorization,
+          attribution: { serverId: homeId, accountId, machineId, installationId: f.installation.installationId } } });
+      const creationKey = `workflow:${runId}:step`;
+      const resolve = (key?: string, credentials = f.held) => runWithServerHttpBaseUrl('http://home.test', () => resolveWorkflowAuthorizedSession({
+        credentials, sessionId, machineId, ...(key ? { sessionCreationTag, creationKey: key } : {}) }));
 
       expect(await resolve()).toBeNull();
       await runsFor('bob');
       expect(await resolve()).toMatchObject({ machineId, metadata: { path: '/repo' } });
-      expect(await resolve(`workflow:${runId}:step`)).toMatchObject({ machineId });
+      expect(await resolve(creationKey)).toMatchObject({ machineId });
       expect(await resolve(`workflow:${runId}:other-step`)).toBeNull();
-      await runsFor('carol');
+
+      // The registry owner keeps the record as it retires the runner marker.
+      await removeSessionMarker(trackingKey);
+      expect(await readKeptScopedSession(sessionId)).toMatchObject({ respawn: { directory: '/repo' } });
       expect(await resolve()).toBeNull();
+      expect(await resolve(creationKey)).toMatchObject({ machineId, metadata: { path: '/repo' } });
+      const otherRunId = '22222222-2222-4222-8222-222222222222';
+      const otherRun = bindHeldWorkflowRun({ ...f.guest }, { runId: otherRunId,
+        birth: { ...f.held.heldWorkflowRun!.birth, runDataKey: encodeBase64(randomBytes(32)) } });
+      expect(await resolve(`workflow:${otherRunId}:step`, otherRun)).toBeNull();
+
+      await runsFor('carol');
+      await removeSessionMarker(trackingKey);
+      expect(await readKeptScopedSession(sessionId)).toMatchObject({ scopedSessionRequester: { attribution: { accountId: 'carol' } } });
+      expect(await resolve(creationKey)).toBeNull();
     });
   });
 

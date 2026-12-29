@@ -104,8 +104,8 @@ type HeldWorkflowStepSession = Readonly<{
   personStoppedAt?: number;
 }>;
 
-/** What this computer keeps for a Session the Run named that has no process now. */
-async function readStoppedNamedSession(sessionId: string, accountId: string | null): Promise<HeldWorkflowStepSession | null> {
+/** What this computer keeps of a stopped scoped Session. */
+async function readStoppedHeldSession(sessionId: string, accountId: string | null): Promise<HeldWorkflowStepSession | null> {
   const kept = await readKeptScopedSession(sessionId);
   if (kept?.scopedSessionRequester.attribution.accountId !== accountId) return null;
   const { respawn: { directory, permissionMode, permissionModeUpdatedAt, backendTarget, backendTargetV2 }, scopedSessionRequester } = kept;
@@ -123,7 +123,7 @@ async function readStoppedNamedSession(sessionId: string, accountId: string | nu
 }
 
 /**
- * Where a running step Session of an encrypted guest's Run works. Once the guest's App has taken over the Session's
+ * Where a step Session of an encrypted guest's Run works or last worked. Once the guest's App has taken over the Session's
  * private facts only the guest can open them, so this computer reads what it recorded itself when it started the Session.
  */
 export async function readHeldWorkflowStepSession(input: Readonly<{
@@ -131,19 +131,25 @@ export async function readHeldWorkflowStepSession(input: Readonly<{
   sessionId: string;
   /** The step that must have started the Session. Without it, only a caller that opened the Session with a key derived from the Run key may ask. */
   creationKey?: string;
+  /** A step observing its input can use the stopped record if it started this Session. */
+  stoppedStepCreationKey?: string;
 }>): Promise<HeldWorkflowStepSession | null> {
-  const { credentials: { heldWorkflowRun, token }, sessionId, creationKey } = input;
+  const { credentials: { heldWorkflowRun, token }, sessionId, creationKey, stoppedStepCreationKey } = input;
   if (!heldWorkflowRun) return null;
   if (creationKey !== undefined && !isHeldWorkflowStepSession(heldWorkflowRun, sessionId, creationKey)) return null;
   const accountId = heldWorkflowRun.requesterAccountId ?? readAccountIdFromToken(token);
   const marker = (await listSessionMarkers()).find(({ happySessionId, scopedSessionRequester }) => happySessionId === sessionId
     && scopedSessionRequester !== undefined && scopedSessionRequester.attribution.accountId === accountId);
-  if (!marker && isSessionNamedByHeldWorkflowStart(input.credentials, sessionId)) return await readStoppedNamedSession(sessionId, accountId);
-  const metadata: unknown = marker?.metadata;
+  if (!marker) {
+    const canReadStopped = creationKey !== undefined || isSessionNamedByHeldWorkflowStart(input.credentials, sessionId)
+      || (stoppedStepCreationKey !== undefined && isHeldWorkflowStepSession(heldWorkflowRun, sessionId, stoppedStepCreationKey));
+    return canReadStopped ? await readStoppedHeldSession(sessionId, accountId) : null;
+  }
+  const metadata: unknown = marker.metadata;
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   return {
     metadata: metadata as Record<string, unknown>,
-    ...(marker?.personStoppedAt === undefined ? {} : { personStoppedAt: marker.personStoppedAt }),
+    ...(marker.personStoppedAt === undefined ? {} : { personStoppedAt: marker.personStoppedAt }),
   };
 }
 
@@ -152,6 +158,7 @@ export async function readSessionOwnerMetadata(input: Parameters<typeof tryDecry
   credentials: StoredCredentials;
   sessionId: string;
   creationKey?: string;
+  stoppedStepCreationKey?: string;
 }>): Promise<Record<string, unknown> | null> {
   return input.credentials.heldWorkflowRun
     ? (await readHeldWorkflowStepSession(input))?.metadata ?? null

@@ -195,7 +195,7 @@ it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflo
   };
   const word = `guest-exit-${randomUUID()}`;
   const retryWord = `guest-retry-${randomUUID()}`;
-  const { exact, pid } = await guest.withPersonActionClient(async execute => {
+  const { exact, pid, sessionId } = await guest.withPersonActionClient(async execute => {
     const connectedServices = mode === 'encrypted' ? (await connectAccount(guest)).choice : undefined;
     const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', {
       runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
@@ -216,7 +216,9 @@ it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflo
     const beforeExit = await readComputerStep(exact);
     if (!beforeExit?.ok) throw new Error(`The running step's direct read failed: ${JSON.stringify(beforeExit)}`);
     expect(WorkflowInvocationGetResultV1Schema.parse(beforeExit.result).invocation.index.id).toBe(exact.invocationId);
-    return { exact, pid };
+    const execution = held.progress.execution;
+    if (execution?.kind !== 'session') throw new Error('Missing step Session');
+    return { exact, pid, sessionId: execution.sessionId };
   });
   for (const other of [owner, stranger]) {
     await other.withPersonActionClient(async () => {
@@ -224,10 +226,36 @@ it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflo
     });
   }
 
+  const hasLiveMarker = async () => {
+    const parent = join(machine.homeDir, 'tmp');
+    const directories = (await readdir(parent)).filter(name => /^daemon-sessions(?:\.|$)/u.test(name));
+    for (const directory of directories) {
+      const paths = await readdir(join(parent, directory));
+      for (const path of paths.filter(name => name.endsWith('.json'))) {
+        const marker = await readFile(join(parent, directory, path), 'utf8').catch(error => {
+          if (error?.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (marker && JSON.parse(marker).happySessionId === sessionId) return true;
+      }
+    }
+    return false;
+  };
+  if (mode === 'encrypted') expect(await hasLiveMarker()).toBe(true);
   await guest.withPersonActionClient(async execute => {
     process.kill(pid, 'SIGTERM');
     await waitFor(async () => (await loadRun(execute, exact.runId)).state === 'interrupted',
       { timeoutMs: 180_000, context: 'the Agent exit interrupts the Run' });
+    if (mode === 'encrypted') {
+      // The Claude process ended, but its Session host can still be open. Stop it through the same command a person uses.
+      if (await hasLiveMarker()) await act(execute, 'session.stop', { sessionId });
+      await waitFor(async () => !(await hasLiveMarker()),
+        { timeoutMs: 180_000, context: 'the stopped step Session retires its live marker' });
+      await requireComputerRecovery(exact);
+      await machine.restart();
+      expect((await loadRun(execute, exact.runId)).state).toBe('interrupted');
+      expect(await hasLiveMarker()).toBe(false);
+    }
     await requireComputerRecovery(exact);
     const interrupted = await loadRun(execute, exact.runId);
     await act(execute, 'workflow.run.invocations.retry', { runId: interrupted.id, expectedRevision: interrupted.revision,
@@ -237,6 +265,9 @@ it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflo
       { timeoutMs: 180_000, context: 'the retried Run succeeds' });
     const sent = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(retryWord));
     expect(JSON.stringify(await loadInvocations(execute, exact.runId))).toContain(fakeClaudeEchoResponseText(sent));
+    const retryInputs = (await readFakeClaudeLogEvents(agent.logPath)).filter(event =>
+      event.type === 'sdk_stdin' && event.userText?.includes(retryWord));
+    expect(retryInputs).toHaveLength(1);
   });
 });
 

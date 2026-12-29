@@ -940,7 +940,7 @@ export function createCliWorkflowFamily(
           ...(readHeldRunCredentials ? { resolveAcceptedRunEncryption: async (runId, signal) =>
             resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials ?? await runCredentials(runId)),
           } : {}),
-          observeRecovery: async ({ run, progress, signal }) => {
+          observeRecovery: async ({ run, index, progress, signal }) => {
             const { observeWorkflowInvocationRecoveryEvidence, resolveWorkflowAuthorizedSession } = await import("@/daemon/workflows/invocationRecoveryObserver");
             const { context } = encryptionCaller;
             const authorization = context.externalActionExecutionAuthorization;
@@ -953,7 +953,7 @@ export function createCliWorkflowFamily(
               return { activity: 'unknown', canReattach: false, canContinueConversation: false };
             }
             return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => observeWorkflowInvocationRecoveryEvidence({
-            runId: run.id, credentials: credentials!, machineId: run.machineId, progress,
+            runId: run.id, invocationRecordId: index.id, credentials: credentials!, machineId: run.machineId, progress,
             inspectContinuation: async (machineId, input) => {
               if (!credentials || !accountId || accountId !== expectedAccountId) return;
               const provenance = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true })?.provenance.kind;

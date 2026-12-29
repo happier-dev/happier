@@ -102,6 +102,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   sessionCreationTag?: SessionCreationTagV1;
   /** What `sessionCreationTag` was derived from. */
   creationKey?: string;
+  stoppedStepCreationKey?: string;
   /** A signed API-token requester reads through its signed Home requests, never a bearer. */
   resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
@@ -131,6 +132,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
     credentials: params.credentials,
     sessionId: params.sessionId,
     ...(params.creationKey === undefined ? {} : { creationKey: params.creationKey }),
+    ...(params.stoppedStepCreationKey === undefined ? {} : { stoppedStepCreationKey: params.stoppedStepCreationKey }),
     accountEncryptionMode: target.accountEncryptionCurrentness?.mode ?? target.mode,
     rawSession: target.rawSession,
   }) : target.historyView?.ownerMetadata ?? null;
@@ -328,6 +330,7 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
 /** Exact native facts; the Protocol owner decides which controls they permit. */
 export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly<{
   runId: string;
+  invocationRecordId?: string;
   credentials: StoredCredentials;
   /** Null for a Run that no Machine ran. */
   machineId: string | null;
@@ -497,8 +500,12 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
     }
     const machineId = params.progress.workspace?.descriptor?.machineId;
     if (!machineId) return unavailable;
+    const stoppedStepCreationKey = params.credentials.heldWorkflowRun && params.invocationRecordId
+      ? `workflow:${params.runId}:${params.invocationRecordId}` : undefined;
     const authorized = await resolveWorkflowAuthorizedSession({ credentials: params.credentials, machineId,
-      sessionId: execution.sessionId, ...(params.signal ? { signal: params.signal } : {}) });
+      sessionId: execution.sessionId,
+      ...(stoppedStepCreationKey === undefined ? {} : { stoppedStepCreationKey }),
+      ...(params.signal ? { signal: params.signal } : {}) });
     if (!authorized) return unavailable;
     const observed = await observeWorkflowSessionInputResult({ credentials: params.credentials,
       sessionId: execution.sessionId, localId: execution.localInputId, snapshotAtMs: Date.now(),
