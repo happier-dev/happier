@@ -8,7 +8,10 @@ import type { MediaStageItem } from '@/components/ui/media/stage/mediaStageItems
 import { useMediaStage } from '@/components/ui/media/stage/useMediaStage';
 import type { UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { Text } from '@/components/ui/text/Text';
+import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
+import { MarkdownSourceMarkKindContext } from './rendering/MarkdownFindDecorationContext';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { t } from '@/text';
@@ -55,14 +58,17 @@ function imageSource(
 export function MarkdownImageBlock(
   props: Readonly<{
     sourceStart: number;
-  destination: string;
+    destination: string;
     document: MarkdownImageDocument;
     images: MarkdownImageResolver;
     scope?: WorkspaceScopeBase;
+    selectable: boolean;
+    findRanges?: readonly FindTextRange[];
   }>,
 ) {
   const { theme } = useUnistyles();
   const stage = useMediaStage();
+  const markKind = React.useContext(MarkdownSourceMarkKindContext);
   const originRef = React.useRef<View | null>(null);
   const image = props.document.images.find(
     (entry) => entry.sourceStart === props.sourceStart && entry.destination === props.destination,
@@ -75,22 +81,38 @@ export function MarkdownImageBlock(
   const showRemoteLine =
     image.source.kind === 'remote' && !remoteLoaded && firstRemote === image;
 
+  const alt = props.findRanges?.length
+    ? <FindHighlightedText text={image.alt} ranges={props.findRanges} kind={markKind} selectable={props.selectable} />
+    : image.alt;
   if (image.source.kind === 'blocked') {
     return (
       <Text
         variant="meta"
         style={[styles.caption, { color: theme.colors.text.tertiary }]}
+        selectable={props.selectable}
       >
         {props.scope
-          ? image.alt || t('files.viewer.imageOutsideWorkspace')
-          : [t('files.kind.image'), image.alt].filter(Boolean).join(' · ')}
+          ? alt || t('files.viewer.imageOutsideWorkspace')
+          : <>{t('files.kind.image')}{image.alt ? ' · ' : null}{alt}</>}
       </Text>
     );
   }
-  if (showRemoteLine) {
+  const source = imageSource(image, props.scope, remoteLoaded);
+  const captionPath = source && image.source.kind === 'workspace' ? image.source.path : '';
+  const caption = captionPath || image.alt ? (
+    <Text
+      variant="meta"
+      style={[styles.caption, { color: theme.colors.text.secondary }]}
+      selectable={props.selectable}
+    >
+      {captionPath}{captionPath && image.alt ? ' · ' : null}{alt}
+    </Text>
+  ) : null;
+  if (!source) {
+    if (!showRemoteLine && !caption) return null;
     return (
       <View style={styles.block}>
-        <SurfaceFreshnessLine
+        {showRemoteLine ? <SurfaceFreshnessLine
           glyph="image"
           reason={t('files.viewer.remoteImages', {
             count: props.document.remoteImageCount,
@@ -101,12 +123,11 @@ export function MarkdownImageBlock(
             testID: 'markdown-load-remote-images',
           }}
           testID="markdown-remote-images"
-        />
+        /> : null}
+        {caption}
       </View>
     );
   }
-  const source = imageSource(image, props.scope, remoteLoaded);
-  if (!source) return null;
   const kind =
     image.source.kind === 'workspace' &&
     resolveFileViewerKind({ path: image.source.path }).kind === 'svg'
@@ -139,10 +160,6 @@ export function MarkdownImageBlock(
     }
     if (items.length > 0) stage.open(items, index);
   }
-  const caption =
-    image.source.kind === 'workspace'
-      ? [image.source.path, image.alt].filter(Boolean).join(' · ')
-      : image.alt;
   return (
     <View style={styles.block}>
       <ImageWell
@@ -155,15 +172,7 @@ export function MarkdownImageBlock(
         onOpenStage={open}
         testID="markdown-image"
       />
-      {caption ? (
-        <Text
-          variant="meta"
-          style={[styles.caption, { color: theme.colors.text.secondary }]}
-          numberOfLines={2}
-        >
-          {caption}
-        </Text>
-      ) : null}
+      {caption}
     </View>
   );
 }
