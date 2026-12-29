@@ -204,10 +204,15 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
     payload: params.payload, serverId: params.serverId, signal: params.signal, onIssued: params.onIssued });
   if (local) return local;
   const sessionId = normalizeId(params.sessionId);
-  const context = await resolveServerAccountRequestContext({
+  const resolve = (preferScoped?: true) => resolveServerAccountRequestContext({
     serverId: params.serverId,
     ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
-  }).catch((error: unknown) => { throw markRpcRequestDisposition(error, 'notSent'); });
+    preferScoped,
+    signal: params.signal,
+  }).catch((error: unknown) => {
+    throw markRpcRequestDisposition(params.signal?.aborted ? createSocketRpcAbortError() : error, 'notSent');
+  });
+  const context = await resolve();
   // Setup has its own connection budget. Only an explicitly supplied operation
   // deadline may cut off work whose completion belongs to the remote owner.
   const operationTimeoutMs = typeof params.timeoutMs === 'number' ? context.timeoutMs : null;
@@ -235,11 +240,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
       if (params.signal?.aborted) throw markRpcRequestDisposition(createSocketRpcAbortError(), 'notSent');
       if (requiresActivePersistentHomeSocket(params.method)) throw callError;
       if (!shouldRetryWithScopedSessionContext(error)) throw callError;
-      const retryContext = await resolveServerAccountRequestContext({
-        serverId: params.serverId,
-        ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
-        preferScoped: true,
-      }).catch((error: unknown) => { throw markRpcRequestDisposition(error, 'notSent'); });
+      const retryContext = await resolve(true);
       if (retryContext.scope !== 'scoped') throw callError;
       return await callScopedSessionRpc({
         sessionId,

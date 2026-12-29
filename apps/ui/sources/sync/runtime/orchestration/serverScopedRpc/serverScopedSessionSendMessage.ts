@@ -186,7 +186,12 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
         // on the active Home; it must not depend on a mounted Session projection.
         ...(!d.getSession(sessionId, serverId) ? { preferScoped: true } : {}),
         timeoutMs: typeof args.timeoutMs === 'number' && args.timeoutMs > 0 ? args.timeoutMs : DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS,
+        signal: args.signal,
+      }).catch((error: unknown) => {
+        if (args.signal?.aborted) return null;
+        throw error;
       });
+      if (!context) return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
       try {
       if (args.signal?.aborted) {
         return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
@@ -212,6 +217,9 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           providerDeliveryIntent: args.providerDeliveryIntent,
           serverWireMode,
         });
+        if (args.signal?.aborted) {
+          return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
+        }
         result = await d.enqueuePendingMessageActive(
           sessionId,
           message,
@@ -249,12 +257,16 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           },
           log: { log: () => {} },
           timeoutMs: context.timeoutMs,
+          signal: args.signal,
           isCurrent: () => args.signal?.aborted !== true,
+        }).catch((error: unknown) => {
+          if (args.signal?.aborted) return null;
+          throw error;
         });
         const acquiredSession = acquired.find((session) => session.id === sessionId && session.serverId === context.targetServerId);
         // Discovery is read-only. Cancellation must stop before this invocation
         // transfers custody to the Pending owner, never after its receipt.
-        if (args.signal?.aborted) {
+        if (!fetched || args.signal?.aborted) {
           return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
         }
         if (!fetched.ok) {

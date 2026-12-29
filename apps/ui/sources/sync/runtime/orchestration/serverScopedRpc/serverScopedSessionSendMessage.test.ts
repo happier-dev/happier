@@ -10,6 +10,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { parseReleasedServerV021Features } from '@/dev/testkit';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
@@ -135,7 +136,7 @@ function composerAttachmentOnlyMeta(): Record<string, unknown> {
 }
 
 describe('sendSessionMessageWithServerScope', () => {
-  it.each(['sender', 'voice_handler', 'cancelled_voice_handler', 'file_review_note', 'file_review_note_v2', 'file_review_note_missing'] as const)('uses the exact remote Session and admitted origin when the active Home has an encrypted duplicate id through %s', async (entryPoint) => {
+  it.each(['sender', 'voice_handler', 'cancelled_voice_handler', 'cancelled_sender', 'file_review_note', 'file_review_note_v2', 'file_review_note_missing'] as const)('uses the exact remote Session and admitted origin when the active Home has an encrypted duplicate id through %s', async (entryPoint) => {
     const active = await upsertServerProfile({ serverUrl: 'https://active-send.example.test', name: 'Active' });
     const remoteHome = { serverUrl: 'https://remote-send.example.test', serverIdentityId: 'srv_remote_send', accountId: 'remote-account' };
     await upsertServerProfile({ serverUrl: remoteHome.serverUrl, name: 'Remote' });
@@ -174,6 +175,8 @@ describe('sendSessionMessageWithServerScope', () => {
         execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), { surface: 'voice', includeOutputSchema: false }) }) }),
     ]);
     const cancellation = new AbortController();
+    const readingSession = createDeferred<void>();
+    const releaseSessionRead = createDeferred<void>();
     const writes: Array<Readonly<{ url: string; body: Record<string, unknown> }>> = [];
     const sessionReadRequest = createSessionReadBatchFetchBoundary(async (input, init) => {
       const request = { url: String(input), init };
@@ -185,6 +188,19 @@ describe('sendSessionMessageWithServerScope', () => {
       }
       if (request.init?.method === 'GET' && new URL(request.url).pathname === '/v2/sessions/same') {
         if (entryPoint === 'cancelled_voice_handler') cancellation.abort();
+        if (entryPoint === 'cancelled_sender') {
+          readingSession.resolve();
+          const signal = request.init.signal;
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => reject(signal?.reason);
+            if (signal?.aborted) onAbort();
+            else signal?.addEventListener('abort', onAbort, { once: true });
+            void releaseSessionRead.promise.then(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            });
+          });
+        }
         return Response.json({ session: {
           id: 'same', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
           encryptionMode: 'plain', dataEncryptionKey: null,
@@ -223,14 +239,29 @@ describe('sendSessionMessageWithServerScope', () => {
       ? (await import('@/components/sessions/files/review/sendFileReviewNote')).sendFileReviewNote({
           target: { sessionId: 'same', serverId: remote.id }, action: 'undo', undoes: 'discard', paths: ['src/app.ts'],
         })
-      : entryPoint !== 'sender'
+      : entryPoint === 'voice_handler' || entryPoint === 'cancelled_voice_handler'
       ? (await import('@/voice/tools/handlers')).createVoiceToolHandlers({
         resolveSessionId: () => 'same', currentSessionAddress: { serverId: remote.id, sessionId: 'same' },
-      }).sendSessionMessage({ message: 'Remote Voice input' }, { signal: cancellation.signal }).then((value) => JSON.parse(value))
+      }).sendSessionMessage({ message: 'Remote Voice input', sessionTitle: null }, { signal: cancellation.signal }).then((value) => JSON.parse(value))
       : sendSessionMessageWithServerScope({
       sessionId: 'same', serverId: remote.id, message: 'Remote Voice input', messageLocalId: 'qualified-voice-input',
       requestedAction: { v: 1, kind: 'send_now' }, hostAdmissionOrigin: 'voice',
+      ...(entryPoint === 'cancelled_sender' ? { signal: cancellation.signal } : {}),
     });
+    if (entryPoint === 'cancelled_sender') {
+      let readStarted = false;
+      void readingSession.promise.then(() => { readStarted = true; });
+      let cancelled: unknown;
+      void result.then(value => { cancelled = value; });
+      try {
+        await vi.waitFor(() => expect(readStarted, JSON.stringify(cancelled)).toBe(true));
+        cancellation.abort();
+        await vi.waitFor(() => expect(cancelled).toMatchObject({ ok: false, errorCode: 'tool_cancelled' }));
+      } finally {
+        releaseSessionRead.resolve();
+        await result;
+      }
+    }
     const outcome = await result;
     if (entryPoint === 'file_review_note_v2' || entryPoint === 'file_review_note_missing') {
       expect(outcome).toMatchObject({ ok: false });
@@ -238,7 +269,7 @@ describe('sendSessionMessageWithServerScope', () => {
       expect(storage.getState().sessions.same).toEqual(activeSession);
       return;
     }
-    if (entryPoint === 'cancelled_voice_handler') {
+    if (entryPoint === 'cancelled_sender' || entryPoint === 'cancelled_voice_handler') {
       expect(outcome).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
       expect(writes).toEqual([]);
       expect(storage.getState().sessions.same).toEqual(activeSession);

@@ -7,6 +7,7 @@ import { storage } from '@/sync/domains/state/storage';
 import {
   publishAppliedActiveServerRuntimeAvailability,
 } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -281,6 +282,33 @@ describe('sessionRpcWithServerScope', () => {
 
     expect(sessionRpcSpy).not.toHaveBeenCalled();
     expect(createEphemeralSocketSpy).not.toHaveBeenCalled();
+  });
+
+  it('settles a cancelled remote Session RPC before the credential read returns', async () => {
+    listServerProfilesSpy.mockReturnValue([{ id: 'server-b', serverUrl: 'https://server-b.example.test', name: 'Server B' }]);
+    const readingCredentials = createDeferred<void>();
+    const credentials = createDeferred<{ token: string }>();
+    getCredentialsSpy.mockImplementation(() => {
+      readingCredentials.resolve();
+      return credentials.promise;
+    });
+    const controller = new AbortController();
+    const { sessionRpcWithServerScope } = await import('./serverScopedSessionRpc');
+    const { readRpcRequestDisposition } = await import('@happier-dev/sync-client');
+    let outcome: unknown;
+    const pending = sessionRpcWithServerScope({
+      sessionId: 'session-1', serverId: 'server-b', method: 'method-test', payload: {}, signal: controller.signal,
+    }).catch((error: unknown) => { outcome = error; });
+    try {
+      await readingCredentials.promise;
+      controller.abort();
+      await vi.waitFor(() => expect(outcome).toMatchObject({ name: 'AbortError', code: 'SOCKET_RPC_ABORTED' }));
+      expect(readRpcRequestDisposition(outcome)).toBe('notSent');
+      expect(createEphemeralSocketSpy).not.toHaveBeenCalled();
+    } finally {
+      credentials.resolve({ token: TOKEN_B });
+      await pending;
+    }
   });
 
   it('preserves an explicit unbounded RPC lifetime for the active server', async () => {
