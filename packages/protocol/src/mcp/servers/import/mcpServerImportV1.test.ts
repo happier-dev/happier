@@ -159,6 +159,33 @@ describe('MCP import preparation', () => {
             .toEqual([{ name: 'anotherName', serverId: 'server-2' }]);
     });
 
+    it('keeps registry URL templates with different fixed query values distinct', async () => {
+        const registryServer = (name: string, profile: string) => parseMcpServerImportV1(JSON.stringify({
+            name, description: 'Orders', version: '1.2.3', remotes: [{
+                type: 'streamable-http', url: `https://mcp.example.test/mcp?profile=${profile}&region={region}`,
+                variables: { region: { isRequired: true } },
+            }],
+        }));
+        const first = registryServer('dev.example/one', 'one');
+        const second = registryServer('dev.example/two', 'two');
+        expect(first.errors).toEqual([]);
+        expect(second.errors).toEqual([]);
+        const firstSaved = await materializeMcpServerImportV1({ ...base, parsed: first,
+            values: { 'dev.example/one:url-variable:region': { t: 'literal', v: 'us-east' } },
+        });
+        if (!firstSaved.ok) throw new Error('Expected the first template to save');
+        expect(firstSaved.entries[0]?.remote?.url).toBe('https://mcp.example.test/mcp');
+        const catalog = { servers: firstSaved.entries };
+        expect(prepareMcpServerImportV1({ ...base, parsed: second, catalog }).duplicates).toEqual([]);
+        const secondSaved = await materializeMcpServerImportV1({ ...base, parsed: second, catalog, newId: () => 'server-2',
+            values: { 'dev.example/two:url-variable:region': { t: 'literal', v: 'us-east' } },
+        });
+        expect(secondSaved.ok && secondSaved.entries[0]?.remote?.urlTemplate?.template)
+            .toBe('https://mcp.example.test/mcp?profile=two&region={region}');
+        expect(prepareMcpServerImportV1({ ...base, parsed: first, catalog }).duplicates)
+            .toEqual([{ name: 'dev.example/one', serverId: 'server-1' }]);
+    });
+
     it('rejects unsafe remote addresses and invalid env names before creating secrets', async () => {
         const invalid = parseMcpServerImportV1(JSON.stringify({ servers: { one: { url: 'https://user:password@mcp.example.test', env: { API_KEY: 'token' } } } }));
         expect(await materializeMcpServerImportV1({ ...base, parsed: invalid, values: { 'one:env:API_KEY': { t: 'saveSecret', name: 'Key' } } })).toMatchObject({ ok: false, code: 'invalid_import' });

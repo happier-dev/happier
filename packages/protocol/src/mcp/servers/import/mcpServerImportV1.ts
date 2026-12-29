@@ -41,15 +41,18 @@ export type McpImportPreviewV1 = z.infer<typeof McpImportPreviewV1Schema>;
 /** Same identity for catalog duplicate detection and Found's "In Happier" projection. */
 export function mcpServerImportIdentityV1(server: Readonly<{ transport: ImportedMcpServerDraftV1['transport'];
     stdio?: Readonly<{ command: string; args: readonly string[]; cwd?: NonNullable<ImportedMcpServerDraftV1['stdio']>['cwd'] }>;
-    remote?: Readonly<{ url: string }> }>): string {
+    remote?: Readonly<{ url: string; urlTemplate?: Readonly<{ template: string }> }> }>): string {
     if (server.transport === 'stdio') {
         const command = server.stdio?.command.trim().replace(/\\/gu, '/');
         const cwd = server.stdio?.cwd;
         const folder = cwd?.t === 'path' ? ['path', cwd.path] : cwd ? ['session'] : [];
         return JSON.stringify(['stdio', command, server.stdio?.args ?? [], ...folder]);
     }
-    try { return JSON.stringify(['remote', new URL(server.remote?.url ?? '').href]); }
-    catch { return JSON.stringify(['remote', server.remote?.url]); }
+    const template = server.remote?.urlTemplate?.template;
+    const address = template ?? server.remote?.url;
+    const kind = template === undefined ? 'remote' : 'remote-template';
+    try { return JSON.stringify([kind, new URL(address ?? '').href]); }
+    catch { return JSON.stringify([kind, address]); }
 }
 
 function selectDrafts(parsed: ParseMcpServerImportV1Result, catalog: Catalog) {
