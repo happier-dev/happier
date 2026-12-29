@@ -7810,12 +7810,18 @@ export type WorkflowTriggerEventIdentityV1<Input extends boolean = false> = Inpu
 }> | {
     pluginId: string;
     localId: string;
+} | {
+    readonly kind: "sessionLifecycle";
+    readonly event: "userActionRequired";
 } : Readonly<{
     kind: "action";
     phase: "after" | "before";
 }> | {
     pluginId: string;
     localId: string;
+} | {
+    readonly kind: "sessionLifecycle";
+    readonly event: "userActionRequired";
 };
 export type WorkflowSeriesCondition<Input extends boolean = false> = Input extends true ? Readonly<{
     kind: "anomaly";

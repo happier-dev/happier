@@ -3702,6 +3702,7 @@
 | `./reviews` | `hasReviewCommentPublicationMarkerV1` | value | any |
 | `./reviews` | `indexReviewCommentPublicationMarkersV1` | value | any |
 | `./reviews` | `matchReviewCommentPublicationMarkerV1` | value | any |
+| `./reviews` | `openReviewArtifactV1` | value | daemon |
 | `./reviews` | `parseReviewCommentPublicationPlanV1` | value | any |
 | `./reviews` | `parseReviewFindingsV2` | value | daemon |
 | `./reviews` | `preflightReviewCommentPublicationRoutingV1` | value | any |
