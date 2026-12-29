@@ -7930,6 +7930,7 @@ export function useSessionComposerController({
                     <SessionUsageLimitRecoveryCard
                         serverId={sessionRouteServerId}
                         viewerOwnsSession={ownsSession}
+                        leadAgentId={agentInputAgentType}
                         runtimeIssue={session.lastRuntimeIssue}
                         deliveryRecovery={sessionDeliveryFailure?.recovery ?? null}
                         hasPinnedPool={Boolean(activePoolPin)}

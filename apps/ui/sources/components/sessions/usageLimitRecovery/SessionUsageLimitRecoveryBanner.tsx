@@ -16,6 +16,7 @@ import { t } from '@/text';
 import { useHostActivelyViewed as useViewed } from '@/utils/runtime/useHostActivelyViewed';
 import type { SessionUsageLimitRecoveryBannerPresentation } from './sessionUsageLimitRecoveryPresentation';
 import { useUsageLimitAccountLabel } from './useUsageLimitAccountLabel';
+import { UsageLimitHelpersLine, useUsageLimitHelpersLine } from './UsageLimitHelpersLine';
 
 type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
     temporaryThrottle?: SessionUsageLimitRecoveryBannerPresentation['temporaryThrottle'];
@@ -140,12 +141,17 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
  * The card as the Session mounts it: the limited account is named by the shared target presenter here,
  * in the leaf that exists only while the card shows.
  */
-export function SessionUsageLimitRecoveryCard({ serverId, viewerOwnsSession = false, runRecoveryTarget, ...props }: Omit<Props, 'accountLabel'> & Readonly<{
+export function SessionUsageLimitRecoveryCard({ serverId, viewerOwnsSession = false, runRecoveryTarget, leadAgentId = null, ...props }: Omit<Props, 'accountLabel'> & Readonly<{
     serverId: string | null | undefined;
     viewerOwnsSession?: boolean;
     /** Already scoped to the requester by the exact Run Get. */
     runRecoveryTarget?: ExecutionRunGetResponse['usageLimitRecoveryTarget'];
+    /** The Agent that leads this chat; with helpers beside it, the card says who stands still and who goes on. */
+    leadAgentId?: string | null;
 }>) {
+    const helpers = useUsageLimitHelpersLine(leadAgentId);
     const accountLabel = useUsageLimitAccountLabel(props.runtimeIssue, serverId, viewerOwnsSession, runRecoveryTarget);
-    return <SessionUsageLimitRecoveryBanner {...props} accountLabel={accountLabel} />;
+    // The sentence about the helpers needs the card's width; the actions go below it.
+    return <SessionUsageLimitRecoveryBanner {...props} accountLabel={accountLabel}
+        {...(helpers ? { actionsPlacement: 'below' as const, content: <>{props.content}<UsageLimitHelpersLine line={helpers} /></> } : {})} />;
 }

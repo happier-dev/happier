@@ -7,6 +7,7 @@ import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
+import { stayInChargeTranslations } from './stayInChargeTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1491,6 +1492,7 @@ export const zhHans: TranslationStructure = {
     planLimit: planLimitTranslations['zh-Hans'],
     planInterval: planIntervalTranslations['zh-Hans'],
     cloudComputers: cloudComputersTranslations['zh-Hans'],
+    stayInCharge: stayInChargeTranslations['zh-Hans'],
     machineMaintenance: machineMaintenanceTranslations['zh-Hans'],
     localModels: localModelsTranslations['zh-Hans'],
     sessionRowLayout: {
