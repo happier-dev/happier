@@ -70,6 +70,7 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
   existingSessionId: z.optional(BoundedIdSchema),
   sessionBirth: z.optional(z.strictObject({
     sessionCreationTag: z.optional(SessionCreationTagV1Schema),
+    requireCommittedBirth: z.optional(z.literal(true)),
     sessionCreationCorrespondence: z.optional(SessionCreationCorrespondenceV1Schema),
     placementOrigin: z.optional(MachinePoolSelectionOriginV1Schema),
     initialTitle: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -165,6 +166,16 @@ export const ForegroundProjectAgentLaunchRefusalV1Schema = z.strictObject({
 export type ForegroundProjectAgentLaunchRefusalV1 =
   z.infer<typeof ForegroundProjectAgentLaunchRefusalV1Schema>;
 
+const ForegroundSessionCreationSchema = z.strictObject({
+  sessionId: BoundedIdSchema,
+  attachFilePath: z.string().check(z.minLength(1), z.maxLength(32_768)),
+});
+
+const PendingForegroundBirthSchema = z.strictObject({
+  kind: z.literal('pending'),
+  sessionCreationTag: SessionCreationTagV1Schema,
+});
+
 export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
   z.discriminatedUnion('ok', [
     z.strictObject({
@@ -176,10 +187,8 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
         authorityFilePath: z.string().check(z.minLength(1), z.maxLength(32_768)),
         descriptor: AgentRuntimeDaemonSessionDescriptorV1Schema,
       }),
-      sessionCreation: z.optional(z.strictObject({
-        sessionId: BoundedIdSchema,
-        attachFilePath: z.string().check(z.minLength(1), z.maxLength(32_768)),
-      })),
+      sessionCreation: z.optional(ForegroundSessionCreationSchema),
+      birth: z.optional(PendingForegroundBirthSchema),
       launchPolicy: z.strictObject({
         modelSelection: z.optional(z.nullable(SessionModelSelectionSchema)),
         permissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),
@@ -198,10 +207,19 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
       /** New terminal starts on a policy Machine use the canonical spawn Action. */
       sessionSpawnRequired: z.optional(z.strictObject({ machineId: BoundedIdSchema })),
     }),
-  ]);
+  ]).check(z.refine(answer => !answer.ok || !answer.birth || answer.sessionCreation !== undefined, {
+    message: 'A pending birth requires an attach file for the admitted Session',
+  }));
 
 export type ForegroundAgentRuntimeAdmissionResponseV1 =
   z.infer<typeof ForegroundAgentRuntimeAdmissionResponseV1Schema>;
+
+type Admitted = Extract<ForegroundAgentRuntimeAdmissionResponseV1, { ok: true }>;
+
+export type BirthPending = Omit<Admitted, 'birth' | 'sessionCreation'> & Readonly<{
+  birth: z.infer<typeof PendingForegroundBirthSchema>;
+  sessionCreation: NonNullable<Admitted['sessionCreation']>;
+}>;
 
 export const ForegroundAgentRuntimeClaimRequestV1Schema = z.strictObject({
   v: z.literal(1),

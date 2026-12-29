@@ -644,7 +644,7 @@ import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { observePublishedTerminalHostAttachments, readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead, readLastAcceptedAccountEncryptionMode } from '@/api/client/accountEncryptionCurrentnessObservation';
 
 import {
   persistUsageLimitRecoveryFieldDurably,
@@ -7694,6 +7694,45 @@ export async function startDaemonSessionControlRuntime(
             request.existingSessionId ? snapshot => { capturedRequesterSession.snapshot = snapshot; } : undefined);
           const requester = context;
           let capturedOrdinarySession: Awaited<ReturnType<typeof fetchForegroundSessionById>> = null;
+          const matchesForegroundAccountSettings = () => {
+            const snapshot = getActiveAccountSettingsSnapshot();
+            return (!snapshot || snapshot.scopeKey === resolveForegroundAccountSettingsScopeKey(params.credentials))
+              && (!request.accountSettingsScopeKey || snapshot?.scopeKey === request.accountSettingsScopeKey);
+          };
+          const birthRequest = request.sessionBirth;
+          const mayPrepareOfflineBirth = !requester && !request.existingSessionId && !request.vendorResumeId && !request.nativeFork
+            && Boolean(birthRequest?.sessionCreationTag) && birthRequest?.requireCommittedBirth !== true
+            && birthRequest?.sessionCreationCorrespondence === undefined && birthRequest?.initialAccess === undefined
+            && birthRequest?.primaryTeamId == null && birthRequest?.teamCredentialBindings === undefined
+            && hasStoredSessionCredentialProvenance(params.credentials)
+            && readRestrictedMachineCredentialScope(params.credentials.token) === undefined;
+          const isForegroundLocalAccountCurrent = async () => {
+            const storedSignIn = await readStoredCredentialsForServerId(params.serverId);
+            return !signal.aborted && sameStoredCredentials(params.credentials, storedSignIn) && matchesForegroundAccountSettings();
+          };
+          let acceptedOfflineAccountMode = mayPrepareOfflineBirth ? readLastAcceptedAccountEncryptionMode({
+            token: params.credentials.token, serverBaseUrl: params.serverBaseUrl, accountId: params.externalActionAccountId,
+          }) : null;
+          if (mayPrepareOfflineBirth && acceptedOfflineAccountMode === null) {
+            if (!(await isForegroundLocalAccountCurrent())) {
+              return { ok: false as const, error: createForegroundProviderError(
+                'provider_authorization_changed', { machineId: request.machineId },
+              ) };
+            }
+            try {
+              const witness = await readAccountEncryptionCurrentnessForRead({
+                token: params.credentials.token, credentials: params.credentials, serverBaseUrl: params.serverBaseUrl,
+                signal, rejectWithdrawn: true,
+              });
+              acceptedOfflineAccountMode = witness.mode;
+            } catch (error) {
+              signal.throwIfAborted();
+              const { kind } = classifyServerEndpointError(error);
+              if ((kind !== 'network' && kind !== 'timeout') || !(await isForegroundLocalAccountCurrent())) throw error;
+              return { ok: false as const, error: { kind: 'launch_error' as const, code: 'account_encryption_mode_unavailable',
+                message: 'Connect to your Home once before starting a Session offline.' } };
+            }
+          }
           const isForegroundAccountCurrent = async (
             canonicalSessionId?: string,
           ): Promise<boolean> => {
@@ -7709,6 +7748,9 @@ export async function startDaemonSessionControlRuntime(
                     params.machineId &&
                   (await requester.isCurrent(signal))
                 );
+              if (acceptedOfflineAccountMode !== null) {
+                return await isForegroundLocalAccountCurrent();
+              }
               return await runWithServerHttpBaseUrl(
                 params.serverBaseUrl,
                 async () => {
@@ -7722,17 +7764,7 @@ export async function startDaemonSessionControlRuntime(
                     profile.id !== params.externalActionAccountId
                   )
                     return false;
-                  const snapshot = getActiveAccountSettingsSnapshot();
-                  if (
-                    (snapshot &&
-                      snapshot.scopeKey !==
-                        resolveForegroundAccountSettingsScopeKey(
-                          params.credentials,
-                        )) ||
-                    (request.accountSettingsScopeKey &&
-                      snapshot?.scopeKey !== request.accountSettingsScopeKey)
-                  )
-                    return false;
+                  if (!matchesForegroundAccountSettings()) return false;
                   const publishedSessionId = canonicalSessionId ?? request.existingSessionId;
                   if (!publishedSessionId || (committedBirth?.created && publishedSessionId === committedBirth.sessionId)) return true;
                   const session = await fetchForegroundSessionById({ reason: 'session-control',

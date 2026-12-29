@@ -546,6 +546,46 @@ export async function loadAdmittedRunnerAgentCommandCatalog(bootstrapFilePath: s
   return catalog;
 }
 
+async function resolveBundledAgentCommandBinding(commandRoot: string | undefined) {
+  if (!commandRoot) return undefined;
+  const [
+    { BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA },
+    { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS },
+  ] = await Promise.all([
+    import('@/plugins/projection/registry/sources/generatedBundledPluginManifests'),
+    import('@/plugins/projection/registry/sources/generatedBundledPlugins'),
+  ]);
+  const bundledCommands = BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA.flatMap(plugin =>
+    plugin.agents.filter(agent => agent.cliSubcommand === commandRoot)
+      .map(agent => ({ pluginId: plugin.pluginId, localId: agent.id })));
+  return BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.find(binding => binding.registrationFamily === 'agents'
+    && bundledCommands.some(command => command.pluginId === binding.identity.pluginId && command.localId === binding.identity.localId));
+}
+
+/** The local declaration supplies command syntax. The daemon owns foreground admission. */
+export async function findBundledAgentCommandForRunningDaemon(commandRoot: string): Promise<CommandDispatchDescriptor | null> {
+  const bundled = await resolveBundledAgentCommandBinding(commandRoot);
+  if (!bundled) return null;
+  const { hasCompatibleDaemonControlPublication } = await import('@/daemon/ownership/evaluateCurrentDaemonOwner');
+  if (!await hasCompatibleDaemonControlPublication()) return null;
+  const { readAgentCatalogSnapshot } = await import('@/agent/catalog/snapshot');
+  const catalog = readAgentCatalogSnapshot({ pluginId: bundled.identity.pluginId });
+  const agent = catalog.agentDefinitionsById.get(bundled.implementationOwnerId);
+  if (!agent?.catalogEntry) return null;
+  const entry = resolveAdmittedAgentCommandMetadata(
+    [{ ...agent.catalogEntry, title: agent.runtimeSpec?.title }],
+    dynamicActionCommandKeys,
+  ).find(candidate => candidate.cliSubcommand === commandRoot);
+  if (!entry?.getCliCommandHandler) return null;
+  const getHandler = entry.getCliCommandHandler;
+  return {
+    id: commandRoot,
+    command: commandRoot,
+    handler: async context => (await getHandler())(context),
+    ...(entry.cliCommandPolicy ? { policy: entry.cliCommandPolicy } : {}),
+  };
+}
+
 export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
   happyHomeDir?: string;
   commandRoot?: string;
@@ -560,14 +600,12 @@ export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
     const [
       { configuration },
       { resolveMergedContributionRegistry },
-      { BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA },
-      { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS },
+      bundledAgent,
       { parseQualifiedPluginContributionKey },
     ] = await Promise.all([
       import('@/configuration'),
       import('@/plugins/projection/registry/createResolvedContributionRegistry'),
-      import('@/plugins/projection/registry/sources/generatedBundledPluginManifests'),
-      import('@/plugins/projection/registry/sources/generatedBundledPlugins'),
+      resolveBundledAgentCommandBinding(params.commandRoot),
       import('@happier-dev/protocol/plugins/contribution-identity'),
     ]);
     // Explicit ephemeral merged snapshot for the standalone CLI command
@@ -575,10 +613,6 @@ export async function ensureMergedAgentCommandRegistryLoaded(params: Readonly<{
     // into any shared registry authority.
     // Bundled command hints carry the manifest's local identity. The registration
     // binding selects the canonical Agent during admission.
-    const bundledCommand = params.commandRoot ? BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA.flatMap(plugin =>
-      plugin.agents.filter(agent => agent.cliSubcommand === params.commandRoot).map(agent => ({ pluginId: plugin.pluginId, localId: agent.id }))) : [];
-    const bundledAgent = BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS.find(binding => binding.registrationFamily === 'agents'
-      && bundledCommand.some(command => command.pluginId === binding.identity.pluginId && command.localId === binding.identity.localId));
     const agentIdentity = bundledAgent?.identity
       ?? (params.commandRoot ? parseQualifiedPluginContributionKey(params.commandRoot) ?? undefined : undefined);
     // Keep exact and fallback discovery on the same invocation sign-in. Only the

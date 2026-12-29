@@ -59,7 +59,7 @@ export async function preflightProjectAgentLaunch(input: Pick<ProjectAgentLaunch
             serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
             address: { serverId: input.serverId, machineId: input.machineId, rootPath: input.cwd,
                 ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}) },
-            allowUnassociated: true, ...(input.signal ? { signal: input.signal } : {}) });
+            allowUnassociated: true, useInstalledWorkspaceFacts: true, ...(input.signal ? { signal: input.signal } : {}) });
         if (!association) return { kind: 'notAssociated' };
         const definition = await readProjectEffectiveDefinition({ root: association.workspace.rootPath,
             account: input.account, project: association.project, serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.signal });

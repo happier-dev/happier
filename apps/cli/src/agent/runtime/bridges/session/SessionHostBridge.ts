@@ -37,6 +37,7 @@ import type {
   SessionHostBridgeContract,
 } from './sessionBridgeContract';
 import type { ExternalSessionLinkIdentity } from '@/session/external/providerOps';
+import type { BirthPending } from '@/daemon/agentRuntime/foregroundAdmissionContract';
 import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import {
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
@@ -50,6 +51,8 @@ type SessionHostRunOptions = Readonly<{
   /** Machine admitted by the daemon through the peer-checked Session Host handoff. */
   admittedMachineId?: string;
   beforeRuntimePlanCommit?: () => void | Promise<void>;
+  /** Private admission handle. The host finishes Home birth before connecting. */
+  pendingBirthAdmission?: BirthPending['capability'];
   agentRuntimeRunnerBootstrapFilePath?: string;
   agentRuntimeDaemonServiceAuthorityFilePath?: string;
   /**
@@ -353,6 +356,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
         ...planWithSessionState.config,
         localWorkflow: hostOptions?.localWorkflow === true,
         publishHostRuntimeEvent,
+        ...(hostOptions?.pendingBirthAdmission ? { pendingBirthAdmission: hostOptions.pendingBirthAdmission } : {}),
         ...(hostOptions?.pluginRuntimeRegistryLease
           ? { pluginRuntimeRegistryLease: hostOptions.pluginRuntimeRegistryLease }
           : {}),

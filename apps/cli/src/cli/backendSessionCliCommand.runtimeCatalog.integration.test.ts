@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { PLUGIN_MANIFEST as PI_MANIFEST } from '@happier-dev/plugins-pi/manifest';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { projectBuiltInAgents } from '@/plugins/projection/registry/builtIn/agents';
@@ -365,6 +366,8 @@ describe('runBackendSessionCliCommand', () => {
       sessionAttachFilePath: '/private/session-attach.json',
     }));
     expect(foregroundAdmissionMocks.admit).toHaveBeenCalledTimes(1);
+    const birth = foregroundAdmissionMocks.admit.mock.calls[0]?.[0].sessionBirth;
+    expect(SessionCreationTagV1Schema.safeParse(birth?.sessionCreationTag).success).toBe(true);
   });
 
   it('passes host-resolved Session preference facts through the daemon foreground admission owner', async () => {
@@ -2085,6 +2088,145 @@ describe('runBackendSessionCliCommand', () => {
     expect(output).toContain('machine-1');
     expect(exitSpy).toHaveBeenCalledWith(1);
     expect(runSessionCommandSpy).not.toHaveBeenCalled();
+  });
+
+  describe('Claude foreground birth pending', () => {
+    const capability = {
+      attemptId: 'claude-attempt',
+      admissionFilePath: '/private/claude-foreground-admission.json',
+      bootstrapFilePath: '/private/claude-foreground-bootstrap.json',
+      authorityFilePath: '/private/claude-foreground-authority.json',
+      descriptor: {
+        v: 1,
+        pluginId: 'claude-plugin',
+        pluginVersion: '1.0.0',
+        agentId: 'claude',
+        backendId: 'claude',
+        ...managedDescriptorIdentity('claude-plugin', 'generation-claude'),
+      },
+    };
+    const pending = {
+      ok: true,
+      capability,
+      sessionCreation: foregroundSessionCreation,
+      birth: { kind: 'pending', sessionCreationTag: 'create:v1:9Qf8pTqHIQxEYXv3sHohC0y7sD2pRqclZxY_V_GKcJ0' },
+      launchPolicy: {
+        reservedEnvironmentVariableNames: [],
+        profileSecretRequirementNamesMissingBinding: [],
+      },
+    };
+
+    it('requires the ordinary Session creation receipt on a pending birth', async () => {
+      const { ForegroundAgentRuntimeAdmissionResponseV1Schema } = await import('@/daemon/agentRuntime/foregroundAdmissionContract');
+
+      expect(ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(pending)).toEqual(pending);
+      const { sessionCreation: _receipt, ...withoutReceipt } = pending;
+      expect(ForegroundAgentRuntimeAdmissionResponseV1Schema.safeParse(withoutReceipt).success).toBe(false);
+    });
+
+    async function runClaude(rootPrompt?: CommandContext['rootPrompt'], terminal = true, profileRecovery = false) {
+      const credentials = { token: 'x' } as Credentials;
+      vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
+      await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
+      serveSignedInAccount({
+        source: profileRecovery ? 'network' : 'none',
+        settings: profileRecovery ? {
+          ...AccountSettingsSchema.parse({}),
+          profiles: [AIBackendProfileSchema.parse({ id: 'own-gateway', name: 'Own gateway',
+            envVarRequirements: [{ name: 'OWN_GATEWAY_TOKEN', kind: 'secret', required: true }] })],
+          secretBindingsByProfileId: { 'own-gateway': { OWN_GATEWAY_TOKEN: 'secret-bound' } },
+        } : AccountSettingsSchema.parse({}),
+        settingsVersion: 1,
+        loadedAtMs: Date.now(),
+        whenRefreshed: null,
+      });
+      foregroundAdmissionMocks.admit.mockImplementationOnce(async ({ attemptId }) => ({
+        ...pending,
+        capability: { ...capability, attemptId },
+      }));
+      if (profileRecovery) {
+        terminalPromptMocks.isInteractiveTerminal.mockReturnValue(true);
+        terminalPromptMocks.promptSecret.mockResolvedValue('test-value');
+        foregroundAdmissionMocks.claim.mockResolvedValueOnce({
+          ok: false,
+          error: createProviderErrorV1('provider_agent_runtime_unsupported', { sourceProfileId: 'own-gateway' }),
+          profileSecretRecovery: { requirementNames: ['OWN_GATEWAY_TOKEN'] },
+        });
+        runSessionCommandSpy.mockImplementation(async (_backendId, options) => {
+          await resolveLateSessionCommandOptions(options);
+        });
+      } else {
+        runSessionCommandSpy.mockResolvedValue(undefined);
+      }
+      const exit = mockProcessExit();
+
+      const streams = [process.stdin, process.stdout];
+      const saved = streams.map(stream => Object.getOwnPropertyDescriptor(stream, 'isTTY'));
+      for (const stream of streams) Object.defineProperty(stream, 'isTTY', { configurable: true, value: terminal });
+      const args = profileRecovery ? ['claude', '--profile', 'own-gateway'] : ['claude'];
+      try {
+        await runBackendSessionCliCommand({
+          context: { args, rawArgv: args, terminalRuntime: { mode: 'plain' }, rootPrompt },
+          backendIdForSessionRuntime: 'claude',
+          agentIdForAccountSettings: 'claude',
+        });
+        return exit;
+      } finally {
+        streams.forEach((stream, index) => {
+          const descriptor = saved[index];
+          if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
+          else Reflect.deleteProperty(stream, 'isTTY');
+        });
+      }
+    }
+
+    it('releases pending birth when its required Profile secret changes before launch', async () => {
+      const terminalError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await runClaude(undefined, true, true);
+      expect(foregroundAdmissionMocks.claim.mock.calls.length, terminalError.mock.calls.flat().join(' ')).toBe(1);
+      expect(foregroundAdmissionMocks.admit).toHaveBeenCalledTimes(1);
+      expect(terminalPromptMocks.promptSecret).not.toHaveBeenCalled();
+      expect(terminalError.mock.calls.flat().join(' ')).toContain('provider_agent_runtime_unsupported');
+      expect(foregroundAdmissionMocks.release).toHaveBeenCalledWith(expect.objectContaining({
+        attemptId: foregroundAdmissionMocks.admit.mock.calls[0]?.[0].attemptId,
+      }));
+    });
+
+    it('starts Claude with the admitted Session ID and attach file while Home birth is pending', async () => {
+      const exit = await runClaude();
+      expect(exit).not.toHaveBeenCalled();
+      expect(foregroundAdmissionMocks.admit.mock.calls[0]?.[0].sessionBirth).not.toHaveProperty('requireCommittedBirth');
+      expect(runSessionCommandSpy).toHaveBeenCalledWith('claude', expect.objectContaining({
+        existingSessionId: foregroundSessionCreation.sessionId,
+        sessionAttachFilePath: foregroundSessionCreation.attachFilePath,
+      }));
+      expect(runSessionCommandHostOptionsSpy).toHaveBeenCalledWith(expect.objectContaining({
+        pendingBirthAdmission: { ...capability, attemptId: foregroundAdmissionMocks.admit.mock.calls[0]?.[0].attemptId },
+      }));
+    });
+
+    it('requires an online birth for a typed prompt and releases a pending admission', async () => {
+      const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await runClaude({ index: 0, argumentCount: 2, text: 'first message' });
+      expect(runSessionCommandSpy).not.toHaveBeenCalled();
+      expect(foregroundAdmissionMocks.admit).toHaveBeenCalledWith(expect.objectContaining({
+        sessionBirth: expect.objectContaining({ requireCommittedBirth: true }),
+      }), expect.anything());
+      expect(foregroundAdmissionMocks.release).toHaveBeenCalledWith(expect.objectContaining({
+        attemptId: foregroundAdmissionMocks.admit.mock.calls[0]?.[0].attemptId,
+      }));
+      expect(report).toHaveBeenCalledWith(expect.stringContaining('Home'));
+    });
+
+    it('releases pending birth before starting a command without a terminal', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      await runClaude(undefined, false);
+      expect(runSessionCommandSpy).not.toHaveBeenCalled();
+      expect(foregroundAdmissionMocks.admit.mock.calls[0]?.[0].sessionBirth).toHaveProperty('requireCommittedBirth', true);
+      expect(foregroundAdmissionMocks.release).toHaveBeenCalledWith(expect.objectContaining({
+        attemptId: foregroundAdmissionMocks.admit.mock.calls[0]?.[0].attemptId,
+      }));
+    });
   });
 
   it('short-circuits --help to the resolved provider CLI without auth or session startup', async () => {

@@ -20,3 +20,15 @@ describe('a CLI Session start refused by Home', () => {
       .toEqual({ message: 'access_denied', code: 'access_denied', details: undefined });
   });
 });
+
+it('presents the unavailable Account mode with the sentence admission supplied', () => {
+  const refusal = {
+    kind: 'launch_error' as const,
+    code: 'account_encryption_mode_unavailable',
+    message: 'A sentence supplied by Account admission.',
+  };
+  expect(foregroundAdmissionFailure.createForegroundAdmissionError(refusal)).toMatchObject({
+    code: refusal.code,
+    message: refusal.message,
+  });
+});

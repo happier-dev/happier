@@ -7,7 +7,11 @@ import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtim
 import { readBackendTargetRefV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { SessionExecutionTargetV1Schema, type SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
-import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import {
+  deriveSessionCreationTagV1,
+  PRESENT_USER_SESSION_CREATION_NAMESPACE,
+  SessionCreationTagV1Schema,
+} from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import {
   HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY,
@@ -26,6 +30,7 @@ import { resolveSessionStartAccountSettingsContext } from '@/settings/accountSet
 import { resolveSessionStartAccountSettingsRefreshMode } from '@/settings/accountSettings/resolveSessionStartAccountSettingsRefreshMode';
 import { shouldAutoStartDaemonAfterAuth } from '@/daemon/daemonAutostartPolicy';
 import { configuration } from '@/configuration';
+import type { BirthPending } from '@/daemon/agentRuntime/foregroundAdmissionContract';
 import { logger } from '@/ui/logger';
 import { isPermissionMode, type PermissionMode } from '@/api/permissionModes';
 import {
@@ -492,6 +497,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         occurrenceId: string;
         sourceCustody: PluginSourceCustodyV1;
         withheldHostEnvironmentNames: readonly string[];
+        pendingBirthAdmission?: BirthPending['capability'];
       }> | null = null;
       let admittedPermission: Readonly<{ mode: PermissionMode; updatedAt?: number }> | undefined = bootstrap?.admittedPermission;
       let admitForegroundRuntime:
@@ -519,7 +525,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             'Foreground Profile admission requires an exact account settings scope',
           );
         }
-        const [{ ensureDaemonRunningForSessionCommand }, { admitDaemonForegroundAgentRuntime }, { projectResolvedAgentBackendTarget }] = await Promise.all([
+        const [{ ensureDaemonRunningForSessionCommand }, { admitDaemonForegroundAgentRuntime, releaseDaemonForegroundAgentRuntime }, { projectResolvedAgentBackendTarget }] = await Promise.all([
           import('@/daemon/ensureDaemon'),
           import('@/daemon/controlClient'),
           import('@/session/creation/resolveSessionCreationAgentTarget'),
@@ -577,19 +583,35 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           throw foregroundHandoffComplete;
         };
 
+        const sessionCreationTag = parsed.sessionCreationTag
+          ? SessionCreationTagV1Schema.parse(parsed.sessionCreationTag)
+          : !normalizedExistingSessionId && !resume && !parsed.nativeForkSource
+            ? deriveSessionCreationTagV1({
+                callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE,
+                creationKey: providerSessionId,
+              })
+            : undefined;
         admitForegroundRuntime = async () => {
           const attemptId = randomUUID();
           if (terminalExecutionTarget !== undefined && !normalizedExistingSessionId && !resume && !parsed.nativeForkSource) {
             return await spawnAndAttach(SessionExecutionTargetV1Schema.parse(JSON.parse(terminalExecutionTarget)), attemptId);
           }
           const admittedSessionId = foreground.birth?.sessionId ?? normalizedExistingSessionId;
+          const requireCommittedBirth = Boolean(
+            admittedSessionId || resume || parsed.nativeForkSource || parsed.typedText
+            || parsed.sessionCreationCorrespondence || requester
+            || credentials.credentialProvenance === 'api_token'
+            || params.context.explicitServerSelection
+            || !process.stdin.isTTY || !process.stdout.isTTY,
+          );
           const admission = await admitDaemonForegroundAgentRuntime({
             v: 1,
             attemptId,
             sessionId: providerSessionId,
             ...(admittedSessionId ? { existingSessionId: admittedSessionId } : {
               sessionBirth: {
-                ...(parsed.sessionCreationTag ? { sessionCreationTag: SessionCreationTagV1Schema.parse(parsed.sessionCreationTag) } : {}),
+                ...(requireCommittedBirth ? { requireCommittedBirth: true as const } : {}),
+                ...(sessionCreationTag ? { sessionCreationTag } : {}),
                 ...(parsed.sessionCreationCorrespondence ? { sessionCreationCorrespondence: parsed.sessionCreationCorrespondence } : {}),
                 ...(parsed.placementOrigin ? { placementOrigin: parsed.placementOrigin } : {}),
                 ...(parsed.initialTitle ? { initialTitle: parsed.initialTitle } : {}),
@@ -647,9 +669,19 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             }
             throw createForegroundAdmissionError(admission.error);
           }
+          if (admission.birth && requireCommittedBirth) {
+            await releaseDaemonForegroundAgentRuntime({
+              v: 1, attemptId, sessionId: providerSessionId,
+            }).catch(() => undefined);
+            if (parsed.typedText) {
+              throw new Error("Your Home couldn't be reached to send the first message.");
+            }
+            throw createForegroundAdmissionError({ kind: 'launch_error', code: 'daemon_invalid_response',
+              message: 'This command needs a Session on your Home.' });
+          }
           if (!admittedSessionId && !admission.sessionCreation) {
             throw createForegroundAdmissionError({ kind: 'launch_error', code: 'daemon_invalid_response',
-              message: 'Foreground admission did not return the committed Session.' });
+              message: 'Foreground admission did not return a Session ID and attach file.' });
           }
           foreground.birth ??= admission.sessionCreation;
           // This terminal can hold exports the daemon lacks, so its own names are read here.
@@ -672,6 +704,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               occurrenceId: admission.capability.descriptor.occurrenceId,
               sourceCustody: admission.capability.descriptor.sourceCustody,
               withheldHostEnvironmentNames,
+              ...(admission.birth ? { pendingBirthAdmission: admission.capability } : {}),
             }),
             reservedEnvironmentVariableNames:
               admission.launchPolicy.reservedEnvironmentVariableNames,
@@ -707,7 +740,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           const activeClaim = foregroundAdmissionClaim;
           foregroundAdmissionClaim = null;
           if (!activeClaim) return;
-          await (await import('@/daemon/controlClient')).releaseDaemonForegroundAgentRuntime({
+          await releaseDaemonForegroundAgentRuntime({
             v: 1,
             attemptId: activeClaim.attemptId,
             sessionId: activeClaim.sessionId,
@@ -966,6 +999,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             if (
               !selectedProfile
               || !admitForegroundRuntime
+              || foregroundAdmissionClaim?.pendingBirthAdmission
               || startedBy === 'daemon'
               || !isInteractiveTerminal()
             ) {
@@ -1154,6 +1188,9 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           sessionRuntimeParams,
           {
             ...hostOptions,
+            ...(foregroundAdmissionClaim.pendingBirthAdmission ? {
+              pendingBirthAdmission: foregroundAdmissionClaim.pendingBirthAdmission,
+            } : {}),
             agentRuntimeRunnerBootstrapFilePath:
               foregroundAdmissionClaim.bootstrapFilePath,
             get agentRuntimeDaemonServiceAuthorityFilePath() {

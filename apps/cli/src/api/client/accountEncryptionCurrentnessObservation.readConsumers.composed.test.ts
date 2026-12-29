@@ -14,7 +14,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createAutomationEventAdoptedDefinitionSetHostV1 } from '@/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
-import { acquireRequesterAccountEncryptionCurrentness, peekObservedAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
+import { acquireRequesterAccountEncryptionCurrentness, peekObservedAccountEncryptionCurrentness, readLastAcceptedAccountEncryptionMode } from './accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
@@ -128,6 +128,26 @@ it('peeks the held Account encryption mode for its exact bearer without making a
     await fixture.close();
     close = null;
     expect(peekObservedAccountEncryptionCurrentness(scope)).toBeNull();
+});
+
+it('keeps the accepted mode for offline birth until the Home withdraws it', async () => {
+    const fixture = await heldObservationFixture();
+    close = fixture.close;
+    const scope = { token: fixture.credentials.token, serverBaseUrl: fixture.base };
+    const before = fixture.modeReads();
+
+    await fixture.channel.disconnect();
+    expect(peekObservedAccountEncryptionCurrentness(scope)).toBeNull();
+    expect(readLastAcceptedAccountEncryptionMode(scope)).toBe('e2ee');
+    expect(readLastAcceptedAccountEncryptionMode({ ...scope, token: `${scope.token}-different-credential` })).toBeNull();
+    expect(readLastAcceptedAccountEncryptionMode({ ...scope, serverBaseUrl: 'https://other-home.invalid' })).toBeNull();
+    expect(fixture.modeReads()).toEqual(before);
+
+    await fixture.channel.reconnect();
+    await fixture.channel.push(fixture.accountId, null);
+    expect(readLastAcceptedAccountEncryptionMode(scope)).toBeNull();
+    await fixture.channel.disconnect();
+    expect(readLastAcceptedAccountEncryptionMode(scope)).toBeNull();
 });
 
 it('reconciles an installed encryption witness subscriber after reconnect without a Session read or push', async () => {

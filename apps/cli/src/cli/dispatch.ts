@@ -4,6 +4,7 @@ import {
   commandRegistry,
   ensureMergedAgentCommandRegistryLoaded,
   findCommandDispatchDescriptor,
+  findBundledAgentCommandForRunningDaemon,
   isAgentCliCommandRoot,
   loadAdmittedRunnerAgentCommandCatalog,
   resolveAdmittedActionCliCommand,
@@ -24,6 +25,7 @@ import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { errorFrame } from '@happier-dev/cli-common/output';
 import { isTopLevelVersionRequest, printCliVersion } from '@/cli/version';
 import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
+import { resolveCliApiToken } from '@/auth/cliApiToken';
 import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
@@ -460,6 +462,14 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     return;
   }
 
+  const daemonAgentCommand = !commandDescriptor && subcommand && args.length === 1
+    && process.stdin.isTTY && process.stdout.isTTY && !sessionStart && !scopedEnvironment
+    && !params.explicitServerSelection && !invocationEnv.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE
+    && !resolveCliApiToken(invocationEnv)
+    ? await findBundledAgentCommandForRunningDaemon(subcommand)
+    : null;
+  if (daemonAgentCommand) commandDescriptor = daemonAgentCommand;
+
   if (subcommand && (!commandDescriptor || runnerBootstrapFilePath)) {
     standaloneAgentCatalog = runnerBootstrapFilePath
       ? await loadAdmittedRunnerAgentCommandCatalog(runnerBootstrapFilePath)
@@ -656,7 +666,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     if (commandHandler) {
       await commandHandler(await buildCommandContext(
         args,
-        subcommand === 'resume' || (subcommand !== undefined && isAgentCliCommandRoot(subcommand)),
+        daemonAgentCommand !== null || subcommand === 'resume' || (subcommand !== undefined && isAgentCliCommandRoot(subcommand)),
       ));
       return;
     }

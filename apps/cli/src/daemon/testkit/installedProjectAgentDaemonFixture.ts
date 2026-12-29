@@ -60,12 +60,12 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveCurrentMachineExecutionOriginContext' | 'resolveSessionSpawnDirectTargetTransport' | 'processEnv' | 'openTeamCredentialProviderBinding' | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'admissionDrain' | 'isShuttingDown' | 'isWaitingForAccountKey' | 'isAccountKeyReceived' | 'onMachineAccessLossReceiverReady'>>
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'activatePurposeBindings' | 'agentIsolation' | 'managedProviderOperationAuthority'
       | 'releaseSessionOwnedNativeBindings' | 'getApiMachineForSessions' | 'onLocalServicesRoutesReady' | 'resolveServerFeaturesSnapshot' | 'currentMachineHost' | 'externalSessionHostOperationOwner' | 'runtimeActionExecute' | 'projectProviderModelsForAccount' | 'pluginChangeService'>>
-    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse' | 'beforeEnvironmentProduction'>
+    & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse' | 'additionalAccountCredentials' | 'beforeEnvironmentProduction'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
       freshRequesterCustody?: true;
       unassociatedDirectoryName?: string;
       /** The sign-in this installation itself holds, when that isn't the person's own. */
-      installedSignIn?: (installationId: string) => StoredCredentials;
+      installedSignIn?: (installationId: string) => StoredCredentials | Promise<StoredCredentials>;
       getOrCreateSession?: Parameters<typeof startDaemonSessionControlRuntime>[0]['api']['getOrCreateSession'];
       /** Authored runtime options, such as the Machine origin a daemon-placed Action needs. */
       pluginRuntimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions']; ordinaryAccountSession?: boolean; retainIncompleteRequesterCustody?: boolean;
@@ -94,6 +94,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       mcpCatalog: requesterOptions?.mcpCatalog,
       homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
+      additionalAccountCredentials: requesterOptions?.additionalAccountCredentials,
       installedCredentials: requesterOptions?.credentials,
       beforeEnvironmentProduction: requesterOptions?.beforeEnvironmentProduction,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
@@ -104,6 +105,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       mcpCatalog: requesterOptions?.mcpCatalog,
       homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
+      additionalAccountCredentials: requesterOptions?.additionalAccountCredentials,
       installedCredentials: requesterOptions?.credentials,
       beforeEnvironmentProduction: requesterOptions?.beforeEnvironmentProduction,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
@@ -118,7 +120,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   expect((await readStoredCredentialsForServerId(serverId))?.token === accountActionCredentials.token,
     'The Account Action fixture must retain its canonical Home credentials').toBe(true);
   if (requesterOptions?.ordinaryAccountSession) {
-    daemonCredentials = requesterOptions.installedSignIn?.(f.installation.installationId)
+    daemonCredentials = await requesterOptions.installedSignIn?.(f.installation.installationId)
       ?? (await readStoredCredentialsForServerId(serverId))!;
   }
   const plugin = bundledAgentId ? await createAdmittedPluginRuntimeFixture({ happyHomeDir: f.directory,
