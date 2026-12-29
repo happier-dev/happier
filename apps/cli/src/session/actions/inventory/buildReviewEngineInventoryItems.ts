@@ -35,6 +35,13 @@ export type { ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngi
 
 type ReviewAgentCatalog = Pick<ReturnType<typeof readAgentCatalogSnapshot>, 'agentDefinitionsById' | 'executionRunProfiles'>;
 
+function supportsStructuredNarration(
+  item: Pick<ReviewEngineListItem, 'available' | 'retentionPolicy'>,
+  includeNarrationCapabilities?: boolean,
+): boolean {
+  return item.available === true && includeNarrationCapabilities !== false && item.retentionPolicy !== 'ephemeral';
+}
+
 function normalizeLimit(value: unknown): number | null {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) return null;
@@ -196,10 +203,10 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
     const launchModelId = selection && !isNativeAutomaticModelSelectionInputV1(selection) ? selection.modelId : undefined;
     const unavailableCode = params.scope && !item.reviewScopes?.includes(params.scope) ? REVIEW_ENGINE_SCOPE_UNSUPPORTED
       : !item.enabled ? 'account_disabled' : readinessUnreadable || isAgentStartReadinessBlockingV1(state) ? state : undefined;
-    const structuredNarration = !unavailableCode && params.includeNarrationCapabilities !== false
-      && item.retentionPolicy !== 'ephemeral';
-    return { ...ReviewEngineListItemSchema.parse({ ...item, enabled: !unavailableCode, available: !unavailableCode,
-      capabilities: { ...item.capabilities, structuredNarration },
+    const available = !unavailableCode;
+    return { ...ReviewEngineListItemSchema.parse({ ...item, enabled: available, available,
+      capabilities: { ...item.capabilities, structuredNarration: supportsStructuredNarration(
+        { available, retentionPolicy: item.retentionPolicy }, params.includeNarrationCapabilities) },
       ...(state ? { readiness: state } : {}), ...(unavailableCode ? { unavailableCode } : {}),
       ...(launchModelId ? { launchModelId } : {}) }),
       value: item.value, backendId: item.backendId };
@@ -217,7 +224,8 @@ export async function buildReviewEngineInventory(
   const roster = await buildReviewEngineInventoryItems({ ...params, scope: undefined }, params.scope);
   const forScope = (item: ActionReviewEngineInventoryItem): ActionReviewEngineInventoryItem[] => {
     if (!params.scope || item.reviewScopes?.includes(params.scope)) return [item];
-    return params.includeDisabled ? [{ ...item, enabled: false, available: false, unavailableCode: REVIEW_ENGINE_SCOPE_UNSUPPORTED }] : [];
+    return params.includeDisabled ? [{ ...item, enabled: false, available: false, unavailableCode: REVIEW_ENGINE_SCOPE_UNSUPPORTED,
+      capabilities: { ...item.capabilities, structuredNarration: false } }] : [];
   };
   const items = roster.flatMap(forScope);
   // The first row wins when two rows carry the same name.
@@ -228,7 +236,9 @@ export async function buildReviewEngineInventory(
     const { costConsent: _defaultCostConsent, ...selectionItem } = item;
     try {
       const { capabilities, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
-      return forScope({ ...selectionItem, ...facts, capabilities: { ...capabilities, structuredNarration: item.capabilities.structuredNarration } });
+      const projected = { ...selectionItem, ...facts };
+      return forScope({ ...projected, capabilities: { ...capabilities,
+        structuredNarration: supportsStructuredNarration(projected, params.includeNarrationCapabilities) } });
     } catch (error) {
       if (!(error instanceof ExecutionRunProfileSelectionError)) throw error;
       return [{

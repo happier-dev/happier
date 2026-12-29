@@ -248,7 +248,8 @@ describe('buildReviewEngineInventoryItems', () => {
     const profileCatalog = buildExecutionRunProfileCatalog(['native-cli', 'text-review'].map(id => ({
       pluginId: 'acme.review', sourceCustody: profileSourceCustody,
       definition: { id, intent: 'review' as const, title: id, promptAsset: 'prompt', compatibleAgents: ['reviewer'],
-        defaults: { retention: 'ephemeral' as const, runClass: 'bounded' as const, io: 'streaming' as const },
+        defaults: { retention: id === 'native-cli' ? 'ephemeral' as const : 'resumable' as const,
+          runClass: 'bounded' as const, io: 'streaming' as const },
         ...(id === 'native-cli' ? { metadata: { reviewInstructionsInput: 'unsupported', reviewScopes: ['worktree'], savedReviewImport: true } } : {}) },
     })), { resolveAgentIdentity: id => id === agent.id ? agent.identity ?? null : null });
     const inventoryInput = {
@@ -263,10 +264,18 @@ describe('buildReviewEngineInventoryItems', () => {
     });
     if (!action.ok) throw new Error(action.errorCode);
     expect(action).toMatchObject({ ok: true, result: {
-      items: [{ profileId: 'acme.review/native-cli', capabilities: { sessionTranscript: false, savedReviewImport: true } }],
-      selectionItems: [{ profileId: 'acme.review/text-review', capabilities: { sessionTranscript: true } }],
+      items: [{ profileId: 'acme.review/native-cli',
+        capabilities: { sessionTranscript: false, savedReviewImport: true, structuredNarration: false } }],
+      selectionItems: [{ profileId: 'acme.review/text-review',
+        capabilities: { sessionTranscript: true, structuredNarration: true } }],
     } });
     expect(action.result).not.toHaveProperty('selectionItems.0.capabilities.savedReviewImport');
+    const withoutNarration = await executor.execute('review.engines.list', {
+      sessionId: 'review-session', profileSelections: inventoryInput.profileSelections, includeNarrationCapabilities: false,
+    }, { surface: 'cli', authority: 'present_user' });
+    expect(withoutNarration).toMatchObject({ ok: true, result: {
+      selectionItems: [{ profileId: 'acme.review/text-review', capabilities: { structuredNarration: false } }],
+    } });
     const stale = { engineId: agent.id, profileId: 'acme.review/text-review',
       profileSourceCustody: { ...profileSourceCustody, immutableGenerationId: 'previous-generation' } };
     const mixed = await executor.execute('review.engines.list', {
