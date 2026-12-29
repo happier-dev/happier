@@ -3,6 +3,7 @@ import { hash, randomUUID } from "node:crypto";
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isLiveCliApprovalOriginMethod, LIVE_CLI_APPROVAL_DECIDE_METHOD } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -452,7 +453,11 @@ async function executeRpcForwardCall(params: Readonly<{
             methodNotFound: methodRegistrationAbsent && presence === 'method-absent' && !params.callerLifetime,
         });
         if (sessionRunnerAbsent) params.onSessionRunnerAbsent?.();
-        return sessionRunnerAbsent && presence === 'unknown' ? { ok: false, ...buildSessionRunnerUnavailableRefusal() } : unavailable;
+        const postUpdateSourceUnavailable = methodRegistrationAbsent && params.isTargetUnavailable && targetUnavailable
+            && resolveSocketRpcSessionAuthorization(params.method)?.actionId === SESSION_UPDATE_POST_ACTION_ID_V1;
+        return (postUpdateSourceUnavailable || sessionRunnerAbsent && presence === 'unknown')
+            ? { ok: false, ...buildSessionRunnerUnavailableRefusal() }
+            : unavailable;
     }
 
     if (selection.hadMultipleTargets) {

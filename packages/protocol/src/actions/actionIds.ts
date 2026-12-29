@@ -366,6 +366,7 @@ export const SESSION_PENDING_EDIT_ACTION_ID_V1 = 'session.pending.edit' as const
 export const SESSION_PENDING_SEND_NOW_ACTION_ID_V1 = 'session.pending.sendNow' as const;
 export const SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1 = 'session.pending.resetStart.cancel' as const;
 export const SESSION_PENDING_WITHDRAW_ACTION_ID_V1 = 'session.pending.withdraw' as const;
+export const SESSION_UPDATE_POST_ACTION_ID_V1 = 'session.update.post' as const;
 export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const;
 export const SESSION_INPUT_RESULT_GET_ACTION_ID_V1 = 'session.input.result.get' as const;
 export const SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 = 'session.message.reaction.mutate' as const;
@@ -1063,7 +1064,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     SESSION_MESSAGE_SEND_ACTION_ID_V1,
     'session.message.reply',
     SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1,
-    'session.update.post',
+    SESSION_UPDATE_POST_ACTION_ID_V1,
   ],
   session_control: [
     SESSION_PENDING_EDIT_ACTION_ID_V1,

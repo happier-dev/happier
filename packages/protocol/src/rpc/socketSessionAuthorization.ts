@@ -1,4 +1,4 @@
-import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_UPDATE_POST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
 import { CREW_UPDATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
 import type { SessionCapabilityV1 } from '../sessions/access/sessionEffectiveAccessV1.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '../actions/sessionWorkspaceReturnActionIdsV1.js';
@@ -209,7 +209,7 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   ['session.permission.remote.grants.list']: { authority: 'sessionOwner', actionId: 'session.permission.remote.grants.list', routeToSessionOwnerDaemon: true },
   ['session.permission.remote.grants.revoke']: { authority: 'sessionOwner', actionId: 'session.permission.remote.grants.revoke', routeToSessionOwnerDaemon: true },
   ['session.user_action.answer']: { authority: 'submitAgentInput', actionId: 'session.user_action.answer', routeToSessionOwnerDaemon: true, serverMintedContext: 'session.permission.respond' },
-  ['session.update.post']: { authority: 'submitAgentInput', actionId: 'session.update.post', routeToSessionOwnerDaemon: true },
+  [SESSION_UPDATE_POST_ACTION_ID_V1]: { authority: 'submitAgentInput', actionId: SESSION_UPDATE_POST_ACTION_ID_V1, routeToSessionOwnerDaemon: true },
   [RPC_METHODS.SESSION_FORK]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
   [RPC_METHODS.SESSION_FORK_PROVIDER_SAFE]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
   [RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
