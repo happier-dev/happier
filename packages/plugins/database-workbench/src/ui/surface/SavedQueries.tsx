@@ -669,7 +669,7 @@ export function useSavedQueryMenu(
         <Action.Control
           action={SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1}
           variant="plain"
-          title={t('plugins.database.connect.unshare', 'Stop sharing with Team')}
+          title={t('plugins.database.query.unshareAll', 'Stop sharing with all Teams')}
           reviewedInput={savedQueryRef(saved)}
           controller={{ prepare: () => ({ input: savedQueryRef(saved) }), onSettled: value => settleChange(value) }}
         />

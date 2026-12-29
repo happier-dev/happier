@@ -185,6 +185,7 @@
   "plugins.database.connect.teamFullLoginDetail": "チームはここでは閲覧のみできますが、あなたのログインを持ち、共有を停止した後も保持します。",
   "plugins.database.connect.sharedWith": "{teams}と共有中",
   "plugins.database.connect.unshare": "チームとの共有を停止",
+  "plugins.database.query.unshareAll": "すべてのチームとの共有を停止",
   "plugins.database.failure.database_team_login_not_disabled": "チームの読み取り専用ログインは、データベースでまだ有効です。データベースに接続でき、あなたのログインでロールを変更できるようになったら、もう一度共有を停止してください。",
   "plugins.database.connect.retireTeamLogin": "チームの読み取り専用ログインを無効にするには、保存済みシークレットから削除してください。",
   "plugins.database.connect.removedLoginWorks": "接続は削除されましたが、チームの読み取り専用ログインはデータベースでまだ有効です。",

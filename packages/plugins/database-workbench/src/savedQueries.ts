@@ -489,12 +489,12 @@ export const shareSavedDatabaseQueryAction = {
     },
 } satisfies PluginActionDefinition;
 
-const stopSharingQueryWithTeam = { key: 'plugins.database.connect.unshare', fallback: 'Stop sharing with Team' };
+const stopSharingQueryWithTeam = { key: 'plugins.database.query.unshareAll', fallback: 'Stop sharing with all Teams' };
 
 export const unshareSavedDatabaseQueryAction = {
     ...queryAction, changesAccount: true,
     title: stopSharingQueryWithTeam,
-    description: 'Withdraw Team access to all revisions of a saved query you own.',
+    description: 'Stop sharing every revision of a saved query you own with all Teams and groups.',
     dangerLevel: 'writesRemote',
     confirmation: { title: stopSharingQueryWithTeam, inputFields: [] },
     confirmationWhen: { presentUserUi: false },

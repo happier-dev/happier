@@ -2358,11 +2358,11 @@ describe('saved queries in the Console', () => {
     const historyReadsBefore = remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1).length;
     await page.press(await page.getByRole('button', { name: 'More' }));
     await settle();
-    expect(control.presentation('Stop sharing with Team'), `Sharing reads on open: ${sharingReads.join(', ')}`).toBeDefined();
+    expect(control.presentation('Stop sharing with all Teams'), `Sharing reads on open: ${sharingReads.join(', ')}`).toBeDefined();
     expect(await page.queryByText('Only you')).toBeUndefined();
     expect(sharingReads).toEqual([]);
     expect(remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1)).toHaveLength(historyReadsBefore);
-    await act(async () => control.press('Stop sharing with Team'));
+    await act(async () => control.press('Stop sharing with all Teams'));
     await settle();
 
     expect(remote.grants).toEqual([]);
@@ -2378,7 +2378,7 @@ describe('saved queries in the Console', () => {
 
     await page.press(await page.getByRole('button', { name: 'More' }));
     await settle();
-    expect(control.presentation('Stop sharing with Team')).toBeDefined();
+    expect(control.presentation('Stop sharing with all Teams')).toBeDefined();
     await page.press(await page.getByRole('button', { name: 'Share for viewing…' }));
     await settle();
     await page.press(await page.getByRole('button', { name: 'Team' }));
@@ -2390,8 +2390,8 @@ describe('saved queries in the Console', () => {
 
     await page.press(await page.getByRole('button', { name: 'More' }));
     await settle();
-    expect(control.presentation('Stop sharing with Team')).toBeDefined();
-    await act(async () => control.press('Stop sharing with Team'));
+    expect(control.presentation('Stop sharing with all Teams')).toBeDefined();
+    await act(async () => control.press('Stop sharing with all Teams'));
     await settle();
 
     expect(remote.grants).toEqual([]);

@@ -185,6 +185,7 @@
   "plugins.database.connect.teamFullLoginDetail": "Zespół może tu tylko przeglądać, ale ma Twoje logowanie i zachowa je po zakończeniu udostępniania.",
   "plugins.database.connect.sharedWith": "Udostępniono: {teams}",
   "plugins.database.connect.unshare": "Przestań udostępniać zespołowi",
+  "plugins.database.query.unshareAll": "Przestań udostępniać wszystkim zespołom",
   "plugins.database.failure.database_team_login_not_disabled": "Login zespołu tylko do odczytu nadal działa w bazie danych. Przestań udostępniać ponownie, gdy baza danych będzie osiągalna, a Twój login będzie mógł zmieniać role.",
   "plugins.database.connect.retireTeamLogin": "Aby wycofać login zespołu tylko do odczytu, usuń go w Zapisanych sekretach.",
   "plugins.database.connect.removedLoginWorks": "Połączenie zostało usunięte, ale login zespołu tylko do odczytu nadal działa w bazie danych.",
