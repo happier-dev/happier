@@ -32,9 +32,7 @@ import type { SessionSpawnNewInitialInputDispositionV1 } from '@happier-dev/prot
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
-import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import type { NewSessionLaunchApprovalNoticeState } from '@/components/sessions/new/components/NewSessionLaunchApprovalNotice';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { persistCreatedSessionAuthoringOrigin } from '@/components/sessions/new/modules/newSessionAuthoringOrigin';
 import { readSpawnAttemptCustodyState } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
@@ -482,30 +480,22 @@ export function useNewSessionActionOperationReconciliation(params: NewSessionRec
     const isCreating = useNewSessionLaunchRecovery(params);
     // Retain the originating creation owner's continuation. Its result resumes that same
     // attachment/first-turn completion; this projection only observes the approval and shows it.
-    const appRouter = useRouter();
-    const approval = useActionApprovalContinuation({
+    const { pendingApproval, approvalSummary, openApproval, requestApproval } = useActionApprovalContinuation({
         scopeKey: `new-session-launch:${params.draftScope?.serverId ?? ''}:${params.draftScope?.accountId ?? ''}:${params.draftId}`,
         serverId: params.draftScope?.serverId ?? '',
         onExecuted: noop,
     });
-    const request = approval.requestApproval;
-    const pendingServerId = params.draftScope?.serverId ?? null;
-    const pendingArtifactId = approval.approvalPending && approval.approvalId && pendingServerId ? approval.approvalId : null;
-    const openApproval = React.useCallback(() => {
-        if (!pendingArtifactId || !pendingServerId) return;
-        appRouter.pushRetainingCurrent(buildApprovalHref(pendingArtifactId, pendingServerId));
-    }, [appRouter, pendingArtifactId, pendingServerId]);
     const notice = React.useMemo<NewSessionLaunchApprovalNoticeState | null>(() => (
-        pendingArtifactId ? { summary: approval.approvalSummary, onOpen: openApproval } : null
-    ), [approval.approvalSummary, openApproval, pendingArtifactId]);
+        pendingApproval ? { summary: approvalSummary, onOpen: openApproval } : null
+    ), [approvalSummary, openApproval, pendingApproval]);
     const launchApproval = React.useMemo<NewSessionLaunchApproval>(() => ({
-        pending: pendingArtifactId && pendingServerId ? { artifactId: pendingArtifactId, serverId: pendingServerId } : null,
+        pending: pendingApproval,
         notice,
-        request,
-    }), [notice, pendingArtifactId, pendingServerId, request]);
+        request: requestApproval,
+    }), [notice, pendingApproval, requestApproval]);
 
     return {
-        isCreatingFromOperation: isCreating || pendingArtifactId !== null,
+        isCreatingFromOperation: isCreating || pendingApproval !== null,
         launchApproval,
     };
 }
