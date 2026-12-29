@@ -1218,6 +1218,89 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it.each(['repository', 'quick sentence'] as const)('reuses submitted inputs for the next Test Step in %s', async editor => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { CodeEditor } = await import('@/components/ui/code/editor/CodeEditor');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
+        const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const project = { machineId: 'machine-1', directory: '/repo' };
+        const definition = createWorkflowDefinitionFixture({
+            inputs: [{ name: 'branch', valueType: 'string', required: false, default: 'main' }],
+            blocks: [{ kind: 'code', id: 'check', code: 'return input;', input: [{ kind: 'input', name: 'branch' }] }],
+        });
+        const repository = editor === 'repository';
+        const prefix = repository ? 'workflow-repository-editor' : 'workflow-builder';
+        const runOrigin = new URL(appliedHome.serverUrl).origin;
+        const path = '.happier/workflows/test-draft.yaml';
+        const workflow = `repo:${path}`;
+        if (repository) {
+            const start = runBoundaries.get(runOrigin);
+            if (!start) throw new Error('Expected the Run start boundary');
+            const read = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+                machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+                execute: () => ({ workflow, path, digest: 'a'.repeat(64), consent: 'trusted',
+                    document: { kind: 'happier.workflow', version: 1, title: 'Repository draft', definition },
+                    yaml: 'kind: happier.workflow' }),
+            });
+            runBoundaries.set(runOrigin, { ...read,
+                async handle(url, init) { return await read.handle(url, init) ?? start.handle(url, init); } });
+        }
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
+        home.answer(appliedHome.serverId, storageRoute, { status: 404, body: { error: 'run_not_found' } });
+        const restorePopover = withPopoverWebGlobals();
+        const screen = await renderScreen(<AppPaneProvider>{repository
+            ? <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
+            : <WorkflowSentenceBuilder anchorRef={React.createRef<View>()} accountLifetime={lifetime} onRequestClose={() => {}}
+                intent={{ name: 'Check work', definition, project, trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } } }} />}
+        </AppPaneProvider>, {
+            createNodeMock: () => ({
+                addEventListener() {}, removeEventListener() {},
+                measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40),
+            }),
+        });
+        try {
+            if (!repository) await screen.pressByTestIdAsync(`${prefix}-sentence-step:check`);
+            const options = `${prefix}-code-check-options`;
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(options)).not.toBeNull());
+            await screen.pressByTestIdAsync(options);
+            const testStep = `${prefix}-step-io-test-step`;
+            const openTest = async () => {
+                await screen.pressByTestIdAsync(testStep);
+                await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+            };
+            await openTest();
+            const input = screen.root.findByType(WorkflowRunComposer).findByType(AgentInput);
+            await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'accepted-branch'));
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
+            expect(startRequests()[0]?.inputs).toEqual({ branch: 'accepted-branch' });
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
+            await screen.pressByTestIdAsync(`${prefix}-step-io-centre-tabs:step`);
+            const code = screen.findAllByType(CodeEditor).find(node => node.props.testID === `${prefix}-step-io-code-editor`);
+            if (!code) throw new Error('Expected the step Code editor');
+            await act(async () => code.props.onChange('return String(input);'));
+            await openTest();
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(2));
+            expect(startRequests()[1]).toMatchObject({
+                inputs: { branch: 'accepted-branch' },
+                source: { definition: { blocks: [{ id: 'check', code: 'return String(input);' }] },
+                    testStep: { fromOccurrencePath: { blockId: 'check', scope: [] } } },
+            });
+        } finally {
+            await screen.unmount();
+            restorePopover();
+        }
+    });
+
     it('loads another page to find a completed Run from this repository file and workspace', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');

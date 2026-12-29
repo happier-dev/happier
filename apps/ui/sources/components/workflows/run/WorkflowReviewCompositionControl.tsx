@@ -62,6 +62,21 @@ export function takeWorkflowReviewDirectory(definition: Pick<WorkflowDefinitionV
     return { directory, values: remaining };
 }
 
+type WorkflowTestStepInputSeed = Readonly<{
+    values: Readonly<Record<string, JsonValue | undefined>>;
+    rawTextValues: Readonly<Record<string, string>>;
+}>;
+
+/** The source Run's submitted values seed an editable Test Step, without another start's text buffers. */
+export function projectWorkflowTestStepInputSeed(
+    definition: Parameters<typeof takeWorkflowReviewDirectory>[0],
+    sourceInputs: Readonly<Record<string, JsonValue>> | undefined,
+    fallback: WorkflowTestStepInputSeed,
+): WorkflowTestStepInputSeed {
+    if (sourceInputs === undefined) return fallback;
+    return { values: takeWorkflowReviewDirectory(definition, sourceInputs).values, rawTextValues: {} };
+}
+
 /** The workflow retains its inputs; the existing Review author owns runner, model and Account selection. */
 export function WorkflowReviewCompositionControl(props: Readonly<{
     inputs: CompositionInputs;

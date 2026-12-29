@@ -42,33 +42,34 @@ export function useWorkflowTestStepResults(input: Readonly<{
   const settledResults = search.index === 0 ? search.found : knownResults;
   const results = React.useMemo(() => knownResults.flatMap(({ occurrencePath, output }) =>
     output === undefined ? [] : [{ occurrencePath, output }]), [knownResults]);
-  const runId = input.enabled && settledResults.length < needed.length ? runIds[search.index] ?? null : null;
+  const unresolved = React.useMemo(() => {
+    const settledPaths = new Set(settledResults.map(result => JSON.stringify(result.occurrencePath)));
+    return needed.filter(({ occurrencePath }) => !settledPaths.has(JSON.stringify(occurrencePath)));
+  }, [needed, settledResults]);
+  const runId = input.enabled && unresolved.length > 0 ? runIds[search.index] ?? null : null;
   const run = useWorkflowEditorRun(runId, lifetime);
   const visitProducerPaths = React.useCallback((read: ReadWorkflowInputProducer) => {
-    for (const { occurrencePath, requireCompletedLoop } of needed) read(occurrencePath, requireCompletedLoop);
-  }, [needed]);
+    for (const { occurrencePath, requireCompletedLoop } of unresolved) read(occurrencePath, requireCompletedLoop);
+  }, [unresolved]);
   const { progress, lifecycleByPath, opening } = useWorkflowInputProducerReads({ enabled: runId !== null, runId,
     definition: run.detail?.definition ?? null, history: run.history, lifetime, visitProducerPaths });
   const { pending, failure, retry } = run.history;
   const answered = search.readRunId === runId && !pending;
-  // Only the first Run holds its place when it can't be read; an unreadable older Run is passed over.
-  const unavailable = runId !== null && search.index === 0 && answered && failure !== null ? { failure, retry } : null;
-  const settled = answered && unavailable === null && (failure !== null || (run.detail !== undefined && !opening));
+  const unavailable = runId !== null && answered && failure !== null ? { failure, retry } : null;
+  const settled = answered && failure === null && run.detail !== undefined && !opening;
   React.useEffect(() => {
     if (runId === null) return;
     // A Run's read starts with this commit: only what it answers later decides that a result is absent.
     if (search.readRunId !== runId) setState({ ...search, readRunId: runId });
     if (!settled) return;
-    const known = new Set(settledResults.map(result => JSON.stringify(result.occurrencePath)));
-    const found = needed.flatMap(({ occurrencePath }) => {
+    const found = unresolved.flatMap(({ occurrencePath }) => {
       const key = JSON.stringify(occurrencePath);
-      if (known.has(key)) return [];
       const lifecycle = lifecycleByPath.get(key);
       const output = lifecycle === 'completed' ? progress.get(key)?.result : undefined;
       // A failed occurrence settles this producer without replacing it with an older success.
       return lifecycle === 'failed' || output !== undefined ? [{ occurrencePath, output }] : [];
     });
     setState({ ...search, index: search.index + 1, readRunId: null, found: [...search.found, ...found] });
-  }, [lifecycleByPath, needed, progress, runId, search, settled, settledResults]);
+  }, [lifecycleByPath, progress, runId, search, settled, unresolved]);
   return { results, searching: runId !== null && unavailable === null, unavailable };
 }

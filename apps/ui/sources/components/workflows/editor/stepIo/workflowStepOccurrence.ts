@@ -224,22 +224,25 @@ function visitTestStepReads(draft: WorkflowEditorDraft, blockId: string, visit: 
 export type WorkflowTestStepResultRead = Readonly<{
   occurrencePath: WorkflowInvocationPathV1;
   requireCompletedLoop?: true;
+  optional?: true;
 }>;
 
-/** The earlier results a Test step of this occurrence cannot start without, in the order it reads them. */
-export function listWorkflowTestStepRequiredResults(
+/** The earlier results a Test step reads, with required references taking precedence for the same occurrence. */
+export function listWorkflowTestStepResultReads(
   draft: WorkflowEditorDraft,
   fromOccurrencePath: WorkflowInvocationPathV1,
 ): readonly WorkflowTestStepResultRead[] {
   const paths = new Map<string, WorkflowTestStepResultRead>();
   visitTestStepReads(draft, fromOccurrencePath.blockId, {
     result: (reference) => {
-      if (reference.optional === true) return;
       const path = resolveWorkflowProducerOccurrencePath(draft, reference.producer, fromOccurrencePath);
       if (path === null) return;
       const key = JSON.stringify(path);
-      if (reference.producer.scope.kind === 'item') paths.set(key, { occurrencePath: path, requireCompletedLoop: true });
-      else if (!paths.has(key)) paths.set(key, { occurrencePath: path });
+      const previous = paths.get(key);
+      const optional = reference.optional === true && (previous === undefined || previous.optional === true);
+      const requireCompletedLoop = reference.producer.scope.kind === 'item' || previous?.requireCompletedLoop === true;
+      paths.set(key, { occurrencePath: path, ...(optional ? { optional: true } : {}),
+        ...(requireCompletedLoop ? { requireCompletedLoop: true } : {}) });
     },
     producer: () => {},
   });

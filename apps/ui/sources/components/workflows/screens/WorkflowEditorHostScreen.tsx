@@ -40,7 +40,7 @@ import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t, tLoose } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
-import { takeWorkflowReviewDirectory } from '../run/WorkflowReviewCompositionControl';
+import { projectWorkflowTestStepInputSeed, takeWorkflowReviewDirectory } from '../run/WorkflowReviewCompositionControl';
 import { showWorkflowRepositoryCopySheet } from '../library/WorkflowRepositoryCopySheet';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -1523,8 +1523,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setTestStep({
             ...request,
             ...(sourceProject === undefined ? {} : { sourceProject }),
-            values: sourceInputs === undefined ? reviewInputSeed.values : takeWorkflowReviewDirectory(draft, sourceInputs).values,
-            rawTextValues: {},
+            ...projectWorkflowTestStepInputSeed(draft, sourceInputs, { values: reviewInputSeed.values, rawTextValues: {} }),
         });
         setRunWaitsForStart(runOpenedByLinkRef.current || !canStartTestFromPress);
         setInputSheetOpen(true);

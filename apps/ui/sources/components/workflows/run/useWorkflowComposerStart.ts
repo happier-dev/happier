@@ -20,7 +20,7 @@ import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/d
 import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { projectWorkflowTestStepCut } from '../editor/stepIo/workflowStepOccurrence';
 import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPresentation';
-import { readWorkflowReviewCompositionInputs } from './WorkflowReviewCompositionControl';
+import { projectWorkflowTestStepInputSeed, readWorkflowReviewCompositionInputs } from './WorkflowReviewCompositionControl';
 import { readWorkflowCatalogEntry } from './useWorkflowCatalogStart';
 
 type InlineStartSelection = Pick<WorkflowStartSelection, 'name' | 'description' | 'definition'> & Readonly<{
@@ -169,7 +169,10 @@ export function useWorkflowComposerStart(params: Readonly<{
         const dismissed = runNow.reviewedSetup();
         const retained = dismissed?.retainedDraft === text
             && (options?.reuseInputs || sameStrictJsonValue(dismissed.source, entry.source, { omitUndefinedObjectMembers: true })) ? dismissed : null;
-        const next = { entry, lifetime, values: retained?.values ?? draft, rawTextValues: retained?.rawTextValues ?? draft,
+        const inputSeed = projectWorkflowTestStepInputSeed(entry.definition, options?.testStep?.sourceInputs, {
+            values: retained?.values ?? draft, rawTextValues: retained?.rawTextValues ?? draft,
+        });
+        const next = { entry, lifetime, ...inputSeed,
             roleOverrides: retained?.roleOverrides, visibleTeamId: retained?.visibleTeamId, project: options?.project ?? params.project,
             subject: params.subject, taskInputs, reviewedInputs, origin: { current: params.origin }, testRun: params.testRun,
             ...(options?.testStep === undefined ? {} : { testStep: options.testStep }),

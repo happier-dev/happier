@@ -82,7 +82,7 @@ import { useWorkflowTestStepResults } from './useWorkflowTestStepResults';
 import {
   canTestWorkflowStepOccurrence,
   filterWorkflowTestStepMockOutputs,
-  listWorkflowTestStepRequiredResults,
+  listWorkflowTestStepResultReads,
   resolveWorkflowStepOccurrencePath,
   workflowEditorBlockIdForRunOccurrence,
   type WorkflowTestStepResultRead,
@@ -276,18 +276,18 @@ export function WorkflowStepIoOverlay(
     ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
   const seed = retainedSource?.seed ?? selectedSeed;
   // Without a Run that reached this step, its earlier results come from the last Run that has them.
-  const requiredResults = useWorkflowEditorSelector(draftStore, (draft) => canTestStep && seed === undefined
-    ? JSON.stringify(listWorkflowTestStepRequiredResults(draft, occurrence)) : null);
-  const neededResults = React.useMemo((): readonly WorkflowTestStepResultRead[] => requiredResults === null ? NO_RESULT_READS
-    : (JSON.parse(requiredResults) as WorkflowTestStepResultRead[]).filter(({ occurrencePath }) =>
-      !pins.some(pin => sameStrictJsonValue(pin.occurrencePath, occurrencePath))), [pins, requiredResults]);
+  const resultReads = useWorkflowEditorSelector(draftStore, (draft) => canTestStep && seed === undefined
+    ? JSON.stringify(listWorkflowTestStepResultReads(draft, occurrence)) : null);
+  const neededResults = React.useMemo((): readonly WorkflowTestStepResultRead[] => resultReads === null ? NO_RESULT_READS
+    : (JSON.parse(resultReads) as WorkflowTestStepResultRead[]).filter(({ occurrencePath }) =>
+      !pins.some(pin => sameStrictJsonValue(pin.occurrencePath, occurrencePath))), [pins, resultReads]);
   const recentRunIds = React.useMemo(() => [...new Set([...(props.runId === null ? [] : [props.runId]),
     ...props.runChoices.map(run => run.id)])], [props.runChoices, props.runId]);
   const lastResults = useWorkflowTestStepResults({ enabled: neededResults.length > 0 && !sourceUnresolved,
     needed: neededResults, runIds: recentRunIds, retained: previousSource?.lastResults, lifetime: props.runLifetime });
   const testStepBusy = props.testStepPending === true || lastResults.searching || (sourceUnresolved && props.runHistory.failure === null);
-  const missingResults = neededResults.filter(({ occurrencePath }) =>
-    !lastResults.results.some(result => sameStrictJsonValue(result.occurrencePath, occurrencePath)));
+  const missingResults = neededResults.filter(({ occurrencePath, optional }) =>
+    !optional && !lastResults.results.some(result => sameStrictJsonValue(result.occurrencePath, occurrencePath)));
   const [missingResultsAsked, setMissingResultsAsked] = React.useState(false);
   const [kind, name, label, runs, agentId] =
     facts === null ? [null, '', '', '', null] : (JSON.parse(facts) as [string, string, string, string, string | null]);
@@ -402,7 +402,7 @@ export function WorkflowStepIoOverlay(
   }));
   const testStepNote = missingResults.length > 0
     ? missingResultsAsked && !lastResults.searching ? t('workflows.run.stepIo.testNeedsResult', { steps: stepNames(missingResults) }) : null
-    : neededResults.length > 0 ? t('workflows.run.stepIo.testUsesLastResult', { steps: stepNames(neededResults) }) : null;
+    : lastResults.results.length > 0 ? t('workflows.run.stepIo.testUsesLastResult', { steps: stepNames(lastResults.results) }) : null;
   const header = (
     <>
       {kind === 'step' ? (

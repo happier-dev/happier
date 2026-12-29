@@ -5,7 +5,7 @@ import {
   canTestWorkflowStepOccurrence,
   draftForWorkflowTestStep,
   filterWorkflowTestStepMockOutputs,
-  listWorkflowTestStepRequiredResults,
+  listWorkflowTestStepResultReads,
   resolveWorkflowProducerOccurrencePath,
   resolveWorkflowStepOccurrencePath,
 } from './workflowStepOccurrence';
@@ -248,7 +248,7 @@ describe('what a Test step starts from', () => {
   const unfinished = (id: string): WorkflowBlock => ({ ...step(id) as Extract<WorkflowBlock, { kind: 'step' }>,
     document: { text: '', references: [], attachments: [] } });
 
-  it('needs the earlier results its fields and its containers read, not an optional one or its own condition', () => {
+  it('lists required and optional earlier reads from its fields and containers', () => {
     const current = (blockId: string) => ({ blockId, scope: { kind: 'current' as const } });
     const { draft } = makeDraft([step('files'), step('gate'), step('note'), step('check'), {
       kind: 'loop', id: 'each', repetition: { kind: 'items', items: { kind: 'result', producer: current('files'), path: [] },
@@ -256,11 +256,13 @@ describe('what a Test step starts from', () => {
       body: [step('inner'), { ...reads('work', 'check') as Extract<WorkflowBlock, { kind: 'step' }>,
         input: [...(reads('work', 'check') as Extract<WorkflowBlock, { kind: 'step' }>).input,
           ...(reads('work', 'note', true) as Extract<WorkflowBlock, { kind: 'step' }>).input,
+          ...(reads('work', 'check', true) as Extract<WorkflowBlock, { kind: 'step' }>).input,
           ...(reads('work', 'inner') as Extract<WorkflowBlock, { kind: 'step' }>).input],
         onlyWhen: { kind: 'exists', value: { kind: 'result', producer: current('gate'), path: [] } } }],
     }]);
-    expect(listWorkflowTestStepRequiredResults(draft, resolveWorkflowStepOccurrencePath(draft, 'work'))).toEqual([
+    expect(listWorkflowTestStepResultReads(draft, resolveWorkflowStepOccurrencePath(draft, 'work'))).toEqual([
       { occurrencePath: { blockId: 'check', scope: [] } },
+      { occurrencePath: { blockId: 'note', scope: [] }, optional: true },
       { occurrencePath: { blockId: 'inner', scope: [{ kind: 'iteration', blockId: 'each', index: 0 }] } },
       { occurrencePath: { blockId: 'files', scope: [] } },
     ]);

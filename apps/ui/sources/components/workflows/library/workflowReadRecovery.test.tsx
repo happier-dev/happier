@@ -321,7 +321,7 @@ describe('Workflow sibling read recovery', () => {
         });
     });
 
-    it.each(['failed producer', 'unavailable body', 'absent output', 'pin'] as const)(
+    it.each(['failed producer', 'unavailable body', 'later unavailable body', 'absent output', 'pin'] as const)(
       'Test Step chooses the result source (%s)', async scenario => {
         const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
         const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
@@ -335,6 +335,8 @@ describe('Workflow sibling read recovery', () => {
         const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Files',
             definition: createWorkflowDefinitionFixture({ blocks: [text('Check'), text('Notify', 'Check')] }) }));
         const newerRunId = '00000000-0000-4000-8000-000000000003';
+        const fallbackRunId = '00000000-0000-4000-8000-000000000004';
+        const laterUnavailable = scenario === 'later unavailable body';
         const invocationPath = { blockId: 'Check', scope: [] };
         const runData = (id: string, failed: boolean, result?: string) => {
             const root = createWorkflowInvocationIndexFixture({ id: 'root', runId: id, sequence: '0',
@@ -349,22 +351,24 @@ describe('Workflow sibling read recovery', () => {
                     ...(failed ? { reason: { code: 'step_failed' } } : result === undefined ? {} : { result }) }) }));
             return { root, check, envelope };
         };
-        const older = runData(runId, false, scenario === 'absent output' ? undefined : 'Two issues');
+        const older = runData(runId, false, scenario === 'absent output' || laterUnavailable ? undefined : 'Two issues');
         const newer = runData(newerRunId, scenario === 'failed producer', 'Five issues');
+        const fallback = runData(fallbackRunId, false, 'Eight issues');
         const bodyReads: string[] = [];
-        let unavailable = scenario === 'unavailable body' || scenario === 'pin';
+        const unavailableRunId = laterUnavailable ? newerRunId : runId;
+        let unavailable = laterUnavailable || scenario === 'unavailable body' || scenario === 'pin';
         home.answer(serverId, route, { select: raw => {
             const input = raw as { runId: string; invocationId?: string };
-            const { root, check, envelope } = input.runId === newerRunId ? newer : older;
+            const { root, check, envelope } = input.runId === newerRunId ? newer : input.runId === fallbackRunId ? fallback : older;
             if (input.invocationId !== undefined) {
                 bodyReads.push(input.runId);
-                if (unavailable && input.runId === runId) return { status: 503, body: { error: 'storage_unavailable' } };
+                if (unavailable && input.runId === unavailableRunId) return { status: 503, body: { error: 'storage_unavailable' } };
             }
             return input.invocationId === undefined ? { body: { invocations: [root, check], parentRevision: 2 } }
                 : { body: { invocations: [check], parentRevision: 2, keyCensus: invocationPage(root, 2).keyCensus,
                     progressEnvelopesByInvocationId: { [check.id]: envelope } } };
         } });
-        const runDetails = [runId, newerRunId].map(id => WorkflowRunGetResultV1Schema.parse({
+        const runDetails = [runId, newerRunId, ...(laterUnavailable ? [fallbackRunId] : [])].map(id => WorkflowRunGetResultV1Schema.parse({
             run: createWorkflowRunSummaryFixture({ id, ownerAccountId: scope.accountId, machineId: 'machine', origin: { kind: 'direct' }, sourceArtifactId }),
             definition: ran, authoredDefinition: ran, callerAccess: { canEdit: true }, checkpoint: null,
             acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'machine',
@@ -388,12 +392,16 @@ describe('Workflow sibling read recovery', () => {
         if (scenario !== 'failed producer') {
             if (scenario === 'pin') pinWorkflowOutput(scope, sourceArtifactId, { occurrencePath: invocationPath, output: 'Pinned output' });
             try {
-                const screen = await renderScreen(<Overlay runs={[newerRunId, runId]} inspected={runId} />);
-                if (scenario === 'unavailable body') {
+                const runs = [newerRunId, runId, ...(laterUnavailable ? [fallbackRunId] : [])];
+                const screen = await renderScreen(<Overlay runs={runs} inspected={runId} />);
+                if (scenario === 'unavailable body' || laterUnavailable) {
                     const retry = 'editor-step-io-test-step-retry';
-                    await waitForHomeGovernance(() => expect(screen.findHostByTestId(retry)).not.toBeNull());
+                    await waitForHomeGovernance(() => {
+                        expect(screen.findHostByTestId(retry) !== null || screen.findByTestId(note) !== null).toBe(true);
+                    });
+                    expect(bodyReads).toEqual(laterUnavailable ? [runId, newerRunId] : [runId]);
+                    expect(screen.findHostByTestId(retry)).not.toBeNull();
                     expect(screen.findHostByTestId(testButton)?.props.accessibilityState?.disabled).toBe(true);
-                    expect(bodyReads).toEqual([runId]);
                     unavailable = false;
                     await screen.pressByTestIdAsync(retry);
                     await waitForHomeGovernance(() => expect(screen.findHostByTestId(retry)).toBeNull());
@@ -405,11 +413,12 @@ describe('Workflow sibling read recovery', () => {
                     expect(button?.props.accessibilityState?.disabled).toBeFalsy();
                 });
                 await screen.pressByTestIdAsync(testButton);
-                const output = scenario === 'pin' ? 'Pinned output' : scenario === 'absent output' ? 'Five issues' : 'Two issues';
+                const output = scenario === 'pin' ? 'Pinned output' : scenario === 'absent output' || laterUnavailable ? 'Five issues' : 'Two issues';
                 const mockOutputs = [{ occurrencePath: invocationPath, output }];
                 expect(onTestStep).toHaveBeenCalledWith({ fromOccurrencePath: { blockId: 'Notify', scope: [] }, mockOutputs,
                     ...(scenario === 'pin' ? {} : { lastResults: mockOutputs }) });
-                expect(bodyReads).toEqual(scenario === 'pin' ? [] : [runId, scenario === 'absent output' ? newerRunId : runId]);
+                expect(bodyReads).toEqual(laterUnavailable ? [runId, newerRunId, newerRunId]
+                    : scenario === 'pin' ? [] : [runId, scenario === 'absent output' ? newerRunId : runId]);
                 await screen.unmount();
             } finally {
                 if (scenario === 'pin') unpinWorkflowOutput(scope, sourceArtifactId, invocationPath);
@@ -443,9 +452,10 @@ describe('Workflow sibling read recovery', () => {
         await afterFailure.unmount();
     });
 
-    it.each(['inspect', 'debug', 'new consumer', 'open loop'] as const)('uses the selected loop item from the inspected Run (%s)', async (scenario) => {
+    it.each(['inspect', 'debug', 'new consumer', 'open loop', 'optional result', 'absent optional result'] as const)('uses the selected loop item from the inspected Run (%s)', async (scenario) => {
         const debug = scenario === 'debug';
-        const newConsumer = scenario === 'new consumer' || scenario === 'open loop';
+        const optional = scenario === 'optional result' || scenario === 'absent optional result';
+        const newConsumer = optional || scenario === 'new consumer' || scenario === 'open loop';
         const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
         const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
         const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
@@ -462,7 +472,7 @@ describe('Workflow sibling read recovery', () => {
                 kind: 'step', id: 'notify', document: { text: 'Notify', references: [], attachments: [] }, result: { kind: 'text' },
                 input: [{ kind: 'result', producer: { blockId: 'analyze', scope: {
                     kind: 'item', loopBlockId: 'files', index: { kind: 'literal', value: 1 },
-                } }, path: [] }],
+                } }, path: [], ...(optional ? { optional: true } : {}) }],
             }] } : definition,
         }));
         const root = createWorkflowInvocationIndexFixture({ id: 'root', runId, sequence: '0' });
@@ -476,7 +486,7 @@ describe('Workflow sibling read recovery', () => {
             const invocationPath = { blockId: 'analyze', scope: [{ kind: 'iteration' as const, blockId: 'files', index: item }] };
             const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
                 attempt: index.attempt, logicalInvocationRecordId: index.id, invocationPath,
-                result: item === 0 ? 'First item output' : 'Second item output' });
+                ...(item === 1 && scenario === 'absent optional result' ? {} : { result: item === 0 ? 'First item output' : 'Second item output' }) });
             const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
                 binding: { v: 1, purpose: 'invocation_progress', accountId: scope.accountId, runId, recordId: index.id,
                     sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal,
@@ -560,9 +570,11 @@ describe('Workflow sibling read recovery', () => {
                     return;
                 }
                 const item = { occurrencePath: occurrences[1]!.invocationPath, output: 'Second item output' };
-                expect(onTestStep).toHaveBeenCalledWith({
-                    fromOccurrencePath: { blockId: 'notify', scope: [] }, mockOutputs: [item], lastResults: [item],
-                });
+                const outputs = scenario === 'absent optional result' ? [] : [item];
+                expect(onTestStep).toHaveBeenCalledWith(expect.objectContaining({
+                    fromOccurrencePath: { blockId: 'notify', scope: [] }, mockOutputs: outputs,
+                }));
+                if (scenario === 'absent optional result') expect(screen.findByTestId('editor-step-io-test-step-note')).toBeNull();
                 expect(opened).toEqual(['analyze-1']);
                 return;
             }
