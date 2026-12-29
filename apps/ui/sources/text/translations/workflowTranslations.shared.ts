@@ -768,6 +768,7 @@ export const en = {
         explain: 'What this workflow returns when it finishes.',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: 'Reports',
+        reportsAndDetails: 'Reports & details',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: 'Result',
     },

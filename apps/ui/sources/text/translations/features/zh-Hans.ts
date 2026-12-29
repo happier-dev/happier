@@ -25656,6 +25656,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         explain: '这个工作流结束时返回的内容。',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: '报告',
+        reportsAndDetails: '报告和详情',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: '结果',
     },

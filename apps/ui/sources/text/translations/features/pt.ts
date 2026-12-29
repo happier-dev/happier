@@ -25765,6 +25765,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         explain: 'O que este fluxo de trabalho devolve quando termina.',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: 'Reporta',
+        reportsAndDetails: 'Relatórios e detalhes',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: 'Resultado',
     },

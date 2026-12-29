@@ -6,8 +6,8 @@ import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSour
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
-/** The parts of Workflow settings the Starts card names. */
-export type WorkflowSettingsPart = 'inputs' | 'defaults' | 'roles';
+/** The parts of Workflow settings that other controls can reveal. */
+export type WorkflowSettingsPart = 'inputs' | 'defaults' | 'roles' | 'reports';
 
 /** One press asking for a part; each press is a new object, so a part already asked for comes back into view. */
 export type WorkflowSettingsReveal = Readonly<{ part: WorkflowSettingsPart }>;

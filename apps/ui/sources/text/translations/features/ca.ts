@@ -25797,6 +25797,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         explain: 'El que retorna aquest flux de treball quan acaba.',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: 'Informa',
+        reportsAndDetails: 'Informes i detalls',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: 'Resultat',
     },

@@ -1146,6 +1146,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         setSettingsReveal({ part });
         setDetailsCompanion('settings');
     }, []);
+    const openReportSettings = React.useCallback(() => openSettingsDrawer('reports'), [openSettingsDrawer]);
     const phoneNavigation = useDeviceType() === 'phone';
     const windowSize = usePresentationWindowDimensions(phoneNavigation);
     const shownView = props.view;
@@ -1700,8 +1701,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // The workflow's Result: the spine's last node at the document's foot (round 1116).
     const resultFoot = React.useMemo(() => (
         <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable} decides={props.resultDecides ?? null}
-            testIDPrefix={testIDPrefix} />
-    ), [documentEditable, draftStore, onChange, props.resultDecides, testIDPrefix]);
+            onOpenWorkflowSettings={hasPageCommands ? openReportSettings : undefined} testIDPrefix={testIDPrefix} />
+    ), [documentEditable, draftStore, hasPageCommands, onChange, openReportSettings, props.resultDecides, testIDPrefix]);
     const revealIssues = !hasPageCommands || issuesRevealed;
     const blockListProps = React.useMemo(() => ({
             onCopyBlockYaml: copyBlockYaml,
@@ -1773,6 +1774,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 onSelectBlock={props.onSelectBlock}
                 requestPromptFocus={requestPromptFocus}
                 onOpenNestedStep={openStep}
+                onOpenWorkflowSettings={hasPageCommands ? openReportSettings : undefined}
                 {...(props.triggersSentence === undefined ? {} : { whenClause: props.triggersSentence })}
                 place={{
                     target: props.projectTarget,
@@ -1799,7 +1801,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // The Canvas reads the same triggers, Result and inspected Run as the List and the step overlay.
     const canvasResult = canvasShown ? (
         <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable} decides={props.resultDecides ?? null}
-            presentation="canvas" presented={!settingsPopoverShown} testIDPrefix={`${testIDPrefix}-canvas`} />
+            presentation="canvas" onOpenWorkflowSettings={hasPageCommands ? openReportSettings : undefined} presented={!settingsPopoverShown} testIDPrefix={`${testIDPrefix}-canvas`} />
     ) : null;
     const flowContent = canvasShown ? (
         <WorkflowEditorFlowContent draftStore={draftStore} readValidation={readValidation} presented={!settingsPopoverShown}
@@ -2130,6 +2132,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                         ) : null}
                         <WorkflowHowAndWhereCard {...howAndWhereCardProps} whereRef={drawerWhereRef} testIDPrefix={`${testIDPrefix}-settings-drawer`}
                             gutter={false} flat reveal={settingsReveal} />
+                        <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable}
+                            presentation="settings" reveal={settingsReveal} testIDPrefix={`${testIDPrefix}-settings-drawer`} />
                     </WorkflowKindCardLabelTrack.Provider>
                 </WorkflowDocumentGridContext.Provider>
             </View>

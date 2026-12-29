@@ -81,6 +81,7 @@ export type WorkflowSentenceViewProps = Readonly<{
   renderStepCard: (blockId: string) => React.ReactNode;
   /** The How card as the one card. Absent (an "Automate this…" host): no Workflow options chip. */
   renderOptionsCard?: () => React.ReactNode;
+  onOpenWorkflowSettings?: () => void;
   /**
    * A one-step host ("Automate this…", D10): what the workflow does, as one verb chip. It leads the line
    * its Machine and folder finish ("run a command on ⟨Machine⟩ in ⟨folder⟩") and replaces the step list
@@ -204,6 +205,7 @@ export function WorkflowSentenceView(
                 draftStore={props.draftStore}
                 onChange={onChange}
                 editable={props.documentEditable}
+                onOpenWorkflowSettings={props.onOpenWorkflowSettings}
                 testIDPrefix={props.testIDPrefix}
               />
             </WorkflowSentenceUnit>
@@ -520,6 +522,7 @@ const WorkflowSentenceResult = React.memo(function WorkflowSentenceResult(
     draftStore: WorkflowEditorDraftStore;
     onChange: (next: WorkflowEditorDraft) => void;
     editable: boolean;
+    onOpenWorkflowSettings?: () => void;
     testIDPrefix: string;
   }>,
 ) {
@@ -530,6 +533,7 @@ const WorkflowSentenceResult = React.memo(function WorkflowSentenceResult(
       draft={draft}
       editable={props.editable}
       presentation="chip"
+      onOpenWorkflowSettings={props.onOpenWorkflowSettings}
       onChange={(finalOutput) =>
         onChange(setWorkflowFinalOutput(draftStore.get(), finalOutput))
       }

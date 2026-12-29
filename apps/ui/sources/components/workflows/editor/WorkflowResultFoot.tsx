@@ -17,6 +17,7 @@ import {
 } from './workflowEditorDraftStore';
 import { WorkflowFinalOutputEditor } from './WorkflowFinalOutputEditor';
 import { WorkflowFieldPair } from './WorkflowStepDataEditor';
+import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import {
   useWorkflowDocumentGridStyles,
   workflowEditorStyles,
@@ -79,8 +80,10 @@ export function WorkflowResultFoot(
     editable: boolean;
     /** A wait-mode "before an Action" trigger's consequence for this Result (`formatTriggerResultDecides`). */
     decides?: string | null;
-    /** `canvas`: the Canvas's end card, at the foot of its spine; `document` (default): the List's foot. */
-    presentation?: 'document' | 'canvas';
+    /** The List's foot, the Canvas's end card, or the row in Workflow Settings. */
+    presentation?: 'document' | 'canvas' | 'settings';
+    onOpenWorkflowSettings?: () => void;
+    reveal?: WorkflowSettingsReveal | null;
     presented?: boolean;
     testIDPrefix: string;
   }>,
@@ -88,17 +91,23 @@ export function WorkflowResultFoot(
   const { theme } = useUnistyles();
   const grid = useWorkflowDocumentGridStyles();
   const draft = useWorkflowEditorSelector(props.draftStore, readWholeDraft, Object.is, props.presented);
-  const id = `${props.testIDPrefix}-result`;
+  const settings = props.presentation === 'settings';
+  const id = `${props.testIDPrefix}-${settings ? 'reports' : 'result'}`;
+  const settingsRow = React.useRef<View>(null);
+  useWorkflowSettingsReveal(settingsRow, 'reports', props.reveal);
   const editor = (
     <WorkflowFinalOutputEditor
       draft={draft}
       editable={props.editable}
+      presentation={settings ? 'settings' : 'field'}
+      onOpenWorkflowSettings={props.onOpenWorkflowSettings}
       onChange={(finalOutput) =>
         props.onChange(setWorkflowFinalOutput(props.draftStore.get(), finalOutput))
       }
       testIDPrefix={id}
     />
   );
+  if (settings) return <View ref={settingsRow} collapsable={false}>{editor}</View>;
   if (props.presentation === 'canvas') {
     return (
       <SurfaceCard testID={id} padding="sm">

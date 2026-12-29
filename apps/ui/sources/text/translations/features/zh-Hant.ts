@@ -25677,6 +25677,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         explain: '這個工作流程結束時回傳的內容。',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: '報告',
+        reportsAndDetails: '報告和詳細資料',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: '結果',
     },

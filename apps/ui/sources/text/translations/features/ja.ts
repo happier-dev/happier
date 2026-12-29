@@ -25716,6 +25716,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         explain: 'このワークフローが終了したときに返すもの。',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: '報告する内容',
+        reportsAndDetails: 'レポートと詳細',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: '結果',
     },

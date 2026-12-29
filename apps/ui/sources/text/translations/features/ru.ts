@@ -25819,6 +25819,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         explain: 'То, что рабочий процесс возвращает по завершении.',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: 'Сообщает',
+        reportsAndDetails: 'Отчёты и подробности',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: 'Результат',
     },

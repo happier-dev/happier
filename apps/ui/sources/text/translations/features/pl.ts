@@ -25808,6 +25808,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         explain: 'To, co ten przepływ pracy zwraca po zakończeniu.',
         /** The page-foot Result row's label: what the workflow returns. */
         reports: 'Zgłasza',
+        reportsAndDetails: 'Raporty i szczegóły',
         /** The page-foot section's heading (a step's own row says what it returns). */
         sectionTitle: 'Wynik',
     },

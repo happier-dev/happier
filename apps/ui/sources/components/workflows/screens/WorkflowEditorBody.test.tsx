@@ -5720,6 +5720,31 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(again.document.references.map(reference => reference.ref)).toEqual(['workflowInput:0', 'workflowInput:0']);
     });
 
+    it('opens the same report editor from Reports and from Workflow settings', async () => {
+        const harness = await loadHarness();
+        const { dispatchEscapeToLayerStack } = await import('@/keyboard/escape');
+        const onChange = vi.fn();
+        const screen = await renderBody(harness, { onSave: () => {}, onChange });
+        const settingsEditor = 'workflow-editor-settings-drawer-reports-final-output-trigger';
+        const menu = screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!;
+        const settings = (menu.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }>)
+            .find((entry) => entry.id === 'workflow-settings')!;
+        await act(async () => { settings.onSelect(); });
+        await screen.pressByTestIdAsync(settingsEditor);
+        const settingsOption = 'workflow-editor-settings-drawer-reports-final-output-option-analyze';
+        await vi.waitFor(() => expect(screen.findByTestId(settingsOption)).not.toBeNull());
+        await screen.pressByTestIdAsync(settingsOption);
+        expect(onChange.mock.lastCall?.[0].finalOutput).toEqual({
+            kind: 'result', producer: { blockId: 'analyze', scope: { kind: 'current' } }, path: [],
+        });
+        await act(async () => { dispatchEscapeToLayerStack({ key: 'Escape', preventDefault() {}, stopPropagation() {} }); });
+        await vi.waitFor(() => expect(screen.findByTestId(settingsEditor)).toBeNull());
+        await screen.pressByTestIdAsync('workflow-editor-result-final-output-trigger');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-result-report-settings')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-editor-result-report-settings');
+        expect(screen.findByTestId(settingsEditor)).not.toBeNull();
+    });
+
     it('opens Workflow settings as a transient drawer from the page menu, closed with Esc', async () => {
         const harness = await loadHarness();
         const { dispatchEscapeToLayerStack } = await import('@/keyboard/escape');
