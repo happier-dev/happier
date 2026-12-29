@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { createServer } from 'node:http';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ApiClient } from './api';
@@ -213,4 +214,54 @@ describe('ApiClient.getMachine capability authority', () => {
       capabilities: malformed.operationProtocolCapabilities, revision: malformed.operationProtocolCapabilitiesRevision,
     })).toBeNull();
   });
+});
+
+it.each(['plain', 'e2ee'] as const)('starts the exact Machine request beside the Account mode read and admits %s mode', async mode => {
+  const modeReply = Promise.withResolvers<void>();
+  const machineReply = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  const metadata = { host: 'ready-machine', homeDir: '/owner', platform: 'linux',
+    happyCliVersion: 'test', happyHomeDir: '/owner/.happier' };
+  const server = createServer(async (request, response) => {
+    const path = request.url ?? '';
+    requests.push(path);
+    expect(request.headers.authorization).toBe('Bearer exact-machine-owner');
+    let body: unknown;
+    if (path === '/v1/account/encryption') {
+      await modeReply.promise;
+      body = { mode, updatedAt: 1 };
+    } else if (path === '/v1/machines/target') {
+      await machineReply.promise;
+      body = { machine: { id: 'target', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        metadata: encodePlainMachineStoredContent(metadata), metadataVersion: 4, daemonState: null, daemonStateVersion: 0 } };
+    } else {
+      response.statusCode = 404;
+      body = { error: 'unknown_route' };
+    }
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify(body));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing HTTP fixture address');
+  const api = await ApiClient.create({ token: 'exact-machine-owner', encryption: null });
+  const result = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => api.getMachine('target'))
+    .then(machine => ({ machine }), error => ({ error }));
+  try {
+    await vi.waitFor(() => expect([...requests].sort()).toEqual(['/v1/account/encryption', '/v1/machines/target']));
+    machineReply.resolve();
+    modeReply.resolve();
+    if (mode === 'plain') {
+      expect(await result).toMatchObject({ machine: { id: 'target', metadataVersion: 4, metadata } });
+    } else {
+      expect(await result).toMatchObject({ error: expect.any(Error) });
+    }
+    expect(requests).toHaveLength(2);
+  } finally {
+    modeReply.resolve();
+    machineReply.resolve();
+    await result;
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 });

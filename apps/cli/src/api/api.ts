@@ -1309,8 +1309,17 @@ export class ApiClient {
     if (restrictedScope !== undefined) {
       return this.getRestrictedMachine(machineId, restrictedScope, options?.signal, daemonServerId);
     }
-    const accountMode = await this.getAccountEncryptionMode({ signal: options?.signal });
-    const raw = await this.readPublishedMachineRow(machineId, options);
+    const modeRead = this.getAccountEncryptionMode({ signal: options?.signal });
+    // The exact GET has its own Home authorization. Only opening its content
+    // needs the admitted mode. Preserve the mode refusal if both reads fail.
+    const rowRead = this.readPublishedMachineRow(machineId, options).then(
+      row => ({ ok: true as const, row }),
+      error => ({ ok: false as const, error }),
+    );
+    const accountMode = await modeRead;
+    const published = await rowRead;
+    if (!published.ok) throw published.error;
+    const raw = published.row;
     if (!raw) return null;
     try {
       const liveCredentials = daemonServerId !== undefined && accountMode === 'e2ee'
