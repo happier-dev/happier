@@ -205,6 +205,141 @@ describe('SessionTranscriptNavigationPane', () => {
         expect(screen.findByTestId('nav-partial-action')).toBeNull();
     });
 
+    it('keeps an older answered question with the turn that asked it after a cold page load', async ({ onTestFinished }) => {
+        const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
+        const { SessionMessagesPageV1Schema, SESSION_MESSAGES_PAGE_SIZE } = await import('@happier-dev/protocol');
+        const { sync } = await import('@/sync/sync');
+        const { clearPersistedSessionMessagePins, savePersistedSessionMessagePins } = await import('@/sync/domains/state/sessionMessagePinsPersistence');
+        const { transcriptNavigationPaneStore } = await import('@/components/sessions/transcript/navigation/transcriptNavigationPaneStore');
+        const sessionId = 'session-1';
+        const olderEntryId = 'nav-entry:session-1:user-turn:1';
+        const recentEntryId = 'nav-entry:session-1:user-turn:7';
+        const row = (seq: number, value: object) => ({
+            id: 'm' + seq, seq, localId: null, createdAt: seq * 1000, content: { t: 'plain', v: value },
+        });
+        const prompt = (seq: number, text: string) => row(seq, { role: 'user', content: { type: 'text', text } });
+        const reply = (seq: number, text: string) => row(seq, {
+            role: 'agent', content: { type: 'output', data: {
+                type: 'assistant', uuid: 'reply-' + seq, message: { role: 'assistant', content: [{ type: 'text', text }] },
+            } },
+        });
+        const tool = (seq: number, data: object) => row(seq, {
+            role: 'agent', content: { type: 'acp', agentId: 'test-agent', data },
+        });
+        const toolPair = (seq: number, name: string, input: object, description: string) => {
+            const callId = 'call-' + seq;
+            return [
+                tool(seq, { type: 'tool-call', callId, name, input: { ...input, description } }),
+                tool(seq + 1, { type: 'tool-result', callId, output: 'Done' }),
+            ];
+        };
+        const oldPrompt = prompt(1, 'QA21_QUESTION_DE_R26OLD');
+        const oldReply = reply(6, 'QA21 SELECTED cedar');
+        const recentPrompt = prompt(7, 'QA20_HISTORY');
+        const recentReply = reply(180, 'History complete');
+        const recentReads = Array.from({ length: 86 }, (_, index) =>
+            toolPair(8 + index * 2, 'Read', { file_path: 'history.txt' }, 'Read history.txt')).flat();
+        const allRows = [
+            oldPrompt,
+            ...toolPair(2, 'Read', { file_path: 'cedar.txt' }, 'Read cedar.txt'),
+            ...toolPair(4, 'Bash', { command: 'print cedar' }, 'Run print cedar'),
+            oldReply, recentPrompt, ...recentReads, recentReply,
+        ];
+        storage.setState({
+            sessions: { [sessionId]: createSessionFixture({
+                id: sessionId, serverId: runtime.serverId, seq: recentReply.seq,
+                agentState: { completedRequests: { choice: {
+                    tool: 'AskUserQuestion', arguments: { questions: [] }, createdAt: 5500,
+                    completedAt: 5600, status: 'approved', answers: { choice: 'cedar' },
+                } } },
+            }) },
+            sessionMessages: {},
+        });
+        const onEntryPress = vi.fn(() => ({ status: 'scrolled' as const }));
+        transcriptNavigationPaneStore.set(sessionId, { onEntryPress });
+        const accountScope = runtime.accountScope;
+        onTestFinished(() => clearPersistedSessionMessagePins(sessionId, accountScope));
+        savePersistedSessionMessagePins(sessionId, [{
+            version: 1, sessionId, seq: 1, transcriptBlockIndex: null,
+            routeMessageId: 'server:m1', role: 'user', pinnedAtMs: 2000, label: null,
+        }], accountScope);
+        request.mockImplementation(async (url) => {
+            const path = new URL(String(url));
+            if (path.pathname !== '/v1/sessions/session-1/messages') return undefined;
+            const before = Number(path.searchParams.get('beforeSeq') ?? Infinity);
+            if (path.searchParams.get('projection') === 'turns') {
+                // A turn projection returns the prompt and final reply for each selected turn,
+                // including a final reply above the cursor when the turn began below it.
+                const rows = [
+                    ...(recentPrompt.seq < before ? [recentReply, recentPrompt] : []),
+                    ...(oldPrompt.seq < before ? [oldReply, oldPrompt] : []),
+                ];
+                return Response.json(SessionMessagesPageV1Schema.parse({ messages: rows, hasMore: false, nextBeforeSeq: null }));
+            }
+            const limit = Number(path.searchParams.get('limit') ?? SESSION_MESSAGES_PAGE_SIZE);
+            const matching = allRows.filter(message => message.seq < before).reverse();
+            const messages = matching.slice(0, limit);
+            const hasMore = matching.length > limit;
+            return Response.json(SessionMessagesPageV1Schema.parse({
+                messages, hasMore, nextBeforeSeq: hasMore ? messages.at(-1)?.seq : null,
+            }));
+        });
+
+        expect(await sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId: runtime.serverId, forceRefresh: true, awaitMessageHydration: true,
+        })).toMatchObject({ kind: 'available' });
+        const screen = await renderScreen(<runtime.Wrapper><SessionTranscriptNavigationPane sessionId={sessionId} testIDPrefix="nav" /></runtime.Wrapper>);
+        await vi.waitFor(() => {
+            expect(screen.findByTestId(olderEntryId)).toBeTruthy();
+            expect(screen.findByTestId(recentEntryId)).toBeTruthy();
+        });
+        expect(storage.getState().sessionMessages[sessionId]?.messageIdsOldestFirst.map(id =>
+            storage.getState().sessionMessages[sessionId]?.messagesById[id]?.seq)).not.toContain(7);
+        await screen.pressByTestIdAsync('nav-filter:questions');
+        expect(screen.findByTestId(olderEntryId)).toBeNull();
+        expect(screen.findByTestId(recentEntryId)).toBeNull();
+        await screen.pressByTestIdAsync('nav-load-earlier-action');
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('nav-load-earlier-action')).toBeNull();
+            expect(screen.findByTestId(olderEntryId) ?? screen.findByTestId(recentEntryId)).toBeTruthy();
+        });
+
+        const transcript = storage.getState().sessionMessages[sessionId]!;
+        const storedRows = transcript.messageIdsOldestFirst.map(id => transcript.messagesById[id]!);
+        const questionIndex = storedRows.findIndex(message => message.kind === 'tool-call' && message.tool.name === 'AskUserQuestion');
+        expect(questionIndex).toBeGreaterThan(storedRows.findIndex(message => message.seq === 1));
+        expect(questionIndex).toBeLessThan(storedRows.findIndex(message => message.seq === 7));
+        expect(storedRows[questionIndex]?.seq).toBeUndefined();
+
+        expect(screen.getTextContent()).toContain('QA21_QUESTION_DE_R26OLD');
+        expect(screen.findByTestId(recentEntryId)).toBeNull();
+        await screen.pressByTestIdAsync(olderEntryId);
+        expect(onEntryPress).toHaveBeenLastCalledWith(expect.objectContaining({
+            seq: 1, promptPreview: 'QA21_QUESTION_DE_R26OLD', responsePreview: 'QA21 SELECTED cedar',
+            facts: expect.objectContaining({ questionCount: 1, toolCount: 3 }),
+            responsePreviewSources: expect.arrayContaining([
+                expect.objectContaining({ preview: 'Read cedar.txt' }),
+                expect.objectContaining({ preview: 'Run print cedar' }),
+                expect.objectContaining({ preview: 'AskUserQuestion' }),
+            ]),
+        }));
+
+        await screen.pressByTestIdAsync('nav-filter:all');
+        await screen.pressByTestIdAsync(recentEntryId);
+        expect(onEntryPress).toHaveBeenLastCalledWith(expect.objectContaining({
+            seq: 7, responsePreview: 'History complete',
+            facts: expect.objectContaining({ toolCount: 86 }),
+        }));
+        await screen.pressByTestIdAsync(olderEntryId);
+        expect(onEntryPress).toHaveBeenLastCalledWith(expect.objectContaining({
+            seq: 1, facts: expect.objectContaining({ questionCount: 1 }),
+        }));
+        await screen.pressByTestIdAsync('nav-filter:pinned');
+        expect(screen.getTextContent()).toContain('QA21_QUESTION_DE_R26OLD');
+        expect(screen.getTextContent()).toContain('QA21 SELECTED cedar');
+        expect(screen.findByTestId(recentEntryId)).toBeNull();
+    });
+
     it('filters Questions to the current Session and jumps to its transcript without offering an answer form', async () => {
         const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
         const { transcriptNavigationPaneStore } = await import('@/components/sessions/transcript/navigation/transcriptNavigationPaneStore');

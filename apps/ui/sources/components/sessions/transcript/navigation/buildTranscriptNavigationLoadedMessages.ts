@@ -1,4 +1,4 @@
-import { buildMessageRouteId } from "@happier-dev/session-core/messages";
+import { buildMessageRouteId, isTranscriptPermissionProjection } from "@happier-dev/session-core/messages";
 import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { prepareTranscriptMessageBody } from '../messageDisplayText';
 import type { Message } from "@happier-dev/session-core/messages";
@@ -79,11 +79,13 @@ function buildLoadedMessageRow(
     contextSegment: TranscriptNavigationLoadedMessage['contextSegment'],
     sessionRestart: 'unavailable' | undefined,
 ): TranscriptNavigationLoadedMessage {
+    const seq = normalizeFiniteInteger(message.seq);
     return {
         sessionId: normalizeSessionId(sessionId),
         messageId: message.id,
         routeMessageId: normalizeTranscriptNavigationTextPreview(buildMessageRouteId(message)),
-        seq: normalizeFiniteInteger(message.seq),
+        seq,
+        ...(seq === null && isTranscriptPermissionProjection(message) ? { unsequencedPermissionProjection: true as const } : {}),
         transcriptBlockIndex: normalizeFiniteInteger(message.transcriptBlockIndex),
         role: roleForMessage(message),
         text: readTranscriptNavigationMessagePreview(message, sessionRestart),

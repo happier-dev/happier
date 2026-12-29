@@ -98,6 +98,8 @@ export type TranscriptNavigationLoadedMessage = Readonly<{
     loaded?: boolean;
     /** Ancestor context has its own sequence space. */
     contextSegment?: TranscriptNavigationContextSegment;
+    /** AgentState permission projections use their transcript time without a stored sequence. */
+    unsequencedPermissionProjection?: true;
     /** Present on loaded tool rows only. */
     tool?: TranscriptNavigationToolFacts | null;
     /**
