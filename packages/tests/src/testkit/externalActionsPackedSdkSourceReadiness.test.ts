@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { repoRootDir } from './paths';
 
 describe('packed SDK external Actions E2E source readiness', () => {
-  it('freezes the CLI launch candidate before disposable Account-server setup and transfers it to the daemon', async () => {
+  it('prepares the workspace CLI entrypoint before Home setup and transfers it to the daemon', async () => {
     const source = await readFile(resolve(
       repoRootDir(),
       'packages/tests/suites/core-e2e/externalActions.dualOrigin.packedSdk.slow.e2e.test.ts',
@@ -24,16 +24,8 @@ describe('packed SDK external Actions E2E source readiness', () => {
     expect(source.slice(daemonIndex, daemonIndex + 500)).toContain('cliLaunchSpec: daemonLaunchSpec');
     expect(source).toContain('.then(() => pendingDaemonLaunchSpec?.cleanup?.())');
     const candidatePreparation = source.slice(resolveIndex, serverIndex);
-    expect(candidatePreparation).toContain(
-      "HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: sourceRetryOnly ? undefined : 'copy'",
-    );
-    expect(candidatePreparation).toContain(
-      "HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0'",
-    );
-    expect(candidatePreparation).toContain(
-      "HAPPY_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0'",
-    );
-    expect(candidatePreparation).not.toContain('skipSourceFreshnessCheck: true');
+    expect(candidatePreparation).toContain('preferSourceEntrypoint: true');
+    expect(candidatePreparation).toContain('HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: undefined');
   });
 
   it('keeps first-class CLI and raw Action HTTP probes inside the prepared live candidate', async () => {
@@ -50,22 +42,22 @@ describe('packed SDK external Actions E2E source readiness', () => {
 
     expect(daemonIndex).toBeGreaterThan(-1);
     expect(cliFlowIndex).toBeGreaterThan(daemonIndex);
-    expect(serverRawProbeIndex).toBeGreaterThan(cliFlowIndex);
+    expect(serverRawProbeIndex).toBeGreaterThan(daemonIndex);
     expect(daemonRawProbeIndex).toBeGreaterThan(serverRawProbeIndex);
-    expect(serverStopIndex).toBeGreaterThan(daemonRawProbeIndex);
+    expect(serverStopIndex).toBeGreaterThan(Math.max(cliFlowIndex, daemonRawProbeIndex));
 
-    const cliFlow = source.slice(cliFlowIndex, serverRawProbeIndex);
+    const cliFlow = source.slice(cliFlowIndex, source.indexOf('\n    });', cliFlowIndex));
     expect(cliFlow).toContain('cliLaunchSpec: daemonLaunchSpec');
     expect(cliFlow).toContain('serverUrl: server.baseUrl');
-    expect(cliFlow).toContain('token: primaryPat.token');
+    expect(cliFlow).toContain('token: sessionPat.token');
     expect(cliFlow).toContain('machineId: seeded.machineId');
 
-    const serverRawProbe = source.slice(serverRawProbeIndex, daemonRawProbeIndex);
+    const serverRawProbe = source.slice(serverRawProbeIndex, source.indexOf('\n    });', serverRawProbeIndex));
     expect(serverRawProbe).toContain('token: primaryPat.token');
     expect(serverRawProbe).toContain("actionId: 'agents.backends.list'");
     expect(serverRawProbe).toContain("target: { kind: 'machine', machineId: seeded.machineId }");
 
-    const daemonRawProbe = source.slice(daemonRawProbeIndex, serverStopIndex);
+    const daemonRawProbe = source.slice(daemonRawProbeIndex, source.indexOf('\n    });', daemonRawProbeIndex));
     expect(daemonRawProbe).toContain('token: primaryPat.token');
     expect(daemonRawProbe).toContain("actionId: 'agents.backends.list'");
     expect(daemonRawProbe).toContain('input: { includeDisabled: true }');
@@ -116,7 +108,7 @@ describe('packed SDK external Actions E2E source readiness', () => {
     expect(source).toContain('...consumer.logPaths');
   });
 
-  it('uses the exact release candidate tarball and runs the packaged basic example across both public origins', async () => {
+  it('uses the exact release candidate on both origins and runs its installed basic example locally', async () => {
     const source = await readFile(resolve(
       repoRootDir(),
       'packages/tests/suites/core-e2e/externalActions.dualOrigin.packedSdk.slow.e2e.test.ts',
@@ -125,15 +117,13 @@ describe('packed SDK external Actions E2E source readiness', () => {
     const installStart = source.indexOf('async function installPackedSdkConsumer(');
     const basicExampleStart = source.indexOf('async function runPackedSdkBasicExample(', installStart);
     const candidateModeStart = source.indexOf('const sdkCandidateTarballPath = sourceRetryOnly ? null : resolveReleaseValidationSdkTarball();');
-    const serverExampleStart = source.indexOf("logPrefix: 'server-shipped-basic-example'", candidateModeStart);
-    const localExampleStart = source.indexOf("logPrefix: 'local-shipped-basic-example'", serverExampleStart);
+    const localExampleStart = source.indexOf('await runPackedSdkBasicExample(', candidateModeStart);
 
     expect(source).toContain('HAPPIER_RELEASE_VALIDATION_SDK_TARBALL');
     expect(installStart).toBeGreaterThan(-1);
     expect(basicExampleStart).toBeGreaterThan(installStart);
     expect(candidateModeStart).toBeGreaterThan(basicExampleStart);
-    expect(serverExampleStart).toBeGreaterThan(candidateModeStart);
-    expect(localExampleStart).toBeGreaterThan(serverExampleStart);
+    expect(localExampleStart).toBeGreaterThan(candidateModeStart);
 
     const install = source.slice(installStart, basicExampleStart);
     expect(install).toContain('params.sdkCandidateTarballPath ??');
@@ -145,9 +135,12 @@ describe('packed SDK external Actions E2E source readiness', () => {
     expect(basicExample).toContain("'index.ts'");
     expect(basicExample).toContain("'--import'");
 
-    const candidateExamples = source.slice(candidateModeStart, source.indexOf('const cliFakeClaudeSentinel', candidateModeStart));
-    expect(candidateExamples).toContain("endpointMode: 'server'");
-    expect(candidateExamples).toContain("endpointMode: 'daemon'");
+    const candidateExamples = source.slice(candidateModeStart, localExampleStart);
+    expect(candidateExamples).toContain("logPrefix: 'server-basic'");
+    expect(candidateExamples).toContain("logPrefix: 'local-basic'");
     expect(candidateExamples).toContain('if (consumer.sdkCandidateTarballPath)');
+    const localExample = source.slice(localExampleStart, source.indexOf('\n      });', localExampleStart));
+    expect(localExample).toContain('endpoint: localEndpoint');
+    expect(localExample).toContain("logPrefix: 'local-shipped-basic-example'");
   });
 });

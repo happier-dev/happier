@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -33,6 +34,47 @@ describe('ensureCliDistSnapshotNodeModules', () => {
     for (const dir of createdDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('resolves cyclic workspace dependencies from side-by-side copied packages', () => {
+    const rootDir = createRepoRoot();
+    const sourceScope = join(rootDir, 'apps', 'cli', 'node_modules', '@happier-dev');
+    const alpha = join(rootDir, 'packages', 'alpha');
+    const beta = join(rootDir, 'packages', 'beta');
+    for (const [name, packageDir, dependencyName, dependencyDir] of [
+      ['alpha', alpha, 'beta', beta],
+      ['beta', beta, 'alpha', alpha],
+    ]) {
+      const localScope = join(packageDir, 'node_modules', '@happier-dev');
+      mkdirSync(localScope, { recursive: true });
+      writeFileSync(join(packageDir, 'package.json'), JSON.stringify({
+        name: `@happier-dev/${name}`,
+        main: 'index.cjs',
+        dependencies: { [`@happier-dev/${dependencyName}`]: 'workspace:*' },
+      }));
+      writeFileSync(join(packageDir, 'index.cjs'), `module.exports = "${name}";\n`);
+      symlinkSync(dependencyDir, join(localScope, dependencyName), 'junction');
+    }
+    symlinkSync(alpha, join(sourceScope, 'alpha'), 'junction');
+
+    const snapshotDir = join(rootDir, 'snapshot');
+    ensureCliDistSnapshotNodeModules({
+      snapshotDir,
+      snapshotDistDir: join(snapshotDir, 'dist'),
+      rootDir,
+      firstPartyClosureMode: 'bundled-only',
+    });
+
+    const snapshotScope = join(snapshotDir, 'node_modules', '@happier-dev');
+    for (const [name, dependencyName] of [['alpha', 'beta'], ['beta', 'alpha']]) {
+      const packageDir = join(snapshotScope, name);
+      expect(lstatSync(packageDir).isSymbolicLink()).toBe(false);
+      expect(createRequire(join(packageDir, 'index.cjs')).resolve(`@happier-dev/${dependencyName}`))
+        .toBe(join(snapshotScope, dependencyName, 'index.cjs'));
+    }
+    expect(hasCliDistSnapshotFirstPartyCopyClosure({ snapshotDir, rootDir })).toBe(true);
+    unlinkSync(join(snapshotScope, 'beta', 'index.cjs'));
+    expect(hasCliDistSnapshotFirstPartyCopyClosure({ snapshotDir, rootDir })).toBe(false);
   });
 
   it('copies the bundled @happier-dev scope into the snapshot instead of aliasing the live tree', () => {

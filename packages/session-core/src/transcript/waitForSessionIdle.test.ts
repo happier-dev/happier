@@ -168,7 +168,7 @@ it.each([0, 1])('reconciles a terminal turn push with %i input still pending at 
 
   // Pending input retires independently of the turn status projection.
   await push(1, { t: 'update-session', id: sessionId, latestTurnStatus: 'in_progress' });
-  await push(2, { t: 'pending-changed', sid: sessionId, pendingCount: 0 });
+  await push(2, { t: 'pending-changed', sid: sessionId, pendingVersion: 2, pendingCount: 0 });
   expect(readTurnActivity).not.toHaveBeenCalled();
   await push(3, { t: 'new-message', sid: sessionId, delivery: 'full', message: {
     id: 'ready', seq: 3, localId: null, sidechainId: null, createdAt: 3, updatedAt: 3,
@@ -179,4 +179,58 @@ it.each([0, 1])('reconciles a terminal turn push with %i input still pending at 
 
   expect(await waiting).toEqual(pendingInputCount === 0 ? expect.objectContaining({ idle: true }) : 'timeout');
   expect(readTurnActivity).toHaveBeenCalledTimes(1);
+});
+
+it.each([0, 1])('reconciles Home activity with %i input pending when ready follows the terminal push', async (pendingInputCount) => {
+  vi.useFakeTimers();
+  const sessionId = 'waiting-session';
+  const subscribed = Promise.withResolvers<Parameters<IdleSocketObserver>[0]>();
+  const terminalRead = Promise.withResolvers<SessionTurnActivity>();
+  const readTurnActivity = vi.fn<() => Promise<SessionTurnActivity>>(async () => ({
+    pendingUserTurns: pendingInputCount,
+    activeTaskInFlight: false,
+    turnInFlight: pendingInputCount > 0,
+    pendingInputCount,
+  })).mockImplementationOnce(() => terminalRead.promise);
+  const waiting = waitForIdleObservation({
+    sessionId,
+    timeoutMs: 1_000,
+    initialTurnActivity: { pendingUserTurns: 1, activeTaskInFlight: false, turnInFlight: true, pendingInputCount: 1 },
+    initialAgentState: { requests: {} },
+    preferProjectionUpdates: true,
+    observe: handlers => {
+      subscribed.resolve(handlers);
+      return { dispose: async () => {} };
+    },
+    readSnapshot: async () => null,
+    recheckTurnActivity: readTurnActivity,
+    openAgentState: JSON.parse,
+    openMessage: content => content && typeof content === 'object' && 'v' in content ? content.v : null,
+  }).catch((error: unknown) => error instanceof Error ? error.message : error);
+  const socket = await subscribed.promise;
+  const push = (seq: number, body: Record<string, unknown>) => socket.onUpdate({
+    id: 'update-' + seq, seq, createdAt: seq, body,
+  });
+
+  await push(1, { t: 'new-message', sid: sessionId, delivery: 'full', message: {
+    id: 'input', seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
+    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'answer me' } } },
+  } });
+  const ready = (seq: number) => push(seq, { t: 'new-message', sid: sessionId, delivery: 'full', message: {
+    id: 'ready-' + seq, seq, localId: null, sidechainId: null, createdAt: seq, updatedAt: seq,
+    content: { t: 'plain', v: { role: 'agent', content: { type: 'event', data: { type: 'ready' } } } },
+  } });
+  // An older queue observation follows the input row. The terminal read starts
+  // with retained input, then the final ready invalidates it.
+  await push(2, { t: 'pending-changed', sid: sessionId, pendingVersion: 2, pendingCount: 1 });
+  await push(3, { t: 'update-session', id: sessionId, latestTurnStatus: 'in_progress' });
+  await ready(4);
+  await push(5, { t: 'update-session', id: sessionId, latestTurnStatus: 'completed' });
+  expect(readTurnActivity).toHaveBeenCalledTimes(1);
+  await ready(6);
+  terminalRead.resolve({ pendingUserTurns: 0, activeTaskInFlight: false, turnInFlight: false, pendingInputCount: 0 });
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  expect(await waiting).toEqual(pendingInputCount === 0 ? expect.objectContaining({ idle: true }) : 'timeout');
+  expect(readTurnActivity).toHaveBeenCalledTimes(2);
 });
