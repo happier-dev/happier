@@ -54,6 +54,7 @@ import { useProjectsTreeCheckoutFacts } from '@/components/projects/useProjectsT
 import { labelProjectCheckouts, projectsTreeCheckoutKey } from '@/components/projects/projectsTreeRows';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { useProjectAccountLifetime } from '@/components/projects/useProjectContext';
 import { WorkspaceLocalChangesBody } from '@/components/projects/scm/WorkspaceLocalChangesBody';
 import { activeReviewFileKeyForWorkspace, requestActiveReviewFileForComparison } from '@/components/workspaces/scm/review/activeReviewFile';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -314,7 +315,7 @@ function CheckoutsBody(props: Props): React.ReactElement {
 function ChangesBody(props: Props): React.ReactElement {
     const scope = useScope(props.checkout);
     const navigation = useProjectNavigation(props.workspace, props.checkout);
-    const lifetime = captureActiveServerAccountScopeLifetime();
+    const { lifetime } = useProjectAccountLifetime(props.checkout.serverId);
     const scopeKey = tryBuildWorkspaceCacheKey(scope);
     const currentScopeKey = React.useRef(scopeKey);
     currentScopeKey.current = scopeKey;
@@ -325,7 +326,7 @@ function ChangesBody(props: Props): React.ReactElement {
     }, []);
     const isCurrent = () => Boolean(lifetime?.isCurrent()) && currentScopeKey.current === scopeKey;
     const openReview = (path?: string) => {
-        if (!mounted.current || !isCurrent() || !lifetime || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, scope.serverId)) return;
+        if (!mounted.current || !isCurrent()) return;
         const href = navigation.href('changes', undefined, scope.rootPath, undefined,
             { kind: 'scmReview', comparison: { kind: 'workingTree' }, view: 'files' });
         navigation.router.push(href as Parameters<typeof navigation.router.push>[0]);
