@@ -335,6 +335,21 @@ describe('deriveExecutionRunSubagents status derivation', () => {
         expect(deriveStatus(legacyCanceled, 'run_3333ccccdd')).toBe('cancelled');
     });
 
+    it('makes a stopped Run addressable again after the registry reports it running', () => {
+        const runId = 'run_4444ddddee';
+        const start = createRunToolMessage({ id: 'start', runId, state: 'running' });
+        const stop = createRunToolMessage({ id: 'stop', runId, state: 'completed', result: { ok: true } });
+        stop.tool = { ...stop.tool, name: 'execution_run_stop' };
+        const messages = [start, stop];
+        expect(deriveExecutionRunSubagents({ messages })).toMatchObject([
+            { status: 'cancelled', recipient: null },
+        ]);
+
+        expect(deriveExecutionRunSubagents({
+            messages, activeExecutionRuns: [{ runId, status: 'running', runClass: 'long_lived' }],
+        })).toMatchObject([{ status: 'running', recipient: { kind: 'execution_run', runId } }]);
+    });
+
     it('keeps the live run registry stronger than a finished transcript call', () => {
         const messages = [createRunToolMessage({
             id: 'msg-1',
