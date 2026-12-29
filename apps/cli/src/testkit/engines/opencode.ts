@@ -637,7 +637,7 @@ export const withOpenCodeEngine = (
       dependencies: createUnavailableManagedServices().dependencies,
       resolveScope: scope => scope,
       registerRawForRedaction: () => {},
-      resolveDeclaredSecret: async () => ({ value: null, isCurrent: () => true }),
+      resolveDeclaredSecret: async () => ({ value: null, revision: 'unset', isCurrent: async () => true }),
       fetch: fetchVendor,
       processSupervisorHost: createManagedServiceProcessSupervisorHost({
         reservePort: async host => ({ host, port: 4096, release: async () => {} }),
