@@ -1075,6 +1075,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     target: envelope.data.target,
     currentMachineId: input.currentMachineId,
     openedMachineRoute: managedControllerCodec && rootAdmittedTarget?.kind === 'machine',
+    ...(limitedToken?.sessionDataKey && envelope.data.target?.kind === 'session'
+      ? { provenLimitedTokenSessionId: envelope.data.target.sessionId } : {}),
     ...(admittedSessionShell ? { admittedSessionShell } : {}),
     context: placementContext,
   });

@@ -177,6 +177,7 @@ export type HappierMachineSessions = HappierSessions<HappierMachineSessionOption
 type SessionCollectionParams = Readonly<{
   execute: ActionExecute;
   sessionTarget?: (sessionId: string) => ActionTarget;
+  readNamedSessionListGrant?: (signal?: AbortSignal) => Promise<readonly string[] | undefined>;
   spawn: (
     input: SessionSpawnActionInput,
     options?: ActionExecutionOptions,
@@ -285,23 +286,44 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
   return Object.freeze({
     list: async (input: HappierSessionListInput = {}, options?: TOptions) => {
       const { folderIds, tagIds, cursor, limit, storage, includeInactive, ...query } = input;
-      return await params.execute(
-        'session.list',
-        await bindPublicActionInput('session.list', { query: {
-          v: 1,
-          storage: storage === undefined ? 'active' : storage,
-          includeInactive: includeInactive === undefined ? true : includeInactive,
-          scope: 'all_accessible',
-          attention: 'any',
-          audiences: { include: [], exclude: [] },
-          ...query,
-          tagIds: { include: [...(tagIds ?? [])], exclude: [] },
-          ...(folderIds === undefined ? {} : { folderIds: [...folderIds] }),
-          ...(cursor === undefined ? {} : { cursor }),
-          ...(limit === undefined ? {} : { limit }),
-        } }, options?.requestId),
-        options,
-      );
+      const actionInput = await bindPublicActionInput('session.list', { query: {
+        v: 1,
+        storage: storage === undefined ? 'active' : storage,
+        includeInactive: includeInactive === undefined ? true : includeInactive,
+        scope: 'all_accessible',
+        attention: 'any',
+        audiences: { include: [], exclude: [] },
+        ...query,
+        tagIds: { include: [...(tagIds ?? [])], exclude: [] },
+        ...(folderIds === undefined ? {} : { folderIds: [...folderIds] }),
+        ...(cursor === undefined ? {} : { cursor }),
+        ...(limit === undefined ? {} : { limit }),
+      } }, options?.requestId);
+      const granted = options?.target === undefined
+        ? await params.readNamedSessionListGrant?.(options?.signal) : undefined;
+      if (!granted) return await params.execute('session.list', actionInput, options);
+
+      // Each request carries its own proof and correlation id.
+      const results = await Promise.allSettled(granted.map(sessionId => params.execute('session.list', actionInput, {
+        signal: options?.signal,
+        surface: options?.surface,
+        ...(granted.length === 1 ? { requestId: options?.requestId } : {}),
+        target: { kind: 'session', sessionId },
+      })));
+      options?.signal?.throwIfAborted();
+      const answered = results.filter(result => result.status === 'fulfilled');
+      const refusal = results.find(result => result.status === 'rejected');
+      if (answered.length === 0 && refusal) throw refusal.reason;
+      const [{ markSessionListQueryResultV1 }, { SessionListResultSchema }] = await Promise.all([
+        import('@happier-dev/protocol/sessions/awareness/action'),
+        import('@happier-dev/protocol/sessions/control/listResult'),
+      ]);
+      const sessions = answered.flatMap(({ value }) => SessionListResultSchema.parse(value).sessions)
+        .sort((a, b) => b.activeAt - a.activeAt || b.id.localeCompare(a.id));
+      return markSessionListQueryResultV1({
+        sessions: sessions.slice(0, limit), nextCursor: null, hasNext: false,
+        attentionNextCursor: null, attentionHasNext: false,
+      });
     },
     async spawn(input: HappierSessionSpawnInput, options?: TOptions) {
       const { agent, initialMessage, ...actionInput } = input;

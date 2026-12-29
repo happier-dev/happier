@@ -1204,7 +1204,13 @@ function createClient(
           });
         }
       }
-      if (encryption && target?.success) {
+      if (
+        target?.success && target.data.kind === 'session' && sealLimitedInvocation
+        && (await import('@happier-dev/protocol/actions/actionIds')).isSessionListActionId(actionId)
+      ) {
+        // The signed grant names the computers that can open an exact list request.
+        await sealLimitedInvocation(target.data);
+      } else if (encryption && target?.success) {
         const getAccountMaterial = () => encryption.getMaterial(() => readEncryptionAccess(allowAfterClose));
         // A shared Machine uses its current recipient content key; a Plain
         // Machine selects the existing V1 envelope independently of Account mode.
@@ -1819,6 +1825,15 @@ function createClient(
   const sessions = createSessions({
     execute,
     sessionTarget,
+    ...(credential.encryption?.getLimitedTokenCaller ? {
+      readNamedSessionListGrant: async (signal?: AbortSignal) => {
+        const [{ isApiTokenSessionListOpenOnAnyMachineV1 }, { accountEncryptionMode, grant }, { SESSION_LIST_ACTION_ID_V1 }] = await Promise.all([
+          loadApiTokenGrantModule(), apiTokens.self({ signal }), import('@happier-dev/protocol/actions/actionIds'),
+        ]);
+        return accountEncryptionMode === 'e2ee' && grant.targets && isApiTokenSessionListOpenOnAnyMachineV1(grant, SESSION_LIST_ACTION_ID_V1)
+          ? [...new Set(grant.targets.sessions)] : undefined;
+      },
+    } : {}),
     spawn: spawnSession,
     followTranscript,
     live: createLiveSession(execute, sessionTarget),

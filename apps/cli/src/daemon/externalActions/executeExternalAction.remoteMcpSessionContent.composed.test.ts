@@ -1,4 +1,5 @@
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -198,6 +199,7 @@ type PermittedTokenChange = Readonly<{
   stored?: (binding: string, tokenId: string) => Promise<void>;
   /** The key the token receives for the Session. */
   sessionKey?: Uint8Array;
+  additionalSessionKeys?: ReadonlyMap<string, Uint8Array>;
 }>;
 
 type PatSelfExchange = Readonly<{ status: number; body: unknown; homeStatus: number; homeBody: unknown }>;
@@ -229,6 +231,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   sdk: (credential: 'encrypted' | 'keyless' | 'limited', person?: Awaited<ReturnType<typeof createEncryptedAccount>>) => Promise<ReturnType<typeof connectSdk>>;
   /** A limited token its person made for this Session. `alter` changes what the person signed or what Home stores. */
   permittedSdk: (alter?: PermittedTokenChange) => Promise<ReturnType<typeof connectSdk>>;
+  addEncryptedSession: (title: string, key: Uint8Array, active: boolean, machineId?: string) => Promise<string>;
+  mountAdditionalComputer: () => Promise<{ machineId: string; disconnect: () => void }>;
   /** A client that signs in with exactly this token. */
   connectToken: (token: string, viaDaemon?: DaemonWrappingObservation) => ReturnType<typeof connectSdk>;
   /** The visitor's page: it knows its own key and what the host's backend passed on, nothing else. */
@@ -294,6 +298,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
   let gitRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
   let daemon: ReturnType<typeof connectSocket> | undefined;
+  const additionalDaemons: ReturnType<typeof connectSocket>[] = [];
   let restoreHttp: (() => void) | undefined;
   let patIngress: ReturnType<typeof fastify> | undefined;
   try {
@@ -344,7 +349,10 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, messageRole: 'agent',
       content: sealSessionMessageContent({ mode: 'e2ee', ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
         payload: { role: 'agent', content: { type: 'text', text: MESSAGE_CANARY } } }) } });
-    vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue(installationRecord);
+    const currentInstallation = new AsyncLocalStorage<typeof installationRecord>();
+    vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockImplementation(
+      () => currentInstallation.getStore() ?? installationRecord,
+    );
     await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
     await writeFile(configuration.installationIdentityFile, JSON.stringify(installationRecord), { mode: 0o600 });
 
@@ -412,7 +420,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     // The daemon's own producer: consent is checked against the content root it holds.
     const resolveEncryption = async () => ({ ...projectInstalledAccountEncryption(installed)!, serverIdentityId,
       resolveAuthenticatedOwnAccountId: async () => account.id });
-    const createExecutor = createDaemonExternalActionExecution({
+    const createComputerExecutor = (machineId: string, installationRecordForComputer: typeof installationRecord) => createDaemonExternalActionExecution({
       params: { machineId, serverId: serverIdentityId, serverBaseUrl: address, credentials: installed,
         getApiMachineForSessions: () => machineClient, resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }),
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
@@ -428,7 +436,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
               accountEncryptionCurrentness: await fetchAccountEncryptionCurrentness({ credentials: installed, token: installed.token }) });
             // Home already let this computer publish the Session it created; the Session's own process reports that it runs.
             await db.session.update({ where: { id: created.session.id }, data: { active: true, lastActiveAt: new Date(), runtimeMachineTarget: {
-              homeId: serverIdentityId, accountId: account.id, sessionId: created.session.id, machineId, installationId } } });
+              homeId: serverIdentityId, accountId: account.id, sessionId: created.session.id, machineId, installationId: installationRecordForComputer.installationId } } });
             started.push({ sessionId: created.session.id, permissionMode: request.permissionMode, directory: request.directory,
               ...(options?.callerInputConstraints ? { rules: options.callerInputConstraints } : {}) });
             return { type: 'success', sessionId: created.session.id, sessionCreationOutcome: {
@@ -445,9 +453,9 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         executor: { execute: unmounted('ingressExecutor') }, resolveTarget: unmounted('ingressTarget') },
       externalActionContributedApprovalReplay: createDaemonExternalActionContributedApprovalReplay({ credentials: installed,
         isApprovalExecutionOriginCurrent: approvalExecutionOriginCurrentness, acquireRuntimeRegistryLease: async () => pluginLease,
-        readInstallationIdentity: () => installationRecord }),
+        readInstallationIdentity: () => installationRecordForComputer }),
       observeContributedPluginExecution: request => machineClient.observePluginActionExecution(request), relayDiscussionAgentPublication: unmounted('discussion'),
-      externalActionInstallationIdentity: installationRecord, ownerRemainder: unmounted('processRemainder'),
+      externalActionInstallationIdentity: installationRecordForComputer, ownerRemainder: unmounted('processRemainder'),
       isRuntimePublicationQuiescing: () => false, pluginRuntimeController,
       connectedAccountRequestAuthRegistry: unmounted('connectedAccounts'),
       requireConnectedAccountRequestAuthHttpPort: unmounted('connectedAccountHttp'),
@@ -458,46 +466,79 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       externalActionContributedDefinitionLister: createDaemonExternalActionContributedDefinitionLister({ tryAcquireRuntimeRegistryLease: () => pluginLease }),
       externalActionTranscriptFollowLeaseRegistry: null,
     });
+    const createExecutor = createComputerExecutor(machineId, installationRecord);
     const executed: string[] = [];
     const resolveTarget = createDaemonExternalActionTargetResolver({
       credentials: installed, serverApiUrl: address,
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }),
     });
     let sessionInputMounted = false;
-    let receive: RpcHandler | undefined;
-    registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
-      machineId, currentServerId: serverIdentityId, currentServerHttpBaseUrl: address,
-      resolveAccountId: async () => account.id, resolveInstallationId: () => installationId,
-      receivingCustody: { ...testAccountActionCustody, readInstalledAccountKeys: () => readCliInstalledActiveAccountKeys(installed) },
-      externalActionMachineRequestPrivateKey: installation.secretKey,
-      verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
-        privateKey: installation.secretKey, installationId, serverHttpBaseUrl: address }),
-      resolveEncryption,
-      resolveTarget: async request => sessionInputMounted || reviewWorkspace || request.target?.kind === 'machine' && request.target.project
-        ? resolveTarget(request)
-        : { kind: 'machine', machineId },
-      approvalAcknowledgement,
-      executor: { execute: (...args) => { executed.push(args[0]); return createExecutor(installed).execute(...args); } },
-    });
-    const joined = new Promise<void>(resolve => io.once('connection', socket => {
-      socket.data.clientType = 'machine-scoped'; socket.data.userId = account.id;
-      socket.data.machineId = machineId; socket.data.verifiedMachineInstallationId = installationId;
-      qualifyCurrentAccountStoredContentSocket(socket);
-      machineUpdateHandler(account.id, socket, { operationSocketBatchLimits: {
-        ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+    const connectComputer = async (
+      machineId: string,
+      record: typeof installationRecord,
+      keys: typeof installation,
+      execute = createExecutor,
+    ) => {
+      const { installationId } = record;
+      let receive: RpcHandler | undefined;
+      registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
+        machineId, currentServerId: serverIdentityId, currentServerHttpBaseUrl: address,
+        resolveAccountId: async () => account.id, resolveInstallationId: () => installationId,
+        receivingCustody: { ...testAccountActionCustody, readInstalledAccountKeys: () => readCliInstalledActiveAccountKeys(installed) },
+        externalActionMachineRequestPrivateKey: keys.secretKey,
+        verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+          privateKey: keys.secretKey, installationId, serverHttpBaseUrl: address }),
+        resolveEncryption,
+        resolveTarget: async request => sessionInputMounted || reviewWorkspace || request.target?.kind === 'machine' && request.target.project
+          ? resolveTarget(request)
+          : { kind: 'machine', machineId },
+        approvalAcknowledgement,
+        executor: { execute: (...args) => { executed.push(args[0]); return execute(installed).execute(...args); } },
+      });
+      const joined = new Promise<import('socket.io').Socket>(resolve => io.once('connection', socket => {
+        socket.data.clientType = 'machine-scoped'; socket.data.userId = account.id;
+        socket.data.machineId = machineId; socket.data.verifiedMachineInstallationId = installationId;
+        qualifyCurrentAccountStoredContentSocket(socket);
+        machineUpdateHandler(account.id, socket, { operationSocketBatchLimits: {
+          ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+        } });
+        void Promise.resolve(socket.join(buildRpcMethodRoom({ userId: account.id,
+          method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` }))).then(() => resolve(socket));
+      }));
+      const client = connectSocket(address, { transports: ['websocket'], reconnection: false, autoConnect: false,
+        auth: { token: installed.token } });
+      client.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+        acknowledge(await currentInstallation.run(record, () =>
+          runWithServerHttpBaseUrl(address, () => receive!(packet.params, {
+            ...(packet.authorization ? { authorization: packet.authorization } : {}),
+            ...(packet.machineAdmission ? { machineAdmission: packet.machineAdmission } : {}),
+          }))));
+      });
+      const connected = once(client, 'connect');
+      client.connect();
+      const [, serverSocket] = await Promise.all([connected, joined]);
+      return { client, disconnect: () => { serverSocket.disconnect(); } };
+    };
+    const primary = await connectComputer(machineId, installationRecord, installation);
+    daemon = primary.client;
+    const computers = new Map([[machineId, installationRecord]]);
+    const mountAdditionalComputer = async () => {
+      const machineId = randomUUID();
+      const installationId = randomUUID();
+      const keys = tweetnacl.sign.keyPair();
+      const record = { version: 1 as const, installationId, createdAt: 1,
+        publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
+      await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
+        installationPublicKey: Buffer.from(keys.publicKey),
+        installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(keys.publicKey)),
+        metadata: 'opaque', active: true, operationProtocolCapabilitiesRevision: 1,
+        operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
       } });
-      void Promise.resolve(socket.join(buildRpcMethodRoom({ userId: account.id,
-        method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` }))).then(resolve);
-    }));
-    daemon = connectSocket(address, { transports: ['websocket'], reconnection: false, autoConnect: false,
-      auth: { token: installed.token } });
-    daemon.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
-      acknowledge(await runWithServerHttpBaseUrl(address, async () => await receive!(packet.params, {
-        ...(packet.authorization ? { authorization: packet.authorization } : {}),
-        ...(packet.machineAdmission ? { machineAdmission: packet.machineAdmission } : {}),
-      })));
-    });
-    const connected = once(daemon, 'connect'); daemon.connect(); await Promise.all([connected, joined]);
+      computers.set(machineId, record);
+      const { client, disconnect } = await connectComputer(machineId, record, keys, createComputerExecutor(machineId, record));
+      additionalDaemons.push(client);
+      return { machineId, disconnect };
+    };
 
     const own = (actionId: string, input: object) => runWithServerHttpBaseUrl(address, async () =>
       await createExecutor(installed).execute(actionId, input, { surface: 'ui', authority: 'present_user',
@@ -594,19 +635,23 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       const payload: EmbedSessionRecipientBindingV2 = { v: 2, homeId: serverIdentityId, accountId: account.id, tokenId, recipientPublicKey,
         proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(wrappingSecret).publicKey, 'base64url'),
         grant: alter.embedConfig ? withApiTokenApprovalSettingsV1(grant) : grant, expiresAt: null,
-        computers: [{ machineId, installationId, installationXWingPublicKey: await readInstallationXWingPublicKey(installationRecord) }] };
+        computers: await Promise.all([...computers].map(async ([machineId, record]) => ({
+          machineId, installationId: record.installationId, installationXWingPublicKey: await readInstallationXWingPublicKey(record),
+        }))) };
       const sign = (statement: EmbedSessionRecipientBindingV2) => signEmbedSessionRecipientBindingV2({ payload: statement, contentRoot });
       const contentPublicKey = encodeBase64(account.encryption.publicKey);
       const access = { v: 3 as const, serverIdentityId, contentPublicKey, embedSessionRecipientPublicKey: recipientPublicKey,
         embedSessionRecipientBinding: sign(payload) };
       const { token: bearer } = await auth.createApiToken({ accountId: account.id, tokenId, grant, encryption: { access }, ...(alter.embedConfig ? { embedConfig: alter.embedConfig } : {}),
         label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'Limited script') });
-      if (evaluateApiTokenGrantV1({ grant, actionId: 'session.transcript.get', target: { kind: 'session', sessionId: session.id } }).ok
-        && grant.targets?.sessions.includes(session.id)) {
-        // The person's app gives the token the key of the Session it may read.
+      const sessionKeys = new Map([[session.id, alter.sessionKey ?? sessionKey], ...alter.additionalSessionKeys ?? []]);
+      for (const [sessionId, sessionDataKey] of sessionKeys) {
+        if (!grant.targets?.sessions.includes(sessionId)
+          || !evaluateApiTokenGrantV1({ grant, actionId: 'session.transcript.get', target: { kind: 'session', sessionId } }).ok) continue;
+        // The person's app gives the token the key of each Session it may read.
         const { encryptedDataKey } = await sealSessionEmbedRecipientEnvelopeV1({ embedTokenId: tokenId, recipientPublicKey, serverIdentityId,
-          accountId: account.id, sessionId: session.id, sessionDataKey: alter.sessionKey ?? sessionKey, randomBytes });
-        const delivered = await app.inject({ method: 'PATCH', url: `/v2/sessions/${session.id}/data-key/envelopes`,
+          accountId: account.id, sessionId, sessionDataKey, randomBytes });
+        const delivered = await app.inject({ method: 'PATCH', url: `/v2/sessions/${sessionId}/data-key/envelopes`,
           headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${account.token}` },
           payload: { delivery: { kind: 'embed', embedTokenId: tokenId, recipientPublicKey }, encryptedDataKey } });
         expect(delivered.statusCode, delivered.body).toBe(200);
@@ -722,7 +767,32 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         templateVersion: 1, templateCiphertext: JSON.stringify(recipe), assignments: { create: { machineId, enabled: true, priority: 0 } } } });
       return id;
     };
-    const runCase = () => run({ saveWorkflow, serverId: serverIdentityId, accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, command, executed, callHome, sdk, permittedSdk, connectToken, openPage, started,
+    const addEncryptedSession = async (title: string, key: Uint8Array, active: boolean, onMachineId = machineId) => {
+      const sessionId = randomUUID();
+      const sessionMetadata = { ...metadata, machineId: onMachineId, summary: { text: title, updatedAt: 1 } };
+      const privateMetadata = createSessionOwnerMetadataV1({ metadata: sessionMetadata });
+      if (!privateMetadata.ok) throw new Error('Canonical owner metadata fixture refused');
+      const row = await db.session.create({ data: {
+        id: sessionId, accountId: account.id, tag: randomUUID(), active, lastActiveAt: new Date(),
+        encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+        metadata: encodeBase64(encrypt(key, 'dataKey', projectSessionSharedMetadataV1({ metadata: sessionMetadata }))),
+        ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          material: { type: 'dataKey', machineKey: account.encryption.machineKey },
+          ownerMetadata: { ...privateMetadata.ownerMetadata, ...nameSessionInOwnerMetadataV1(sessionId, key) },
+          randomBytes: tweetnacl.randomBytes,
+        })),
+        runtimeMachineTarget: { homeId: serverIdentityId, accountId: account.id, machineId: onMachineId,
+          installationId: computers.get(onMachineId)!.installationId, sessionId },
+      } });
+      await db.sessionDataKeyEnvelope.create({ data: { sessionId: row.id, recipientAccountId: account.id,
+        encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self', dataKey: key,
+          contentRoot: account.encryption.contentRoot, randomBytes: tweetnacl.randomBytes }),
+      } });
+      await db.accessKey.create({ data: { accountId: account.id, machineId: onMachineId, sessionId: row.id, data: 'opaque' } });
+      return row.id;
+    };
+    const runCase = () => run({ saveWorkflow, serverId: serverIdentityId, accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, command, executed, callHome, sdk, permittedSdk, addEncryptedSession, mountAdditionalComputer, connectToken, openPage, started,
       askForStart: async localId => {
         const response = await app.inject({ method: 'PATCH', url: `/v2/sessions/${session.id}/pending/${localId}/action`,
           headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${account.token}` },
@@ -887,6 +957,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     await approvalAcknowledgement.close();
     try { await (gitRuntime ? gitRuntime.dispose() : pluginRuntimeController.shutdown()); }
     finally { if (reviewWorkspace || startsSessions) { env.restore(); reloadConfiguration(); } }
+    for (const client of additionalDaemons) client.disconnect();
     daemon?.disconnect(); await io.close(); await app.close();
     resetActiveAccountSettingsSnapshotForTests();
     await patIngress?.close();
@@ -1554,6 +1625,53 @@ it('lets a limited token use only the Session its person gave it', async () => {
       await expect.soft(client.actions.artifact.get({ artifactId }, { target: { kind: 'machine', machineId } })).rejects.toThrow();
     } finally {
       await client.close();
+    }
+  });
+}, 90_000);
+
+it('lists only the encrypted Sessions named in the token grant', async () => {
+  await withRemoteAssistantHome(async ({
+    machineId, sessionId, sdk, permittedSdk, mountSessionRunner, mountAdditionalComputer, addEncryptedSession,
+  }) => {
+    await mountSessionRunner({ acceptInput: true });
+    const otherComputer = await mountAdditionalComputer();
+    const secondKey = randomBytes(32);
+    const second = await addEncryptedSession('Second granted title', secondKey, false, otherComputer.machineId);
+    const withheld = await addEncryptedSession('Withheld title', randomBytes(32), true);
+    const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: ['session.list', 'session.transcript.get', 'session.message.send'] },
+      targets: { sessions: [sessionId, second], machines: [] } };
+    const additionalSessionKeys = new Map([[second, secondKey]]);
+    const limited = await permittedSdk({ grant, additionalSessionKeys });
+    const denied = await permittedSdk({ grant: { ...grant, actions: { families: [], ids: ['session.transcript.get'] } }, additionalSessionKeys });
+    const secondOnly = await permittedSdk({ grant: { ...grant, targets: { sessions: [second], machines: [] } }, additionalSessionKeys });
+    const full = await sdk('encrypted');
+    try {
+      const listed = await limited.sessions.list();
+      await expect(limited.sessions.list({}, { target: { kind: 'session', sessionId: second } }))
+        .resolves.toMatchObject({ sessions: [{ id: second }] });
+      expect(listed.sessions).toHaveLength(2);
+      expect(listed.sessions).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: sessionId, title: TITLE_CANARY, active: true }),
+        expect.objectContaining({ id: second, title: 'Second granted title', active: false }),
+      ]));
+      expect(JSON.stringify(listed)).not.toContain(withheld);
+      expect(listed).toMatchObject({ hasNext: false, nextCursor: null });
+      expect((await limited.sessions.list({ includeInactive: false })).sessions.map(row => 'id' in row ? row.id : undefined)).toEqual([sessionId]);
+      expect((await limited.sessions.list({ limit: 1 })).sessions).toHaveLength(1);
+      const target = { kind: 'session' as const, sessionId };
+      await expect(limited.sessions.list({}, { target: { kind: 'session', sessionId: withheld } }))
+        .rejects.toMatchObject({ code: 'credential_scope_denied' });
+      await expect(denied.sessions.list()).rejects.toMatchObject({ code: 'credential_scope_denied' });
+      await expect(full.sessions.list({}, { target })).rejects.toMatchObject({ code: 'target_required' });
+      expect(JSON.stringify(await full.machine(machineId).sessions.list())).toContain(withheld);
+      otherComputer.disconnect();
+      const partial = await limited.sessions.list();
+      expect(partial.sessions).toEqual([expect.objectContaining({ id: sessionId })]);
+      expect(partial).toMatchObject({ hasNext: false, nextCursor: null });
+      await expect(secondOnly.sessions.list()).rejects.toMatchObject({ code: 'target_unavailable' });
+    } finally {
+      await Promise.all([limited.close(), denied.close(), secondOnly.close(), full.close()]);
     }
   });
 }, 90_000);

@@ -360,7 +360,75 @@ export function createSessionListActionDeps(params: Readonly<{
     }
   };
   return {
-    sessionList: read,
+    sessionList: async input => {
+      const target = input.context.externalActionTarget;
+      const authorization = input.context.externalActionExecutionAuthorization;
+      if (target?.kind !== 'session' || !authorization) return read(input);
+      const { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } =
+        await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
+      if (!readProvenLimitedApiToken(authorization)) return read(input);
+      const exactSessionMaterial = readRequesterApiTokenExactSessionMaterial(authorization, target.sessionId);
+      if (!exactSessionMaterial) {
+        return { ok: false, errorCode: 'encryption_material_unavailable', error: 'encryption_material_unavailable' };
+      }
+
+      const unsupportedArms = Object.entries({
+        project: input.project, view: input.view, includeRows: input.includeRows,
+        includeLastMessagePreview: input.includeLastMessagePreview, resumableOnly: input.resumableOnly,
+      }).filter(([, value]) => value).map(([name]) => name);
+      if (unsupportedArms.length) return unsupportedSessionListQueryArmsResult(unsupportedArms);
+      const [
+        { resolveSessionTransportContext }, { runWithServerHttpBaseUrl }, { resolveExternalActionServerRequestHeaders },
+        { summarizeSessionRowWithMetadata }, { resolveAdmittedSessionListQueryAdmission }, { readEncryptedSessionSharedMetadata },
+      ] = await Promise.all([
+        import('@/session/services/resolveSessionTransportContext'), import('@/api/client/serverHttpBaseUrl'),
+        import('@/api/externalActionExecutionAuthorization'), import('@/cli/output/session/sessionSummary'),
+        import('@/session/services/listSessions'), import('@/session/transport/encryption/sessionEncryptionContext'),
+      ]);
+      const readExact = () => resolveSessionTransportContext({
+        reason: 'session-query', usage: 'owner-read', credentials: params.credentials,
+        idOrPrefix: target.sessionId, exactSessionMaterial, signal: input.signal,
+        expectedSessionAddress: input.context.expectedSessionAddress,
+        resolveAuthorizationHeaders: request => requireExternalActionHeaders(resolveExternalActionServerRequestHeaders({
+          context: input.context,
+          effectActionId: authorization.binding.actionId,
+          ...request,
+          daemonToken: params.credentials.token,
+          serverIdentityId: params.serverIdentityId,
+          privateKey: params.externalActionMachineRequestPrivateKey,
+          installationId: params.externalActionMachineInstallationId,
+        })),
+      });
+      const session = params.serverHttpBaseUrl
+        ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, readExact)
+        : await readExact();
+      if (!session.ok) return { ok: false, errorCode: session.code, error: session.code };
+
+      if (session.mode !== 'e2ee') {
+        return { ok: false, errorCode: 'encryption_material_unavailable', error: 'encryption_material_unavailable' };
+      }
+      const row = session.rawSession;
+      const query = input.query;
+      // This list has no attention page. Here includeInactive only filters the exact row's state.
+      const admission = query && resolveAdmittedSessionListQueryAdmission({ ...query, includeInactive: true }, row);
+      if (admission?.kind === 'unsupported') return unsupportedSessionListQueryArmsResult(admission.arms);
+      const { metadata } = readEncryptedSessionSharedMetadata({ rawSession: row, ctx: session.ctx });
+      const summary = summarizeSessionRowWithMetadata({ credentials: params.credentials, row, metadata });
+      const visible = admission?.kind !== 'miss'
+        && (!(query?.includeInactive === false || input.activeOnly) || row.active)
+        && (!input.archivedOnly || row.archivedAt != null)
+        && !input.cursor
+        && (input.includeSystem || !summary.isSystem)
+        && matchSessionBotFilterV1(metadata, query?.bot) === 'match';
+      // Describe only the granted Session. Relationships may name other Sessions.
+      const { id, title, createdAt, updatedAt, active, activeAt, archivedAt, encryptionMode } = summary;
+      const result = {
+        sessions: visible ? [{ id, title, createdAt, updatedAt, active, activeAt, archivedAt, encryptionMode,
+          encryption: { type: 'dataKey' as const } }] : [],
+        nextCursor: null, hasNext: false,
+      };
+      return query ? markSessionListQueryResultV1({ ...result, attentionNextCursor: null, attentionHasNext: false }) : result;
+    },
     sessionRead: args => read({ context: args.context, serverId: args.serverId, signal: args.signal },
       undefined, undefined, undefined, args),
     sessionFollowPreview: createSessionFollowPreview({ ...params, serverId, read }),
