@@ -1178,7 +1178,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
-  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'the picture read fails after Add Page', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const touchHistory = recovery === 'undo and redo after Refresh on touch';
@@ -1213,7 +1213,8 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   const photoRecovery = samePathPhotoRecovery || savePhotoDraft || recovery === 'edit text over a replaced photo';
   const originalPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
   const replacementPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
-  const peerPhoto = recovery === 'a peer binds an indexed photo before Add Page';
+  const pictureReadFails = recovery === 'the picture read fails after Add Page';
+  const peerPhoto = pictureReadFails || recovery === 'a peer binds an indexed photo before Add Page';
   const originalAsset = createDesignPackageAssetV1('image/png', decodeBase64(originalPhoto));
   const peerAsset = createDesignPackageAssetV1('image/png', decodeBase64(replacementPhoto));
   const unusedAsset = createDesignPackageAssetV1('image/gif', decodeBase64('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'));
@@ -1390,10 +1391,20 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     const markup = (await readFile(framePath, 'utf8')).replace(originalAsset.assetId, peerAsset.assetId);
     await writeFile(framePath, markup);
     const readStart = readPaths.length;
+    checkoutOffline = pictureReadFails;
     await act(async () => button(studio.root, 'New page').click());
     await act(async () => {
       await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
     });
+    if (pictureReadFails) {
+      await vi.waitFor(() => expect(presentations).toContainEqual(expect.objectContaining({ errorCode: 'source_unavailable' })));
+      expect(picture()).toBe(`data:image/png;base64,${originalPhoto}`);
+      checkoutOffline = false;
+      await act(async () => button(studio.root, 'Refresh checkout').click());
+      await vi.waitFor(() => expect(picture()).toBe(`data:image/png;base64,${replacementPhoto}`));
+      expect((await readCheckout()).work.roots).toHaveLength(initialWork.roots.length + 1);
+      return;
+    }
     await vi.waitFor(() => expect(picture()).toBeUndefined());
     const pricing = [...studio.root.querySelectorAll<HTMLButtonElement>('.dce-pg')]
       .find(page => page.querySelector('.t')?.textContent === 'Pricing')!;

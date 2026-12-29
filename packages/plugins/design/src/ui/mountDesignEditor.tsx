@@ -1902,23 +1902,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!repo && refresh !== false) await reopen();
       return false;
     }
-    if (repo) {
-      const next = acceptRepoMutation(result, repo);
-      if ([...collectDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
-        const { basis, revision } = repo;
-        try {
-          const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
-          if (!root || input.signal.aborted) return false;
-          const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
-          installRepoWork(current, undefined, matches ? basis : undefined);
-          if (matches) repo.revision = revision;
-        } catch (error) {
-          await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
-          return false;
-        }
-      }
-      return true;
-    }
+    if (repo) return adoptRepoMutation(result, repo, refuse);
     const revision = readRevision(result);
     artifactBasis().revision = revision;
     if (root && !input.signal.aborted) await input.onSavedRevision?.(revision);
@@ -1952,21 +1936,40 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     acceptRepoObservations(basis, diagnostics);
   }
 
-  function acceptRepoMutation(result: unknown, checkout: NonNullable<typeof repo>) {
+  async function adoptRepoMutation(result: unknown, checkout: NonNullable<typeof repo>, refuse?: RefuseSave) {
     if (!isRecord(result)) throw new Error(say('plugins.design.ui.theSavedDesignWorkCould', 'The saved Design work could not be read.'));
     const next = DesignWorkV1Schema.parse(result.work);
     const basis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
     const diagnostics = DesignRepoReadResultSchema.shape.diagnostics.optional().parse(result.diagnostics);
+    let current: DesignRepoEditorOpened | undefined;
+    if ([...collectDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
+      // Keep the open scene and its pictures together until the new scene can be shown.
+      try {
+        current = await readRepoDesignEditor(input.executeAction, checkout.ref, input.signal);
+      } catch (error) {
+        refuse?.(error);
+        await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
+        return false;
+      }
+    }
+    if (stopped()) return false;
+    const nextWork = current?.work ?? next;
     if (!checkout.draft) {
       // A queued edit still belongs to the scene the person saw before this receipt.
       for (const [entry, overlapped] of checkout.pendingEdits) {
-        if (!overlapped && historyLost(entry, committed, next)) checkout.pendingEdits.set(entry, true);
+        if (!overlapped && historyLost(entry, committed, nextWork)) checkout.pendingEdits.set(entry, true);
       }
     }
-    layerHistory.invalidate(entry => historyLost(entry, committed, next));
-    acceptRepoSave(basis, result.workspaceFileWrite, diagnostics);
-    committed = next;
-    return next;
+    if (current) {
+      const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
+      installRepoWork(current, undefined, matches ? basis : undefined);
+      if (matches) acceptRepoSave(basis, result.workspaceFileWrite, current.diagnostics);
+    } else {
+      layerHistory.invalidate(entry => historyLost(entry, committed, next));
+      acceptRepoSave(basis, result.workspaceFileWrite, diagnostics);
+      committed = next;
+    }
+    return true;
   }
 
   async function createPage(snapshot: DesignWorkV1, refuse: RefuseSave) {
@@ -1976,8 +1979,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       nodes: { ...snapshot.nodes, [pageId]: { kind: 'screen', title: say('plugins.design.ui.page3', 'Page {value}', { value: snapshot.roots.length + 1 }), children: [] } },
     }, options);
     if (awaitingApproval(result, 'page', refuse)) return null;
-    await adoptMutation(result);
-    return pageId;
+    return await adoptMutation(result, undefined, undefined, refuse) ? pageId : null;
   }
 
   /** One page through the write queue; resolves with it once the reopened Work shows it (the editor opens it). */
