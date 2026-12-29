@@ -477,7 +477,7 @@ export async function openSession(
       // The offline Home fixture has no archived pending input.
       hasArchivedPendingProviderInput: () => false,
       // On resume, Home supplies the existing committed identities before native notifications arrive.
-      fetchCommittedTranscriptLocalIdBaseline: async opts => loadCommittedTranscriptLocalIdBaseline({
+      fetchCommittedTranscriptLocalIdBaseline: (opts): ReturnType<typeof loadCommittedTranscriptLocalIdBaseline> => loadCommittedTranscriptLocalIdBaseline({
         signal: opts?.signal,
         localIds: getSessionCommittedTranscriptLocalIds(session),
         fetchPage: async () => ({
