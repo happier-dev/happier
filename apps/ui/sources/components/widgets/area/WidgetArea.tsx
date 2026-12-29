@@ -304,7 +304,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
         const outcome = await layoutWrite(operation);
         const describe = (result: Exclude<WidgetAreaWriteOutcome, { kind: 'approvalPending' }>): AreaNotice | null =>
             result.kind === 'refused'
-                ? { kind: 'failed', ...('instanceId' in operation ? { instanceId: operation.instanceId } : {}), errorCode: result.errorCode,
+                ? { kind: 'failed', ...('instanceId' in operation ? { instanceId: operation.instanceId } : {}), errorCode: result.errorCode, errorMessage: result.error,
                     ...(repairInputInSetup && result.errorCode === 'widget_inputs_invalid'
                         ? {} : { retry: () => write(operation, repairInputInSetup) }) }
                 : null;
@@ -344,7 +344,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
             {props.dashboard ? null : <WidgetAreaHeader
                 title={props.title}
                 meta={notice?.kind === 'pending' ? t('widgetAdd.areaApprovalPending')
-                    : areaFailure ? resolveActionExecutionErrorMessage({ errorCode: areaFailure.errorCode }, t('widgetAdd.areaWriteFailed')) : props.meta}
+                    : areaFailure ? resolveActionExecutionErrorMessage(areaFailure, t('widgetAdd.areaWriteFailed')) : props.meta}
                 testID={props.testID}
                 // The Add keeps its place while the layout first loads, so nothing moves on arrival.
                 add={state.status === 'loading' || canAdd ? (
@@ -411,7 +411,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
             ) : null}
             {props.display !== 'add' && ready?.readFailure ? readFailureNotice : null}
             {areaFailure && props.dashboard ? <SurfaceStateCard testID={`${props.testID}.writeFailed`} kind="error" size="line" layout="inline"
-                title={resolveActionExecutionErrorMessage({ errorCode: areaFailure.errorCode }, t('widgetAdd.areaWriteFailed'))}
+                title={resolveActionExecutionErrorMessage(areaFailure, t('widgetAdd.areaWriteFailed'))}
                 diagnosticCode={areaFailure.errorCode}
                 {...(areaFailure.retry ? { action: { label: t('common.retry'), onPress: () => { void areaFailure.retry?.(); } } } : {})} /> : null}
             {props.display !== 'widgets' && props.dashboard && canAdd ? (
@@ -481,7 +481,7 @@ function WidgetAreaHeader(props: Readonly<{ title: string; meta?: string | undef
 
 type AreaNotice =
     | Readonly<{ kind: 'pending'; artifactId: string; /** The card the write changes, when it is one (a remove, a resize). */ instanceId?: string }>
-    | Readonly<{ kind: 'failed'; instanceId?: string; errorCode: string; retry?: () => Promise<WidgetAreaWriteOutcome> }>;
+    | Readonly<{ kind: 'failed'; instanceId?: string; errorCode: string; errorMessage?: string; retry?: () => Promise<WidgetAreaWriteOutcome> }>;
 
 type PlacementsProps = WidgetAreaProps & Readonly<{
     failed: Extract<AreaNotice, { kind: 'failed' }> | null;
@@ -739,7 +739,7 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
         operations: props.operations, showWidth: true, geometry: { phone, columns: props.columns }, testID,
         rename: props.canEdit ? async (title) => {
             const outcome = await write({ actionId: 'widgets.item.rename', instanceId: group.id, displayName: title ?? null });
-            if (outcome.kind === 'refused') throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
+            if (outcome.kind === 'refused') throw Object.assign(new Error(outcome.error ?? outcome.errorCode), { code: outcome.errorCode, errorMessage: outcome.error });
         } : undefined,
         setInputs: props.canEdit ? (bindings: WidgetInputBindingsV1) => runAcknowledgedWidgetSetupCommand(
             () => write({ actionId: 'widgets.group.inputs.set', instanceId: group.id, bindings }, true), t('widgetAdd.saveFailed'),
@@ -977,7 +977,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             const displayName = next.length > 0 && next !== candidate?.title ? next : null;
             if ((displayName ?? undefined) === instance.displayName) return;
             const outcome = await write({ actionId: 'widgets.item.rename', instanceId: instance.id, displayName });
-            if (outcome.kind === 'refused') throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
+            if (outcome.kind === 'refused') throw Object.assign(new Error(outcome.error ?? outcome.errorCode), { code: outcome.errorCode, errorMessage: outcome.error });
         } } : {}),
     });
 
@@ -1152,7 +1152,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                 // A change to this card that was refused stays on it, with Retry, until one succeeds.
                 // The reason is the one failure presenter's (the same copy an Add refusal gets); a code it does not map keeps the static line.
                 // A change that waits for someone's approval says so on the card it changes, as an add says Adding….
-                footer={props.failed ? { kind: 'refreshFailed', reason: resolveActionExecutionErrorMessage({ errorCode: props.failed.errorCode }, t('widgetAdd.areaWriteFailed')),
+                footer={props.failed ? { kind: 'refreshFailed', reason: resolveActionExecutionErrorMessage(props.failed, t('widgetAdd.areaWriteFailed')),
                     ...(props.failed.retry ? { onRetry: props.failed.retry } : {}) }
                     : props.pending ? { kind: 'pending', reason: t('widgetAdd.areaApprovalPending') } : null}
             />
