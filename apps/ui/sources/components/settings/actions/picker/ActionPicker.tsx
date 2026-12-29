@@ -130,6 +130,7 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
     ) : () => null), [choices, disabled, manage, resolveMode]);
     const optionsByCategory = useActionOptions({ catalog, families: value.families, disabled, renderAccessory, openDetails,
         managed: manage !== undefined, renderStatus });
+    if (category !== null && !optionsByCategory.has(category)) setCategory(null);
 
     // Matching never reads the selection, so a toggle keeps every list below it and its rows. The cheap filters run first,
     // then the search ranks what is left, and only the Account's-answer filters (Ask first, Off) ask the host, on the
@@ -187,11 +188,20 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
 
     // What each category holds and how it parts under its smaller headings, apart from what is selected: a toggle only
     // recounts below.
-    const { layout, categoryByVisibleId } = React.useMemo(() => {
-        const categoryByVisibleId = new Map<string, ActionPickerCategoryId>();
+    const { layout, visibleById } = React.useMemo(() => {
+        const visibleById = new Map<string, { category: ActionPickerCategoryId; mutable: boolean }>();
         const layout = groups.map((group) => {
-            const selectable = group.options.filter((option) => !catalog.byId.get(option.id)!.personOnly);
-            if (!manage) for (const option of selectable) categoryByVisibleId.set(option.id, group.category);
+            let eligibleCount = 0;
+            const mutable: SelectionListOption[] = [];
+            if (!manage) {
+                for (const option of group.options) {
+                    if (catalog.byId.get(option.id)!.personOnly) continue;
+                    eligibleCount += 1;
+                    const canChange = !option.disabled;
+                    if (canChange) mutable.push(option);
+                    visibleById.set(option.id, { category: group.category, mutable: canChange });
+                }
+            }
             // A search ranks its matches across the whole category; browsing, smaller headings part a long one.
             const parts = searching ? [{ subgroup: null, options: [...group.options] }] : splitBySubgroup(group.options, catalog);
             // A section the Settings owner split out ends with its links to Actions of other categories (Account page only).
@@ -205,40 +215,47 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
                     }
                 }
             }
-            return { group, selectable, parts, source };
+            return { group, eligibleCount, mutable, parts, source };
         });
-        return { layout, categoryByVisibleId };
+        return { layout, visibleById };
     }, [catalog, groups, manage, narrowed, searching, testID]);
 
-    const { selectedByCategory, selectedByVisibleCategory, visibleSelectedCount } = React.useMemo(() => {
+    const { selectedByCategory, selectedByVisibleCategory, mutableSelectedCount } = React.useMemo(() => {
         const selectedByCategory = new Map<ActionPickerCategoryId, number>();
-        const selectedByVisibleCategory = new Map<ActionPickerCategoryId, number>();
-        let visibleSelectedCount = 0;
+        const selectedByVisibleCategory = new Map<ActionPickerCategoryId, { total: number; mutable: number }>();
+        let mutableSelectedCount = 0;
         if (!manage) {
             for (const id of selectedIds) {
                 const item = catalog.byId.get(id);
                 if (!item || item.personOnly) continue;
                 selectedByCategory.set(item.category, (selectedByCategory.get(item.category) ?? 0) + 1);
-                const visibleCategory = categoryByVisibleId.get(id);
-                if (visibleCategory !== undefined) {
-                    visibleSelectedCount += 1;
-                    selectedByVisibleCategory.set(visibleCategory, (selectedByVisibleCategory.get(visibleCategory) ?? 0) + 1);
+                const visible = visibleById.get(id);
+                if (visible) {
+                    const counts = selectedByVisibleCategory.get(visible.category) ?? { total: 0, mutable: 0 };
+                    counts.total += 1;
+                    if (visible.mutable) {
+                        counts.mutable += 1;
+                        mutableSelectedCount += 1;
+                    }
+                    selectedByVisibleCategory.set(visible.category, counts);
                 }
             }
         }
-        return { selectedByCategory, selectedByVisibleCategory, visibleSelectedCount };
-    }, [catalog, categoryByVisibleId, manage, selectedIds]);
-    const selectableResults = React.useMemo(
-        () => manage || disabled || layout.length < 2 ? [] : layout.flatMap(({ selectable }) => selectable),
-        [disabled, layout, manage],
+        return { selectedByCategory, selectedByVisibleCategory, mutableSelectedCount };
+    }, [catalog, manage, selectedIds, visibleById]);
+    const mutableResults = React.useMemo(
+        () => layout.length < 2 ? [] : layout.flatMap(({ mutable }) => mutable),
+        [layout],
     );
-    const allResultsSelected = visibleSelectedCount === selectableResults.length;
-    const selectResults = useEventCallback(() => selectItems(itemsOf(selectableResults), !allResultsSelected));
+    const allResultsSelected = mutableSelectedCount === mutableResults.length;
+    const selectResults = useEventCallback(() => selectItems(itemsOf(mutableResults), !allResultsSelected));
 
     const sections = React.useMemo(() => {
-        const result: SelectionListSectionDescriptor[] = layout.flatMap(({ group, selectable, parts, source }) => {
-            const count = selectedByVisibleCategory.get(group.category) ?? 0;
-            const all = selectable.length > 0 && count === selectable.length;
+        const result: SelectionListSectionDescriptor[] = layout.flatMap(({ group, eligibleCount, mutable, parts, source }) => {
+            const counts = selectedByVisibleCategory.get(group.category);
+            const count = counts?.total ?? 0;
+            const mutableCount = counts?.mutable ?? 0;
+            const all = mutableCount === mutable.length;
             const partMeta = (subgroup: string | null) => subgroup === null ? undefined : source?.parts?.[subgroup];
             return parts.map((part, index): SelectionListSectionDescriptor => index > 0 ? {
                 kind: 'static',
@@ -251,16 +268,16 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
                 id: group.category,
                 title: partMeta(part.subgroup) ? t(partMeta(part.subgroup)!.titleKey as TranslationKeyNoParams) : group.title,
                 ...(source?.pluginId && props.renderCategoryMark ? { titleLeading: () => props.renderCategoryMark!(source.pluginId!, group.title) } : {}),
-                description: manage ? partMeta(part.subgroup)?.descriptionKey ? t(partMeta(part.subgroup)!.descriptionKey as TranslationKeyNoParams) : undefined : selectable.length > 0 ? t('actionPicker.countOf', { count, total: selectable.length }) : undefined,
+                description: manage ? partMeta(part.subgroup)?.descriptionKey ? t(partMeta(part.subgroup)!.descriptionKey as TranslationKeyNoParams) : undefined : eligibleCount > 0 ? t('actionPicker.countOf', { count, total: eligibleCount }) : undefined,
                 options: part.options,
                 // Already matched above, by the list's own ranking, so "Select 26 shown" means exactly these rows.
                 filterOptions: () => group.options,
-                ...(manage || disabled || selectable.length === 0 ? {} : { action: {
-                    label: narrowed ? t('actionPicker.selectShown', { count: selectable.length }) : t('actionPicker.selectAll'),
+                ...(mutable.length === 0 ? {} : { action: {
+                    label: narrowed ? t('actionPicker.selectShown', { count: mutable.length }) : t('actionPicker.selectAll'),
                     clearSelectionLabel: t('actionPicker.clear'),
                     testID: `${testID}.select:${group.category}`,
-                    selectionState: all ? 'all' as const : count === 0 ? 'none' as const : 'some' as const,
-                    onPress: () => selectItems(itemsOf(selectable), !all),
+                    selectionState: all ? 'all' as const : mutableCount === 0 ? 'none' as const : 'some' as const,
+                    onPress: () => selectItems(itemsOf(mutable), !all),
                 } }),
             });
         });
@@ -408,9 +425,9 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
                 later={props.later ?? 'stayOff'}
                 onUndo={undo === null ? null : () => change(undo)}
                 onShowRisky={showOnly === 'risky' ? null : showRisky}
-                selectResults={selectableResults.length > 0 ? {
+                selectResults={mutableResults.length > 0 ? {
                     label: allResultsSelected ? t('actionPicker.clear')
-                        : narrowed ? t('actionPicker.selectShown', { count: selectableResults.length }) : t('actionPicker.selectAll'),
+                        : narrowed ? t('actionPicker.selectShown', { count: mutableResults.length }) : t('actionPicker.selectAll'),
                     onPress: selectResults,
                 } : null}
             />}
