@@ -1,11 +1,13 @@
-import { resolve } from 'node:path';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { PLUGIN_MANIFEST as copilotManifest } from '../../../../../../../packages/plugins/copilot/src/manifest';
 import { readAgentPrimaryRuntime } from '../agentContributionDefinition';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '../sources/generatedBundledPluginManifests';
-import { ingestBundledPluginManifest, readBundledPluginManifest } from './manifestFile';
+import { ingestBundledPluginManifest, readBundledPluginActivationHeader, readBundledPluginManifest } from './manifestFile';
 import { readIndexedBundledDeclarationManifest } from './declarationAssetFormat.mjs';
 
 const cliRoot = resolve(__dirname, '../../../../..');
@@ -38,6 +40,25 @@ describe('bundled plugin manifest reader', () => {
 
         const [bundledAgent] = bundled.manifest.contributes.agents ?? [];
         expect(readAgentPrimaryRuntime(bundledAgent)?.readOnlyPermissionModeConfigOptionId).toBe(authoredControl);
+    });
+
+    it('reads the manifests that a Stack wrote for the source it runs, and those of another runtime where they are', () => {
+        const stackRoot = mkdtempSync(join(tmpdir(), 'happier-stack-manifests-'));
+        try {
+            const locator = { manifestRelativePath: relativePath };
+            mkdirSync(dirname(join(stackRoot, relativePath)), { recursive: true });
+            copyFileSync(join(cliRoot, 'assets/bundled-plugin-manifests/copilot.json'), join(stackRoot, relativePath));
+            vi.stubEnv('HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT', stackRoot);
+            expect(readBundledPluginManifest(locator)).toMatchObject({ id: copilotManifest.id });
+            expect(readBundledPluginManifest(locator, cliRoot)).toMatchObject({ id: copilotManifest.id });
+            expect(readBundledPluginActivationHeader(locator)?.id).toBe(copilotManifest.id);
+
+            vi.stubEnv('HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT', join(stackRoot, 'missing'));
+            expect(readBundledPluginManifest(locator, stackRoot)).toMatchObject({ id: copilotManifest.id });
+        } finally {
+            vi.unstubAllEnvs();
+            rmSync(stackRoot, { recursive: true, force: true });
+        }
     });
 
     it('keeps one object per repeated declaration subtree in the retained manifest', () => {

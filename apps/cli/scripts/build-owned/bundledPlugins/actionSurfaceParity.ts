@@ -1,13 +1,14 @@
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { readIndexedBundledDeclarationManifest } from '../../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../bundledPluginMembership.ts';
 
-/** What keeps the generated plugin manifests from fitting the sources beside them. A direct dev Home waits while there is any. */
-export function readBundledManifestFindings(): string[] {
+/** What keeps generated plugin manifests from fitting the sources here. A direct daemon with any gets manifests of its own. */
+export function readBundledManifestFindings(cliRoot = fileURLToPath(new URL('../../../', import.meta.url))): string[] {
   const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
-  const directory = new URL('../../../assets/bundled-plugin-manifests/', import.meta.url);
+  const directory = pathToFileURL(join(cliRoot, 'assets/bundled-plugin-manifests/'));
   const findings: string[] = [];
   for (const packageName of readBundledPluginPackageNames(repoRoot)) {
     const asset = new URL(`${pluginPackageNameToPackageId(packageName)}.json`, directory);

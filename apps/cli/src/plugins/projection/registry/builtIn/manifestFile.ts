@@ -14,7 +14,11 @@ import {
 type BundledManifestLocator = Readonly<{ manifestRelativePath: string }> | Readonly<{ manifest: unknown }>;
 
 function resolveBundledPluginManifestPath(locator: Readonly<{ manifestRelativePath: string }>, runtimeRoot?: string): string {
-    return runtimeRoot ? join(runtimeRoot, locator.manifestRelativePath) : resolveCliRuntimeAssetPath(locator.manifestRelativePath);
+    const ownPath = resolveCliRuntimeAssetPath(locator.manifestRelativePath);
+    const path = runtimeRoot ? join(runtimeRoot, locator.manifestRelativePath) : ownPath;
+    // A Stack that runs a checkout directly writes its own when the stored ones don't fit the source it loads.
+    const stackRoot = process.env.HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT;
+    return stackRoot && path === ownPath ? join(stackRoot, locator.manifestRelativePath) : path;
 }
 
 /** Full declaration for canonical ingress (including retained runner attestation). */
@@ -226,7 +230,7 @@ export function resolveContainedBundledPluginManifestPath(
     runtimeRoot?: string,
 ): string {
     if (!runtimeRoot) {
-        return resolveCliRuntimeAssetPath(locator.manifestRelativePath);
+        return resolveBundledPluginManifestPath(locator);
     }
     const resolvedRuntimeRoot = resolve(runtimeRoot);
     const resolvedManifestPath = resolve(resolvedRuntimeRoot, locator.manifestRelativePath);
