@@ -741,9 +741,11 @@ jobs:
         id: gate-unit-install
         with:
           prepared-artifact: gate-prepared-workspace
-      - name: Prepare Chromium for real UI geometry unit tests
+      - name: Prepare Playwright browsers for UI tests
         if: ${{ contains(matrix.packages, 'ui') }}
         uses: ./.github/actions/install-ci-chromium
+        with:
+          install-webkit: ${{ matrix.part == 1 }}
       - name: Load the prepared Iroh native runtime
         id: cli-native-load
         if: ${{ contains(matrix.packages, 'cli') && steps.gate-unit-install.outcome == 'success' }}
@@ -2061,8 +2063,10 @@ jobs:
           HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
         run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/prepareUiBrowserBundles.mjs --test-assets
 
-      - name: Prepare Chromium for the real layout tests
+      - name: Prepare Playwright browsers for UI integration tests
         uses: ./.github/actions/install-ci-chromium
+        with:
+          install-webkit: 'true'
 
       - name: Setup process-custody Go toolchain
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.5.0
