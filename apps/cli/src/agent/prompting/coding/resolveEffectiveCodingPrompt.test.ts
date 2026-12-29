@@ -13,7 +13,7 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
@@ -107,19 +107,6 @@ describe('resolveEffectiveCodingPromptText', () => {
     const role = result.plan.blocks.find(block => block.id === 'session.role_instructions')?.text;
     expect(role).toMatch(/Implement the fix.+session\.spawn_new/u);
     expect(role).not.toMatch(/native subagent|end your turn|choose a session for ongoing work/i);
-  });
-
-  it('updates unchanged built-in instructions on reopen and preserves edited Role instructions', () => {
-    const role = { ...BUILT_IN_ROLES_V1.orchestrator, roleId: 'orchestrator' };
-    const oldTitle = `Choose a session for ongoing work, a background run for bounded work, or a workflow for many similar items, a fan-out with a join, repeat-until work, or when a person decides.
-Title children by the work. End your turn after delegating; don't poll. You are woken when a worker needs you.`;
-    const oldSections = /(?:Choose a session for ongoing work[^\n]*\n)?Title children by the work\.[^\n]*/;
-    const oldText = readRoleInlineInstructionsV1(role.instructions).replace(oldSections, oldTitle);
-    const reopen = (text: string) => renderSessionRoleBlockV1({ role: { ...role, instructions: roleInstructionsFromTextV1(text) } });
-    expect(reopen(oldText)).not.toContain('Choose a session for ongoing work');
-    const edited = reopen(`${oldText}\nCustom reporting instruction.`);
-    expect(edited).toContain(oldTitle);
-    expect(edited).toContain('Custom reporting instruction.');
   });
 
   it('inserts one Session helper block after the personal base', async () => {

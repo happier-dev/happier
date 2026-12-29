@@ -3,7 +3,6 @@ import { readRetainedCrewRowStartV1 } from '../../sessions/crews/crewRowStartAva
 import { readSessionCrewRowTitleV1, resolveSessionCrewRowStartKindV1, type SessionCrewRowV1, type StartedCrewRowV1 } from './sessionRolesSnapshot.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { readRoleInlineInstructionsV1 } from './roleInstructionsV1.js';
-import { resolveBuiltInRolePromptTextV1 } from './builtInRolesV1.js';
 
 export type SessionRolePromptContextV1 = Readonly<{
   modality?: 'coding' | 'voice';
@@ -54,7 +53,7 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
   const lines = ['<happier_role v="1">'];
   if (role) {
     if (!voice) lines.push(`role_id=${data(role.roleId)}`);
-    lines.push(`name=${data(role.name)}`, escape(resolveBuiltInRolePromptTextV1(role.roleId, readRoleInlineInstructionsV1(role.instructions))));
+    lines.push(`name=${data(role.name)}`, escape(readRoleInlineInstructionsV1(role.instructions)));
     if (role.secondOpinion === 'encouraged') lines.push(voice
       ? 'Consider a second opinion when useful.'
       : 'Consider a second opinion (Second opinion role) before a PR or before declaring done.');
