@@ -755,7 +755,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             }) }; break;
           }
           // The first explicit selection is the primary skill the caller opens from the receipt.
-          const ordered = pathOrder ? selected.toSorted((a, b) => pathOrder.get(a.path)! - pathOrder.get(b.path)!) : selected;
+          const ordered = pathOrder ? [...selected].sort((a, b) => pathOrder.get(a.path)! - pathOrder.get(b.path)!) : selected;
           result = await createMany(ordered.map(item => {
             // A multi-skill upload or a repository has source-relative identity beyond its declared name.
             const sourceFolderName = input.source.kind !== 'upload' || previews.length > 1 ? item.path.split('/').at(-1) : undefined;
