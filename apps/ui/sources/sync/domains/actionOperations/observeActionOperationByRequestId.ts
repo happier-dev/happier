@@ -15,6 +15,8 @@ type OperationObservation = Readonly<{
     signal?: AbortSignal;
     /** Present owner progress while this same observer joins the terminal result. */
     onUpdate?: (operation: ActionOperationSnapshotV1) => void;
+    /** Return early when the owner records the fact needed by a continuation. */
+    stopAt?: (operation: ActionOperationSnapshotV1) => boolean;
     /** A typed owner read refusal, distinct from a recoverable connection loss. */
     onUnavailable?: (errorCode: string) => void;
 }>;
@@ -54,7 +56,7 @@ export function observeActionOperation(input: OperationObservation & (
             : operation.operationId === input.operationId && operation.actionId === input.actionId)
             && operation.scope.accountId === input.accountId
             && operation.scope.machineId === input.machineId;
-        const finish = (operation: ActionOperationSnapshotV1 | null) => {
+        const finish = (operation: ActionOperationSnapshotV1 | null, snapshotComplete = true) => {
             if (finished) return;
             finished = true;
             releases.splice(0).forEach(release => release());
@@ -62,15 +64,15 @@ export function observeActionOperation(input: OperationObservation & (
             // The finite owner may answer before its push reaches this client.
             // Publish that same complete result before a continuation consumes it.
             if (operation) actionOperationStore.mergeSnapshots({ serverId: input.serverId,
-                snapshots: [operation], snapshotComplete: true });
+                snapshots: [operation], snapshotComplete });
             resolve(operation);
         };
         const read = async () => {
             if (finished) return;
             // Full reconciled records settle even failures without a result.
             // List summaries still need the owner read, including at the same revision.
-            if (retained && retainedComplete && isActionOperationTerminal(retained.state)) {
-                finish(retained);
+            if (retained && (isActionOperationTerminal(retained.state) ? retainedComplete : input.stopAt?.(retained))) {
+                finish(retained, retainedComplete);
                 return;
             }
             if (reading) { changedWhileReading = true; return; }
@@ -85,6 +87,10 @@ export function observeActionOperation(input: OperationObservation & (
                     retained ??= page.items.find(matches) ?? null;
                     if (retained) input.onUpdate?.(retained);
                     if (finished) return;
+                    if (retained && !isActionOperationTerminal(retained.state) && input.stopAt?.(retained)) {
+                        finish(retained, retainedComplete);
+                        return;
+                    }
                     // A missing operation leaves the outcome unknown. Discovery-only callers can present recovery now.
                     if (!retained && (page.items.length > 0 || input.waitForPublication === false)) {
                         finish(null);
@@ -95,9 +101,10 @@ export function observeActionOperation(input: OperationObservation & (
                 const operationId = selected?.operationId ?? input.operationId;
                 if (!operationId) return; // Publication or reconnect wakes this same observer; absence is not failure.
                 activeWaitOperationId = operationId;
+                const sinceRevision = input.stopAt && selected && !isActionOperationTerminal(selected.state) ? selected.revision : undefined;
                 const read = await (requesterScopedLookup
-                    ? getRequesterActionOperation({ ...input, signal: readController.signal, operationId })
-                    : getActionOperation({ ...input, signal: readController.signal, operationId, waitForTerminal: true }));
+                    ? getRequesterActionOperation({ ...input, signal: readController.signal, operationId, sinceRevision })
+                    : getActionOperation({ ...input, signal: readController.signal, operationId, sinceRevision, waitForTerminal: true }));
                 if (finished) return;
                 if (read.kind === 'not_found') {
                     if (retained?.operationId !== selected?.operationId || retained?.revision !== selected?.revision) {
@@ -116,6 +123,12 @@ export function observeActionOperation(input: OperationObservation & (
                 if (!matches(read.operation) || read.operation.operationId !== operationId) { finish(null); return; }
                 if (read.operation.revision < (retained?.revision ?? 0)) { changedWhileReading = true; return; }
                 input.onUpdate?.(read.operation);
+                if (input.stopAt && !isActionOperationTerminal(read.operation.state) && !input.stopAt(read.operation)) {
+                    retained = read.operation;
+                    retainedComplete = true;
+                    changedWhileReading = true;
+                    return;
+                }
                 finish(read.operation);
             } catch (error) {
                 if (finished) return;

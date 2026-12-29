@@ -22,6 +22,7 @@ import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runti
 import { EXECUTION_RUN_LIST_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
+import { readActionOperationTerminalResultV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
@@ -843,8 +844,9 @@ export type MovedSessionStart = Readonly<{
 export type { CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 
 // Placement is published only after the receiving daemon accepts the start.
-function acceptedMove(sessionId: string): ActionExecuteResult {
-    return { ok: true, result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId } satisfies SessionSpawnNewResultV1 };
+function acceptedMove(sessionId: string, operation?: Extract<SessionSpawnNewResultV1, { type: 'pending' }>['operation']): ActionExecuteResult {
+    return { ok: true, result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId,
+        ...(operation ? { operation } : {}) } satisfies SessionSpawnNewResultV1 };
 }
 
 type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSessionStartRecovery & Readonly<{
@@ -2850,6 +2852,28 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     return initial;
 
+    async function recoverMoveAcceptance(
+        current: LazyActionAccountContext, machineId: string, sessionId: string, missing: ActionExecuteFailure, signal?: AbortSignal,
+    ): Promise<ActionExecuteResult> {
+        // The daemon records the destination before it waits for the App's grants.
+        // Recover that receipt from the original start, even while it is still running.
+        const { observeActionOperationByRequestId } = await import('@/sync/domains/actionOperations/observeActionOperationByRequestId');
+        const matchesMove = (operation: ActionOperationSnapshotV1) =>
+            operation.domainRef?.kind === 'spawnAttempt' && operation.domainRef.destinationSessionId === sessionId;
+        const operation = await withActionAccountRequestSignal(current, signal, ownedSignal => observeActionOperationByRequestId({
+            serverId: current.serverId, accountId: current.accountId, machineId, signal: ownedSignal,
+            requestIdentity: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: binding.requestId },
+            requesterScopedLookup: true, waitForPublication: false, stopAt: matchesMove,
+        }));
+        current.assertCurrent();
+        signal?.throwIfAborted();
+        if (!operation) return missing;
+        const terminal = readActionOperationTerminalResultV1(operation);
+        if (terminal && (!terminal.ok || matchesMove(operation))) return terminal;
+        if (terminal || !matchesMove(operation)) return missing;
+        return acceptedMove(sessionId, { serverId: current.serverId, machineId, operationId: operation.operationId });
+    }
+
     async function publishAcceptedSpawn(
         result: ActionExecuteResult,
         current: LazyActionAccountContext,
@@ -2971,13 +2995,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
             // The HTTP owner can confirm whether it dispatched the effect. Only a dispatched write needs reconciliation.
             const code = retainsEffectReceipt && issued ? 'outcome_unknown' : readServerUnreachableFetchCode(error);
-            if (code) return withActionFailureDiagnostic({ ...failure(code),
-                ...(retainsEffectReceipt && !issued ? { effectAttempted: false } : {}),
-                failureCause: projectActionFailureCauseV1(error, 'external_action.http.execute'),
-            }, { phase: 'external_action.http.execute', causeKind: 'incomplete', error });
-            if (error instanceof ServerFetchWriteTimeoutError) return { ...failure('admission_unavailable'),
-                ...(retainsEffectReceipt ? { effectAttempted: false } : {}) };
-            throw error;
+            if (code) {
+                result = withActionFailureDiagnostic({ ...failure(code),
+                    ...(retainsEffectReceipt && !issued ? { effectAttempted: false } : {}),
+                    failureCause: projectActionFailureCauseV1(error, 'external_action.http.execute'),
+                }, { phase: 'external_action.http.execute', causeKind: 'incomplete', error });
+            } else if (error instanceof ServerFetchWriteTimeoutError) {
+                return { ...failure('admission_unavailable'), ...(retainsEffectReceipt ? { effectAttempted: false } : {}) };
+            } else {
+                throw error;
+            }
         } finally {
             if (stopWaiting) waitSignal?.removeEventListener('abort', stopWaiting);
         }
@@ -2986,6 +3013,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const workspaceRefId = binding.target.project?.workspaceRefId;
             const folder = params.invocation?.requesterPolicy?.projectRows?.workspaceRefs.find(ref => ref.id === workspaceRefId);
             if (folder) return applyRepositoryWorkflowCatalogConsentOnDevice(current, folder, result, signal);
+        }
+        const move = spawnAuthorization?.binding.movesSession;
+        if (issued && move && spawnAuthorization?.installationRecipient && !result.ok && result.effectAttempted !== false
+            && isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
+            result = await recoverMoveAcceptance(current, spawnAuthorization.binding.machineId, move.sessionId, result, signal);
         }
         return publishAcceptedSpawn(result, current, signal, readCommittedSession);
     }

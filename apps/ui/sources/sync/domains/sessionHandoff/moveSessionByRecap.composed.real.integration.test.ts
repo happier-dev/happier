@@ -1,7 +1,7 @@
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionHandoffActionResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -22,7 +22,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await database?.close(); });
 
-it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply lost', 'target reply dropped', 'target outcome unknown'] as const)('settles a recap move with %s', async timing => {
+it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply lost', 'target reply dropped', 'target outcome unknown', 'target failed after losing its reply'] as const)('settles a recap move with %s', async timing => {
     const operationId = 'move-with-recap';
     const sourcePath = join(database.baseDir, timing, 'source');
     const targetPath = join(database.baseDir, timing, 'target');
@@ -64,6 +64,10 @@ it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply
     const resumes: string[] = [];
     const observations: string[] = [];
     const targetRequestId = 'admitted-target-start';
+    const failedAfterLostReply = timing === 'target failed after losing its reply';
+    const terminalFailure = {
+        ok: false, errorCode: 'spawn_failed', error: 'credential_scope_denied', effectAttempted: true,
+    } satisfies ActionExecuteFailure;
     const replyLost = timing === 'target reply lost' || timing === 'target reply dropped';
     const move = {
         serverId: 'home', requestId: operationId, targetMachineId, targetPath, workspaceAction,
@@ -75,6 +79,7 @@ it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply
         readAdmittedStart: async (startRequestId: string) => {
             observations.push(startRequestId);
             const row = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+            if (failedAfterLostReply) return terminalFailure;
             return replyLost && row.active ? { ok: true as const, sessionId } : null;
         },
         readDataKey: async () => createSessionDataKeyFixture(),
@@ -97,7 +102,7 @@ it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply
             if (timing === 'target refused') {
                 return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
             }
-            if (timing === 'target outcome unknown') {
+            if (timing === 'target outcome unknown' || failedAfterLostReply) {
                 return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
             }
             const rows = await db.sessionMessage.findMany({
@@ -152,9 +157,7 @@ it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply
             const { error, ...failure } = outcome;
             return { ...failure, errorMessage: error };
         },
-    } satisfies Parameters<typeof moveSessionByRecap>[0] & {
-        readAdmittedStart(requestId: string): Promise<{ ok: true; sessionId: string } | null>;
-    };
+    } satisfies Parameters<typeof moveSessionByRecap>[0];
     const result = await moveSessionByRecap(move);
 
     if (timing === 'no wake' || replyLost) {
@@ -178,6 +181,14 @@ it.each(['no wake', 'before copy', 'after copy', 'target refused', 'target reply
         expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false });
         expect(result).not.toHaveProperty('details.handoffRecovery');
         expect(await readSource()).toMatchObject({ active: true, metadata: { machineId: sourceMachineId } });
+        return;
+    }
+    if (failedAfterLostReply) {
+        expect(result).toMatchObject({ ...terminalFailure,
+            details: { handoffRecovery: { kind: 'session_handoff_source_stopped' } } });
+        expect(observations).toEqual([targetRequestId]);
+        expect(resumes).toEqual([]);
+        expect(await readSource()).toMatchObject({ active: false, metadata: { machineId: sourceMachineId } });
         return;
     }
     if (timing === 'target outcome unknown') {

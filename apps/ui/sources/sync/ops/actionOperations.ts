@@ -114,11 +114,12 @@ export async function getRequesterActionOperation(params: Readonly<{
     accountId: string;
     machineId: string;
     operationId: string;
+    sinceRevision?: number;
     signal: AbortSignal;
 }>): Promise<ActionOperationGetV1Response> {
-    const { serverId, accountId, machineId, operationId, signal } = params;
+    const { serverId, accountId, machineId, operationId, sinceRevision, signal } = params;
     const result = await createLazyDefaultActionExecutor().execute(ACTION_OPERATION_GET_ACTION_ID_V1,
-        { serverId, machineId, operationId, waitForTerminal: true },
+        { serverId, machineId, operationId, waitForTerminal: true, ...(sinceRevision === undefined ? {} : { sinceRevision }) },
         { serverId, expectedAccountId: accountId, signal, surface: 'ui', authority: 'present_user' });
     if (!result.ok) throw createActionExecuteFailureError(result);
     return ActionOperationGetV1ResponseSchema.parse(result.result);

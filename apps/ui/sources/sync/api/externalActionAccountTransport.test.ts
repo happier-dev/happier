@@ -93,7 +93,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncRelationshipV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 
 const disclosureConsent = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
 vi.mock('@/modal', async () => {
@@ -1651,7 +1651,7 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const changedSecret = caller === 'foreground Cloud Computer Setup with a changed secret';
         const foreground = caller === 'foreground Cloud Computer Setup' || changedSecret;
         const unfinishedUpgrade = caller === 'unfinished Account upgrade' || caller === 'Team model, unfinished Account upgrade';
@@ -1664,7 +1664,9 @@ describe('captured Account Action response decoding', () => {
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply' || teamModel !== null;
         const refusedSignIn = caller === 'refused sign-in for the Machine';
         const otherMoved = caller === 'another Session than the moved one';
-        const moves = caller === 'moved Session' || otherMoved;
+        const lostMoveReply = caller === 'Full managed move with a lost reply';
+        const fullMove = caller === 'Full managed move' || lostMoveReply;
+        const moves = caller === 'moved Session' || fullMove || otherMoved;
         const ownRefused = caller === 'own connected account that needs a new sign-in';
         // A Crew the person's own app opened; its members are shown from the Session's private facts.
         const { snapshotSessionRolesAtSpawnV1 } = await import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot');
@@ -1718,13 +1720,10 @@ describe('captured Account Action response decoding', () => {
             incumbentSignature: encodeBase64(nacl.sign.detached(createAccountPqEnrollmentSigningInput(current), custodianEd.secretKey), 'base64url'),
             possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(current), signingSeed, getRandomBytes), 'base64url'),
         } };
-        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: recipient.accountId }), accessClass: fullAccess ? 'full' as const : 'restricted' as const,
+        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: recipient.accountId }), accessClass: fullAccess || fullMove ? 'full' as const : 'restricted' as const,
             installationId, installationPublicKey: encodeBase64(installedEd.publicKey), access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
-                role: 'use', resourceMode: foreground ? 'e2ee' : 'plain', accessState: 'ready', sessionStart: 'scoped' as const },
+                role: fullMove ? 'manage' : 'use', resourceMode: foreground ? 'e2ee' : 'plain', accessState: 'ready', sessionStart: 'scoped' as const },
             ...(foreground ? { managedMachineRef: managedCreation } : {}) };
-        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
-            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
-        }) });
         // The composer's start would use one of this person's tool servers; that Machine can't read their list.
         const pickedSkillId = 'picked-skill';
         const pickedSkillFiles = [{ path: 'SKILL.md', contentKind: 'utf8',
@@ -1736,11 +1735,12 @@ describe('captured Account Action response decoding', () => {
                 material: { type: 'legacy', secret: requesterSecret, contentRoot: deriveAccountContentRootV2(requesterSecret) },
                 catalog: { v: 1, servers: [toolServerEntry],
                     bindings: approved ? [] : [{ id: 'everywhere', serverId: toolServer.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] } }) } });
-        const root = { ...binding, actionId: 'session.spawn_new' as const, requestId: 'restricted-encrypted-birth' };
+        const root = { ...binding, actionId: 'session.spawn_new' as const, requestId: lostMoveReply ? 'restricted-move-receipt-lost' : 'restricted-encrypted-birth' };
         const beforeRules = RestrictedSpawnBeforeActionSelectionV1Schema.parse(moves || approved ? [] : [
             { automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 3 },
         ]);
         const actionPath = `/v1/actions/${root.actionId}`;
+        const operationId = 'installed-move-start';
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const { envelope, restrictedSpawnBeforeActionSelection, movesSessionId, startsWithoutSignIn } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(movesSessionId).toBe(moves ? sessionId : undefined);
@@ -1756,7 +1756,8 @@ describe('captured Account Action response decoding', () => {
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 installationRecipient: { installationId, installationPublicKey, installationXWingPublicKey,
                     ...(withoutCustodianSignature ? { accessClass: 'full' } : { installationBinding, custodianRecipient,
-                        ...(foreground ? { accessClass: 'restricted' } : {}) }) } } };
+                        ...(foreground ? { accessClass: 'restricted' } : {}) }),
+                    ...(fullMove ? { accessClass: 'full' } : {}) } } };
         } });
         const signedOutBeforeReply = caller === 'sign-out before lost Start reply';
         const birthInAnotherWindow = caller === 'lost Start reply for a different window’s birth';
@@ -1765,6 +1766,32 @@ describe('captured Account Action response decoding', () => {
         const { deriveScopedStartSessionIdV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
         const sessionId = recoveringStart ? deriveScopedStartSessionIdV1({ homeId, accountId: root.accountId, machineId,
             requestId: root.requestId }) : 'accepted-encrypted-birth';
+        if (lostMoveReply) {
+            const requestIdentity = { actionId: root.actionId, requestId: root.requestId };
+            const running = {
+                version: 1, title: 'Create session', cancellation: 'unsupported', state: 'running',
+                operationId, revision: 1, ...requestIdentity, scope: { accountId: captured.accountId, machineId },
+                createdAt: 100, startedAt: 101, domainRef: { kind: 'spawnAttempt', id: root.requestId },
+            };
+            await answerExternalActionAccountForHome(homes, serverId, {
+                actionId: ACTION_OPERATION_LIST_ACTION_ID_V1, machineId, tokenEpoch: 0, requesterInvocation: 'none',
+                execute: input => {
+                    expect(input).toMatchObject({ machineId, requestIdentity });
+                    return { items: [running], nextCursor: null };
+                },
+            });
+            await answerExternalActionAccountForHome(homes, serverId, {
+                actionId: ACTION_OPERATION_GET_ACTION_ID_V1, machineId, tokenEpoch: 0, requesterInvocation: 'none',
+                execute: input => {
+                    expect(input).toMatchObject({ machineId, operationId, waitForTerminal: true, sinceRevision: 1 });
+                    return { kind: 'found', operation: { ...running, revision: 2,
+                        domainRef: { ...running.domainRef, destinationSessionId: sessionId } } };
+                },
+            });
+        }
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
+        }) });
         let rolesInBox: unknown;
         homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         const project = caller === 'caller with an opened Project' ? await answerOwnProject(machineId, '/tmp', { PROJECT_TOKEN: 'own-project-value' }, requesterSecret) : undefined;
@@ -1783,6 +1810,10 @@ describe('captured Account Action response decoding', () => {
             return { seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
                 open: async (sealed: string) => await openSessionDataKeyBundleV0(decodeBase64(sealed), key) };
         };
+        let dropMoveReceipt: (() => void) | undefined;
+        const bodyAfter = lostMoveReply ? new Promise<void>((_resolve, reject) => {
+            dropMoveReceipt = () => reject(new TypeError('Failed to read the move receipt'));
+        }) : undefined;
         homes.answer(serverId, actionPath, { select: body => {
             const { envelope, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!authorization || envelope.v !== 2) throw new Error('Expected the exact encrypted invocation');
@@ -1853,9 +1884,10 @@ describe('captured Account Action response decoding', () => {
                     creationTag: envelope.sessionSpawnFirstInputCreationTag };
             }
             if (recoveringStart && (!resendAfterMiss || homes.requestsFor(actionPath).length === 1)) return { status: 502 };
-            return { body: prepareExternalActionResponseV2({ request: envelope, binding: root, executedMachineId: machineId,
+            return { bodyAfter, body: prepareExternalActionResponseV2({ request: envelope, binding: root, executedMachineId: machineId,
                 material: opened.material, randomBytes: getRandomBytes, execution: { ok: true,
-                    result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId } } }).response };
+                    result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId,
+                        ...(fullMove ? { operation: { serverId: homeId, machineId, operationId } } : {}) } } }).response };
         } });
         const accessPath = `/v1/access-keys/${sessionId}/${machineId}`;
         homes.answer(serverId, `POST ${accessPath}`, { select: async body => {
@@ -2098,6 +2130,10 @@ describe('captured Account Action response decoding', () => {
                         source: 'connected', selection: 'profile', profileId: 'own-account' } } } } : {}),
                 })), ...(composer ? { observeSessionCommit: true } : {}) } });
             const result = executeStart(false);
+            if (dropMoveReceipt) {
+                await waitForHomeGovernance(() => expect(homes.requestsFor(actionPath)).toHaveLength(1));
+                dropMoveReceipt();
+            }
             if (caller === 'refused Team pick') {
                 const refusal = await result;
                 expect(refusal).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed',
@@ -2187,8 +2223,13 @@ describe('captured Account Action response decoding', () => {
                     });
                 }
             }
+            if (lostMoveReply) {
+                expect(await result).toMatchObject({ ok: true, result: { operation: { operationId, machineId } } });
+                expect(homes.requestsFor(actionPath)).toHaveLength(1);
+                expect(homes.requestsFor(grantPath)).toHaveLength(1);
+            }
             // The Home keeps a moved Session's own record, so the App writes there what this start sent.
-            expect(onSecretsSent.mock.calls).toEqual(caller === 'moved Session' ? [[sentSecrets]] : []);
+            expect(onSecretsSent.mock.calls).toEqual(moves && !otherMoved ? [[sentSecrets]] : []);
             expect(recordedInstallation).toEqual(sessionDataKey && !moves
                 ? { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installedEd.publicKey) }
                 : undefined);

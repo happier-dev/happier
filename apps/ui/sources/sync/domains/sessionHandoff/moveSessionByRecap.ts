@@ -312,7 +312,7 @@ export async function moveSessionByRecap(input: Readonly<{
             });
             if (!started.ok && isUncertainMoveFailure(started) && handoff && input.readAdmittedStart) {
                 const recorded = await input.readAdmittedStart(handoff.authorization.binding.requestId).catch(() => null);
-                if (recorded && (recorded.ok ? recorded.sessionId === session.id : recorded.effectAttempted === false)) {
+                if (recorded && (recorded.ok ? recorded.sessionId === session.id : !isUncertainMoveFailure(recorded))) {
                     started = recorded;
                 }
             }
