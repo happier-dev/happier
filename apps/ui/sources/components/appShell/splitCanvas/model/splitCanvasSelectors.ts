@@ -4,6 +4,7 @@ import type {
     SplitCanvasState,
 } from './splitCanvasTypes';
 import {
+    type SplitCanvasAdjacencyGeometry,
     collectSplitCanvasLeaves,
     findAdjacentSplitCanvasLeafIdInTree,
     findSplitCanvasLeaf,
@@ -27,8 +28,9 @@ export function findAdjacentSplitCanvasLeafId<TLeafPayload>(
     state: Readonly<Pick<SplitCanvasState<TLeafPayload>, 'root'>>,
     leafId: string,
     direction: SplitCanvasDirection,
+    geometry?: SplitCanvasAdjacencyGeometry,
 ): string | null {
-    return findAdjacentSplitCanvasLeafIdInTree(state.root, leafId, direction);
+    return findAdjacentSplitCanvasLeafIdInTree(state.root, leafId, direction, geometry);
 }
 
 export function isSplitCanvasLeafVisible<TLeafPayload>(

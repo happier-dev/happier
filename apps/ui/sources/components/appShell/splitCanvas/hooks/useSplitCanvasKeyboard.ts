@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { useKeyboardShortcutHandlers, type KeyboardShortcutHandlers } from '@/keyboard';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import type { SplitCanvasAdjacencyGeometry } from '../model/splitCanvasTree';
 import { findAdjacentSplitCanvasLeafId } from '../model/splitCanvasSelectors';
 import type {
     SplitCanvasAction,
@@ -13,6 +14,7 @@ type SplitCanvasKeyboardInput<TLeafPayload> = Readonly<{
     enabled: boolean;
     state: SplitCanvasState<TLeafPayload>;
     dispatch: (action: SplitCanvasAction<TLeafPayload>) => void;
+    geometry?: SplitCanvasAdjacencyGeometry;
     onFocusAdjacent?: (leafId: string, direction: SplitCanvasDirection) => void;
     onSplit?: (leafId: string, direction: SplitCanvasDirection) => void;
 }>;
@@ -87,7 +89,7 @@ function runSplitCanvasKeyboardCommand<TLeafPayload>(
     };
     const focusDirection = focusDirectionByCommand[command];
     if (focusDirection) {
-        const adjacentLeafId = findAdjacentSplitCanvasLeafId(input.state, focusedLeafId, focusDirection);
+        const adjacentLeafId = findAdjacentSplitCanvasLeafId(input.state, focusedLeafId, focusDirection, input.geometry);
         if (adjacentLeafId) {
             input.dispatch({ type: 'focusLeaf', leafId: adjacentLeafId });
         }

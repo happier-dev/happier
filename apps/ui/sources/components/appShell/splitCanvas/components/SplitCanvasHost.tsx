@@ -322,13 +322,6 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
         props.onRequestSplitLeaf?.({ leafId, direction, ...(measurement ?? {}) });
     }, [props.onRequestSplitLeaf, readSplitMeasurement]);
 
-    useSplitCanvasKeyboard({
-        enabled: keyboardEnabled,
-        state: props.state,
-        dispatch: props.dispatch,
-        onSplit: props.onRequestSplitLeaf ? handleSplitRequest : undefined,
-    });
-
     // An edge is offered only where the pane can really split: the pane keeps its minimum and the
     // new pane gets one too (every pane here sizes by the same leaf minimum). Below that the whole
     // pane is the centre (lab C2s "Too narrow to split").
@@ -458,6 +451,14 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
             resolveRatio: (node, size) => resolveSplitRatio(liveRatios[node.id] ?? node.ratio, splitNodeSizing(node, size, props.getLeafMinimumSizePx, dividerSizePx, subtreeMinimums)),
         });
     }, [dividerSizePx, hasLiveRatios, hostSize?.height, hostSize?.width, liveRatios, normalLeafRects, props.getLeafMinimumSizePx, props.state.root, subtreeMinimums]);
+    useSplitCanvasKeyboard({
+        enabled: keyboardEnabled,
+        state: props.state,
+        geometry: hostSize ? { rects: leafRects, dividerSizePx } : undefined,
+        dispatch: props.dispatch,
+        onSplit: props.onRequestSplitLeaf ? handleSplitRequest : undefined,
+    });
+
     const leafRectsById = React.useMemo(() => new Map(leafRects.map((rect) => [rect.leafId, rect])), [leafRects]);
 
     if (!props.state.root) return null;
