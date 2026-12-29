@@ -7,7 +7,8 @@ import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema,
+  type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -580,6 +581,15 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       } });
     const projection: TokenProjection = {
       accountId: root.accountId, serverId: http.serverId, accountEncryptionMode: mode, isCurrent,
+      ...(mode === 'e2ee' && material ? { resolveProjectTrustRowCipher: async () => {
+        const { createProjectSetupTrustRowCipher } = await import('@/workspaces/projectSetup/projectSetupTrust');
+        const currentness = AccountEncryptionCurrentnessResponseSchema.parse(await request('GET', ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1));
+        if (currentness.mode !== mode) throw new Error('action_forbidden');
+        const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials: storage,
+          signal, shouldContinue: () => live, predecessor: 'read' });
+        return createProjectSetupTrustRowCipher({ mode: admitted.mode, material: admitted.material,
+          writePolicy: admitted.admittedWritePolicy });
+      } } : {}),
       authoringMemoryRowCipher: await createRequesterAuthoringMemoryRowCipher(mode, material),
       projectAccountRowCipher: mode === 'e2ee' && !material ? {
         open: (rowKey, content) => {
