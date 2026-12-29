@@ -1046,7 +1046,14 @@ async function getServerFeaturesSnapshotWithRetry(
                 // Publish their failure so subscribers leave cold Loading and can recover.
                 return publishSnapshot({ status: 'error', reason: 'network' });
             } finally {
-                if (releaseExplicitTransport) await releaseExplicitTransport();
+                if (releaseExplicitTransport) {
+                    try {
+                        await releaseExplicitTransport();
+                    } catch {
+                        // The carrier owner retains a failed release for its next drain.
+                        console.warn('[serverFeaturesClient] Feature transport release failed');
+                    }
+                }
             }
         }
     }
