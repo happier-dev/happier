@@ -855,8 +855,9 @@ describe('scoped workflow claim admission', () => {
     const capturedPull = capturedRepositoryPullRequestEvent.payload.pull_request;
     const merged = state === 'unmerged' || state === 'merged';
     const mergeCommitSha = 'c'.repeat(40);
-    const repository = { id: 77, full_name: 'acme/widgets' };
-    const rawPull = { ...capturedPull, state: 'open', html_url: 'https://github.com/acme/widgets/pull/33', title: 'Update widgets',
+    const savedRepository = { id: 77, full_name: 'acme/widgets' };
+    const repository = state === 'current' ? { id: 78, full_name: 'acme/other' } : savedRepository;
+    const rawPull = { ...capturedPull, state: 'open', html_url: `https://github.com/${repository.full_name}/pull/33`, title: 'Update widgets',
       created_at: capturedRepositoryPullRequestEvent.created_at,
       base: { ...capturedPull.base, repo: repository }, head: { ...capturedPull.head, repo: repository },
       user: { id: 99, login: 'fixture-actor', type: 'User' } };
@@ -870,13 +871,17 @@ describe('scoped workflow claim admission', () => {
     const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
       sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
       occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
-    const fetcher = vi.fn(async () => state === 'unavailable'
-      ? Response.json({ message: 'Resource not accessible by integration' }, { status: 403 })
-      : Response.json({
-        ...rawPull, head: { ...rawPull.head, sha: state === 'advanced' ? 'f'.repeat(40) : rawPull.head.sha,
-          repo: state === 'fork' ? { id: 78, full_name: 'contributor/widgets' } : repository },
+    const fetcher = vi.fn(async (url: string | URL | Request) => {
+      if (state === 'unavailable') return Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
+      const fetchedRepository = String(url).includes('/acme/other/') ? repository : savedRepository;
+      return Response.json({
+        ...rawPull, html_url: `https://github.com/${fetchedRepository.full_name}/pull/33`,
+        base: { ...rawPull.base, repo: fetchedRepository },
+        head: { ...rawPull.head, sha: state === 'advanced' ? 'f'.repeat(40) : rawPull.head.sha,
+          repo: state === 'fork' ? { id: 78, full_name: 'contributor/widgets' } : fetchedRepository },
         ...(state === 'merged' ? { state: 'closed', merged: true, merge_commit_sha: mergeCommitSha } : {}),
-      }));
+      });
+    });
     const adapter = createGithubRestAdapter({ fetcher, resolveToken: async () => ({ kind: 'available', token: 'fixture' }) });
     const workspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(async () => ({ ok: false, code: 'workspace_unavailable' }));
     const harness = admissionHarness(workspace, undefined, undefined, undefined, async ({ repository, number, signal }) =>
@@ -888,7 +893,16 @@ describe('scoped workflow claim admission', () => {
         reference: { number }, ...(signal ? { signal } : {}),
       }));
     const triggerId = AutomationTriggerIdSchema.parse('github-pr-trigger');
-    const pending = { ...claim(definition), automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+    const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, automationId: 'automation-1', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+        eventRef: event.eventRef, sourceSelectorId: evidence.sourceSelectorId },
+      definition: { v: 1, sourceInstanceId: event.sourceInstanceId, displayLabel: 'GitHub pull request',
+        filter: null, maximumObservationAgeMs: 60_000, sourceConfig: { v: 1, credentialRef: null,
+          repository: { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' } },
+      },
+    }));
+    const pending = { ...claim(definition), triggerDefinitionEnvelope, automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
       automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
         occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
         evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } }) };

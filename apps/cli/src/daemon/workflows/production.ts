@@ -2585,6 +2585,17 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const matchedOccurrence = occurrence?.success && matchesCauseEvidence(claim.automationCause, occurrence.data)
         ? occurrence.data : undefined;
       const cause = claim.automationCause;
+      const savedTriggerPayload = openedContent.triggerDefinition;
+      const openedPluginTrigger = cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
+        && (!restricted || (savedTriggerPayload !== null && typeof savedTriggerPayload === 'object' && 'binding' in savedTriggerPayload))
+        ? readAutomationTriggerDefinitionStoredPayloadV1({
+          binding: {
+            v: 1, automationId: claim.automationId, triggerId: cause.triggerId,
+            triggerRevision: cause.triggerRevision, triggerKind: 'pluginEvent',
+            eventRef: cause.evidence.eventRef, sourceSelectorId: cause.evidence.sourceSelectorId,
+          },
+          payload: savedTriggerPayload,
+        }) : undefined;
       const isHomeMonitor = cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
         && isHomeMonitorEventV1(cause.evidence.eventRef);
       // A Home check starts with the saved approvals, so nothing but the Home's own status may carry its name.
@@ -2594,8 +2605,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let admissionRevision = claim.expectedRevision;
       if (cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent') {
         // The daemon starts without loading any plugin's code; only an event-started Run needs these.
-        const { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubPullRequestChecksHead } =
-          await import('@happier-dev/plugins-scm-github/daemon');
+        const { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubPullRequestChecksHead,
+          parseGithubRepositorySourceConfig } = await import('@happier-dev/plugins-scm-github/daemon');
         const payload = matchedOccurrence?.payload;
         const prPayload = isWorkflowJsonObject(payload) ? payload.pullRequest : undefined;
         const id = cause.evidence.eventRef.localId;
@@ -2681,15 +2692,19 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             // Only somebody with write access can push a branch of the repository itself. A source the forge doesn't name waits like a fork.
             let park = !mergeCommitSha && !checksEvent && (!pr.success
               || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
-            if (!park && !restricted && params.readGithubPullRequestForAdmission
+            if (!park && !restricted && params.readGithubPullRequestForAdmission && openedPluginTrigger?.kind === 'available'
               && cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) {
-              const githubRepository = normalizeScmHostingRepositoryIdentity({
-                kind: 'github', deployment: pr.success ? pr.data.baseRepository.deployment : 'https://github.com',
-                repository: admissionFacts.data.repository,
-              });
-              if (!githubRepository || (pr.success && pr.data.baseRepository.kind !== 'github')) {
-                return await refuseMissingPullRequestHead();
+              let repository: string;
+              try {
+                const sourceConfig = asRecord(asRecord(openedPluginTrigger.definition).sourceConfig);
+                repository = parseGithubRepositorySourceConfig(sourceConfig.repository).nameWithOwner;
+              } catch {
+                return refuse('trigger_definition', 'content_unavailable');
               }
+              const githubRepository = normalizeScmHostingRepositoryIdentity({
+                kind: 'github', deployment: 'https://github.com', repository,
+              });
+              if (!githubRepository) return await refuseMissingPullRequestHead();
               const current = await params.readGithubPullRequestForAdmission({
                 repository: githubRepository, number: admissionFacts.data.number, ...(claim.signal ? { signal: claim.signal } : {}),
               }).catch(() => {
@@ -2958,27 +2973,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? projectWorkflowActionTriggerEventOccurrenceV1(actionEvidence)
         : pluginEventOccurrence ?? projectWorkflowSessionAttentionEventOccurrenceV1(claim.automationCause);
       let triggerDefaultApprovalProfileId: string | null | undefined;
-      let triggerDefContent = openedContent.triggerDefinition;
+      let triggerDefContent = savedTriggerPayload;
       const approvalCause = claim.automationCause;
       // The Home keeps its check definition. Other encrypted events need the saved private definition.
       if (accountWitness.mode === 'e2ee' && triggerDefContent === null && !claim.inlineAutomationAction
         && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeMonitor) {
         return refuse('trigger_definition', 'content_unavailable');
       }
-      if (approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent'
-        && (!restricted || (triggerDefContent !== null && typeof triggerDefContent === 'object' && 'binding' in triggerDefContent))) {
-        const openedTrigger = readAutomationTriggerDefinitionStoredPayloadV1({
-          binding: {
-            v: 1, automationId: claim.automationId, triggerId: approvalCause.triggerId,
-            triggerRevision: approvalCause.triggerRevision, triggerKind: 'pluginEvent',
-            eventRef: approvalCause.evidence.eventRef, sourceSelectorId: approvalCause.evidence.sourceSelectorId,
-          },
-          payload: triggerDefContent,
-        });
-        if (openedTrigger.kind !== 'available' && (claim.triggerDefinitionEnvelope != null || triggerDefContent !== null)) {
+      if (openedPluginTrigger) {
+        if (openedPluginTrigger.kind !== 'available' && (claim.triggerDefinitionEnvelope != null || triggerDefContent !== null)) {
           return refuse('trigger_definition', 'content_unavailable');
         }
-        triggerDefContent = openedTrigger.kind === 'available' ? openedTrigger.definition : null;
+        triggerDefContent = openedPluginTrigger.kind === 'available' ? openedPluginTrigger.definition : null;
       } else if (approvalCause.kind === 'conversation' && approvalCause.triggerId !== undefined
         && (claim.triggerDefinitionEnvelope != null || triggerDefContent !== null)) {
         const occurrence = AutomationConversationOccurrenceEvidenceV1Schema.safeParse(evidenceContent);
