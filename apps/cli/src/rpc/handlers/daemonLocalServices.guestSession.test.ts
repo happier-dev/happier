@@ -252,17 +252,21 @@ describe("Services ingress admission of a guest's own Session", () => {
   it('watches only the guest Session’s program occurrences through replacements and port changes', async () => {
     const { watch, publish, asGuest, ownProgram, listener, inventoryRegistry, rpc } = setup();
     const first = { ...ownProgram, id: 'first-worker', command: 'guest-private-command' };
-    const replacement = { ...first, id: 'replacement-worker', pid: first.pid + 1 };
+    const replacement = { ...first, id: 'replacement-worker', pid: first.pid + 1, command: 'guest-private-command replacement' };
+    const sibling = { ...first, id: 'same-name-worker', pid: first.pid + 2, command: 'guest-private-command sibling' };
     const sameGuestsOtherSession = { ...first, id: 'different-session-worker', sessionId: 'another-guest-session' };
     const ownersWorker = { ...first, id: 'owner-worker', sessionId: 'owner-session',
       command: 'owner-private-command', label: 'Owner private worker', workspacePath: '/private-owner-folder' };
     const requestId = randomUUID();
     const subscribed = vi.spyOn(inventoryRegistry, 'subscribe');
     try {
-      publish([first, sameGuestsOtherSession, ownersWorker]);
+      publish([first, sibling, sameGuestsOtherSession, ownersWorker]);
       const open = await watch('guest-session');
       expect(open).toMatchObject({ protocolVersion: 1, changed: true,
-        summary: { programs: [{ id: first.id, label: first.label, ports: [] }] } });
+        summary: { programs: [
+          { id: first.id, label: first.label, pid: first.pid, ports: [] },
+          { id: sibling.id, label: first.label, pid: sibling.pid, ports: [] },
+        ] } });
       const read = async (result: Promise<unknown>) => {
         const response = DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.parse(await result);
         if (!response.changed) throw new Error('Expected the projected program list to change');
@@ -277,9 +281,12 @@ describe("Services ingress admission of a guest's own Session", () => {
       };
       const replaced = parkedWatch(held);
       await replaced.parked;
-      publish([replacement, sameGuestsOtherSession, ownersWorker]);
+      publish([replacement, sibling, sameGuestsOtherSession, ownersWorker]);
       const afterReplacement = await replaced.response();
-      expect(afterReplacement).toMatchObject({ programs: [{ id: replacement.id, label: first.label, ports: [] }] });
+      expect(afterReplacement).toMatchObject({ programs: [
+        { id: replacement.id, label: first.label, pid: replacement.pid, ports: [] },
+        { id: sibling.id, label: first.label, pid: sibling.pid, ports: [] },
+      ] });
 
       const gained = parkedWatch(afterReplacement);
       await gained.parked;
@@ -290,7 +297,7 @@ describe("Services ingress admission of a guest's own Session", () => {
       const lost = parkedWatch(afterGain);
       await lost.parked;
       publish([replacement, sameGuestsOtherSession, ownersWorker]);
-      await expect(lost.response()).resolves.toMatchObject({ programs: [{ id: replacement.id, ports: [] }] });
+      await expect(lost.response()).resolves.toMatchObject({ programs: [{ id: replacement.id, pid: replacement.pid, ports: [] }] });
       await expect(watch('owner-session')).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
       await expect(asGuest(RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT, { machineId: 'machine_1' }))
         .resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
@@ -302,7 +309,7 @@ describe("Services ingress admission of a guest's own Session", () => {
 
   it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')(
     'stops the guest’s exact program tree and leaves same-named programs of other Sessions alive', async () => {
-      const { publish, stop, ownProgram, runtime } = setup();
+      const { publish, stop, watch, ownProgram, runtime } = setup();
       const workerSource = "setInterval(() => {}, 1_000)";
       const root = spawnInlineNodeTestProcess(
         `const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(workerSource)}], { stdio: 'ignore' });
@@ -324,7 +331,11 @@ describe("Services ingress admission of a guest's own Session", () => {
         await expect(stop('replaced-worker')).resolves.toMatchObject({ status: 'denied', reasonCode: 'unknown_inventory_entry' });
         await expect(stop(otherSession.id, otherSession.sessionId, 'guest-session'))
           .resolves.toMatchObject({ status: 'denied', reasonCode: 'unknown_inventory_entry' });
-        expect(LocalServiceActionResultV1Schema.parse(await stop(program.id))).toMatchObject({ status: 'succeeded' });
+        const opened = DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.parse(await watch('guest-session'));
+        if (!opened.changed) throw new Error('Expected the projected program list');
+        const selected = opened.summary.programs?.find(row => 'pid' in row && row.pid === pid);
+        expect(selected?.id).toBe(program.id);
+        expect(LocalServiceActionResultV1Schema.parse(await stop(selected!.id))).toMatchObject({ status: 'succeeded' });
         expect(await waitForProcessExit(pid)).toBe(true);
         expect(await waitForProcessExit(childPid)).toBe(true);
         expect(isPidAlive(sibling.pid!)).toBe(true);

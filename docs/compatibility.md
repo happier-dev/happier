@@ -5461,6 +5461,14 @@ readers reject the new field; the inspected 0.2 frontier at
 `1321319f311da3d44931afd39eeac7252b6350a4` has no local-service inventory watch contract.
 No persistence, protocol epoch, fallback transport or released compatibility adapter changes.
 
+## Guest Session program PIDs (unreleased 0.3)
+
+The expanded guest Session program watch can carry an optional PID on each
+scoped row. The app displays it using the existing Running Programs metadata.
+Older daemons can omit the PID. Earlier strict development apps reject rows
+with the field, so update the app before the daemon. Stop uses the existing
+occurrence ID and Session admission.
+
 ## Continuation Session read authorization (unreleased 0.3)
 
 Continuation inspection, batch inspection and transition brief preview require

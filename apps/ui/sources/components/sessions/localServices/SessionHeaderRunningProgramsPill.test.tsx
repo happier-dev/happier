@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { LocalServiceInventorySnapshotV1, LocalServiceSessionProgramSummaryV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import { LocalServiceSessionProgramSummaryV1Schema, type LocalServiceInventorySnapshotV1, type LocalServiceSessionProgramSummaryV1, type SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { DetailsTabHeaderActionsCompactContext } from '@/components/appShell/panes/details/header/DetailsTabHeader';
@@ -251,23 +251,34 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(screen.getTextContent()).toBe('1 preview');
     });
 
-    it('shows the guest’s portless occurrence and stops it by its exact Session target', async () => {
+    it('distinguishes same-name guest programs by PID and stops the selected occurrence', async () => {
         inventoryGeneration = null;
         inventoryRefreshState = 'unavailable';
-        sessionSummaryMock.mockImplementation(({ enabled, includePrograms }) => enabled ? {
+        sessionSummaryMock.mockImplementation(({ enabled, includePrograms }) => enabled ? LocalServiceSessionProgramSummaryV1Schema.parse({
             runningCount: 1, ports: [],
-            ...(includePrograms ? { programs: [{ id: 'guest-worker', label: 'Worker', ports: [] }] } : {}),
-        } : null);
+            ...(includePrograms ? { programs: [
+                { id: 'guest-worker', label: 'Worker', pid: 2101, ports: [] },
+                { id: 'guest-worker-two', label: 'Worker', pid: 2102, ports: [] },
+                { id: 'older-worker', label: 'Sleep', ports: [] },
+            ] } : {}),
+        }) : null);
         const screen = await renderScreen(
             <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
         );
         await screen.pressByTestIdAsync('session-running-programs-pill');
-        expect(screen.findByTestId('session-program-row-guest-worker')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('Worker');
+        const rowText = (id: string) => {
+            const row = screen.findByTestId(`session-program-row-${id}`);
+            if (!row) throw new Error(`Missing program row ${id}`);
+            return screen.getTextContent(row);
+        };
+        expect(rowText('guest-worker')).toContain(t('localServices.runningPrograms.pid', { pid: 2101 }));
+        expect(rowText('guest-worker-two')).toContain(t('localServices.runningPrograms.pid', { pid: 2102 }));
+        expect(rowText('older-worker')).toContain('Sleep');
+        expect(rowText('older-worker')).not.toContain('PID');
         expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
-        await screen.pressByTestIdAsync('session-program-stop-guest-worker');
+        await screen.pressByTestIdAsync('session-program-stop-guest-worker-two');
         expect(onTerminateDetectedServiceMock).toHaveBeenCalledExactlyOnceWith({
-            kind: 'background_program', id: 'guest-worker', sessionId: 'sess-1',
+            kind: 'background_program', id: 'guest-worker-two', sessionId: 'sess-1',
         });
     });
 

@@ -199,7 +199,7 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                         const programPorts = listedIds ? program.ports.filter(port => listedIds.has(port.inventoryId)) : program.ports;
                         hasUnlistedProgram ||= programPorts.length === 0;
                         for (const port of programPorts) ports.add(port.port);
-                        projectedPrograms?.push({ id: program.id, label: program.label,
+                        projectedPrograms?.push({ id: program.id, label: program.label, pid: program.pid,
                             ports: programPorts.map(({ inventoryId, port }) => ({ inventoryId, port })),
                         });
                     }

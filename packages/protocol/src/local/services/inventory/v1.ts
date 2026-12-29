@@ -317,6 +317,7 @@ export const LocalServiceSessionProgramSummaryV1Schema = lazyZodSchema(() => z.s
   programs: z.optional(z.array(z.strictObject({
     id: SessionBackgroundProgramV1Schema.shape.id,
     label: SessionBackgroundProgramV1Schema.shape.label,
+    pid: z.optional(SessionBackgroundProgramV1Schema.shape.pid),
     ports: z.array(z.pick(SessionBackgroundProgramPortV1Schema, { inventoryId: true, port: true })),
   }))),
 }));
