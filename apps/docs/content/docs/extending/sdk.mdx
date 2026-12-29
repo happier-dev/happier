@@ -140,6 +140,17 @@ rejects with a `HappierTransportError` with code
 For Session discovery, `client.sessions.list({ folderIds, tagIds })` matches
 any supplied folder and any supplied tag, combining the two selectors with AND.
 Folders match exact membership, without including descendants.
+
+On an encrypted Account, a token that grants named Sessions and no computers
+gets one lookup per granted Session. If some lookups fail, `unavailableSources`
+lists the affected Session IDs and their typed errors. Deleted Sessions and
+Sessions excluded by the query are omitted. If every remaining lookup fails,
+the call throws the first refusal.
+
+For this joined result, `hasNext: true` means more matching Sessions exist.
+Run the same query with a larger `limit`, or omit `limit` to return all rows
+the lookups produced. The joined result returns `nextCursor: null`.
+
 If an encrypted Session Action read with an Account API token returns `client_required`,
 use a keyed Happier client such as the signed-in CLI or daemon, or an Agent in a Session.
 

@@ -44,6 +44,7 @@ export {
   type HappierMachineSessions,
   type HappierSession,
   type HappierSessionListInput,
+  type HappierSessionListResult,
   type HappierSessionSendAndWaitInput,
   type HappierSessionSpawnInput,
   type HappierSessionSpawnOptions,

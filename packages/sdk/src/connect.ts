@@ -807,7 +807,11 @@ function createClient(
             : 'ordinary',
         params.requestId,
       );
-      const code = transportError.code;
+      // Session detail uses its own closed 404 body before an exact limited-token
+      // Action can seal the request. Preserve the same absence code as the Action.
+      const sessionNotFound = params.readEmbedRecipient && response.statusCode === 404
+        && (await import('@happier-dev/protocol/sessions/control/contract')).V2SessionByIdNotFoundSchema.safeParse(body).success;
+      const code = sessionNotFound ? 'session_not_found' : transportError.code;
       const { isSessionWithoutRequesterSignInCauseV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } =
         await import('@happier-dev/protocol/auth/restrictedMachineCredentialScope');
       const { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } = await import('@happier-dev/protocol/machines/machineAccessV1');

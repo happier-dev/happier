@@ -1700,6 +1700,15 @@ document revisions, metadata layout, storage mode and viewer key envelope.
 Agent-state tombstone without confusing it with an omitted owner document.
 Detail, lookup-by-tag and snapshot-batch reads retain the full record contract.
 
+The 0.3 fluent SDK joins exact `session.list` lookups for tokens granting
+named Sessions and no computers on E2EE Accounts. Its optional
+`unavailableSources` field pairs each failed grant ID with the SDK's typed
+refusal. A `session_not_found` outcome and an empty matching page contribute
+zero rows. If no lookup returns a page and a refusal remains, the SDK throws
+that refusal. The join reports source continuation and client-side truncation
+through `hasNext`. Its cursor is null. Callers can increase or omit `limit`
+to request a wider result. This field belongs to the fluent SDK result.
+
 The 0.3 development cold-display extension adds nullable `displayProjectionV1` on
 that same Session row: `{v: 1, sourceMetadataVersion, metadataLayoutVersion: 1,
 shared, owner?}`. The shared leaf uses the Session's explicit content mode; the

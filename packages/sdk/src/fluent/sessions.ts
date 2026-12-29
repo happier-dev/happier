@@ -155,11 +155,20 @@ export class HappierSessionInitialInputError<TOptions extends ActionExecutionOpt
   }
 }
 
+/** A fluent Session list, including any named grant sources that could not answer. */
+export type HappierSessionListResult = PublicActionResultById['session.list'] & Readonly<{
+  unavailableSources?: readonly Readonly<{
+    kind: 'session';
+    id: string;
+    cause: HappierActionError | HappierTransportError;
+  }>[];
+}>;
+
 export type HappierSessions<TOptions extends ActionExecutionOptions = ActionExecutionOptions> = Readonly<{
   list: (
     input?: HappierSessionListInput,
     options?: TOptions,
-  ) => Promise<PublicActionResultById['session.list']>;
+  ) => Promise<HappierSessionListResult>;
   spawn: (
     input: HappierSessionSpawnInput,
     options?: TOptions,
@@ -312,17 +321,36 @@ export function createSessions<TOptions extends ActionExecutionOptions = ActionE
       })));
       options?.signal?.throwIfAborted();
       const answered = results.filter(result => result.status === 'fulfilled');
-      const refusal = results.find(result => result.status === 'rejected');
-      if (answered.length === 0 && refusal) throw refusal.reason;
+      const failures = results.flatMap((result, index) => {
+        if (result.status === 'fulfilled') return [];
+        const cause: unknown = result.reason;
+        const typed = cause instanceof HappierActionError || cause instanceof HappierTransportError;
+        if (typed && cause.code === 'session_not_found') return [];
+        return [{
+          kind: 'session' as const,
+          id: granted[index]!,
+          original: cause,
+          cause: typed ? cause : new HappierTransportError('Session lookup failed.'),
+        }];
+      });
+      if (answered.length === 0 && failures.length > 0) throw failures[0]!.original;
       const [{ markSessionListQueryResultV1 }, { SessionListResultSchema }] = await Promise.all([
         import('@happier-dev/protocol/sessions/awareness/action'),
         import('@happier-dev/protocol/sessions/control/listResult'),
       ]);
-      const sessions = answered.flatMap(({ value }) => SessionListResultSchema.parse(value).sessions)
+      const pages = answered.map(({ value }) => SessionListResultSchema.parse(value));
+      const sessions = pages.flatMap(page => page.sessions)
         .sort((a, b) => b.activeAt - a.activeAt || b.id.localeCompare(a.id));
       return markSessionListQueryResultV1({
-        sessions: sessions.slice(0, limit), nextCursor: null, hasNext: false,
-        attentionNextCursor: null, attentionHasNext: false,
+        sessions: sessions.slice(0, limit),
+        nextCursor: null,
+        hasNext: (limit !== undefined && sessions.length > limit)
+          || pages.some(page => page.hasNext === true || page.nextCursor != null),
+        attentionNextCursor: null,
+        attentionHasNext: false,
+        ...(failures.length === 0 ? {} : {
+          unavailableSources: failures.map(({ kind, id, cause }) => ({ kind, id, cause })),
+        }),
       });
     },
     async spawn(input: HappierSessionSpawnInput, options?: TOptions) {

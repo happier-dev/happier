@@ -44,6 +44,7 @@ Declaration: `dist/index.d.ts`
 - type `HappierSessionExecutionRuns` from `dist/index.d.ts`
 - value `HappierSessionInitialInputError` from `dist/index.d.ts`
 - type `HappierSessionListInput` from `dist/index.d.ts`
+- type `HappierSessionListResult` from `dist/index.d.ts`
 - type `HappierSessionLiveOptions` from `dist/index.d.ts`
 - type `HappierSessionSendAndWaitInput` from `dist/index.d.ts`
 - type `HappierSessionSnapshot` from `dist/index.d.ts`

@@ -266,6 +266,16 @@ const page = await happier.sessions.list({
 Folder ids match exact membership, not descendants. Each folder/tag selector
 matches any supplied id; supplying both selectors combines them with AND.
 
+On an encrypted Account, a token that grants named Sessions and no computers
+gets one lookup per granted Session. If some lookups fail, `unavailableSources`
+lists the affected Session IDs and their typed errors. Deleted Sessions and
+Sessions excluded by the query are omitted. If every remaining lookup fails,
+the call throws the first refusal.
+
+For this joined result, `hasNext: true` means more matching Sessions exist.
+Run the same query with a larger `limit`, or omit `limit` to return all rows
+the lookups produced. The joined result returns `nextCursor: null`.
+
 `HappierActionError` means the Action API admitted the request but could not
 produce its typed Action result, either because the Action failed or because
 it requires approval. `HappierTransportError` instead means the SDK could not

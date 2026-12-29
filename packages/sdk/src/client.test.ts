@@ -623,6 +623,7 @@ describe('Happier SDK client', () => {
       }
       if (path === '/v1/machines') return response([]);
       if (path === '/v2/sessions/older-session') return response({ error: 'session_key_pending' }, 409);
+      if (path === '/v2/sessions/gone-session') return response({ error: 'Session not found' }, 404);
       calls.push(String(init?.body));
       return response({ error: 'stopped_here' }, 409);
     }));
@@ -631,6 +632,8 @@ describe('Happier SDK client', () => {
       // A Session the token neither started nor was given: its person chooses it in Happier.
       await expect(client.machine('laptop').sessions.get('older-session').send('hello'))
         .rejects.toMatchObject({ code: 'session_key_pending', status: 409, message: API_TOKEN_SESSION_NOT_INCLUDED_REFUSAL });
+      await expect(client.machine('laptop').sessions.get('gone-session').send('hello'))
+        .rejects.toMatchObject({ code: 'session_not_found', status: 404 });
       await expect(client.machine('server').sessions.list()).rejects.toThrow(API_TOKEN_COMPUTER_NOT_INCLUDED_REFUSAL);
       // The Home no longer holds a statement for the token's rules.
       served = access;
