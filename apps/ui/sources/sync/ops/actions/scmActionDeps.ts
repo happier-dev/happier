@@ -1,3 +1,4 @@
+import { readScmLiveReviewedMarksSource } from '@happier-dev/protocol/scm/reviewedMarks';
 import { buildFileDiffRequest } from '@/scm/diff/fetchUnifiedDiffForPath';
 import { getActionSpec, requiresExplicitScmMachineTarget, isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { getScmRpcSideEffectClass, type ScmCommitCreateActionInput } from '@happier-dev/protocol/actions/scmGitActionSpecs';
@@ -7,7 +8,7 @@ import { ScmDiffSummaryResultClearInputSchema, ScmDiffSummaryResultResponseSchem
 import { ScmWorktreeRemoveResponseSchema } from '@happier-dev/protocol/scm/worktrees';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
-import { ScmComparisonCaptureOutputSchema, ScmReviewedMarkInputSchema, ScmReviewedUnmarkInputSchema, buildScmReviewedMarksKey, createScmReviewedMarksRecordPort, buildScmComparisonSourceKey, buildScmReviewScopeId, buildReviewUnits, ScmStatusSnapshotResponseSchema, ScmDiffFileResponseSchema, type ScmReviewedMarksSource } from '@happier-dev/protocol/scm';
+import { ScmComparisonCaptureOutputSchema, ScmReviewedMarkInputSchema, ScmReviewedUnmarkInputSchema, buildScmReviewedMarksKey, createScmReviewedMarksRecordPort, buildScmComparisonSourceKey, buildScmReviewScopeId, ScmStatusSnapshotResponseSchema, ScmDiffFileResponseSchema, type ScmReviewedMarksSource } from '@happier-dev/protocol/scm';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ScmComparison, ScmReviewedUnmarkInput } from '@happier-dev/protocol/scm';
 import { RPC_METHODS, resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/rpc';
@@ -116,15 +117,15 @@ export function createUiScmAction(
                     const repositoryRootPath = snapshot.repo.rootPath;
                     if (repositoryRootPath === null || repositoryRootPath !== selection.cwd) return null;
                     if ('reset' in selection) return { repositoryRootPath, source: selection.source, changeKeys: [] } satisfies ScmReviewedMarksSource;
-                    const groups = await Promise.all(snapshot.entries.map(async entry => (await Promise.all(snapshot.capabilities.supportedDiffAreas.map(async area => {
-                        const request = buildFileDiffRequest({ path: entry.path, diffArea: area, file: { oldPath: entry.previousPath ?? undefined } });
-                        const diff = ScmDiffFileResponseSchema.safeParse(await read(RPC_METHODS.SCM_DIFF_FILE, { cwd: selection.cwd, ...request }));
-                        account.assertCurrent();
-                        if (!diff.success || !diff.data.success) throw new Error('Live change evidence is unavailable.');
-                        const layer = area === 'both' ? 'combined' : area === 'included' ? 'staged' : entry.kind === 'untracked' ? 'untracked' : 'unstaged';
-                        return buildReviewUnits(entry.path, layer, diff.data.diff ?? '').map(unit => unit.key);
-                    }))).flat()));
-                    return { repositoryRootPath, source: selection.source, changeKeys: groups.flat() } satisfies ScmReviewedMarksSource;
+                    return readScmLiveReviewedMarksSource({ repositoryRootPath, source: selection.source, snapshot,
+                        readDiff: async (entry, diffArea) => {
+                            const request = buildFileDiffRequest({ path: entry.path, diffArea, file: { oldPath: entry.previousPath ?? undefined } });
+                            const diff = ScmDiffFileResponseSchema.safeParse(await read(RPC_METHODS.SCM_DIFF_FILE, { cwd: selection.cwd, ...request }));
+                            account.assertCurrent();
+                            if (!diff.success || !diff.data.success) throw new Error('Live change evidence is unavailable.');
+                            return diff.data.diff ?? '';
+                        },
+                    });
                 }
                 if ('v' in selection && selection.comparisonId) {
                     const captured = ScmComparisonCaptureOutputSchema.safeParse(await read(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, {

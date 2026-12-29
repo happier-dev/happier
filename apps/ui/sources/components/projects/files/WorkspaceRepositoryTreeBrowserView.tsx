@@ -893,6 +893,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                     onOpenFile={handleTreeOpenFile}
                     onOpenFilePinned={handleTreeOpenFilePinned}
                     scmSnapshot={effectiveScmSnapshot}
+                    reviewChanges={!widget && !props.folderPage && !props.onRequestClose}
                     pathMapping={pathMapping}
                     repositoryFileNavigation={repositoryFileNavigation}
                     webFileDropEnabled={transferActionsAvailable && Platform.OS === 'web'}

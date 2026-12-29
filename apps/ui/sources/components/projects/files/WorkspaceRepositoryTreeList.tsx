@@ -41,7 +41,8 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useLiveFileWriteAgentLabels } from '@/components/workspaces/files/useWorkspaceFileWriteTabPresentation';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { RepositoryTreeReviewedBadge, useRepositoryTreeReviewedEntries } from './RepositoryTreeReviewedBadge';
 import { HAPPIER_TREE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { SelectionCheckState } from '@/components/ui/selection/SelectionCheckGlyph';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -121,6 +122,7 @@ type WorkspaceRepositoryTreeListProps = Readonly<{
     repositoryFileNavigation?: RepositoryTreeFileNavigation;
     onOpenFilePinned?: (fullPath: string) => void;
     scmSnapshot?: ScmWorkingSnapshot | null;
+    reviewChanges?: boolean;
     /** Files browsers may list a workspace rooted inside the repository in SCM status. */
     pathMapping?: RepositoryTreePathMapping;
     /** Trailing per-row actions; the row reveals them (hover/focus/selected; long press on touch). */
@@ -390,6 +392,8 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         return true;
     }, []);
     const badgeIndex = useScmTreeBadgeIndex(props.scmSnapshot ?? null);
+    const reviewSnapshot = props.reviewChanges ? props.scmSnapshot ?? null : null;
+    const review = useRepositoryTreeReviewedEntries(props.scope, reviewSnapshot, props.visible !== false);
     const selectedPath = changedOnly && props.selectedPath != null && props.pathMapping
         ? props.pathMapping.toRepositoryPath(props.selectedPath)
         : props.selectedPath ?? null;
@@ -401,6 +405,8 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         pathMapping: props.pathMapping,
         treeKeyboard,
         badgeIndex,
+        review,
+        reviewSnapshot,
         changedOnly,
         selectedPathStore,
         detailsMode,
@@ -432,6 +438,8 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         props.pathMapping,
         treeKeyboard,
         badgeIndex,
+        review,
+        reviewSnapshot,
         changedOnly,
         selectedPathStore,
         detailsMode,
@@ -517,8 +525,9 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         subtitle: props.renderRowSubtitle,
         visual: rowVisualSignature,
         badgeIndex,
+        review,
         touchPrimaryPointer,
-    }), [badgeIndex, props.fileHref, props.pathMapping, props.repositoryFileNavigation, props.renderRowMetadata, props.renderRowSubtitle, rowVisualSignature, touchPrimaryPointer]);
+    }), [badgeIndex, review, props.fileHref, props.pathMapping, props.repositoryFileNavigation, props.renderRowMetadata, props.renderRowSubtitle, rowVisualSignature, touchPrimaryPointer]);
 
     const renderRow = React.useCallback(({ node, showDivider }: FilesystemBrowserRowRenderInput) => {
         const rowState = rowRenderStateRef.current;
@@ -539,6 +548,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
             )
             : null;
 
+        const reviewedEntry = repositoryPath === null ? undefined : rowState.review.entries.get(repositoryPath);
         const renderActions = rowState.renderRowActions;
         const rowActions = renderActions && (node.type === 'file' || node.type === 'directory')
             ? (control: FilesystemBrowserRowActionsControl) => renderActions(node, control)
@@ -622,6 +632,14 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                         ) : null}
                         {rowState.changeRows || rowState.rowSelection ? <ScmChangePathTag path={node.path} theme={rowState.theme} /> : null}
                         {rowState.changedOnly && badge.isComplete !== false ? <DiffStat added={badge.added} removed={badge.removed} /> : null}
+                        {rowState.reviewSnapshot ? (
+                            <View style={{ width: ICON_SIZE.xxs, height: ICON_SIZE.xxs, alignSelf: 'center' }}>
+                                {reviewedEntry ? <RepositoryTreeReviewedBadge key={rowState.review.presentationKey}
+                                    scope={rowState.workspaceScope} pathMapping={rowState.pathMapping} snapshot={rowState.reviewSnapshot}
+                                    entry={reviewedEntry} marked={rowState.review.marked} refreshOnEntry={rowState.review.refreshOnEntry}
+                                    color={rowState.theme.colors.text.tertiary} testID={`${rowTestId}-reviewed`} /> : null}
+                            </View>
+                        ) : null}
                         {rowState.rowSelection || rowState.changeRows ? null : writingMark ?? (
                             <Text
                                 testID={`${rowTestId}-change`}
