@@ -2276,13 +2276,20 @@ export function subscribeAccountServiceEndpoint(listener: (endpoint: AccountServ
 }
 
 export function setAccountServiceEndpoint(endpoint: AccountServiceEndpointV1): Promise<'managed' | 'saved'> {
+    return prepareAccountServiceEndpointSelection(endpoint)();
+}
+
+// Check the endpoint before credential custody changes. Publish the selection only when the caller commits it.
+export function prepareAccountServiceEndpointSelection(
+    endpoint: AccountServiceEndpointV1,
+): () => Promise<'managed' | 'saved'> {
     const policy = readOrganizationPolicy();
     assertOrganizationPolicyEndpointAllowed(policy, 'accountService', endpoint.url);
     const parsed = parseAccountServiceEndpoint(endpoint);
     if (!parsed) throw new Error('Invalid Account Service endpoint');
     // The policy already selects this service. Keep the underlying preference for policy removal.
-    if (getOrganizationPolicyLock(policy, 'accountService')) return Promise.resolve('managed');
-    return withPersistedStateMutation(() => {
+    if (getOrganizationPolicyLock(policy, 'accountService')) return () => Promise.resolve('managed');
+    return () => withPersistedStateMutation(() => {
         const state = readPersistedState();
         writePersistedState({ ...state, accountServiceEndpoint: parsed });
         notifyIndependentListeners(accountServiceEndpointListeners, [parsed], 'account_service_endpoint_changed');

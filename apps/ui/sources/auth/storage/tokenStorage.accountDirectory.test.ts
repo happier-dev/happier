@@ -25,7 +25,9 @@ const {
     ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY,
     PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY,
 } = tokenStorageModule;
-const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+const { resolveSelectedAccountServiceEndpoint, setAccountServiceEndpoint, upsertServerProfile } =
+    await import('@/sync/domains/server/serverProfiles');
+const { commitAccountServiceCreation } = await import('@/auth/accountDirectory/commitAccountServiceCreation');
 
 /** Fixed clock for pending-record fixtures built at collection time. */
 const PENDING_NOW = 1_000_000;
@@ -107,6 +109,32 @@ describe('TokenStorage Account Directory namespaces', () => {
         invoke.mockClear();
         await expect(TokenStorage.accountDirectoryAuthCredentials.set(target, { token: token('incoming-directory-account', 'refresh') })).resolves.toBe(true);
         expect(invoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toHaveLength(0);
+    });
+
+    it('keeps the previous service selected during a failed mail sign-in save', async () => {
+        const previous = { endpoint: 'https://previous-accounts.test', serverIdentityId: 'srv_previous' };
+        const incoming = { endpoint: 'https://incoming-accounts.test', serverIdentityId: 'srv_incoming' };
+        const signIn = { endpointUrl: incoming.endpoint, serverIdentityId: incoming.serverIdentityId, token: 'incoming-sign-in' };
+        await setAccountServiceEndpoint({ url: previous.endpoint, serverIdentityId: previous.serverIdentityId, source: 'user' });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.set(previous, { token: 'previous-sign-in' })).resolves.toBe(true);
+        const storage = localStorageHandle!;
+        const write = storage.setItemMock.getMockImplementation()!;
+        let failCredentialWrite = true;
+        storage.setItemMock.mockImplementation((key, value) => {
+            if (failCredentialWrite && key.includes(ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY)) throw new Error('Storage write refused');
+            write(key, value);
+        });
+
+        await expect(commitAccountServiceCreation(signIn)).resolves.toBe(false);
+        expect(resolveSelectedAccountServiceEndpoint()).toMatchObject({ url: previous.endpoint, serverIdentityId: previous.serverIdentityId });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(previous)).resolves.toEqual({ token: 'previous-sign-in' });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(incoming)).resolves.toBeNull();
+
+        failCredentialWrite = false;
+        await expect(commitAccountServiceCreation(signIn)).resolves.toBe(true);
+        expect(resolveSelectedAccountServiceEndpoint()).toMatchObject({ url: incoming.endpoint, serverIdentityId: incoming.serverIdentityId });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(incoming)).resolves.toEqual({ token: signIn.token });
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(previous)).resolves.toEqual({ token: 'previous-sign-in' });
     });
 
     it.each(['direct', 'oauth'] as const)('keeps outgoing desktop Account windows when replacement storage fails (%s)', async (entry) => {
