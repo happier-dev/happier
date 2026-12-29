@@ -179,7 +179,7 @@ type AdmittedSessionRunOptions = Readonly<{
     rows: readonly import('@happier-dev/protocol').SessionMessageV1[];
     observeRead(path: string, authorization: string | undefined, rowCount?: number): void;
     /** The guest's Account and the shared Session are encrypted: how Home stores both for them. */
-    guestEncrypted?: Readonly<{ settings: string; row: Readonly<{ metadata: string; dataEncryptionKey: string }> }>;
+    guestEncrypted?: Readonly<{ settings: string; row?: Readonly<{ metadata: string; dataEncryptionKey: string }> }>;
     /** The guest reads through a Team. Home shows that only to a reader that asks for the current access projection. */
     throughTeam?: true;
   }>;
@@ -604,7 +604,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         const { ownerMetadata: _ownerMetadata, ...sharedRow } = parentSessionRow;
         const currentAccess = new URL(request.url, origin).searchParams.get('accessProjectionVersion') === '1';
         if (replay.throughTeam && !currentAccess) return reply.code(404).send({ error: 'Session not found' });
-        return { session: { ...sharedRow, ...(replay.guestEncrypted ? { ...replay.guestEncrypted.row, encryptionMode: 'e2ee' } : {}),
+        return { session: { ...sharedRow, ...(replay.guestEncrypted?.row ? { ...replay.guestEncrypted.row, encryptionMode: 'e2ee' } : {}),
           ...(replay.throughTeam ? { responsibleAccountId: null, responsibleAccount: null, effectiveAccess: { v: 1, level: 'view',
             sources: [{ kind: 'team', teamId: 'team-1', requiredByTeamPolicy: false }], capabilities: projectSessionAccessCapabilitiesV1({ owner: false,
               grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) } } : {}),
