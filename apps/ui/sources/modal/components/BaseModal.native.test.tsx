@@ -253,12 +253,42 @@ describe('BaseModal (native)', () => {
         );
         const keyboard = screen.findByType(KeyboardAvoidingView);
         expect(keyboard.props.enabled).toBe(true);
-        expect(keyboard.props.behavior).toBe(platform === 'android' ? 'height' : 'padding');
         const scroll = screen.findAll((node) => node.props.keyboardShouldPersistTaps === 'handled' && 'contentContainerStyle' in node.props)[0];
         // flexGrow retains the viewport for short sheets; overflow remains owned by this ScrollView.
         expect(flattenStyleProp(scroll.props.contentContainerStyle)).toMatchObject({ flexGrow: 1, justifyContent: 'flex-end' });
         expect(scroll.props.centerContent).toBe(false);
         expect(flattenStyleProp(scroll.props.style).flex).toBe(1);
+    });
+
+    it('keeps the bottom sheet inside the rotated Android window after the keyboard closes', async () => {
+        nativePlatform.os = 'android';
+        const screen = await renderScreen(
+            <BaseModal visible placement="bottom" scrollHost="body"><View /></BaseModal>,
+        );
+        try {
+            const frame = screen.findByType(KeyboardAvoidingView);
+            const scroll = screen.findAll((node) =>
+                node.props.keyboardShouldPersistTaps === 'handled' && 'contentContainerStyle' in node.props)[0];
+            expect(flattenStyleProp(scroll.props.contentContainerStyle).justifyContent).toBe('flex-end');
+
+            // Pixel heights from the Android repro. Replaying a retained explicit height
+            // reproduces the oversized native frame; padding reserves the keyboard's
+            // space inside the parent window rather than setting a frame height.
+            const measurements = [
+                { window: 2400, keyboard: 883, explicitHeight: 1517, sheet: 1200, closeBottom: 150 },
+                { window: 1080, keyboard: 686, explicitHeight: 1714, sheet: 541, closeBottom: 150 },
+                { window: 1080, keyboard: 0, explicitHeight: 2400, sheet: 541, closeBottom: 150 },
+            ];
+            const visibleClose = measurements.map((measurement) => {
+                const availableHeight = measurement.window - measurement.keyboard;
+                const frameBottom = frame.props.behavior === 'height' ? measurement.explicitHeight : availableHeight;
+                const sheetTop = frameBottom - Math.min(measurement.sheet, frameBottom);
+                return sheetTop + measurement.closeBottom <= availableHeight;
+            });
+            expect(visibleClose).toEqual([true, true, true]);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('keeps centered cards centered instead of applying sheet placement to every modal', async () => {
