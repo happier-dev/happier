@@ -76,6 +76,7 @@ const shared = vi.hoisted(() => ({
     confirm: vi.fn(async (): Promise<boolean> => true),
     setTheme: vi.fn(),
     themes: null as Record<'light' | 'dark', Theme> | null,
+    phone: false,
 }));
 
 vi.mock('react-native', async () => {
@@ -83,7 +84,7 @@ vi.mock('react-native', async () => {
     const viewport = { width: 1200, height: 900, scale: 1, fontScale: 1 };
     return createReactNativeWebMock({
         Appearance: { getColorScheme: () => 'light' },
-        Dimensions: { get: () => viewport },
+        Dimensions: { get: () => shared.phone ? { ...viewport, width: 390 } : viewport },
     });
 });
 vi.mock('react-native-unistyles', async () => {
@@ -129,6 +130,7 @@ afterEach(async () => {
     account = undefined;
     storage.setState(initialStorage, true);
     browser.restore();
+    shared.phone = false;
     shared.confirm.mockReset();
     shared.confirm.mockImplementation(async () => true);
 });
@@ -136,7 +138,7 @@ afterEach(async () => {
 const { default: AppearanceSettingsScreen } = await import('@/app/(app)/settings/appearance');
 const { ThemeProfileRuntimeSync } = await import('@/theme/ThemeProfileRuntimeSync');
 
-async function mountReset(actionsSettingsV1: unknown = { v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] } }) {
+async function mountReset(actionsSettingsV1: unknown = { v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] } }, phone = false) {
     setReducedMotionPreferenceOverride(true);
     const fixture = nonDefaultAppearanceState();
     account = await createSecretSettingsTestHarness({ token: createAccountTokenForTests('account-a', { currentAccount: true }),
@@ -155,17 +157,47 @@ async function mountReset(actionsSettingsV1: unknown = { v: 1, approvalWaivedSur
     storage.getState().applyLocalSettings(localSettingsParse(fixture));
     const { lightTheme, darkTheme } = await import('@/theme');
     shared.themes = { light: lightTheme, dark: darkTheme };
-    const screen = await renderSettingsView(
-        <InjectedAuthProvider credentials={account.credentials}><ThemeProfileRuntimeSync />
-            {React.createElement(AppearanceSettingsScreen)}</InjectedAuthProvider>,
-        { flushOptions: { cycles: 0 } },
-    );
+    const page = <InjectedAuthProvider credentials={account.credentials}><ThemeProfileRuntimeSync />
+        <AppearanceSettingsScreen /></InjectedAuthProvider>;
+    const options = { flushOptions: { cycles: 0 } };
+    let screen;
+    if (phone) {
+        shared.phone = true;
+        const { APPEARANCE_SETTINGS } = await import('@/components/settings/appearance/appearanceSettings');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { useResolvedSettingsPageCatalog } = await import('@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog');
+        const setting = APPEARANCE_SETTINGS.settings.reset;
+        let href: string | undefined;
+        function SearchResult() {
+            href = useResolvedSettingsPageCatalog().search(setting.titleKey)
+                .find(result => result.setting?.anchor === setting.anchor)?.route;
+            return null;
+        }
+        const pathname = '/settings/appearance';
+        const navigation = { push: () => {}, replace: () => {}, back: () => {} };
+        const destination = (params: Record<string, string>, children: React.ReactNode) =>
+            <DestinationInstanceHost tabId="appearance" ref={{ kind: 'settings', params }}
+                pathname={pathname} focused visible phone navigation={navigation}>{children}</DestinationInstanceHost>;
+        screen = await renderSettingsView(destination({}, <SearchResult />), options);
+        await vi.waitFor(() => expect(href).toBeDefined());
+        const params = Object.fromEntries(new URL(href!, 'https://settings.test').searchParams);
+        await screen.update(destination(params, page));
+        expect(screen.findHostByTestId(`setting-reveal.${setting.anchor}`)).not.toBeNull();
+    } else {
+        screen = await renderSettingsView(page, options);
+    }
     const reset = screen.findByTestId('settings-appearance-reset');
     if (!reset) throw new Error('Expected the Reset action in the page header');
     return () => { reset.props.onPress?.(); };
 }
 
 describe('Appearance reset', () => {
+    it('reveals and runs the Reset action from its Settings search result on a phone', async () => {
+        const reset = await mountReset(undefined, true);
+        await act(async () => { reset(); });
+        expect(storage.getState().localSettings.uiFontScale).toBe(localSettingsDefaults.uiFontScale);
+    });
+
     it('returns every appearance preference to its default without caller confirmation and keeps custom themes', async () => {
         const reset = await mountReset();
         shared.setTheme.mockClear();

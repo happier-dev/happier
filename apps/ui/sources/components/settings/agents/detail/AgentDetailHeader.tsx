@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { AGENT_SETTINGS } from '../agentsSettings';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -58,6 +58,7 @@ export const AgentDetailHeader = React.memo(function AgentDetailHeader(props: Re
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { enabled } = props;
+    const revealEnabled = useSettingRevealRequested([AGENT_SETTINGS.settings.enabled]);
     return (
         <PageHeader
             testID="settings.agents.detail.header"
@@ -79,6 +80,7 @@ export const AgentDetailHeader = React.memo(function AgentDetailHeader(props: Re
                     />}
                 </PageHeaderMarkSlot>
             )}
+            actionsPlacement={enabled && revealEnabled ? 'page' : undefined}
             actions={enabled || (props.menuActions?.length ?? 0) > 0 ? (
                 <View style={styles.actions}>
                     {enabled ? (

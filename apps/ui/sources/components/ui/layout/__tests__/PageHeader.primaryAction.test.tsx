@@ -123,6 +123,40 @@ describe('PageHeader primary action placement', () => {
         await screen.update(render(false));
         expect(screen.findHostByTestId('role-menu.trigger')).not.toBeNull();
     });
+    it('reveals the Agent Enabled switch in the phone page from its Settings search result', async () => {
+        const { AgentDetailHeader } = await import('@/components/settings/agents/detail/AgentDetailHeader');
+        const { AGENT_SETTINGS } = await import('@/components/settings/agents/agentsSettings');
+        const { resolveAgentCatalogProjection } = await import('@/agents/backendCatalog/agentCatalogProjection');
+        const { useResolvedSettingsPageCatalog } = await import('@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog');
+        const setting = AGENT_SETTINGS.settings.enabled;
+        const pathname = '/settings/agents/claude';
+        const onChange = vi.fn();
+        const projection = resolveAgentCatalogProjection('claude', { enabledAgentIds: ['claude'] });
+        const navigation = { push: () => {}, replace: () => {}, back: () => {} };
+        let href: string | undefined;
+        function SearchResult() {
+            href = useResolvedSettingsPageCatalog().search(setting.titleKey)
+                .find(result => result.setting?.anchor === setting.anchor)?.route;
+            return null;
+        }
+        const destination = (params: Record<string, string>, children: React.ReactNode) =>
+            <DestinationInstanceHost tabId="agent-detail" ref={{ kind: 'settings', params }}
+                pathname={pathname} focused visible phone navigation={navigation}>{children}</DestinationInstanceHost>;
+        const screen = await renderScreen(destination({}, <SearchResult />));
+        await vi.waitFor(() => expect(href).toBeDefined());
+        const params = Object.fromEntries(new URL(href!, 'https://settings.test').searchParams);
+        await screen.update(destination(params, <AgentDetailHeader projection={projection} description="Agent"
+            machineId={null} serverId={null} identityCurrent={false} mark={<View />}
+            enabled={{ value: true, disabled: false, onChange }}
+            menuActions={[{ id: 'help', title: 'Help', onSelect: () => {} }]} />));
+        expect(screen.findHostByTestId(`setting-reveal.${setting.anchor}`)).not.toBeNull();
+        const control = screen.findAll(node => node.props.testID === 'settings.agents.detail.enabled'
+            && typeof node.props.onValueChange === 'function')[0];
+        expect(control?.props.value).toBe(true);
+        await act(async () => { control!.props.onValueChange(false); });
+        expect(onChange).toHaveBeenCalledWith(false);
+    });
+
     it('folds public plugin actions through the host navigation producer and returns them to the body on resize', async () => {
         const action = vi.fn();
         const remove = vi.fn();

@@ -1,7 +1,7 @@
 import { BotFacesLayoutSchema, BotMotionSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { useThemeLibrarySummary, useThemeProfileReferenceSelection } from '@/sync/store/useThemeProfiles';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
-import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, SettingRow, SettingSection, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { UI_FONT_SCALE_PRESETS } from '@/components/ui/text/uiFontScale';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { usePaneArrangement } from '@/components/appShell/panes/arrangement/usePaneArrangement';
@@ -285,6 +285,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const toChoices = <T extends string>(items: ReadonlyArray<{ id: string; title: string }>) =>
         items.map((item) => ({ id: item.id as T, label: item.title }));
     const themeModeValue = resolveThemeMode(themePreference);
+    const revealReset = useSettingRevealRequested([APPEARANCE_SETTINGS.settings.reset]);
     const badgesSummary = [
         tabBarGitBadgeMode === 'off' ? null : t('settingsAppearance.tabBarBadges.gitTitle'),
         tabBarFriendsBadgeEnabled ? t('tabs.friends') : null,
@@ -298,6 +299,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
         <ItemList style={{ paddingTop: 0 }} pageColumn={deviceType === 'phone' ? 'reading' : 'wide'}>
             <SettingsPageHeader
                 description={t('settingsAppearance.pageDescription')}
+                actionsPlacement={revealReset ? 'page' : undefined}
                 actions={
                     <SettingAnchor setting={APPEARANCE_SETTINGS.settings.reset}>
                     <RoundButton
