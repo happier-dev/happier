@@ -298,10 +298,17 @@ function copilotPageOverflow(): PluginError {
   return new PluginError({ code: 'agent_error', message: 'Copilot history exceeds the requested result byte budget.', retryable: false });
 }
 
+function requireReadableCopilotFormat(size: number, supported: boolean): void {
+  if (size > 0 && !supported) {
+    throw new PluginError({ code: 'format_unsupported', message: 'Copilot native history format is not supported.', retryable: false });
+  }
+}
+
 export async function pageCopilotTranscript(file: string, request: AgentExternalSessionsPageTranscriptRequest): Promise<AgentExternalSessionsTranscriptPage> {
   const lazy = createLazyFileHandle(file, request.signal);
   try {
     const snapshot = await readCopilotSnapshot(file, request.remoteSessionId, request, request.cursor, lazy);
+    requireReadableCopilotFormat(snapshot.size, snapshot.supported);
     const fs = scannerFs(lazy, request.signal, snapshot.size);
     const page = request.direction === 'older'
       ? await readJsonlFileBackwardPage({ filePath: file, endOffsetBytes: snapshot.offset, maxItems: request.maxItems,
@@ -324,7 +331,7 @@ export async function pageCopilotTranscript(file: string, request: AgentExternal
           : end < records.length ? records[end - 1]!.end + 1 : scannedOffset;
         const hasMore = start > 0 || end < records.length || scanHasMore;
         const tail = page ? (request.cursor ? snapshot.tail : page.tailOffsetBytes ?? snapshot.tail) : offset;
-        const partial = !snapshot.supported || stalled || tornTail || items.some(isCopilotUnsupported);
+        const partial = stalled || tornTail || items.some(isCopilotUnsupported);
         return { items, nextCursor: hasMore ? encodeCopilotCursor({ ...snapshot, offset, tail }) : null,
           tailCursor: encodeCopilotCursor({ ...snapshot, offset: tail, tail }), hasMore,
           ...(partial || diagnostics?.length ? { diagnostics: [
@@ -355,10 +362,11 @@ export async function readAfterCopilotTranscript(file: string, request: AgentExt
     if (previous.modified !== modified && await computeFileBoundaryWitness(lazy.get, previous.size, request.signal) !== previous.digest) {
       throw new Error('source_replaced');
     }
-    if (currentSize === previous.offset) return { outcome: 'already_current' as const };
     const supported = previous.size > 0
       ? previous.supported
       : (await readCopilotHeader(file, request.remoteSessionId, request.signal, currentSize, lazy)).supported;
+    requireReadableCopilotFormat(currentSize, supported);
+    if (currentSize === previous.offset) return { outcome: 'already_current' as const };
     const page = await readJsonlFileForward({ filePath: file, offsetBytes: previous.offset, maxItems: request.maxItems,
       maxBytes: request.maxSerializedBytes, fileSystem: scannerFs(lazy, request.signal, currentSize), includeMalformedRecords: true });
     const records = projectCopilotLines(page.items, supported);
