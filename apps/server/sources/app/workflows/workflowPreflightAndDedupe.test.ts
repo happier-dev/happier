@@ -6,12 +6,12 @@ import {
 } from './workflowRunService';
 
 describe('Workflow overlap policy', () => {
-    it.each(['allow_concurrent', 'queue_all'] as const)('keeps latest pending scoped subjectless Events and schedules with %s', (overlapPolicy) => {
+    it.each(['allow_concurrent', 'queue_all'] as const)('replaces the pending scoped occurrence, except schedule dates saved with queue_all (%s)', (overlapPolicy) => {
         for (const triggerKind of ['pluginEvent', 'schedule'] as const) {
             expect(resolveWorkflowOverlapAdmissionV1({
                 triggerKind, overlapPolicy, scopeSessionId: 'session-1',
                 activeRuns: [{ runId: 'run-1' }],
-            })).toMatchObject({ action: 'admit', queuedRunDisposition: 'replace' });
+            })).toMatchObject({ action: 'admit', queuedRunDisposition: triggerKind === 'schedule' && overlapPolicy === 'queue_all' ? 'keep' : 'replace' });
         }
     });
 

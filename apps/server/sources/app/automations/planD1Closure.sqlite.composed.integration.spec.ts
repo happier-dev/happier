@@ -21,7 +21,6 @@ import { createProjectReadinessActionForHost } from '../../../../cli/src/deploym
 import { readHealthCheckReadiness } from '../../../../cli/src/deployments/healthChecks/readiness';
 import { listWorkflowRuns, recoverWorkflowInvocations, reserveWorkflowRunObservation, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { createDeferred } from "@/testkit/createDeferred";
@@ -29,7 +28,6 @@ import { createDeferred } from "@/testkit/createDeferred";
 import { decodeAutomationRunCause } from './automationRunCauseCodec';
 import { claimAutomationRun } from "./automationClaimService";
 import { createAutomation, runAutomationNow } from "./automationCrudService";
-import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueService";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
 
 const MACHINE_ID = "machine-d1-closure";
@@ -727,12 +725,12 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         });
     });
 
-    it.each([undefined, "keep_latest", "allow_concurrent", "queue_all"] as const)("retains only the newest pending Session schedule tick (%s)", async (overlapPolicy) => {
+    it.each([undefined, "keep_latest", "allow_concurrent", "queue_all"] as const)("retains monthly Session schedule occurrences according to the saved policy (%s)", async (overlapPolicy) => {
         const session = await db.session.create({
             data: { accountId, tag: randomUUID(), metadata: "{}", active: true },
         });
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
-        const dueAt = new Date("2026-12-09T14:00:00.000Z");
+        const dueAt = new Date("2026-09-07T14:00:00.000Z");
         const created = await createAutomation({
             accountId,
             input: {
@@ -748,7 +746,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                         kind: "schedule",
                         enabled: true,
                         ...(overlapPolicy ? { overlapPolicy } : {}),
-                        schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null },
+                        schedule: { kind: "cron", everyMs: null, scheduleExpr: "0 14 * * 1#1", timezone: "UTC" },
                     },
                 }],
             },
@@ -763,25 +761,23 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
             },
         });
         expect(claim.run?.triggerId).toBe(triggerId);
-        const middleDue = new Date(dueAt.getTime() + 60_000);
-        const lastDue = new Date(dueAt.getTime() + 120_000);
-        const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        // The computer makes no claims while these two monthly dates come due.
+        const middleDue = new Date("2026-10-05T14:00:00.000Z");
+        const lastDue = new Date("2026-11-02T14:00:00.000Z");
         for (const due of [middleDue, lastDue]) {
-            await inTx((tx) => admitDueAutomationScheduleTriggersTx({
-                tx, accountId, now: due,
-                candidates: [{
-                    triggerId,
-                    expectedRevision: trigger.revision,
-                    expectedNextRunAt: due,
-                }],
-            }));
+            await runAutomationScheduleWorkerPass({ now: due });
         }
         const runs = await db.automationRun.findMany({
             where: { automationId: created.id, triggerId },
             orderBy: { causeScheduledFor: "asc" },
             select: { state: true, causeScheduledFor: true },
         });
-        expect(runs.filter((run) => run.state === "queued")).toEqual([{ state: "queued", causeScheduledFor: lastDue }]);
-        expect(runs[1]).toMatchObject({ state: "skipped", causeScheduledFor: middleDue });
+        expect(runs.filter((run) => run.state === "queued")).toEqual(overlapPolicy === "queue_all"
+            ? [{ state: "queued", causeScheduledFor: middleDue }, { state: "queued", causeScheduledFor: lastDue }]
+            : [{ state: "queued", causeScheduledFor: lastDue }]);
+        expect(runs[1]).toMatchObject({
+            state: overlapPolicy === "queue_all" ? "queued" : "skipped",
+            causeScheduledFor: middleDue,
+        });
     });
 });

@@ -41,8 +41,8 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
     }
 
     const policy = params.overlapPolicy ?? resolveDefaultAutomationOverlapPolicyV1(params.triggerKind);
-    // Event admission already rejoined exact deliveries before reaching overlap.
-    if (policy === 'queue_all' && params.distinctOccurrence) {
+    // Schedule dates and admitted distinct Event occurrences each keep their own queued Run.
+    if (policy === 'queue_all' && (params.triggerKind === 'schedule' || params.distinctOccurrence)) {
         return { action: 'admit', preserveScheduleNextRunAt: false, queuedRunDisposition: 'keep' };
     }
 
