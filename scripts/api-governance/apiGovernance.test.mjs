@@ -402,7 +402,7 @@ test('plugin package scripts prepare declarations and invoke the shared governan
   );
   assert.equal(
     sdkPackage.scripts.prepack,
-    'pnpm --silent run check:actions && pnpm --silent run prepare:api-governance && node ../../scripts/api-governance/cli.mjs --profile sdk --write && pnpm --silent run check:api-governance:prepared',
+    'pnpm --silent run check:actions && pnpm --silent run prepare:api-governance && pnpm --silent run api-governance:emit && pnpm --silent run check:api-governance:prepared',
     'SDK prepack must materialize the exact bundled declaration graph and its generated records before governing them',
   );
 
@@ -478,7 +478,11 @@ test('the finite public SDK task stages materialization before its mutation guar
   );
   assert.equal(
     sdkPackage.scripts['check:api-governance:prepared'],
-    'node --max-old-space-size=6144 ../../scripts/api-governance/cli.mjs --profile sdk --check',
+    'pnpm --silent run api-governance:prepared --check',
+  );
+  assert.equal(
+    sdkPackage.scripts['api-governance:emit'],
+    'pnpm --silent run api-governance:prepared --write',
   );
   assert.equal(
     rootPackage.scripts['check:public-sdk:finite:local'],
