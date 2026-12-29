@@ -150,6 +150,7 @@
   "plugins.telemetry.widgets.chooseEnvironmentDescription": "Scegli un ambiente che invia dati di telemetria.",
   "plugins.telemetry.widgets.errors": "Errori",
   "plugins.telemetry.widgets.errorsShare": "{share} di errori",
+  "plugins.telemetry.widgets.latestMeasuredInterval": "Ultimo intervallo misurato",
   "plugins.telemetry.widgets.last24h": "ultime 24 h",
   "plugins.telemetry.widgets.last7d": "ultimi 7 giorni",
   "plugins.telemetry.widgets.meanTime": "Tempo medio",

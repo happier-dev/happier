@@ -26,10 +26,8 @@ import {
   TELEMETRY_WIDGET_RANGE_MS,
   formatTelemetryMetric,
   formatTelemetryRoute,
-  intervalMetricValue,
-  readMetricValue,
+  readTelemetryWidgetFigure,
   readTelemetryWidgetInputs,
-  readTelemetryWidgetSeries,
   telemetryWidgetComparedMeasure,
   telemetryWidgetMeasure,
   type TelemetryWidgetRangeV1,
@@ -65,6 +63,7 @@ function rangeLabel(range: TelemetryWidgetRangeV1, text: Translate): string {
 type MetricRead = Readonly<{
   value: number | null;
   series: HappierSeries | null;
+  latestMeasuredInterval?: boolean;
   compare: Promise<TelemetryWidgetComparison> | null;
 }>;
 
@@ -171,11 +170,7 @@ function TelemetryFiniteMetric({ inputs, metric }: Readonly<{ inputs: WidgetInpu
       const compared = telemetryWidgetComparedMeasure(metric.value, route);
       // Keep the comparison on the same aborted read, with an independent settlement.
       const compare = compared === null ? null : reader.compare(service, compared);
-      return {
-        value: readMetricValue(metric.value, read),
-        series: readTelemetryWidgetSeries(read, metric.value, intervalMetricValue(metric.value)),
-        compare,
-      };
+      return { ...readTelemetryWidgetFigure(metric.value, read), compare };
     },
   });
   return <TelemetryMetricContent inputs={inputs} state={state} caption={caption} retry={retry} />;
@@ -218,7 +213,9 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
   const comparisonState = settled?.read === compare ? settled.comparison : null;
   const comparisonResult = comparisonState?.kind === 'ready' ? comparisonState.result : null;
   const before = comparisonResult?.status === 'comparable' ? comparisonResult.before?.measurements?.value ?? null : null;
-  const comparison = before === null ? null
+  const figureCaption = state.kind === 'ready' && state.data.latestMeasuredInterval
+    ? text('plugins.telemetry.widgets.latestMeasuredInterval', 'Latest measured interval')
+    : before === null ? null
     : text('plugins.telemetry.widgets.metric.beforeDeploy', 'was {value} before the last deploy')
       .replace('{value}', formatTelemetryMetric(metric.value, before, locale));
   return (
@@ -241,7 +238,7 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
               label={label}
               testID={`${TEST_ID}.value`}
               value={formatTelemetryMetric(metric.value, state.data.value, locale)}
-              {...(comparison === null ? {} : { caption: comparison })}
+              {...(figureCaption === null ? {} : { caption: figureCaption })}
             />
           )}
           {comparisonResult?.status === 'inconclusive' ? (

@@ -174,7 +174,7 @@ export function readTelemetryWidgetSeries(
   read: TelemetryMetricsReadResultV1,
   id: string,
   pick: (interval: Interval) => number | null | undefined,
-): HappierSeries | null {
+) {
   if (measurementsOf(read)?.basis !== 'metric_points' || read.trend.length < 2)
     return null;
   const points = read.trend.map((interval) => ({
@@ -182,7 +182,7 @@ export function readTelemetryWidgetSeries(
     x: interval.until,
     y: pick(interval) ?? null,
   }));
-  return points.some(point => point.y !== null) ? { id, label: id, points } : null;
+  return points.some(point => point.y !== null) ? ({ id, label: id, points } satisfies HappierSeries) : null;
 }
 
 export const intervalRequestRate = (interval: Interval): number | null => {
@@ -205,6 +205,25 @@ export function intervalMetricValue(
   if (metric === 'p50') return (interval) => interval.p50 ?? interval.value;
   if (metric === 'p95') return intervalP95;
   return (interval) => interval.value;
+}
+
+/** A gap can withhold the window figure even when the collector measured some intervals. */
+export function readTelemetryWidgetFigure(
+  metric: TelemetryWidgetMetricV1,
+  read: TelemetryMetricsReadResultV1,
+  seriesId: string = metric,
+) {
+  const value = readMetricValue(metric, read);
+  const series = readTelemetryWidgetSeries(read, seriesId, intervalMetricValue(metric));
+  if (series && value === null && (metric === 'p95' || metric === 'errorRate')
+    && measurementsOf(read)?.reasons.includes('gap')) {
+    let latest = null;
+    for (const point of series.points) {
+      if (point.y !== null && (latest === null || point.x >= latest.x)) latest = point;
+    }
+    if (latest !== null) return { value: latest.y, series, latestMeasuredInterval: true };
+  }
+  return { value, series, latestMeasuredInterval: false };
 }
 
 const TELEMETRY_WIDGET_UTF8_DECODER = new TextDecoder();

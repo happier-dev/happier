@@ -150,6 +150,7 @@
   "plugins.telemetry.widgets.chooseEnvironmentDescription": "请选择一个发送遥测数据的环境。",
   "plugins.telemetry.widgets.errors": "错误",
   "plugins.telemetry.widgets.errorsShare": "错误率 {share}",
+  "plugins.telemetry.widgets.latestMeasuredInterval": "最近一次测量时段",
   "plugins.telemetry.widgets.last24h": "过去 24 小时",
   "plugins.telemetry.widgets.last7d": "过去 7 天",
   "plugins.telemetry.widgets.meanTime": "平均用时",

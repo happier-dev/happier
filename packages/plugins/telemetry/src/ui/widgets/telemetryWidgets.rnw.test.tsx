@@ -74,19 +74,22 @@ function metricsAnswer(
   input: Record<string, unknown>,
   measured: Record<string, unknown>,
   selectedServiceName: string | null = 'billing-api/Production',
+  withGap = false,
 ): JsonValue {
   const since = input.since as number;
   const until = input.until as number;
   const trend = [];
   for (let at = since; at < until; at += HOUR) {
+    if (withGap && (at === until - HOUR || at === since + HOUR)) continue;
+    const latestMeasured = withGap && at === until - 2 * HOUR;
     trend.push({
       since: at,
       until: Math.min(at + HOUR, until),
       unit: 'ms',
-      value: 400,
-      p95: 400,
+      value: latestMeasured ? 460 : 400,
+      p95: latestMeasured ? 460 : 400,
       count: 3600,
-      errorRate: 0.02,
+      errorRate: latestMeasured ? 0 : 0.02,
     });
   }
   return {
@@ -235,6 +238,18 @@ describe('App vitals widget', () => {
       expect(calls.filter(call => call.localId === 'capture/endpoints/list')).toHaveLength(0);
       expect(resourceReads).toHaveLength(1);
     });
+  });
+
+  it('shows the last measured p95 and error rate when a gap leaves no window figures', async () => {
+    const { page, calls } = await mount(renderAppVitals, { environment: ENVIRONMENT }, (action, input) => {
+      expect(action).toBe('capture/metrics/read');
+      return metricsAnswer(input, { completeness: 'unknown', reasons: ['gap'] }, undefined, true);
+    });
+    await vi.waitFor(() => page.getByText('460 ms'));
+    await expect(page.getByText('0%')).resolves.toBeDefined();
+    const card = document.querySelector('[data-testid="telemetry.app-vitals"]');
+    expect(card?.textContent?.match(/Latest measured interval/g)).toHaveLength(2);
+    expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read']);
   });
 
   it('keeps a missing value a dash and a zero a zero', async () => {
@@ -426,6 +441,19 @@ describe('Metric widget', () => {
     });
     await expect(page.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
     expect(calls).toEqual([]);
+  });
+
+  it.each([
+    { metric: 'p95', number: '460 ms', label: 'p95 request time' },
+    { metric: 'errorRate', number: '0%', label: 'Error rate' },
+  ])('shows the last measured $metric after a series gap', async ({ metric, number, label }) => {
+    const { page, calls } = await mount(renderMetric, { environment: ENVIRONMENT, metric, show: 'number' },
+      (action, input) => {
+        expect(action).toBe('capture/metrics/read');
+        return metricsAnswer(input, { completeness: 'unknown', reasons: ['gap'] }, undefined, true);
+      });
+    await expect(page.findByRole('group', { name: `${label}: ${number}, Latest measured interval` })).resolves.toBeDefined();
+    expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read']);
   });
 
   it('reads the chosen metric over the chosen range', async () => {
