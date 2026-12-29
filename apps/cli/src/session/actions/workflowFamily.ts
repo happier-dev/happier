@@ -640,13 +640,14 @@ export function createCliWorkflowFamily(
       > & Readonly<{
         executionTargetKind?: Parameters<NonNullable<WorkflowAccountRunActionDeps['admitProjectWorkspace']>>[0]['executionTargetKind'];
       }>;
-      const admitProject = async ({ projectTarget, repositorySource, withoutFolder, executionTargetKind, accountId, signal }:
+      const admitProject = async ({ projectTarget, repositorySource, withoutFolder, executionTargetKind, accountId, signal,
+        prepareWorkflowStartRepository }:
         AdmitProjectInput): ReturnType<typeof admitWorkflowProjectWorkspace> => {
         const { admitWorkflowProjectWorkspace } = await import("@/daemon/workflows/resolveWorkflowWorkspace");
         const placement = projectTarget.sessionPlacement;
         if (!projectTarget.workspaceRefId && placement?.kind !== 'in_place' && !repositorySource) {
           return await admitWorkflowProjectWorkspace({ projectTarget, withoutFolder, executionTargetKind, signal,
-            currentServerProfileId: projectHomeId, resolveCurrentServerId: resolveProjectHomeIdentity,
+            currentServerProfileId: projectHomeId, resolveCurrentServerId: resolveProjectHomeIdentity, prepareWorkflowStartRepository,
             ...(params.resolveWorkflowRequesterFolder ? { resolveRequesterFolder: (work, scope) =>
               params.resolveWorkflowRequesterFolder!(encryptionCaller.context, work, scope) } : {}) });
         }

@@ -27,7 +27,7 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { WorkflowSessionAuthoringSelectionSchema, type WorkflowActionLeafV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionV1Schema, WorkflowSessionAuthoringSelectionSchema, WorkflowStepSchema, type WorkflowActionLeafV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowDefinitionCreateRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -97,7 +97,9 @@ import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { classifyWorkflowAbort, createWorkflowCoordinator } from './coordinator';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import type { WorkflowActionExecutor } from './coordinator';
-import { createCoordinatorWorkspaceResolver, verifyWorkflowWorkspaceCurrentness } from './resolveWorkflowWorkspace';
+import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, verifyWorkflowWorkspaceCurrentness } from './resolveWorkflowWorkspace';
+import { placeWorkflowPoolRunV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { RUN_REPOSITORY } from './runRepository.testkit';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -997,6 +999,53 @@ describe('workflow Session step executor', () => {
       return { status: 200, data: { sessions: [response.data.session] } };
     });
   });
+  it.each(['preset', 'pool'] as const)('starts a Session step with the admitted %s workspace', async selectionKind => {
+    installSessionCreationTransport();
+    const directory = await fs.mkdtemp(join(tmpdir(), 'workflow-session-placement-'));
+    onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+    const target = { serverId: 'server-1', machineId: 'machine-1' };
+    const placement = { kind: 'preset', homeId: target.serverId, presetId: 'existing',
+      projectFiles: { kind: 'git_clone' } } as const;
+    const projectTarget = selectionKind === 'preset' ? { machineId: target.machineId, directory: '~', sessionPlacement: placement }
+      : placeWorkflowPoolRunV1(target, { projectFiles: { kind: 'git_clone', source: RUN_REPOSITORY.source } });
+    const step = WorkflowStepSchema.parse({ kind: 'step', id: 'create', inputMode: 'none',
+      document: { text: '', references: [], attachments: [] } });
+    const prepared = await prepareWorkflowAcceptedWorkspaceTarget({
+      projectTarget, executionTargetKind: 'session', definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [step] }),
+      inspectLocation: createGitWorkflowWorkspaceTestDependencies().inspectLocation,
+      ...(selectionKind === 'preset' ? { presetClaim: {}, env: { HOME: directory, USERPROFILE: directory } }
+        : { prepareWorkflowStartRepository: async () => directory }),
+    });
+    if (!prepared.ok) throw new Error(`Workspace admission failed: ${prepared.code}`);
+    const { workspaceTarget } = prepared;
+    const credentials = { token: 'token', encryption: null } as const;
+    const sessionStartup = vi.fn<WorkflowSessionStartup>().mockResolvedValue({ sessionId: 'new-session' });
+    const machineAdmissionTransport = async () => { throw new Error('A launch-only step cannot enqueue input'); };
+    const runId = 'repository-placement-run';
+    const execute = createProductionWorkflowSessionStepExecutor({ credentials, machineId: target.machineId, machineAdmissionTransport,
+      createFreshConversation: createProductionFreshWorkflowSessionConversation({ ...target, credentials,
+        workDepth: 0, originRunId: runId, sessionPlacement: workspaceTarget.sessionPlacement, projectFiles: workspaceTarget.projectFiles,
+        machineAdmissionTransport, sessionStartup }),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+      resolveExistingSessionConversation: async () => null });
+    const result = await execute({ runId, invocationRecordId: 'repository-placement-invocation', step,
+      invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+        invocationPath: { blockId: step.id, scope: [] }, attempt: '0', logicalInvocationRecordId: 'repository-placement-invocation' },
+      input: { text: '', references: [], attachments: [], values: [] },
+      execution: { conversation: { kind: 'fresh' }, agentTarget: {
+        kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        connectedServices: { v: 2, bindingsByServiceId: {} } }, executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      workspace: workspaceTarget.project, beforeInputAdmission: async () => {},
+      onInputAccepted: async () => { throw new Error('No input expected'); }, onSessionReady: async () => {},
+    });
+    expect(result).toMatchObject({ kind: 'completed' });
+    const launch = sessionStartup.mock.calls[0]?.[0];
+    expect(launch?.request.directory).toBe(directory);
+    expect(launch?.actionAdmission?.projectFiles).toEqual({ kind: 'none' });
+    expect(launch?.actionAdmission?.sessionPlacement).toEqual(selectionKind === 'preset' ? placement : { kind: 'machine', target });
+  });
+
   it.each([
     { code: 'outside_root', source: 'unknown', failureReason: 'permission_denied' },
     { code: 'agent_startup_rpc_rejected', source: 'usage_limit', failureReason: 'usage_limit' },

@@ -292,6 +292,7 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   readRepositoryWorkspaceRefs?: () => Promise<readonly WorkspaceRefV1[]>;
   resolveRequesterFolder?: ResolveWorkflowRequesterFolder;
   copyScheduledProjectFiles?: CopyScheduledProjectFiles;
+  prepareWorkflowStartRepository?: () => Promise<string>;
   /** Files from the preset which supplied this Run's computer, when the claim can open them. */
   presetClaim?: Readonly<{ projectFiles?: SessionProjectFilesV1 }>;
   /** This computer made the directory because the start named no folder. */
@@ -342,9 +343,12 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   } else if (withoutProject) {
     projectTarget = { ...projectTarget, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
   }
+  const openedRepository = await input.prepareWorkflowStartRepository?.();
+  if (openedRepository !== undefined) projectTarget = { ...projectTarget, directory: openedRepository };
   // The accepted checkout supplies any children. The Sandbox opener takes the start's choice as it was made.
   // With no folder chosen, a clone that would take the folder's repository has none to take.
-  const childProjectFiles = !opensSandbox && (projectFiles?.kind === 'copy_once' || projectFiles === undefined && projectFilesSource
+  const childProjectFiles = !opensSandbox && (openedRepository !== undefined || projectFiles?.kind === 'copy_once'
+    || projectFiles === undefined && projectFilesSource
     || withoutProject && projectFiles?.kind === 'git_clone' && !projectFiles.source)
     ? { kind: 'none' as const } : projectFiles;
   const normalizedTarget = normalizeWorkflowProjectTarget({

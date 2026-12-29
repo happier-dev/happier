@@ -649,9 +649,12 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     const creationRequest = { ...request, sessionCreationTag: correspondence.sessionCreationTag,
       sessionCreationCorrespondence: correspondence };
     let placement = deps.sessionPlacement;
+    // Only an explicit Machine clone signals an opened repository here. An unresolved Preset
+    // clone can also have effective files 'none', and keeps its original Session placement.
     if (deps.projectFiles?.kind === 'none' && placement && placement.kind !== 'in_place'
-      && (placement.projectFiles?.kind === 'copy_once' || (placement.projectFiles === undefined && placement.projectFilesSource))) {
-      // Workspace admission already supplied the checkout. The authored placement remains on the Run for rejoin.
+      && (placement.projectFiles?.kind === 'copy_once'
+        || (placement.kind === 'machine' && placement.projectFiles?.kind === 'git_clone' && placement.projectFiles.source !== undefined)
+        || (placement.projectFiles === undefined && placement.projectFilesSource))) {
       placement = { kind: 'machine', target: { serverId: deps.serverId, machineId: deps.machineId } };
     } else if (placement?.kind === 'machine' && await isCurrentHome(placement.target.serverId)) {
       // The saved placement may name this Home by its portable id. Bind it to the

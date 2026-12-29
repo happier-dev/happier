@@ -176,6 +176,7 @@ import { readHostAdmittedReviewedChildRoleV1, readHostReviewedChildOriginalAutho
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, readManagedWorkflowProjectFilesPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { readDirectWorkflowPoolRepository } from '@/daemon/workflows/workflowRunRepository';
 import { prepareAcquiredFileDownload } from '@/machines/transfer/prepareWorkspaceFileExport';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { SessionRpcEncryption } from '@/daemon/sessionEncryption/withTrackedSessionRpc';
@@ -5978,10 +5979,12 @@ export class ApiMachineClient {
         } as const);
         const { source, target } = SESSION_PROJECT_FILES_OPEN_CHILDREN_V1;
         const parentActionId = authorization?.binding.actionId;
-        const childRole = parentActionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || parentActionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1
-            || readManagedWorkflowProjectFilesPlacementV1(authorization?.binding)
-            ? readHostAdmittedReviewedChildRoleV1(context, source.action, request) : null;
-        const reviewedAuthorization = childRole === source.role || childRole === target.role
+        const childRole = readHostAdmittedReviewedChildRoleV1(context, source.action, request);
+        const acceptsProjectFiles = parentActionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+            || parentActionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1
+            || readManagedWorkflowProjectFilesPlacementV1(authorization?.binding);
+        const reviewedAuthorization = (acceptsProjectFiles && (childRole === source.role || childRole === target.role)
+            || childRole === target.role && readDirectWorkflowPoolRepository(authorization?.binding))
             ? readHostReviewedChildOriginalAuthorizationV1(context) : undefined;
         const isSessionProjectFilesOpen = reviewedAuthorization !== undefined && authorization !== undefined
             && reviewedAuthorization.token === authorization.token

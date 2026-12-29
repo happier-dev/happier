@@ -10,8 +10,9 @@ import {
 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { isResolvedSessionProjectFilesV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import type { SessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { prepareWorkflowRunRepository, workflowRunRepositoryFiles } from './workflowRunRepository';
 import { deserializeUsageCostUsd, remainingUsageCostUsd, subtractUsageMoney, usageMoneyFromNumber, usageMoneyToNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -2979,14 +2980,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           : sessionPlacement?.kind === 'pool' && (cause.kind === 'trigger' || cause.kind === 'manual') ? sessionPlacement.projectFiles : undefined;
         // A named repository is opened once on the enrolled computer for the whole Run.
         // The attempt names the folder: a claim that ended before its Run was accepted leaves an unfinished one behind.
-        if (openTriggeredRepository && !unused && repositoryFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(repositoryFiles)) {
+        const projectFiles = workflowRunRepositoryFiles(repositoryFiles);
+        if (openTriggeredRepository && !unused && projectFiles) {
           const signal = claim.signal ?? new AbortController().signal;
-          const [{ prepareEnrolledSessionProjectFiles }, { createManagedSessionDirectories }] = await Promise.all([
-            import('@/session/creation/prepareEnrolledSessionProjectFiles'), import('@/session/creation/managedSessionDirectories')]);
-          const files = await prepareEnrolledSessionProjectFiles({ projectFiles: repositoryFiles, executionTarget,
-            targetDirectory: createManagedSessionDirectories().prepareForCreation({
-              sessionCreationTag: JSON.stringify(['workflow-project-files', claim.runId, claim.attempt]) }).directory,
-            invokeReviewedChild: child => openTriggeredRepository(child, signal), signal });
+          const files = await prepareWorkflowRunRepository({ projectFiles, executionTarget, runId: claim.runId,
+            attempt: claim.attempt, invokeReviewedChild: child => openTriggeredRepository(child, signal), signal });
           if (!files.ok) return { ok: false, code: files.errorCode, message: files.error } as const;
           projectTarget = { machineId: executionTarget.machineId, directory: files.directory,
             sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } } };

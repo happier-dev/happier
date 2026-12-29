@@ -22,6 +22,7 @@ import { readProjectServiceMoveChildMachineV1 } from '@happier-dev/protocol/work
 import { readManagedAcquireSessionStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { isReviewedManagedAgentStartV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { readManagedWorkflowProjectFilesPlacementV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { prepareWorkflowRunRepository, readDirectWorkflowPoolRepository } from '@/daemon/workflows/workflowRunRepository';
 
 /** Restore signed native child consent through the single reviewed-child issuer. */
 export async function invokeAdmittedReviewedChild(input: Readonly<{
@@ -84,7 +85,9 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
       return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
     // The requester's own review can carry the unchanged root Start as its
     // parent. Leave that Start with ordinary Workflow admission.
-    if (!continuation && input.requesterOwnedReview && sameStrictJsonValue(original.data, child.data)) return null;
+    if (!continuation && input.requesterOwnedReview && sameStrictJsonValue(original.data, child.data)) {
+      return invokeDirectWorkflowPoolStart(input);
+    }
     if (!continuation?.controller || original.data.runId !== continuation.creationRequestId
       || !readRequesterAccountActionContext(context.externalActionExecutionAuthorization))
       return { ok: false, errorCode: 'forbidden', error: 'forbidden' };
@@ -113,7 +116,8 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
       children: [{ action: WORKFLOW_RUN_START_ACTION_ID_V1, role: WORKFLOW_RUN_START_ACTION_ID_V1,
         input: normalizeStrictJsonValue(expected) }], role: WORKFLOW_RUN_START_ACTION_ID_V1 });
   }
-  if (!parent || parent.actionId !== 'machines.managed.acquire' || !binding || !continuation) return null;
+  if (!parent) return invokeDirectWorkflowPoolStart(input);
+  if (parent.actionId !== 'machines.managed.acquire' || !binding || !continuation) return null;
   const acquired = ManagedAcquireInputV1Schema.safeParse(parent.input);
   if (!acquired.success) return null;
   const controller = resolveManagedAcquireReviewV1(acquired.data).controller;
@@ -173,6 +177,34 @@ function isAnsweredByCreation(reviewed: ManagedAcquireInputV1, parent: HostRevie
     return request.success && matchesManagedMachineEnrollmentAgentIsolationV1(target, request.data);
   }
   return false;
+}
+
+/** Pass the signed root's repository to Workspace admission with the original requester's child port. */
+async function invokeDirectWorkflowPoolStart(input: Parameters<typeof invokeAdmittedReviewedChild>[0]): Promise<ActionExecuteResult | null> {
+  const { context, executeChild } = input;
+  if (input.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !executeChild) return null;
+  const authorization = context.externalActionExecutionAuthorization;
+  const repository = readDirectWorkflowPoolRepository(authorization?.binding);
+  if (!repository || !readRetainedVerifiedExternalActionRequester(authorization)) return null;
+  const start = WorkflowRunStartRequestV1Schema.safeParse(input.actionInput);
+  if (!start.success || start.data.managedCreation || start.data.managedProjectFiles) return null;
+  const children = sessionProjectFilesOpenChildrenV1(repository);
+  const port = createHostReviewedChildPortV1({ actionId: input.actionId, input: input.actionInput,
+    context, plan: { children }, reviewAdmitted: true,
+    ...(input.receivingAdmission ? { receivingAdmission: input.receivingAdmission } : {}),
+    policies: children.map(child => ({ action: child.action, role: child.role, surface: context.surface ?? 'cli' })),
+    execute: (value, caller, actionId) => executeChild(actionId, value, caller) });
+  let preparationFailure: ActionExecuteFailure | undefined;
+  const result = await input.execute(input.actionInput, { ...context, prepareWorkflowStartRepository: async () => {
+    const prepared = await prepareWorkflowRunRepository({ ...repository, runId: start.data.runId,
+      invokeReviewedChild: port.invoke, signal: context.signal });
+    if (!prepared.ok) {
+      preparationFailure = prepared;
+      throw createActionExecuteFailureError(prepared);
+    }
+    return prepared.directory;
+  } });
+  return preparationFailure ?? result;
 }
 
 /** Prepare only the enrolled Workflow's captured source before its ordinary workspace admission. */

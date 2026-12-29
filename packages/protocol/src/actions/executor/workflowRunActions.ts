@@ -879,6 +879,7 @@ export type WorkflowAccountRunActionDeps = Readonly<{
     executionTargetKind: WorkflowAcceptedSnapshotV1['executionTarget']['kind'];
     accountId: string;
     signal?: AbortSignal;
+    prepareWorkflowStartRepository?: ActionExecutorContext['prepareWorkflowStartRepository'];
   }>) => Promise<Readonly<{
     ok: true;
     checkoutRootPath?: string;
@@ -1676,7 +1677,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // only to dispatch of the original admitted Action.
     const { agentStartWorkDepth: _parentStartDepth, agentStartWorkspaceWrites: _parentWorkspaceWrites,
       reviewReviewerLaunchInputs: _parentReviewLaunchInputs, workflowStartProject: _workflowStartProject,
-      prepareManagedWorkflowStartProject, workflowStartSessionScope, ...caller } = args.context;
+      prepareManagedWorkflowStartProject, prepareWorkflowStartRepository, workflowStartSessionScope, ...caller } = args.context;
     const combinedPlacement = combined && await resolveWorkflowCombinedRunPlacementV1(
       combined, args.input.runId, deps.readCombinedRunHost, deps.normalizeAbsolutePath);
     const requestedTarget = combinedPlacement?.project ?? workflowProjectTarget(args.context);
@@ -2224,6 +2225,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const admitted = await deps.admitProjectWorkspace?.({ projectTarget, executionTargetKind: executionTarget.kind, accountId,
             ...(inputSource.kind === 'repo' ? { repositorySource: true as const } : {}),
             ...(prepared.withoutFolder ? { withoutFolder: true } : {}),
+            ...(prepareWorkflowStartRepository ? { prepareWorkflowStartRepository } : {}),
             ...(args.context.signal ? { signal: args.context.signal } : {}) });
           deps.assertCurrent?.();
           args.context.signal?.throwIfAborted();

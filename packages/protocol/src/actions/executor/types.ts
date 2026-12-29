@@ -1220,6 +1220,8 @@ export type ActionExecutorContext = Readonly<{
     /** The person named no folder; the directory is a fresh one of this host. */
     withoutFolder?: boolean;
   }>>;
+  /** Host port for the signed Pool checkout, consumed only during this start's workspace admission. */
+  prepareWorkflowStartRepository?: () => Promise<string>;
   /** Already-resolved parent invocation scope, consumed only by its child Workflow start. */
   workflowStartSessionScope?: import('../../workflows/workflowSessionScopeV1.js').WorkflowSessionScopeV1;
 
