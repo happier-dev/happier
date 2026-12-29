@@ -4341,6 +4341,10 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             });
         }
         await projectSessionInputRepliesFromTurnInTx(tx, appliedTurn);
+        if (terminalStatus !== null && terminalStatus !== 'waiting') {
+            // Held reads of inputs without reply custody still observe the committed turn.
+            afterTx(tx, () => eventRouter.announceSessionInputReplyChange({ sessionId }));
+        }
 
         const lifecycleEvent = !currentTurn && params.turnMutation.action === "begin"
             ? "parentTurnStarted" as const
