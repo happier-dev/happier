@@ -162,6 +162,7 @@ import type {
 } from './foregroundAdmissionContract';
 import { projectConnectedAccountPoolSpawnRefusal } from '../spawn/projectConnectedAccountPoolSpawnRefusal';
 import { admitOrganizationPolicyLaunch } from '../spawn/admitOrganizationPolicyLaunch';
+import { refuseSpawnLaunchProfile } from '../spawn/resolveSpawnLaunchProfileDefaults';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { PreparedForegroundAgentRuntimeAdmission } from './foregroundAdmission';
 
@@ -241,7 +242,7 @@ function readExactForegroundProfileSnapshot(
       expectedProfileRecordRevision: request.profileRecordRevision,
       explicitLegacyProviderSettings: settingsSnapshot.providerConnectionsCatalog?.status === 'ready'
         ? settingsSnapshot.providerConnectionsCatalog.catalog : undefined });
-    if (!resolved.ok) return null;
+    if (!resolved.ok) return { ...resolved, profileId: request.profileId };
     profile = resolved.kind === 'none' ? undefined : resolved.profile
       ?? readProfilesFromAccountSettings(source, artifactsById, undefined, settingsSnapshot.profileCatalog)
         .visibleProfiles.find((candidate) => candidate.id === request.profileId);
@@ -250,7 +251,7 @@ function readExactForegroundProfileSnapshot(
     return null;
   }
   return profile && profile.enabled !== false
-    ? Object.freeze({ settingsSnapshot, profile, scopeKey: settingsSnapshot.scopeKey })
+    ? Object.freeze({ ok: true as const, settingsSnapshot, profile, scopeKey: settingsSnapshot.scopeKey })
     : null;
 }
 
@@ -682,11 +683,11 @@ export async function prepareForegroundAgentRuntimeAdmission(
     const credentials = profileCredentials;
     const scopeKey = request.accountSettingsScopeKey;
     if (credentials && scopeKey && await withAccountHome(async () => resolveAccountSettingsScopeKey(credentials)) === scopeKey) {
-      // A cold requester bootstrap has Settings, not a demanded Profile catalog.
-      // Hydrate through its existing private Account owner before exact selection.
-      if (requester && !readAccountSettingsSnapshot()?.profileCatalog) {
+      // The terminal's selection does not demand the catalog in the daemon's Account lifetime.
+      if (!readAccountSettingsSnapshot()?.profileCatalog) {
         const { reobserveActiveProfileCatalog } = await import('@/settings/profiles/hydrateProfileCatalog');
-        await reobserveActiveProfileCatalog({ credentials, operationContext: requester.savedSecretOperationContext });
+        await reobserveActiveProfileCatalog({ credentials, signal: dependencies.signal,
+          operationContext: requester?.savedSecretOperationContext });
       }
       const accountSnapshot = readAccountSettingsSnapshot();
       if (request.profileRecordRevision === undefined && isLegacyProviderMigrationSourceProfileId(request.profileId)
@@ -703,6 +704,10 @@ export async function prepareForegroundAgentRuntimeAdmission(
     }
   }
   const initialExactProfileSnapshot = readExactForegroundProfileSnapshot(request, launchProfileArtifacts, readAccountSettingsSnapshot);
+  if (initialExactProfileSnapshot?.ok === false) {
+    const { profileId, reason, message } = initialExactProfileSnapshot;
+    return refusal(refuseSpawnLaunchProfile({ profileId, reason }, message).errorDetail);
+  }
   if (request.profileId && !initialExactProfileSnapshot) {
     return refusal(unsupportedForegroundRuntime(
       'foreground.profile_selection',

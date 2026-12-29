@@ -31,9 +31,9 @@ describe('Custom ACP foreground instance admission', () => {
     { title: 'admits a relative runner in the foreground Session directory', surface: 'foreground', relative: true },
     { title: 'admits a Preset-only runner for spawn', surface: 'spawn' },
     { title: 'prefers the Preset runner for spawn', surface: 'spawn', competing: true },
-    { title: 'admits a Preset-only runner in the foreground', surface: 'foreground' },
+    { title: 'admits a Preset-only runner in the foreground with a cold plain Account catalog', surface: 'foreground', coldCatalog: true },
     { title: 'prefers the Preset runner in the foreground', surface: 'foreground', competing: true },
-  ])('$title', async ({ surface, relative, competing }) => {
+  ])('$title', async ({ surface, relative, competing, coldCatalog }) => {
     await withRealForegroundAdmissionFixture({ runtimeOptions: { pluginIds: ['happier.agent.custom-acp'] } }, async fixture => {
       // Persistence is the OS boundary; Account/catalog admission stays real.
       const credentials = { token: 'custom-acp-foreground', encryption: null } as const;
@@ -66,6 +66,17 @@ describe('Custom ACP foreground instance admission', () => {
       home.get('/v1/account/encryption/currentness', async () => ({
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0,
       }));
+      if (coldCatalog && profileRecord) {
+        const transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
+          v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [],
+        } } };
+        home.get('/v1/account/entity-rows/profiles/transfer', async () => transferControl);
+        home.get('/v1/account/entity-rows/profiles/reference-guard', async () => ({ status: 'ready', revision: 1 }));
+        home.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', complete: true,
+          nextCursor: null, diagnostics: [], referenceGuardRevision: 1, transferControl,
+          rows: [{ id: profileRecord.id, revision: 1, content: { t: 'plain', v: profileRecord } }],
+        }));
+      }
       home.get('/v1/artifacts', async request => {
         expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
         return { items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } };
@@ -87,7 +98,7 @@ describe('Custom ACP foreground instance admission', () => {
         const publish = (record = definitions) => setActiveAccountSettingsSnapshot({
           source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
           settingsSecretsReadKeys: [], scopeKey,
-          ...(profileRecord ? { profileCatalog: { status: 'ready' as const, source: 'destination' as const,
+          ...(profileRecord && !coldCatalog ? { profileCatalog: { status: 'ready' as const, source: 'destination' as const,
             authority: 'active' as const, control: null, controlRevision: 'absent' as const, diagnostics: [],
             referenceGuardRevision: 'absent' as const, records: [{ record: profileRecord, revision: 1 }],
           } } : {}),
