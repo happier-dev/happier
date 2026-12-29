@@ -180,8 +180,8 @@ export default {
           pic: {
             r11: 'monitoring/telemetry-tab',
             size: [1400, 1094],
-            mcrop: [600, 824, 780, 270],
-            alt: 'The Telemetry tab of an Environment: one open exception, and GET /checkout with 40 requests, 28 of them failed, 2.02 seconds on average.',
+            mcrop: [150, 316, 664, 790],
+            alt: 'The Telemetry tab of the storefront Environment, on Product: 507 unique visitors in 24 hours, up 32.4%, with visits, pageviews, bounce and conversion rate, and visitors per hour against the day before.',
           },
         },
       ],
@@ -323,8 +323,8 @@ export default {
           text: 'Add App vitals, Metric, Slowest routes, and 10 Machine widgets to Home, Projects, or Work Boards, and toggle inline 24 h Requests sparklines and Open issues via ⋯ Columns on Services and Monitoring.',
           pic: {
             pair: [
-              { r11: 'monitoring/app-widgets', size: [2110, 360], crop: [11, 17, 1055, 318], alt: 'App vitals widget for Rye & Co.: requests, p95 and errors, each with its sparkline.' },
-              { r11: 'monitoring/app-widgets', size: [2110, 360], crop: [1053, 17, 1055, 318], alt: 'Metric widget: p95 request time over the last 24 hours.' },
+              { r11: 'monitoring/app-widgets', size: [2160, 482], crop: [12, 23, 1058, 446], alt: 'App vitals widget for Rye & Co.: 99.9% of requests worked, with requests, p95 and errors, each with its sparkline.' },
+              { r11: 'monitoring/app-widgets', size: [2160, 482], crop: [1091, 23, 1058, 446], alt: 'Metric widget: p95 request time over the last 24 hours, at 157 ms.' },
             ],
           },
         },
