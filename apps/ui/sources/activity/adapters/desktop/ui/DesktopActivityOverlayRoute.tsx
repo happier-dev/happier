@@ -189,7 +189,8 @@ function DesktopActivityOverlayIsland(props: Readonly<{ policy: DesktopOverlayPo
     const expandedSurfaceRef = React.useRef<View | null>(null);
     const expandedFocusTargetRef = React.useRef<View | null>(null);
     const expandedFocusWithinRef = React.useRef(false);
-    const keyboardExpandPendingRef = React.useRef(false);
+    const expandedFocusPendingRef = React.useRef(false);
+    const [expandedFocusRequest, signalExpandedFocusRequest] = React.useReducer((revision: number) => revision + 1, 0);
     const collapsedFocusReturnPendingRef = React.useRef(false);
 
     const facts: NotchPresentationFacts = {
@@ -235,8 +236,11 @@ function DesktopActivityOverlayIsland(props: Readonly<{ policy: DesktopOverlayPo
         let dispose: (() => void) | null = null;
         let disposed = false;
         void listenDesktopActivityOverlayPresentation((request) => {
-            if (request.focus && request.state !== 'rest') keyboardExpandPendingRef.current = true;
+            const focus = request.focus && request.state !== 'rest';
+            expandedFocusPendingRef.current = focus;
             dispatch({ type: 'set', state: request.state });
+            // Focus can be requested while the panel is already open (including a repeated pin).
+            if (focus) signalExpandedFocusRequest();
         }).then((unlisten) => {
             if (disposed) unlisten();
             else dispose = unlisten;
@@ -280,6 +284,8 @@ function DesktopActivityOverlayIsland(props: Readonly<{ policy: DesktopOverlayPo
     }, [open, presentation.surface]);
 
     React.useEffect(() => {
+        const focus = expandedFocusPendingRef.current;
+        expandedFocusPendingRef.current = false;
         if (!open) {
             expandedFocusWithinRef.current = false;
             if (collapsedFocusReturnPendingRef.current) {
@@ -288,12 +294,11 @@ function DesktopActivityOverlayIsland(props: Readonly<{ policy: DesktopOverlayPo
             }
             return;
         }
-        if (!keyboardExpandPendingRef.current) return;
-        keyboardExpandPendingRef.current = false;
+        if (!focus) return;
         // The resolved control is preferred; the shell keeps Escape reachable when the expanded model
         // has nothing to act on, or when its card was dismissed before the transfer ran.
         (expandedFocusTargetRef.current ?? expandedSurfaceRef.current)?.focus();
-    }, [open]);
+    }, [open, expandedFocusRequest]);
 
     const { surface, engaged } = presentation;
     const materialRestingRef = React.useRef(false);
@@ -367,7 +372,7 @@ function DesktopActivityOverlayIsland(props: Readonly<{ policy: DesktopOverlayPo
 
     const onCollapsedPress = React.useCallback((origin: DesktopActivityOverlayCollapsedPressOrigin) => {
         if (origin === 'pointer' && isClickSuppressed()) return;
-        keyboardExpandPendingRef.current = origin === 'keyboard';
+        expandedFocusPendingRef.current = origin === 'keyboard';
         dispatch({ type: 'click' });
     }, [dispatch, isClickSuppressed]);
 
