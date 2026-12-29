@@ -45,7 +45,7 @@ it('distinguishes Pin from Unpin by glyph in the selection bar', async () => {
 });
 
 type Result = TriageBulkSettledPhaseV1['results'][number];
-const refusedStart = (key: string): Result => ({ unit: { creationKey: key, entries: [{ key, entryRef: testkitEntryRef() }] }, status: 'settled',
+const refusedStart = (key: string): Result => ({ unit: { creationKey: key, entries: [{ key, entryRef: testkitEntryRef(), presentation: { label: key } }] }, status: 'settled',
   outcome: { start: { v: 1, type: 'creationFailed', failureCode: 'permission_denied', failureCause: {
     phase: 'rpc.admission.execution', errorClass: 'Error', errorCode: 'RPC_FORBIDDEN', httpStatus: 403 } }, entries: [] } }) as unknown as Result;
 
@@ -79,6 +79,19 @@ it('says in words that one Task did not start and why, and takes it again', asyn
   expect(document.body.textContent).not.toMatch(/RPC_FORBIDDEN|permission_denied|\d (started|unconfirmed|not started|could not be used)/u);
   await act(async () => { await fixture!.press(await fixture!.getByRole('button', { name: 'Try again' })); });
   expect(again).toBe(1);
+});
+
+it('explains a typed workspace refusal when several sessions did not start', async () => {
+  const refused = (key: string): Result => ({
+    ...refusedStart(key),
+    status: 'settled',
+    outcome: { start: {
+      v: 1, type: 'workspacePreparationFailed', reason: 'refused', retryable: false,
+      failure: { codes: ['permission_denied'] },
+    }, entries: [] },
+  });
+  await mountSettled([refused('one'), refused('two')]);
+  await vi.waitFor(() => expect(document.body.textContent).toContain('2 not started: Permission denied'));
 });
 
 it('counts only what happened for several, with the reason of the first refusal', async () => {

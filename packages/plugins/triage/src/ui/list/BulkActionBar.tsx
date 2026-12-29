@@ -438,7 +438,11 @@ function TriageBulkSettlementLine({ phase, summary, counts }: Readonly<{
   const text = usePluginTranslation();
   const { opened, unknown, notStarted, left } = summary;
   const only = phase.results.length === 1 && opened === 0 && left === 0 ? phase.results[0] : undefined;
-  const refused = phase.results.find(result => result.status === 'settled' && result.outcome.start.type === 'creationFailed');
+  const refused = only === undefined ? phase.results.find(result => {
+    if (result.status !== 'settled') return false;
+    const { start } = result.outcome;
+    return start.type === 'creationFailed' || (start.type === 'workspacePreparationFailed' && start.failure !== undefined);
+  }) : undefined;
   // A start the person stopped has no failure to explain: its count says it.
   const described = only?.status === 'settled' ? only
     : only === undefined && refused?.status === 'settled' ? refused : undefined;
