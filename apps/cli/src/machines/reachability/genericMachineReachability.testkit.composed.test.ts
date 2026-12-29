@@ -1,6 +1,6 @@
 // Install the genuine filesystem boundary before importing named filesystem APIs.
 import { installGenericRootFileSystemBoundary } from './genericMachineReachability.composed.testkit';
-import { fstatSync, openSync } from 'node:fs';
+import { fstatSync, openSync, realpathSync } from 'node:fs';
 import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +21,8 @@ it.runIf(process.platform === 'linux')('confines fixture writes and descriptor r
     await appendFile(log, 'first\n');
     await appendFile(log, 'second\n');
     expect(await readFile(log, 'utf8')).toBe('first\nsecond\n');
+    expect(realpathSync.native(log)).toBe(realpathSync(log));
+    expect(() => realpathSync.native(sibling)).toThrow(expect.objectContaining({ code: 'generic_fixture_os_refused' }));
     expect(() => openSync(log, 'r+')).toThrow(expect.objectContaining({ code: 'generic_fixture_os_refused' }));
     expect(() => fstatSync(0)).toThrow(expect.objectContaining({ code: 'generic_fixture_os_refused' }));
 
