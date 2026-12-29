@@ -23,6 +23,9 @@ import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext } from '@/compon
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -92,9 +95,16 @@ it.each([
     let servedProfile = profile(usesDescriptors);
     const held = createDeferred<void>();
     let accountingHold = held;
-    let changes: ApiChangeEntry[] = [];
+    const changes: ApiChangeEntry[] = [];
     let cursor = 0;
     const machineId = 'fixture-machine';
+    const sessionId = 'fixture-session';
+    let session = createSessionFixture({
+      id: sessionId, active: false, activeAt: openedAtMs,
+      metadata: { machineId, path: '/repo', host: 'tester.local' },
+    });
+    const metadata = createSessionMetadataHttpBoundary(() => ({ [sessionId]: session }));
+    const sessionReads = createSessionReadBatchHttpBoundary(request => metadata.handle(request.url.href) ?? undefined);
     let machine = createMachineFixture({ id: machineId, active: false, activeAt: nowMs, presenceProtocolVersion: 1 });
     const machineRow = () => createPlainMachineRowFixture({ id: machineId, accountId: 'account-a', machine });
     let accountingStarts = 0;
@@ -149,6 +159,8 @@ it.each([
           headers: header === null ? {} : { [CHANGES_AFTER_CURSOR_HTTP_HEADER]: header },
         });
       }
+      const sessionResponse = await sessionReads.handle(request);
+      if (sessionResponse) return sessionResponse;
       if (request.path === '/v1/machines') return Response.json([machineRow()]);
       if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(request.body,
         id => id === machineId ? machineRow() : null);
@@ -299,7 +311,11 @@ it.each([
       expect(new Set(traffic.filter(row => row.route === 'record').map(row => row.recordId)).size).toBe(16);
 
       const consume = async (rows: readonly Pick<ApiChangeEntry, 'kind' | 'entityId' | 'hint'>[]) => {
-        changes = rows.map(row => ({ ...row, cursor: ++cursor, changedAt: nowMs }));
+        if (rows.some(row => row.kind === 'session' && row.entityId === sessionId)) {
+          session = { ...session, updatedAt: nowMs };
+          metadata.replaceSession(sessionId);
+        }
+        changes.push(...rows.map(row => ({ ...row, cursor: ++cursor, changedAt: nowMs })));
         await act(async () => { await sync.resumeSync('socket-reconnect'); });
       };
       if (wake === 'midnight binding') {
@@ -344,7 +360,7 @@ it.each([
         dayStartAtMs: openedAtMs - 12 * 3600_000, afterCursor: 1, publication: { kind: 'summary', afterCursor: 1 },
       });
       const mixedPage = [
-        { kind: 'session', entityId: 'fixture-session' },
+        { kind: 'session', entityId: sessionId },
         ...named.slice(0, 3).map(id => buildProviderAccountUsageMaterialChangesV1(id)[1]),
         { kind: 'machine', entityId: machineId },
         global, exact,
@@ -360,7 +376,7 @@ it.each([
         accountingHold = createDeferred<void>();
         const before = traffic.length;
         const beforeAccounting = accountingStarts;
-        await consume([{ kind: 'session', entityId: 'fixture-session' }]);
+        await consume([{ kind: 'session', entityId: sessionId }]);
         await expect.poll(() => accountingStarts).toBeGreaterThan(beforeAccounting);
         if (cause === 'equal profile') {
           // An unchanged Profile may be materialized while an accounting read is still outstanding.
