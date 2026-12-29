@@ -1321,7 +1321,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                         recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
                             recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
                         entry: { ref: formatSharedSavedSecretRefV1(resource.resourceId), source: 'shared_resource', relationship: 'owner',
-                            name: resource.displayName, kind: resource.kind, encryptionMode: resource.encryptionMode,
+                            name: resource.displayName ?? null, kind: resource.kind, encryptionMode: resource.encryptionMode,
                             ownerAccountId: accountId, revision: 1, materialStatus: 'ready',
                             capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }));
                 }
