@@ -294,7 +294,7 @@ export type SessionBoardTranslation = Readonly<{
 
 
 export const sessionBoardTranslationsEnglish = { en: {
-        title: 'Board',
+        title: 'Widgets',
         views: {
             label: 'Board views',
             overview: 'Overview',
@@ -352,7 +352,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 addNote: 'Add a note',
             },
             viewer: {
-                title: 'Nothing on the board yet',
+                title: 'No widgets yet',
                 description: 'Whatever people or agents pin to this session shows up here.',
             },
         },
@@ -412,7 +412,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 readFull: 'Read full note',
                 rename: 'Rename widget',
                 unpin: 'Unpin from this view',
-                pinToBoard: 'Pin to board',
+                pinToBoard: 'Pin to Widgets',
                 moveToView: ({ title }) => `Move to ${title}`,
                 network: 'Network access…',
             },
@@ -499,7 +499,7 @@ export const sessionBoardTranslationsEnglish = { en: {
         },
         sidebar: {
             openInDetails: 'Open in Details',
-            openBoard: 'Open board',
+            openBoard: 'Open widgets',
             sharedWithEveryone: 'Shared with everyone here',
             widgetCount: ({ count }) => `${count} ${count === 1 ? 'widget' : 'widgets'}`,
         },
@@ -532,7 +532,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 compact: 'Compact size',
                 comfortable: 'Comfortable size',
                 openFull: 'Open full companion',
-                openOnBoard: 'Open on the board',
+                openOnBoard: 'Open in Widgets',
                 designExploration: 'Design exploration',
                 collapse: 'Collapse companion',
                 expand: 'Expand companion',
@@ -568,10 +568,10 @@ export const sessionBoardTranslationsEnglish = { en: {
                 removed: 'Removed from companion',
                 reordered: 'Companion reordered',
                 moved: 'Companion moved',
-                boardOpened: 'Board opened by the agent',
+                boardOpened: 'Widgets opened by the agent',
                 returnedToChat: 'Returned to Chat by the agent',
                 boardViewSelected: 'Board view selected by the agent',
-                boardItemRevealed: 'Opened a card on the board',
+                boardItemRevealed: 'Opened a widget',
                 shownInChat: 'Shown in the chat by the agent',
                 fullOpened: 'Companion opened by the agent',
             },

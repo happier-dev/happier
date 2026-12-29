@@ -17757,7 +17757,7 @@ type SessionBoardStateTranslation = Shared_sessionBoardTranslations.SessionBoard
 type SessionBoardTranslation = Shared_sessionBoardTranslations.SessionBoardTranslation;
 
 const sessionBoardTranslations = { it: {
-        title: 'Bacheca',
+        title: 'Widget',
         views: {
             label: 'Viste della bacheca',
             overview: 'Panoramica',
@@ -17815,7 +17815,7 @@ const sessionBoardTranslations = { it: {
                 addNote: 'Aggiungi una nota',
             },
             viewer: {
-                title: 'Ancora niente in bacheca',
+                title: 'Ancora nessun widget',
                 description: 'Qui comparirà tutto ciò che persone o agenti fissano a questa sessione.',
             },
         },
@@ -17875,7 +17875,7 @@ const sessionBoardTranslations = { it: {
                 readFull: 'Leggi tutta la nota',
                 rename: 'Rinomina il widget',
                 unpin: 'Togli da questa vista',
-                pinToBoard: 'Fissa sulla bacheca',
+                pinToBoard: 'Fissa in Widget',
                 moveToView: ({ title }) => `Sposta in ${title}`,
                 network: 'Accesso alla rete…',
             },
@@ -17962,7 +17962,7 @@ const sessionBoardTranslations = { it: {
         },
         sidebar: {
             openInDetails: 'Apri nei dettagli',
-            openBoard: 'Apri la bacheca',
+            openBoard: 'Apri i widget',
             sharedWithEveryone: 'Condiviso con tutti qui',
             widgetCount: ({ count }) => `${count} widget`,
         },
@@ -17995,7 +17995,7 @@ const sessionBoardTranslations = { it: {
                 compact: 'Dimensione compatta',
                 comfortable: 'Dimensione comoda',
                 openFull: 'Apri compagno completo',
-                openOnBoard: 'Apri nella bacheca',
+                openOnBoard: 'Apri in Widget',
                 designExploration: 'Esplorazione di design',
                 collapse: 'Comprimi compagno',
                 expand: 'Espandi compagno',
@@ -18031,10 +18031,10 @@ const sessionBoardTranslations = { it: {
                 removed: 'Rimosso dal compagno',
                 reordered: 'Compagno riordinato',
                 moved: 'Compagno spostato',
-                boardOpened: 'Bacheca aperta dall’agente',
+                boardOpened: 'Widget aperti dall’agente',
                 returnedToChat: 'L’agente è tornato alla chat',
                 boardViewSelected: 'Vista della bacheca selezionata dall’agente',
-                boardItemRevealed: 'Aperta una scheda della bacheca',
+                boardItemRevealed: 'Aperto un widget',
                 shownInChat: 'L’agente l’ha mostrato nella conversazione',
                 fullOpened: 'Compagno aperto dall’agente',
             },
@@ -19345,7 +19345,7 @@ const it: typeof en = {
         checkIn: 'Attende la tua conferma',
         exchangeStopped: 'Scambio interrotto',
     },
-    title: 'Agenti',
+    title: 'Lavoro',
     steps: 'Passaggi',
     subtitle: {
         sessions: ({ count }) => (count === 1 ? '1 sessione' : `${count} sessioni`),
@@ -19358,7 +19358,7 @@ const it: typeof en = {
         stopped: 'Interrotta',
     },
     view: {
-        a11y: 'Vista degli agenti',
+        a11y: 'Vista del lavoro',
         list: 'Elenco',
         map: 'Mappa',
         expandMap: 'Apri la mappa accanto alla sessione',

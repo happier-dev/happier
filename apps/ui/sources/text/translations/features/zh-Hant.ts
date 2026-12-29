@@ -17659,7 +17659,7 @@ type SessionBoardStateTranslation = Shared_sessionBoardTranslations.SessionBoard
 type SessionBoardTranslation = Shared_sessionBoardTranslations.SessionBoardTranslation;
 
 const sessionBoardTranslations = { 'zh-Hant': {
-        title: '看板',
+        title: '小工具',
         views: {
             label: '看板檢視',
             overview: '總覽',
@@ -17717,7 +17717,7 @@ const sessionBoardTranslations = { 'zh-Hant': {
                 addNote: '新增筆記',
             },
             viewer: {
-                title: '看板上還沒有內容',
+                title: '還沒有小工具',
                 description: '人或代理人釘選到這個工作階段的內容會出現在這裡。',
             },
         },
@@ -17777,7 +17777,7 @@ const sessionBoardTranslations = { 'zh-Hant': {
                 readFull: '閱讀完整筆記',
                 rename: '重新命名小工具',
                 unpin: '從此檢視取消釘選',
-                pinToBoard: '釘選到看板',
+                pinToBoard: '釘選到小工具',
                 moveToView: ({ title }) => `移動到${title}`,
                 network: '網路存取…',
             },
@@ -17864,7 +17864,7 @@ const sessionBoardTranslations = { 'zh-Hant': {
         },
         sidebar: {
             openInDetails: '在詳細資料中開啟',
-            openBoard: '開啟看板',
+            openBoard: '開啟小工具',
             sharedWithEveryone: '與這裡的所有人共享',
             widgetCount: ({ count }) => `${count} 個小工具`,
         },
@@ -17897,7 +17897,7 @@ const sessionBoardTranslations = { 'zh-Hant': {
                 compact: '精簡尺寸',
                 comfortable: '寬鬆尺寸',
                 openFull: '開啟完整隨行面板',
-                openOnBoard: '在看板中開啟',
+                openOnBoard: '在小工具中開啟',
                 designExploration: '設計探索',
                 collapse: '收合隨行面板',
                 expand: '展開隨行面板',
@@ -17933,10 +17933,10 @@ const sessionBoardTranslations = { 'zh-Hant': {
                 removed: '已從隨行面板移除',
                 reordered: '已重新排序隨行面板',
                 moved: '已移動隨行面板',
-                boardOpened: '代理已開啟看板',
+                boardOpened: '代理已開啟小工具',
                 returnedToChat: '代理已返回聊天',
                 boardViewSelected: '代理已選擇看板檢視',
-                boardItemRevealed: '已開啟看板上的卡片',
+                boardItemRevealed: '已開啟小工具',
                 shownInChat: '代理已在對話中顯示',
                 fullOpened: '代理已開啟隨行面板',
             },
@@ -19242,7 +19242,7 @@ const zhHant: typeof en = {
         checkIn: '等待你確認',
         exchangeStopped: '交流已停止',
     },
-    title: '代理',
+    title: '工作',
     steps: '步驟',
     subtitle: {
         sessions: ({ count }) => `${count} 個工作階段`,
@@ -19255,7 +19255,7 @@ const zhHant: typeof en = {
         stopped: '已停止',
     },
     view: {
-        a11y: '代理檢視',
+        a11y: '工作檢視',
         list: '清單',
         map: '地圖',
         expandMap: '在工作階段旁開啟地圖',

@@ -67,7 +67,7 @@ export const en = {
         checkIn: 'Waits for your check-in',
         exchangeStopped: 'Exchange stopped',
     },
-    title: 'Agents',
+    title: 'Work',
     steps: 'Steps',
     subtitle: {
         sessions: ({ count }: { count: number }) => (count === 1 ? '1 session' : `${count} sessions`),
@@ -80,7 +80,7 @@ export const en = {
         stopped: 'Stopped',
     },
     view: {
-        a11y: 'Agents view',
+        a11y: 'Work view',
         list: 'List',
         map: 'Map',
         expandMap: 'Open the map beside the session',

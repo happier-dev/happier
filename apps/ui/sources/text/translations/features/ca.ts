@@ -17749,7 +17749,7 @@ type SessionBoardStateTranslation = Shared_sessionBoardTranslations.SessionBoard
 type SessionBoardTranslation = Shared_sessionBoardTranslations.SessionBoardTranslation;
 
 const sessionBoardTranslations = { ca: {
-        title: 'Tauler',
+        title: 'Ginys',
         views: {
             label: 'Vistes del tauler',
             overview: 'Resum',
@@ -17807,7 +17807,7 @@ const sessionBoardTranslations = { ca: {
                 addNote: 'Afegeix una nota',
             },
             viewer: {
-                title: 'Encara no hi ha res al tauler',
+                title: 'Encara no hi ha ginys',
                 description: 'Aquí apareixerà tot el que les persones o els agents fixin en aquesta sessió.',
             },
         },
@@ -17867,7 +17867,7 @@ const sessionBoardTranslations = { ca: {
                 readFull: 'Llegeix tota la nota',
                 rename: 'Canvia el nom del giny',
                 unpin: 'Treu d’aquesta vista',
-                pinToBoard: 'Fixa al tauler',
+                pinToBoard: 'Fixa als ginys',
                 moveToView: ({ title }) => `Mou a ${title}`,
                 network: 'Accés a la xarxa…',
             },
@@ -17954,7 +17954,7 @@ const sessionBoardTranslations = { ca: {
         },
         sidebar: {
             openInDetails: 'Obre als detalls',
-            openBoard: 'Obre el tauler',
+            openBoard: 'Obre els ginys',
             sharedWithEveryone: 'Compartit amb tothom aquí',
             widgetCount: ({ count }) => `${count} giny${count === 1 ? '' : 's'}`,
         },
@@ -17987,7 +17987,7 @@ const sessionBoardTranslations = { ca: {
                 compact: 'Mida compacta',
                 comfortable: 'Mida còmoda',
                 openFull: 'Obre l’acompanyant complet',
-                openOnBoard: 'Obre al tauler',
+                openOnBoard: 'Obre als ginys',
                 designExploration: 'Exploració de disseny',
                 collapse: 'Replega l’acompanyant',
                 expand: 'Desplega l’acompanyant',
@@ -18023,10 +18023,10 @@ const sessionBoardTranslations = { ca: {
                 removed: 'Tret de l’acompanyant',
                 reordered: 'Acompanyant reordenat',
                 moved: 'Acompanyant mogut',
-                boardOpened: 'L’agent ha obert el tauler',
+                boardOpened: 'L’agent ha obert els ginys',
                 returnedToChat: 'L’agent ha tornat al xat',
                 boardViewSelected: 'L’agent ha seleccionat una vista del tauler',
-                boardItemRevealed: 'S’ha obert una targeta del tauler',
+                boardItemRevealed: 'S’ha obert un giny',
                 shownInChat: 'L’agent ho ha mostrat a la conversa',
                 fullOpened: 'L’agent ha obert l’acompanyant',
             },
@@ -19336,7 +19336,7 @@ const ca: typeof en = {
         checkIn: 'Espera la teva confirmació',
         exchangeStopped: 'Intercanvi aturat',
     },
-    title: 'Agents',
+    title: 'Feina',
     steps: 'Passos',
     subtitle: {
         sessions: ({ count }) => count === 1 ? `${count} sessió` : `${count} sessions`,
@@ -19349,7 +19349,7 @@ const ca: typeof en = {
         stopped: 'Aturada',
     },
     view: {
-        a11y: 'Vista dels agents',
+        a11y: 'Vista de la feina',
         list: 'Llista',
         map: 'Mapa',
         expandMap: 'Obre el mapa al costat de la sessió',

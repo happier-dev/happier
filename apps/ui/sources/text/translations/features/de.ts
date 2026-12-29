@@ -17750,7 +17750,7 @@ type SessionBoardStateTranslation = Shared_sessionBoardTranslations.SessionBoard
 type SessionBoardTranslation = Shared_sessionBoardTranslations.SessionBoardTranslation;
 
 const sessionBoardTranslations = { de: {
-        title: 'Board',
+        title: 'Widgets',
         views: {
             label: 'Board-Ansichten',
             overview: 'Übersicht',
@@ -17808,7 +17808,7 @@ const sessionBoardTranslations = { de: {
                 addNote: 'Notiz hinzufügen',
             },
             viewer: {
-                title: 'Noch nichts angeheftet',
+                title: 'Noch keine Widgets',
                 description: 'Was Menschen oder Agenten an diese Session heften, erscheint hier.',
             },
         },
@@ -17868,7 +17868,7 @@ const sessionBoardTranslations = { de: {
                 readFull: 'Ganze Notiz lesen',
                 rename: 'Widget umbenennen',
                 unpin: 'Aus dieser Ansicht lösen',
-                pinToBoard: 'Ans Board anheften',
+                pinToBoard: 'An Widgets anheften',
                 moveToView: ({ title }) => `Nach ${title} verschieben`,
                 network: 'Netzwerkzugriff…',
             },
@@ -17955,7 +17955,7 @@ const sessionBoardTranslations = { de: {
         },
         sidebar: {
             openInDetails: 'In den Details öffnen',
-            openBoard: 'Board öffnen',
+            openBoard: 'Widgets öffnen',
             sharedWithEveryone: 'Für alle hier sichtbar',
             widgetCount: ({ count }) => `${count} ${count === 1 ? 'Widget' : 'Widgets'}`,
         },
@@ -17988,7 +17988,7 @@ const sessionBoardTranslations = { de: {
                 compact: 'Kompakte Größe',
                 comfortable: 'Komfortable Größe',
                 openFull: 'Begleiter vollständig öffnen',
-                openOnBoard: 'Auf dem Board öffnen',
+                openOnBoard: 'In Widgets öffnen',
                 designExploration: 'Design-Erkundung',
                 collapse: 'Begleiter einklappen',
                 expand: 'Begleiter ausklappen',
@@ -18024,10 +18024,10 @@ const sessionBoardTranslations = { de: {
                 removed: 'Aus Begleiter entfernt',
                 reordered: 'Begleiter neu sortiert',
                 moved: 'Begleiter verschoben',
-                boardOpened: 'Board vom Agenten geöffnet',
+                boardOpened: 'Widgets vom Agenten geöffnet',
                 returnedToChat: 'Vom Agenten zum Chat zurückgekehrt',
                 boardViewSelected: 'Board-Ansicht vom Agenten ausgewählt',
-                boardItemRevealed: 'Karte auf dem Board geöffnet',
+                boardItemRevealed: 'Widget geöffnet',
                 shownInChat: 'Vom Agenten im Chat angezeigt',
                 fullOpened: 'Begleiter vom Agenten geöffnet',
             },
@@ -19339,7 +19339,7 @@ const de: typeof en = {
         checkIn: 'Wartet auf deine Rückmeldung',
         exchangeStopped: 'Austausch gestoppt',
     },
-    title: 'Agenten',
+    title: 'Arbeit',
     steps: 'Schritte',
     subtitle: {
         sessions: ({ count }) => (count === 1 ? '1 Session' : `${count} Sessions`),
@@ -19352,7 +19352,7 @@ const de: typeof en = {
         stopped: 'Gestoppt',
     },
     view: {
-        a11y: 'Agentenansicht',
+        a11y: 'Arbeitsansicht',
         list: 'Liste',
         map: 'Karte',
         expandMap: 'Karte neben der Session öffnen',

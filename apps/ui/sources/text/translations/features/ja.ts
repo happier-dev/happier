@@ -17698,7 +17698,7 @@ type SessionBoardStateTranslation = Shared_sessionBoardTranslations.SessionBoard
 type SessionBoardTranslation = Shared_sessionBoardTranslations.SessionBoardTranslation;
 
 const sessionBoardTranslations = { ja: {
-        title: 'ボード',
+        title: 'ウィジェット',
         views: {
             label: 'ボードのビュー',
             overview: '概要',
@@ -17756,7 +17756,7 @@ const sessionBoardTranslations = { ja: {
                 addNote: 'メモを追加',
             },
             viewer: {
-                title: 'ボードにはまだ何もありません',
+                title: 'ウィジェットはまだありません',
                 description: '人やエージェントがこのセッションにピン留めしたものがここに並びます。',
             },
         },
@@ -17816,7 +17816,7 @@ const sessionBoardTranslations = { ja: {
                 readFull: 'メモ全文を読む',
                 rename: 'ウィジェットの名前を変更',
                 unpin: 'このビューから外す',
-                pinToBoard: 'ボードにピン留め',
+                pinToBoard: 'ウィジェットにピン留め',
                 moveToView: ({ title }) => `${title}に移動`,
                 network: 'ネットワークアクセス…',
             },
@@ -17903,7 +17903,7 @@ const sessionBoardTranslations = { ja: {
         },
         sidebar: {
             openInDetails: '詳細で開く',
-            openBoard: 'ボードを開く',
+            openBoard: 'ウィジェットを開く',
             sharedWithEveryone: 'ここにいる全員と共有',
             widgetCount: ({ count }) => `${count} 個のウィジェット`,
         },
@@ -17936,7 +17936,7 @@ const sessionBoardTranslations = { ja: {
                 compact: 'コンパクト表示',
                 comfortable: 'ゆったり表示',
                 openFull: 'コンパニオン全体を開く',
-                openOnBoard: 'ボードで開く',
+                openOnBoard: 'ウィジェットで開く',
                 designExploration: 'デザインの探索',
                 collapse: 'コンパニオンを折りたたむ',
                 expand: 'コンパニオンを展開',
@@ -17972,10 +17972,10 @@ const sessionBoardTranslations = { ja: {
                 removed: 'コンパニオンから削除しました',
                 reordered: 'コンパニオンを並べ替えました',
                 moved: 'コンパニオンを移動しました',
-                boardOpened: 'エージェントがボードを開きました',
+                boardOpened: 'エージェントがウィジェットを開きました',
                 returnedToChat: 'エージェントがチャットに戻りました',
                 boardViewSelected: 'エージェントがボードビューを選択しました',
-                boardItemRevealed: 'ボードのカードを開きました',
+                boardItemRevealed: 'ウィジェットを開きました',
                 shownInChat: 'エージェントが会話に表示しました',
                 fullOpened: 'エージェントがコンパニオンを開きました',
             },
@@ -19281,7 +19281,7 @@ const ja: typeof en = {
         checkIn: 'チェックイン待ち',
         exchangeStopped: 'やり取りを停止',
     },
-    title: 'エージェント',
+    title: '作業',
     steps: 'ステップ',
     subtitle: {
         sessions: ({ count }) => `${count} 件のセッション`,
@@ -19294,7 +19294,7 @@ const ja: typeof en = {
         stopped: '停止中',
     },
     view: {
-        a11y: 'エージェントの表示',
+        a11y: '作業の表示',
         list: 'リスト',
         map: 'マップ',
         expandMap: 'セッションの横にマップを開く',

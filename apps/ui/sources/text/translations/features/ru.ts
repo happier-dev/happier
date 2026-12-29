@@ -17790,7 +17790,7 @@ type SessionBoardStateTranslation = Shared_sessionBoardTranslations.SessionBoard
 type SessionBoardTranslation = Shared_sessionBoardTranslations.SessionBoardTranslation;
 
 const sessionBoardTranslations = { ru: {
-        title: 'Доска',
+        title: 'Виджеты',
         views: {
             label: 'Виды доски',
             overview: 'Обзор',
@@ -17848,7 +17848,7 @@ const sessionBoardTranslations = { ru: {
                 addNote: 'Добавить заметку',
             },
             viewer: {
-                title: 'На доске пока пусто',
+                title: 'Виджетов пока нет',
                 description: 'Здесь появится всё, что люди или агенты закрепят в этой сессии.',
             },
         },
@@ -17908,7 +17908,7 @@ const sessionBoardTranslations = { ru: {
                 readFull: 'Читать заметку целиком',
                 rename: 'Переименовать виджет',
                 unpin: 'Открепить от этого вида',
-                pinToBoard: 'Закрепить на доске',
+                pinToBoard: 'Закрепить в виджетах',
                 moveToView: ({ title }) => `Переместить в «${title}»`,
                 network: 'Доступ к сети…',
             },
@@ -17995,7 +17995,7 @@ const sessionBoardTranslations = { ru: {
         },
         sidebar: {
             openInDetails: 'Открыть в деталях',
-            openBoard: 'Открыть доску',
+            openBoard: 'Открыть виджеты',
             sharedWithEveryone: 'Видно всем здесь',
             widgetCount: ({ count }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'виджет' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'виджета' : 'виджетов'}`,
         },
@@ -18028,7 +18028,7 @@ const sessionBoardTranslations = { ru: {
                 compact: 'Компактный размер',
                 comfortable: 'Свободный размер',
                 openFull: 'Открыть спутник полностью',
-                openOnBoard: 'Открыть на доске',
+                openOnBoard: 'Открыть в виджетах',
                 designExploration: 'Исследование дизайна',
                 collapse: 'Свернуть спутник',
                 expand: 'Развернуть спутник',
@@ -18064,10 +18064,10 @@ const sessionBoardTranslations = { ru: {
                 removed: 'Убрано из спутника',
                 reordered: 'Порядок в спутнике изменён',
                 moved: 'Спутник перемещён',
-                boardOpened: 'Доска открыта агентом',
+                boardOpened: 'Виджеты открыты агентом',
                 returnedToChat: 'Агент вернулся в чат',
                 boardViewSelected: 'Агент выбрал представление доски',
-                boardItemRevealed: 'Открыта карточка на доске',
+                boardItemRevealed: 'Открыт виджет',
                 shownInChat: 'Агент показал это в чате',
                 fullOpened: 'Агент открыл спутник',
             },
@@ -19378,7 +19378,7 @@ const ru: typeof en = {
         checkIn: 'Ждёт вашего подтверждения',
         exchangeStopped: 'Обмен остановлен',
     },
-    title: 'Агенты',
+    title: 'Работа',
     steps: 'Шаги',
     subtitle: {
         sessions: ({ count }) => `Сессий: ${count}`,
@@ -19391,7 +19391,7 @@ const ru: typeof en = {
         stopped: 'Остановлена',
     },
     view: {
-        a11y: 'Вид агентов',
+        a11y: 'Вид работы',
         list: 'Список',
         map: 'Карта',
         expandMap: 'Открыть карту рядом с сессией',

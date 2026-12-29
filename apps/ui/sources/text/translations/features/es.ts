@@ -17648,7 +17648,7 @@ type SessionBoardStateTranslation = Shared_sessionBoardTranslations.SessionBoard
 type SessionBoardTranslation = Shared_sessionBoardTranslations.SessionBoardTranslation;
 
 const sessionBoardTranslations = { es: {
-        title: 'Tablero',
+        title: 'Widgets',
         views: {
             label: 'Vistas del tablero',
             overview: 'Resumen',
@@ -17706,7 +17706,7 @@ const sessionBoardTranslations = { es: {
                 addNote: 'Añadir una nota',
             },
             viewer: {
-                title: 'Todavía no hay nada en el tablero',
+                title: 'Todavía no hay widgets',
                 description: 'Aquí aparecerá lo que las personas o los agentes fijen en esta sesión.',
             },
         },
@@ -17766,7 +17766,7 @@ const sessionBoardTranslations = { es: {
                 readFull: 'Leer la nota completa',
                 rename: 'Cambiar el nombre del widget',
                 unpin: 'Quitar de esta vista',
-                pinToBoard: 'Fijar al tablero',
+                pinToBoard: 'Fijar en Widgets',
                 moveToView: ({ title }) => `Mover a ${title}`,
                 network: 'Acceso a la red…',
             },
@@ -17853,7 +17853,7 @@ const sessionBoardTranslations = { es: {
         },
         sidebar: {
             openInDetails: 'Abrir en Detalles',
-            openBoard: 'Abrir el tablero',
+            openBoard: 'Abrir los widgets',
             sharedWithEveryone: 'Compartido con todos aquí',
             widgetCount: ({ count }) => `${count} widget${count === 1 ? '' : 's'}`,
         },
@@ -17886,7 +17886,7 @@ const sessionBoardTranslations = { es: {
                 compact: 'Tamaño compacto',
                 comfortable: 'Tamaño cómodo',
                 openFull: 'Abrir acompañante completo',
-                openOnBoard: 'Abrir en el tablero',
+                openOnBoard: 'Abrir en Widgets',
                 designExploration: 'Exploración de diseño',
                 collapse: 'Contraer acompañante',
                 expand: 'Expandir acompañante',
@@ -17922,10 +17922,10 @@ const sessionBoardTranslations = { es: {
                 removed: 'Quitado del acompañante',
                 reordered: 'Acompañante reordenado',
                 moved: 'Acompañante movido',
-                boardOpened: 'El agente abrió el tablero',
+                boardOpened: 'El agente abrió los widgets',
                 returnedToChat: 'El agente volvió al chat',
                 boardViewSelected: 'El agente seleccionó una vista del tablero',
-                boardItemRevealed: 'Se abrió una tarjeta del tablero',
+                boardItemRevealed: 'Se abrió un widget',
                 shownInChat: 'El agente lo mostró en la conversación',
                 fullOpened: 'El agente abrió el acompañante',
             },
@@ -19235,7 +19235,7 @@ const es: typeof en = {
         checkIn: 'Espera tu confirmación',
         exchangeStopped: 'Intercambio detenido',
     },
-    title: 'Agentes',
+    title: 'Trabajo',
     steps: 'Pasos',
     subtitle: {
         sessions: ({ count }) => (count === 1 ? '1 sesión' : `${count} sesiones`),
@@ -19248,7 +19248,7 @@ const es: typeof en = {
         stopped: 'Detenida',
     },
     view: {
-        a11y: 'Vista de agentes',
+        a11y: 'Vista del trabajo',
         list: 'Lista',
         map: 'Mapa',
         expandMap: 'Abrir el mapa junto a la sesión',

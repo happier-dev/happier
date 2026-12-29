@@ -17780,7 +17780,7 @@ type SessionBoardStateTranslation = Shared_sessionBoardTranslations.SessionBoard
 type SessionBoardTranslation = Shared_sessionBoardTranslations.SessionBoardTranslation;
 
 const sessionBoardTranslations = { pl: {
-        title: 'Tablica',
+        title: 'Widżety',
         views: {
             label: 'Widoki tablicy',
             overview: 'Przegląd',
@@ -17838,7 +17838,7 @@ const sessionBoardTranslations = { pl: {
                 addNote: 'Dodaj notatkę',
             },
             viewer: {
-                title: 'Na tablicy jeszcze pusto',
+                title: 'Nie ma jeszcze widżetów',
                 description: 'Pojawi się tu wszystko, co ludzie lub agenci przypną do tej sesji.',
             },
         },
@@ -17898,7 +17898,7 @@ const sessionBoardTranslations = { pl: {
                 readFull: 'Przeczytaj całą notatkę',
                 rename: 'Zmień nazwę widżetu',
                 unpin: 'Odepnij z tego widoku',
-                pinToBoard: 'Przypnij do tablicy',
+                pinToBoard: 'Przypnij do widżetów',
                 moveToView: ({ title }) => `Przenieś do ${title}`,
                 network: 'Dostęp do sieci…',
             },
@@ -17985,7 +17985,7 @@ const sessionBoardTranslations = { pl: {
         },
         sidebar: {
             openInDetails: 'Otwórz w szczegółach',
-            openBoard: 'Otwórz tablicę',
+            openBoard: 'Otwórz widżety',
             sharedWithEveryone: 'Widoczne dla wszystkich tutaj',
             widgetCount: ({ count }) => `${count} ${count === 1 ? 'widżet' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'widżety' : 'widżetów'}`,
         },
@@ -18018,7 +18018,7 @@ const sessionBoardTranslations = { pl: {
                 compact: 'Rozmiar kompaktowy',
                 comfortable: 'Rozmiar wygodny',
                 openFull: 'Otwórz pełnego towarzysza',
-                openOnBoard: 'Otwórz na tablicy',
+                openOnBoard: 'Otwórz w widżetach',
                 designExploration: 'Eksploracja projektu',
                 collapse: 'Zwiń towarzysza',
                 expand: 'Rozwiń towarzysza',
@@ -18054,10 +18054,10 @@ const sessionBoardTranslations = { pl: {
                 removed: 'Usunięto z towarzysza',
                 reordered: 'Zmieniono kolejność towarzysza',
                 moved: 'Przeniesiono towarzysza',
-                boardOpened: 'Tablica otwarta przez agenta',
+                boardOpened: 'Widżety otwarte przez agenta',
                 returnedToChat: 'Agent wrócił do czatu',
                 boardViewSelected: 'Agent wybrał widok tablicy',
-                boardItemRevealed: 'Otwarto kartę na tablicy',
+                boardItemRevealed: 'Otwarto widżet',
                 shownInChat: 'Agent pokazał to w rozmowie',
                 fullOpened: 'Agent otworzył towarzysza',
             },
@@ -19368,7 +19368,7 @@ const pl: typeof en = {
         checkIn: 'Czeka na twoje potwierdzenie',
         exchangeStopped: 'Wymiana zatrzymana',
     },
-    title: 'Agenci',
+    title: 'Praca',
     steps: 'Kroki',
     subtitle: {
         sessions: ({ count }) => (count === 1 ? '1 sesja' : `${count} sesje`),
@@ -19381,7 +19381,7 @@ const pl: typeof en = {
         stopped: 'Zatrzymana',
     },
     view: {
-        a11y: 'Widok agentów',
+        a11y: 'Widok pracy',
         list: 'Lista',
         map: 'Mapa',
         expandMap: 'Otwórz mapę obok sesji',

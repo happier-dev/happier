@@ -17638,7 +17638,7 @@ type SessionBoardStateTranslation = Shared_sessionBoardTranslations.SessionBoard
 type SessionBoardTranslation = Shared_sessionBoardTranslations.SessionBoardTranslation;
 
 const sessionBoardTranslations = { 'zh-Hans': {
-        title: '看板',
+        title: '小组件',
         views: {
             label: '看板视图',
             overview: '总览',
@@ -17696,7 +17696,7 @@ const sessionBoardTranslations = { 'zh-Hans': {
                 addNote: '添加笔记',
             },
             viewer: {
-                title: '看板上还没有内容',
+                title: '还没有小组件',
                 description: '人或智能体固定到这个会话的内容会出现在这里。',
             },
         },
@@ -17756,7 +17756,7 @@ const sessionBoardTranslations = { 'zh-Hans': {
                 readFull: '阅读完整笔记',
                 rename: '重命名组件',
                 unpin: '从此视图取消固定',
-                pinToBoard: '固定到看板',
+                pinToBoard: '固定到小组件',
                 moveToView: ({ title }) => `移动到${title}`,
                 network: '网络访问…',
             },
@@ -17843,7 +17843,7 @@ const sessionBoardTranslations = { 'zh-Hans': {
         },
         sidebar: {
             openInDetails: '在详情中打开',
-            openBoard: '打开看板',
+            openBoard: '打开小组件',
             sharedWithEveryone: '与这里的所有人共享',
             widgetCount: ({ count }) => `${count} 个组件`,
         },
@@ -17876,7 +17876,7 @@ const sessionBoardTranslations = { 'zh-Hans': {
                 compact: '紧凑尺寸',
                 comfortable: '宽松尺寸',
                 openFull: '打开完整随行面板',
-                openOnBoard: '在看板中打开',
+                openOnBoard: '在小组件中打开',
                 designExploration: '设计探索',
                 collapse: '收起随行面板',
                 expand: '展开随行面板',
@@ -17912,10 +17912,10 @@ const sessionBoardTranslations = { 'zh-Hans': {
                 removed: '已从随行面板移除',
                 reordered: '已重新排序随行面板',
                 moved: '已移动随行面板',
-                boardOpened: '智能体已打开看板',
+                boardOpened: '智能体已打开小组件',
                 returnedToChat: '智能体已返回聊天',
                 boardViewSelected: '智能体已选择看板视图',
-                boardItemRevealed: '已打开看板上的卡片',
+                boardItemRevealed: '已打开小组件',
                 shownInChat: '智能体已在对话中显示',
                 fullOpened: '智能体已打开随行面板',
             },
@@ -19221,7 +19221,7 @@ const zhHans: typeof en = {
         checkIn: '等待你确认',
         exchangeStopped: '交流已停止',
     },
-    title: '代理',
+    title: '工作',
     steps: '步骤',
     subtitle: {
         sessions: ({ count }) => `${count} 个会话`,
@@ -19234,7 +19234,7 @@ const zhHans: typeof en = {
         stopped: '已停止',
     },
     view: {
-        a11y: '代理视图',
+        a11y: '工作视图',
         list: '列表',
         map: '地图',
         expandMap: '在会话旁打开地图',
