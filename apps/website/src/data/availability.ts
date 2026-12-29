@@ -95,6 +95,7 @@ export const UNRELEASED_TREE_ENV_VAR = 'HAPPIER_UNRELEASED_TREE';
 export const UNRELEASED_TREE_LOCAL_RELATIVE_PATH = '../../../..';
 export const UNRELEASED_TREE_SIBLING_RELATIVE_PATH = '../../../../../dev';
 export const UNRELEASED_AGENT_IDS_SOURCE = 'packages/agents/src/generated/agentIds.ts';
+export const UNRELEASED_AGENT_DEFINITIONS_SOURCE = 'packages/agents/src/generated/bundledAgentDefinitions.ts';
 
 /**
  * AGENT_IDS as the released build declares it.
@@ -121,6 +122,7 @@ export const SHIPPED_AGENT_IDS = [
     'fx',
     'droid',
     'codebuddy',
+    'goose',
 ] as const;
 
 export type ShippedAgentId = (typeof SHIPPED_AGENT_IDS)[number];

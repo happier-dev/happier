@@ -24,6 +24,7 @@ import {
     readShippedManifestFacts,
     resolveShippedTreeRoot,
 } from './shippedTree';
+import { readUnreleasedLocalControl } from './unreleasedTree';
 
 /**
  * THE ROT GATE FOR /agents AND EVERY /agents/<slug> PAGE.
@@ -43,14 +44,15 @@ import {
  * Everything here now measures against the RELEASED tree: SHIPPED_AGENT_IDS in
  * ./availability.ts for the set, and the released manifest and CLI runtime spec,
  * read through ./shippedTree.ts, for the per-agent facts. The unreleased
- * registry is still read — but only to work out what is UPCOMING, and an
+ * registry is read to work out what is UPCOMING and how a session is shared
+ * with the terminal (see that test for the reason), and an
  * upcoming agent may not appear anywhere a shipped one does.
  *
  * WHAT IS ASSERTED, AND AGAINST WHAT
  *   released registry   the id set, the binary, the subcommand, the vendor
- *                       URLs, the install path, local control, connected
- *                       services, tool delivery
- *   unreleased registry the UPCOMING set, and nothing else
+ *                       URLs, the install path, connected services, tool
+ *                       delivery
+ *   unreleased registry the UPCOMING set and local control
  *   the docs repo       happierDocsPath resolves to a real .mdx
  *   shape only          h1, standfirst, lead, whatItDoes, faq
  */
@@ -250,19 +252,21 @@ describe('the per-agent facts come from the released manifest', () => {
     /**
      * LOCAL CONTROL — the fact the pages were most wrong about.
      *
-     * A public terminal hand-off claim requires a matching release declaration.
-     * A declaration alone does not establish that the released agent can open its TUI.
+     * A public terminal hand-off claim requires a matching declaration.
+     * A declaration alone does not establish that the agent can open its TUI.
+     *
+     * Measured against this repository's own definitions, not the release: the
+     * site presents the features of the version it is written for as built, and
+     * the way a session is shared with the terminal differs between the two.
      */
-    it('claims a terminal hand-off only where the release declares a usable one', () => {
+    it('claims a terminal hand-off only where the Agent definition declares a usable one', () => {
+        expect(readUnreleasedLocalControl('claude'), 'the Agent definitions were not found').toBeTruthy();
         for (const agent of AGENTS) {
-            const manifest = readShippedManifestFacts(agent.id);
-            if (!manifest) return;
             if (agent.runtime.localControl.kind === 'none') continue;
-            const strategy = manifest.localControl?.supported
-                ? manifest.localControl.attachStrategy
-                : null;
+            const declared = readUnreleasedLocalControl(agent.id);
+            const strategy = declared?.supported ? declared.attachStrategy : null;
             const expected =
-                strategy === 'tmux'
+                strategy === 'terminal_host'
                     ? 'tmux'
                     : strategy === 'provider_attach'
                       ? 'provider-attach'
@@ -270,9 +274,9 @@ describe('the per-agent facts come from the released manifest', () => {
             expect.soft(
                 agent.runtime.localControl.kind,
                 `/agents/${agent.slug} claims local control '${agent.runtime.localControl.kind}' ` +
-                    `while the release declares attachStrategy '${strategy ?? 'none'}'`,
+                    `while its definition declares attachStrategy '${strategy ?? 'none'}'`,
             ).toBe(expected);
-            expect.soft(agent.runtime.localControl.topology).toBe(manifest.localControl?.topology);
+            expect.soft(agent.runtime.localControl.topology).toBe(declared?.topology);
         }
     });
 

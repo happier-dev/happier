@@ -22,6 +22,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import {
+    UNRELEASED_AGENT_DEFINITIONS_SOURCE,
     UNRELEASED_AGENT_IDS_SOURCE,
     UNRELEASED_TREE_ENV_VAR,
     UNRELEASED_TREE_LOCAL_RELATIVE_PATH,
@@ -68,4 +69,27 @@ export function readUnreleasedAgentIds(): string[] | null {
     const match = source.match(/export const AGENT_IDS\s*=\s*Object\.freeze\(\[([^\]]*)\]/);
     if (!match) throw new Error(`AGENT_IDS not found in ${UNRELEASED_AGENT_IDS_SOURCE}`);
     return [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+}
+
+export type LocalControlFacts = {
+    supported?: boolean;
+    attachStrategy?: string;
+    topology?: string;
+};
+
+/**
+ * One Agent's `localControl` as this repository defines it, or null when it
+ * declares none. The generated definitions are printed as JSON with sorted
+ * keys, so `localControl` follows `id` directly. `undefined` means the tree is
+ * not on this machine.
+ */
+export function readUnreleasedLocalControl(id: string): LocalControlFacts | null | undefined {
+    const root = resolveUnreleasedTreeRoot();
+    if (!root) return undefined;
+    const source = readFileSync(path.join(root, UNRELEASED_AGENT_DEFINITIONS_SOURCE), 'utf8');
+    const opener = `\n    "id": "${id}",\n`;
+    const start = source.indexOf(opener);
+    if (start === -1) throw new Error(`no definition for '${id}' in ${UNRELEASED_AGENT_DEFINITIONS_SOURCE}`);
+    const match = source.slice(start + opener.length).match(/^    "localControl": (\{[^{}]*\})/);
+    return match ? (JSON.parse(match[1]) as LocalControlFacts) : null;
 }

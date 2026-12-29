@@ -171,7 +171,7 @@ export type AgentFaqItem = {
 
 /**
  * Whether a session can move between your terminal and the app, read from
- * `localControl` in the shipped manifest (packages/agents/src/manifest.ts).
+ * `localControl` in this repository's own Agent definitions.
  *
  * Three entries declare an attach strategy that exists — Claude Code over tmux,
  * Codex over its App Server socket, and OpenCode over its own attach. Three more
@@ -358,6 +358,8 @@ export const UNLISTED_AGENTS: Record<string, string> = {
         'The Happier docs cover Factory Droid ACP and 0.3 development Cloud Sessions. A plaintext Account can host a Factory Cloud Session on Home without a paired Machine.',
     codebuddy:
         'CodeBuddy Code is available experimentally through happier codebuddy. The Happier docs explain its ACP session, models and permission modes; this site does not have a dedicated marketing page for it yet.',
+    goose:
+        'goose runs in Happier 0.2 as an experimental agent through happier goose. In v0.3 you add it from the ACP Registry, and the permission level you choose in Happier sets the approval mode goose itself uses.',
 };
 
 /**
