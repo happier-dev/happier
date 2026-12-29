@@ -585,7 +585,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         if (!submittedInput || operationScope.signal.aborted) return { kind: 'unavailable' };
         // This app may know the Home by a local address; the watching computer compares its shared identity.
         const homeIdentityId = current.origin.origin.serverIdentityId;
-        const input = homeField ? writeInputPath(submittedInput, homeField.path, homeIdentityId) : submittedInput;
+        const input = homeField ? PluginUiJsonValueV1Schema.parse(writeInputPath(submittedInput, homeField.path, homeIdentityId)) : submittedInput;
         const dispatch = params.dispatch ?? dispatchPluginSurfaceAction;
         const requestId = randomUUID();
         const outcome = await dispatch({

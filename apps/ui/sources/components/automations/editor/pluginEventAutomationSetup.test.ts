@@ -735,7 +735,7 @@ describe('Plugin Event Automation setup orchestration', () => {
         const params = durablePushSetupParams(event);
         const result = await configurePluginEventAutomationSetup({ ...params, observationTransport: 'checkpointedPull',
             dispatch: async ({ input }) => ({ ok: true, result: { v: 1, sourceInstanceId: 'backup-source',
-                sourceContractVersion: 3, sourceConfig: input, displayLabel: 'Machine resources' } }),
+                sourceContractVersion: 3, sourceConfig: input ?? null, displayLabel: 'Machine resources' } }),
             present: ({ form, onSubmitOptions }) => {
                 onSubmitOptions?.(path => path === 'serverId' ? { value: SERVER_ID, label: 'Dev Home' } : undefined);
                 void form.submit();
