@@ -13819,6 +13819,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `audience` (json): Pool audience
 - `routing` (select): Choose a Machine
 - `members` (json, required): Machine and preset members with priority tiers
+- `maximumCpuBusyPercent` (json): Maximum cpu busy percent
+- `minimumFreeMemoryPercent` (json): Minimum free memory percent
 
 ## `machines.pools.delete`
 
@@ -13906,6 +13908,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `audience` (json): Pool audience
 - `routing` (select): Choose a Machine
 - `members` (json, required): Machine and preset members with priority tiers
+- `maximumCpuBusyPercent` (json): Maximum cpu busy percent
+- `minimumFreeMemoryPercent` (json): Minimum free memory percent
 
 ## `machines.presence.read`
 
@@ -32488,7 +32492,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.definition.capture`
 
-**Prepare an editable pattern** — Prepare an editable draft from explicitly selected authorized Discussion messages. Review inferred steps, exact dependencies and per-run question/participant inputs; use choices to resolve unlinked messages. Workflow-backed exchanges reuse their authored definition and source provenance. Capture does not save, share or start work; open the draft in the ordinary editor and save with workflow.definition.create.
+**Prepare an editable pattern** — Prepare an editable draft from selected authorized Discussion messages, or set kind to review and select a Review, round, reviewer, and exact scenario attempts. Check unresolved steps before previewing a test. Discussion capture uses choices to resolve unlinked messages, and Workflow-backed exchanges reuse their authored definition and source provenance. Capture returns unsaved drafts for the ordinary editor.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -32498,10 +32502,15 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `discussion` (json, required): Source Discussion address — The qualified Home and Discussion containing the selected authorized messages.
-- `messageIds` (json, required): Selected message ids — Select exact messages from this Discussion. Capture creates an editable draft with source provenance; it does not save or run.
+- `discussion` (json): Source Discussion address — For Discussion capture, supply the qualified Home and Discussion containing the selected messages.
+- `messageIds` (json): Selected message ids — For Discussion capture, select exact messages from this Discussion.
 - `choices` (json): Reviewed capture choices — Resolve needs_review using the existing per-message input, step or exclude choices, dependencies, instructions and fixed/per-run participants.
-- `name` (text): Name
+- `kind` (select): Review source
+- `reviewId` (text): Review id — For Review capture, select the authorized Review in this Home.
+- `roundOrdinal` (number): Review round
+- `reviewerId` (text): Reviewer id
+- `scenarios` (json): Selected scenarios — For Review capture, supply scenarioId, targetId, attempt and row when present.
+- `name` (json): Name
 
 ## `workflow.definition.create`
 
@@ -32970,7 +32979,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.run.start`
 
-**Start workflow run** — Start a Workflow from a built-in or plugin catalog, a saved or inline definition, or a YAML file in the selected Project checkout. Set source.kind to repo and source.workflow to the repo reference from workflow.definition.list. The first start and a changed digest require review of the exact file. A Session caller supplies the origin Session and its Machine/workspace through authenticated Action context. inputs contains only declared workflow input values; machineId and directory inside inputs do not select a run target. executionTarget selects the leaf execution kind, not the Machine/workspace. For an inline definition, choose who runs on defaults or a step execution: agentTarget with optional modelSelection, or roleId for a Role. Set effort with sessionConfigOptionOverrides, for example &#123;v:1,updatedAt:0,overrides:&#123;reasoning_effort:&#123;value:"low",updatedAt:0&#125;&#125;&#125;. engine only binds that choice to a declared input or the current item, for example &#123;kind:"input",name:"reviewer"&#125;; it never carries a literal Agent, model or effort. A step document is a composer document object, for example &#123;text:"Review the changes",references:[],attachments:[]&#125;, not a string. Validate the definition with workflow.validate before starting. On the CLI, supply a new UUID as runId. Agent, MCP and Voice tools can omit runId for a new start and read it from the result. Reuse a runId only to retry a start whose response is uncertain. To let a Team read this Run, set source.visibleTeamId to that Team's id. On an encrypted Account, a Run whose Team can't be confirmed opens only for the person who started it. Run again uses source.replay.runId to reopen the accepted graph, runtime and participants; Another round adds source.replay.intent="another_round" and the owner reads authorized prior outcomes into its declared previousRoundContext input. Another round retains all accepted inputs and participants; unavailable context or targets requires repair before starting. It uses the ordinary start approval; contained Actions keep their own approval and authority. To re-run from a specific occurrence, set source.replay.intent="from_occurrence" and give the Run id, exact invocation path and physical attempt id. Use the same source.sourceArtifactId with the edited source.definition or supply the exact newer saved source.replay.targetRevision. Replay requires source Run read access and destination Workflow Use access. An unavailable source key returns waiting_for_keys, an invalid occurrence returns invalid_input, and a stale target revision or an unchanged inline graph returns currentness_conflict. The source Run remains available in history.
+**Start workflow run** — Start a Workflow from a built-in or plugin catalog, a saved or inline definition, or a YAML file in the selected Project checkout. Set source.kind to repo and source.workflow to the repo reference from workflow.definition.list. The first start and a changed digest require review of the exact file. A Session caller supplies the origin Session and its Machine/workspace through authenticated Action context. inputs contains only declared workflow input values; machineId and directory inside inputs do not select a run target. executionTarget selects the leaf execution kind, not the Machine/workspace. For an inline definition, choose who runs on defaults or a step execution: agentTarget with optional modelSelection, or roleId for a Role. Set effort with sessionConfigOptionOverrides, for example &#123;v:1,updatedAt:0,overrides:&#123;reasoning_effort:&#123;value:"low",updatedAt:0&#125;&#125;&#125;. engine only binds that choice to a declared input or the current item, for example &#123;kind:"input",name:"reviewer"&#125;; it never carries a literal Agent, model or effort. A step document is a composer document object, for example &#123;text:"Review the changes",references:[],attachments:[]&#125;, not a string. Validate the definition with workflow.validate before starting. The CLI, Agent, MCP and Voice can omit runId for a new start and read it from the result. Reuse a runId only to retry a start whose response is uncertain. To let a Team read this Run, set source.visibleTeamId to that Team's id. On an encrypted Account, a Run whose Team can't be confirmed opens only for the person who started it. Run again uses source.replay.runId to reopen the accepted graph, runtime and participants; Another round adds source.replay.intent="another_round" and the owner reads authorized prior outcomes into its declared previousRoundContext input. Another round retains all accepted inputs and participants; unavailable context or targets requires repair before starting. It uses the ordinary start approval; contained Actions keep their own approval and authority. To re-run from a specific occurrence, set source.replay.intent="from_occurrence" and give the Run id, exact invocation path and physical attempt id. Use the same source.sourceArtifactId with the edited source.definition or supply the exact newer saved source.replay.targetRevision. Replay requires source Run read access and destination Workflow Use access. An unavailable source key returns waiting_for_keys, an invalid occurrence returns invalid_input, and a stale target revision or an unchanged inline graph returns currentness_conflict. The source Run remains available in history.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.

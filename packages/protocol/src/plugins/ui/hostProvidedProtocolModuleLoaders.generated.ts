@@ -3838,6 +3838,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/workflowReferenceV1': () => require('@happier-dev/protocol/workflows/workflowReferenceV1'),
     '@happier-dev/protocol/workflows/workflowResultFieldsV1': () => require('@happier-dev/protocol/workflows/workflowResultFieldsV1'),
     '@happier-dev/protocol/workflows/workflowRetryV1': () => require('@happier-dev/protocol/workflows/workflowRetryV1'),
+    '@happier-dev/protocol/workflows/workflowReviewCaptureV1': () => require('@happier-dev/protocol/workflows/workflowReviewCaptureV1'),
     '@happier-dev/protocol/workflows/workflowRoleOverridesV1': () => require('@happier-dev/protocol/workflows/workflowRoleOverridesV1'),
     '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1': () => require('@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1'),
     '@happier-dev/protocol/workflows/workflowRunDataKeyV1': () => require('@happier-dev/protocol/workflows/workflowRunDataKeyV1'),

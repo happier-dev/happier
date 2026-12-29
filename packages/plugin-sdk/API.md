@@ -2917,12 +2917,14 @@
 | `./managed-services` | `readManagedDependencyExecutable` | value | any |
 | `./managed-services` | `readManagedServiceEndpointUrl` | value | daemon |
 | `./managed-services` | `toManagedServiceResponse` | value | daemon |
+| `./managed-services/native` | `DockerLogTransport` | type | any |
 | `./managed-services/native` | `ManagedDependencyCommand` | type | daemon |
 | `./managed-services/native` | `ManagedDependencyLaunchDeclaration` | type | daemon |
 | `./managed-services/native` | `ManagedDependencyReleaseAsset` | type | daemon |
 | `./managed-services/native` | `ManagedDependencyReleaseDeclaration` | type | daemon |
 | `./managed-services/native` | `resolveManagedDependencyCommand` | value | daemon |
 | `./managed-services/native` | `selectManagedDependencyReleaseAsset` | value | daemon |
+| `./managed-services/native` | `streamDockerLogs` | value | any |
 | `./managed-services/native` | `validateManagedDependencyCommand` | value | daemon |
 | `./manifest` | `AgentUiBehaviorDeclarationV1` | type | any |
 | `./manifest` | `AgentUiCloudDeclarationV1` | type | any |
