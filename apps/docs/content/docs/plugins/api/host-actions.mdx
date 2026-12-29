@@ -28207,6 +28207,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `allMembersAllowedRoutes` (json, required): All members allowed routes
 - `groupGrants` (json, required): Group grants
 - `memberGrants` (json, required): Member grants
+- `accountGrants` (json): Account grants
 - `automationScope` (json): Automation scope
 
 ## `teams.credentials.create`
@@ -28221,7 +28222,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `teamId` (text, required): Team id
+- `teamId` (json, required): Team id
 - `resourceId` (text, required): Resource id
 - `displayName` (json, required): Display name
 - `source` (json, required): Source
@@ -28233,6 +28234,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `allMembersAllowedRoutes` (json, required): All members allowed routes
 - `groupGrants` (json, required): Group grants
 - `memberGrants` (json, required): Member grants
+- `accountGrants` (json): Account grants
 - `usageLimits` (json, required): Usage limits
 - `share` (json): Share
 
@@ -28273,6 +28275,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cursor` (json): Cursor
 - `limit` (json): Limit
 - `teamIds` (json): Team ids
+- `includeAccountShares` (json): Include account shares
 - `resourceIds` (json): Resource ids
 - `plannedSession` (json): Planned session
 - `applications` (json): Applications
@@ -28434,6 +28437,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `limit` (json): Limit
 - `filter` (json): Filter
 - `scope` (json): Scope
+- `includeAccountShares` (json): Include account shares
 - `projection` (json): Projection
 
 ## `teams.credentials.preparation.get`
@@ -28448,7 +28452,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `teamId` (text, required): Team id
+- `teamId` (json, required): Team id
 - `resourceId` (text, required): Resource id
 - `view` (text): View
 
@@ -28483,6 +28487,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `source` (json, required): Source
+- `includeAccountShares` (boolean): Include account shares
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
 
@@ -28498,7 +28503,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `teamId` (text, required): Team id
+- `teamId` (json, required): Team id
 
 ## `teams.credentials.test`
 
@@ -28512,7 +28517,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `teamId` (text, required): Team id
+- `teamId` (json, required): Team id
 - `resourceId` (text, required): Resource id
 
 ## `teams.credentials.update`

@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { PluginJsonValueV2 } from '../../identity.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_02028d7f6fcbc748, ActionDtoShape_02d990f5c8450970, ActionDtoShape_0740d593ab133c2f, ActionDtoShape_0abd41569e68a993, ActionDtoShape_0b12a506078d2f48, ActionDtoShape_0bb05bd5352e18b4, ActionDtoShape_0ccf312465a25499, ActionDtoShape_16a808f15ad647d4, ActionDtoShape_1a62a71973c99b45, ActionDtoShape_21b72e28e0f3578c, ActionDtoShape_2346d8afbf9e5aa5, ActionDtoShape_23f3051d333a9a60, ActionDtoShape_25d09be804de52d7, ActionDtoShape_2611811e34a3d432, ActionDtoShape_2f27c1252a358749, ActionDtoShape_2f5ae88bba0a7502, ActionDtoShape_314ba447a7f3b7c2, ActionDtoShape_3599ab64c4ed5f93, ActionDtoShape_37105a9da4923ada, ActionDtoShape_3cb3179b5e01b1e5, ActionDtoShape_3ddeeb019666b74c, ActionDtoShape_416dbb9d9205b501, ActionDtoShape_47e699a0da8ed4b3, ActionDtoShape_488608d84174ac13, ActionDtoShape_4ac2bbf682505832, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_538bca251bab5338, ActionDtoShape_550967890db9b339, ActionDtoShape_5d6fc6be48cad23e, ActionDtoShape_68e32215229391a8, ActionDtoShape_695c167d8ec7e278, ActionDtoShape_6991545ab857dad8, ActionDtoShape_6ad7080fdd667d44, ActionDtoShape_6adc743b0420e6f3, ActionDtoShape_6e5aa040a4b4f07c, ActionDtoShape_77fe9f01ab350431, ActionDtoShape_7ee2ccd59fbe85d6, ActionDtoShape_85b8a02ceac31924, ActionDtoShape_86732fcb4472de90, ActionDtoShape_8a6dd87f548ab095, ActionDtoShape_8ed6f346c57c2087, ActionDtoShape_90709eeea7dcf513, ActionDtoShape_9b9f60af09b99657, ActionDtoShape_9c5a8a95784359ae, ActionDtoShape_a35631fc5dead8de, ActionDtoShape_a752e472bea1605d, ActionDtoShape_a93ee68be9871285, ActionDtoShape_af64ab0d3af4f2f8, ActionDtoShape_b26ba8999f6bbcdf, ActionDtoShape_b380b9a7967adb10, ActionDtoShape_b8c53388921b4ad2, ActionDtoShape_c38ebf2fc6c041b2, ActionDtoShape_c48533fdf9497612, ActionDtoShape_c7d967da9f167d31, ActionDtoShape_ca36ad420f86ef7c, ActionDtoShape_cb0f5cb91fd807af, ActionDtoShape_cb952a8da8cc484d, ActionDtoShape_ced0351403049665, ActionDtoShape_d1b0a544a0fd4210, ActionDtoShape_d4238027f39bac58, ActionDtoShape_d423c925b609ca34, ActionDtoShape_d8782e5e454a1d42, ActionDtoShape_d9dbbe929e6d53ec, ActionDtoShape_df0060ffa2e19483, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_e88d395c5900086c, ActionDtoShape_f51c191c8d709c53, ActionDtoShape_f66eb8f67121a583, ActionDtoShape_f72825a90614f9fc, ActionDtoShape_f9c3cf2dfcc1d304, ActionDtoShape_fe216d1c89fea53f, ActionDtoShape_ffea9e1e6b76ac40 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_02028d7f6fcbc748, ActionDtoShape_02d990f5c8450970, ActionDtoShape_0740d593ab133c2f, ActionDtoShape_0abd41569e68a993, ActionDtoShape_0b12a506078d2f48, ActionDtoShape_0bb05bd5352e18b4, ActionDtoShape_0ccf312465a25499, ActionDtoShape_0f45a1e0cf167913, ActionDtoShape_16a808f15ad647d4, ActionDtoShape_1a62a71973c99b45, ActionDtoShape_21b72e28e0f3578c, ActionDtoShape_23f3051d333a9a60, ActionDtoShape_25d09be804de52d7, ActionDtoShape_2611811e34a3d432, ActionDtoShape_2f27c1252a358749, ActionDtoShape_2f5ae88bba0a7502, ActionDtoShape_314ba447a7f3b7c2, ActionDtoShape_3599ab64c4ed5f93, ActionDtoShape_37105a9da4923ada, ActionDtoShape_3cb3179b5e01b1e5, ActionDtoShape_3ddeeb019666b74c, ActionDtoShape_47e699a0da8ed4b3, ActionDtoShape_488608d84174ac13, ActionDtoShape_4ac2bbf682505832, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_538bca251bab5338, ActionDtoShape_550967890db9b339, ActionDtoShape_55ef6ca9d48a461a, ActionDtoShape_595a6ee9a397bb3f, ActionDtoShape_5d6fc6be48cad23e, ActionDtoShape_68e32215229391a8, ActionDtoShape_695c167d8ec7e278, ActionDtoShape_6991545ab857dad8, ActionDtoShape_6ad7080fdd667d44, ActionDtoShape_6adc743b0420e6f3, ActionDtoShape_6e5aa040a4b4f07c, ActionDtoShape_77fe9f01ab350431, ActionDtoShape_7ee2ccd59fbe85d6, ActionDtoShape_85b8a02ceac31924, ActionDtoShape_86732fcb4472de90, ActionDtoShape_8a6dd87f548ab095, ActionDtoShape_8ed6f346c57c2087, ActionDtoShape_90709eeea7dcf513, ActionDtoShape_9b9f60af09b99657, ActionDtoShape_9c5a8a95784359ae, ActionDtoShape_a35631fc5dead8de, ActionDtoShape_a752e472bea1605d, ActionDtoShape_a93ee68be9871285, ActionDtoShape_aee3b883c1bfaa10, ActionDtoShape_af64ab0d3af4f2f8, ActionDtoShape_b26ba8999f6bbcdf, ActionDtoShape_b380b9a7967adb10, ActionDtoShape_b8c53388921b4ad2, ActionDtoShape_bee38a56b9729977, ActionDtoShape_c48533fdf9497612, ActionDtoShape_c7d967da9f167d31, ActionDtoShape_ca36ad420f86ef7c, ActionDtoShape_cb0f5cb91fd807af, ActionDtoShape_cb952a8da8cc484d, ActionDtoShape_ced0351403049665, ActionDtoShape_d1b0a544a0fd4210, ActionDtoShape_d4238027f39bac58, ActionDtoShape_d423c925b609ca34, ActionDtoShape_d9dbbe929e6d53ec, ActionDtoShape_df0060ffa2e19483, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_e88d395c5900086c, ActionDtoShape_f51c191c8d709c53, ActionDtoShape_f66eb8f67121a583, ActionDtoShape_f72825a90614f9fc, ActionDtoShape_fe216d1c89fea53f, ActionDtoShape_ffea9e1e6b76ac40 } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1, VoiceProviderSettingsJsonValueV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionControlActionInputById = {
@@ -47,14 +47,14 @@ export type SessionControlActionInputById = {
         routing: {
             agentId: string;
             bindings: ActionDtoShape_cb0f5cb91fd807af;
-            teamCredentialBindings?: ActionDtoShape_2346d8afbf9e5aa5;
+            teamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;
             accountSettingsVersionHint?: number | undefined;
             teamVisibilityGrantConsent?: undefined | {
                 teamId: string;
             };
             rematerializeServiceId?: string | undefined;
             expectedGroupGenerationByServiceId?: Record<string, number> | undefined;
-            previousTeamCredentialBindings?: ActionDtoShape_2346d8afbf9e5aa5;
+            previousTeamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;
             selectedServiceId?: string | undefined;
         };
         sessionId: SessionTargetV1<true>;
@@ -178,7 +178,7 @@ export type SessionControlActionInputById = {
         providerConnectionId?: null | string | undefined;
         modelSelection?: undefined | ActionDtoShape_0bb05bd5352e18b4;
         connectedAccountBinding?: ActionDtoShape_cb952a8da8cc484d;
-        teamCredentialModel?: ActionDtoShape_f9c3cf2dfcc1d304;
+        teamCredentialModel?: ActionDtoShape_0f45a1e0cf167913;
         teamVisibilityGrantConsent?: undefined | {
             teamId: string;
         };
@@ -535,12 +535,12 @@ export type SessionControlActionResultById = {
             target: ActionDtoShape_b380b9a7967adb10;
             result: ActionDtoShape_02028d7f6fcbc748 | {
                 ok: true;
-                result: ActionDtoShape_ffea9e1e6b76ac40 | ActionDtoShape_d8782e5e454a1d42 | ActionDtoShape_df0060ffa2e19483 | ActionDtoShape_86732fcb4472de90;
+                result: ActionDtoShape_ffea9e1e6b76ac40 | ActionDtoShape_595a6ee9a397bb3f | ActionDtoShape_df0060ffa2e19483 | ActionDtoShape_86732fcb4472de90;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
             };
         }[];
-    } | ActionDtoShape_ffea9e1e6b76ac40 | ActionDtoShape_d8782e5e454a1d42 | ActionDtoShape_df0060ffa2e19483 | ActionDtoShape_86732fcb4472de90;
+    } | ActionDtoShape_ffea9e1e6b76ac40 | ActionDtoShape_595a6ee9a397bb3f | ActionDtoShape_df0060ffa2e19483 | ActionDtoShape_86732fcb4472de90;
     readonly "session.archive": {
         success: true;
         sessionId: string;
@@ -595,13 +595,13 @@ export type SessionControlActionResultById = {
         smartMatchMayRemain: boolean;
     };
     readonly "session.unarchive": ActionDtoShape_018437f8f05070dd;
-    readonly "session.status.get": ActionDtoShape_416dbb9d9205b501 | {
+    readonly "session.status.get": ActionDtoShape_bee38a56b9729977 | {
         kind: 'fanout';
         results: {
             target: ActionDtoShape_b380b9a7967adb10;
             result: ActionDtoShape_02028d7f6fcbc748 | {
                 ok: true;
-                result: ActionDtoShape_416dbb9d9205b501 | ActionDtoShape_47e699a0da8ed4b3;
+                result: ActionDtoShape_bee38a56b9729977 | ActionDtoShape_47e699a0da8ed4b3;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
             };
@@ -619,7 +619,7 @@ export type SessionControlActionResultById = {
         requestedSelection: ActionDtoShape_6adc743b0420e6f3;
         reason?: string | undefined;
         failureCause?: ActionDtoShape_02d990f5c8450970;
-        unsavedIntent?: ActionDtoShape_c38ebf2fc6c041b2;
+        unsavedIntent?: ActionDtoShape_aee3b883c1bfaa10;
     } | {
         ok: false;
         status: 'owner_unavailable';
@@ -627,7 +627,7 @@ export type SessionControlActionResultById = {
         requestedSelection: ActionDtoShape_23f3051d333a9a60;
         reason?: string | undefined;
         failureCause?: ActionDtoShape_02d990f5c8450970;
-        unsavedIntent?: ActionDtoShape_c38ebf2fc6c041b2;
+        unsavedIntent?: ActionDtoShape_aee3b883c1bfaa10;
     } | {
         ok: false;
         status: 'reconciliation_required';
@@ -635,19 +635,19 @@ export type SessionControlActionResultById = {
         requestedSelection: ActionDtoShape_6adc743b0420e6f3;
         reason?: string | undefined;
         failureCause?: ActionDtoShape_02d990f5c8450970;
-        unsavedIntent?: ActionDtoShape_c38ebf2fc6c041b2;
+        unsavedIntent?: ActionDtoShape_aee3b883c1bfaa10;
     } | {
         ok: true;
         status: 'already_active' | 'applied';
         activeSelection: ActionDtoShape_6adc743b0420e6f3;
-        unsavedIntent?: ActionDtoShape_c38ebf2fc6c041b2;
+        unsavedIntent?: ActionDtoShape_aee3b883c1bfaa10;
         reversal?: ActionDtoShape_2611811e34a3d432;
     } | {
         ok: true;
         status: 'armed';
         activeSelection: ActionDtoShape_6adc743b0420e6f3;
         requestedSelection: ActionDtoShape_6adc743b0420e6f3;
-        unsavedIntent?: ActionDtoShape_c38ebf2fc6c041b2;
+        unsavedIntent?: ActionDtoShape_aee3b883c1bfaa10;
     };
     readonly "session.exchange.control": {
         state: {

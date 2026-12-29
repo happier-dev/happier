@@ -3552,6 +3552,8 @@
 | `./resources` | `ArtifactBlobReferenceV1Schema` | value | any |
 | `./resources` | `ArtifactBodyV1` | type | any |
 | `./resources` | `ArtifactDocumentV1Schema` | value | any |
+| `./resources` | `ArtifactHistoryWriterV1` | type | any |
+| `./resources` | `ArtifactHistoryWritersV1Schema` | value | any |
 | `./resources` | `ArtifactRevisionV1` | type | any |
 | `./resources` | `ArtifactRevisionV1Schema` | value | any |
 | `./resources` | `CanvasArtifactRefV1Schema` | value | any |
@@ -3624,6 +3626,7 @@
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |
 | `./resources` | `openZipEntriesV1` | value | any |
 | `./resources` | `projectArtifactFolderTreeV1` | value | any |
+| `./resources` | `readArtifactHistoryAuthorV1` | value | any |
 | `./resources` | `readArtifactRevisionDisplayAuthorV1` | value | any |
 | `./resources` | `readDesignMdDocumentV1` | value | any |
 | `./resources` | `readDesignPreviewPhotoDeliveryV1` | value | any |
