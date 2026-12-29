@@ -11,9 +11,9 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountEncryptionMigrateRequestBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrateBindingDigestV1';
-import { AuthEntryProviderPresentationV1Schema } from '@happier-dev/protocol/auth/entry';
+import { AuthEntryProviderPresentationV1Schema } from '@happier-dev/protocol/auth/providerPresentationV1';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams/invitation';
-import type { AuthEntryProviderPresentationV1} from '@happier-dev/protocol/auth/entry';
+import type { AuthEntryProviderPresentationV1} from '@happier-dev/protocol/auth/providerPresentationV1';
 import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams/invitation';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import { TeamSignInDraftIntentSchema } from '@/components/sessions/access/teamSignInDraftIntent';

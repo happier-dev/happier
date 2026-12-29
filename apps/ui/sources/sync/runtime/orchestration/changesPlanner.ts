@@ -2,7 +2,7 @@ import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { PROFILE_TRANSFERRED_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/profiles/read';
 import { readReviewChangeScopeV1, type ReviewChangeScopeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { readReviewCommentChangesHintV1, type ReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { REVIEW_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 as WORKFLOW_DEFINITION_ARTIFACT_KIND } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID, readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { isProviderAccountUsageChangeEntityIdV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -57,7 +57,6 @@ import { SessionDraftChangeHintV1Schema, type SessionDraftChangeHintV1 } from '@
 import { SessionDraftChangeHintV2Schema, canonicalSessionDraftAddressV2, readSessionDraftAccountChangeEntityIdV2, type SessionDraftAddressV2, type SessionDraftChangeHintV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { isProfileCatalogAccountChangeEntityIdV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { launchProfileArtifactSharingAdapterV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
-import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { parseConnectedAccountCatalogPhysicalKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
@@ -1297,9 +1296,6 @@ export function plannedChangesAffectProfileCatalog(
         || planned.changes.some(change => change.kind === 'account' && isProfileCatalogAccountChangeEntityIdV1(change.entityId))) return true;
     return plannedArtifactChangesMayBeKind(planned, launchProfileArtifactSharingAdapterV1.kind, resolveKnownArtifactStoredKind);
 }
-
-/** A saved workflow's Artifact kind, from the protocol's sharing owner. */
-const WORKFLOW_DEFINITION_ARTIFACT_KIND = workflowDefinitionArtifactSharingAdapterV1.kind;
 
 /** Whether a planned Artifact row can be of this kind; a row without kind hints can be any kind. */
 function plannedArtifactChangesMayBeKind(
