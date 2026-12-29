@@ -943,6 +943,40 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.heard).toEqual([]);
     }, 20_000);
 
+    it('lists both live Watches after a Browser report and stops only the named Watch', async () => {
+        storage.setState({ settingsScope: storage.getState().profileScope });
+        expect(draft.shareAgain('see')).toBe(true);
+        document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12</output>');
+        const boxes = document.querySelector('#boxes')!;
+        const build = createDeferred<{ status: 'finished'; runStatus: 'succeeded' }>();
+        draft.feature.runWatch.start('build', () => build.promise);
+        const start = () => draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '#boxes', mode: 'continuous' } });
+        expect((await start()).output).toMatchObject({ status: 'completed' });
+        boxes.textContent = '23';
+        await vi.waitFor(() => expect(draft.announcements).toContain(t('voicePresence.browser.textChanged', { text: '23' })));
+
+        const card = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" />);
+        try {
+            expect(card.getTextContent()).toContain(t('voicePresence.browser.textChanged', { text: '23' }));
+            expect(card.findByTestId('voice-glance-browser-stop-watch')).toBeTruthy();
+            const listed = await draft.tool('getVoiceWatches', {});
+            expect(listed.output).toMatchObject({ watches: [{ id: 'build', kind: 'run' }, { id: 'browser', kind: 'browser' }] });
+            const stopped = await draft.tool('stopVoiceWatch', { watchId: 'browser' });
+            expect(stopped.output).toMatchObject({ status: 'completed' });
+            expect((await draft.tool('getVoiceWatches', {})).output).toMatchObject({ watches: [{ id: 'build' }] });
+            boxes.textContent = '24';
+            build.resolve({ status: 'finished', runStatus: 'succeeded' });
+            await vi.waitFor(() => expect(draft.feature.runWatch.read()).toMatchObject({ status: 'finished' }));
+            expect(draft.announcements).not.toContain(t('voicePresence.browser.textChanged', { text: '24' }));
+            expect((await start()).output).toMatchObject({ status: 'completed' });
+            await draft.feature.controlSharedWork('stop_sharing');
+            expect((await draft.tool('getVoiceWatches', {})).output).toMatchObject({ watches: [] });
+        } finally {
+            build.resolve({ status: 'finished', runStatus: 'succeeded' });
+            await card.unmount();
+        }
+    });
+
     it.each(['spoken approval', 'sharing again'] as const)('reports the end of a Browser watch after %s', async (change) => {
         allowSpokenApproval(true);
         storage.setState({ settingsScope: storage.getState().profileScope });

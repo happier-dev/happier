@@ -83,8 +83,9 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const regionWatch = getLocalVoiceVisualSessionAddress() ? null : feature?.regionWatch;
     const readRegion = () => active && regionWatch ? regionWatch.read(active) : null;
     const region = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readRegion, readRegion);
+    const readWatchStream = () => active && regionWatch ? regionWatch.readStream(active) : null;
+    const watchStream = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readWatchStream, readWatchStream);
     const watchingRegion = region?.status === 'watching';
-    const watchStream = active && watchingRegion ? regionWatch?.readStream(active) : null;
     const nativeHere = !!active && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos'
         && readProductionMachineRpcLocalMachineId(accountLifetime.scope.serverId) === scope.machineId;
     const { pointOnScreenEnabled: pointsOnScreen } = useVoiceVisualPreferences(nativeHere ? accountLifetime.scope : null, VOICE_VISUAL_DEFAULTS);
@@ -166,8 +167,8 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     function toggleRegionWatch() {
         const viewer = mount.current?.signal;
         if (!active || !regionWatch || !viewer || viewer.aborted) return;
-        if (watchingRegion) feature?.stopWatching(active);
-        else startRegionWatch?.();
+        if (watchStream) feature?.stopWatching(active);
+        else void startRegionWatch?.();
     }
     function leaveHeldPicture() {
         setEditing(false);
@@ -185,7 +186,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             onDocumentChange: document => { active.marks.update(picture, 'person', document.marks); },
             onInteract: leaveHeldPicture,
             onPoint: point => { feature?.recordComputerPoint(active, picture.id, point); },
-            ...(regionWatch ? { onWatchRegion: toggleRegionWatch, watchingRegion } : {}),
+            ...(regionWatch ? { onWatchRegion: toggleRegionWatch, watchingRegion: !!watchStream || watchingRegion } : {}),
         } : undefined;
 
     function stopVoiceSharing() {

@@ -11,6 +11,7 @@ import {
     SESSION_TARGET_TRACKED_SET_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionRecapActionResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
+import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { INBOX_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import { resolveOpenRequestOutcome, resolveSpokenActionOutcome, type SpokenActionOutcome } from './spokenActionOutcome';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
@@ -202,6 +203,14 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
     const execution = params.toolName === VOICE_ACTION_EXECUTE_TOOL_NAME
         ? resolveVoiceActionExecution(params.toolInput) : null;
     const actionId = execution?.spec.id ?? resolveVoiceExecutionSpec(params.toolName)?.id;
+    if (!params.outcomeOnly && actionId === VOICE_WATCH_START_ACTION_ID_V1 && envelope.ok === false) {
+        if (envelope.errorCode === 'execution_run_not_found') {
+            return 'No Watch was started. The name may refer to a Session. Use listSessions and, if it matches, start a Session Watch with the listed Session id.';
+        }
+        if (envelope.errorCode === 'session_not_found') {
+            return 'No Watch was started. Use listSessions to find the requested Session, then pass its listed Session id.';
+        }
+    }
     const result = execution ? asObject(envelope.result) ?? envelope : envelope;
     // Keep the runtime boundary fail-closed for untyped, legacy, or malformed callers too.
     const shareFilePaths = params.shareFilePaths === true;

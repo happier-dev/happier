@@ -157,9 +157,10 @@ it.each([
     ...previous.settings.voice, visual: { ...previous.settings.voice.visual, observationMode: 'live_watch' },
   } } });
   const screen = await renderScreen(<App viewer />);
+  let started: Promise<string | null> | undefined;
   try {
     await vi.waitFor(() => expect(admissions).toHaveLength(1));
-    await act(async () => startComputerRegionWatch(feature.regionWatch, binding, stream));
+    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
     await vi.waitFor(() => expect(admissions).toHaveLength(2));
     const activeStream = admissions[1]!;
     expect(deliveries.size).toBe(1);
@@ -188,6 +189,7 @@ it.each([
       return { gate, started, finished };
     }
     await relay(1, baseline);
+    await expect(started).resolves.toBeNull();
     await vi.waitFor(() => expect(readbacks).toEqual([4 * 4 * 4]));
     await act(async () => screen.update(<App viewer={false} />));
     for (const [index, changed] of cornerFrames.entries()) {
@@ -207,12 +209,13 @@ it.each([
     await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'unavailable', code: 'region_geometry_changed' }));
     expect(readbacks.slice(-2)).toEqual([4 * 4 * 4, 6 * 6 * 4]);
 
-    await act(async () => startComputerRegionWatch(feature.regionWatch, binding, stream));
+    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
     await vi.waitFor(() => expect(admissions).toHaveLength(3));
     const cancelling = holdNextDecode();
     await relay(1, baseline, admissions[2]);
     await cancelling.started.promise;
     await act(async () => feature.stopWatching(binding));
+    await expect(started).resolves.toBe('tool_cancelled');
     cancelling.gate.resolve();
     await act(async () => cancelling.finished.promise);
     expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'stopped' });
@@ -221,10 +224,11 @@ it.each([
 
     await act(async () => screen.update(<></>));
     await act(async () => screen.update(<App viewer={false} />));
-    await act(async () => startComputerRegionWatch(feature.regionWatch, binding, stream));
+    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
     await vi.waitFor(() => expect(admissions).toHaveLength(4));
     const previousReadbacks = readbacks.length;
     await relay(1, cornerFrames[0]!, admissions.at(-1));
+    await expect(started).resolves.toBeNull();
     await vi.waitFor(() => expect(readbacks.slice(previousReadbacks)).toEqual([64]));
     expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
     await relay(2, cornerFrames[1]!, admissions.at(-1));

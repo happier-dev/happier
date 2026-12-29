@@ -37,7 +37,10 @@ function heldComputerWatchSource(
         access: 'see', processingDestination: 'Local conversation', sourceId: 'watch-test',
         accountScope: { serverId: 'home', accountId: 'requester' }, signal, marks, release() {},
     } as const;
-    const source = feature.createComputerRegionWatchSource(binding, () => release);
+    const source = feature.createComputerRegionWatchSource(binding, receive => {
+        receive({ status: 'frame', width: 1, height: 1, rgba: new Uint8Array([0, 0, 0, 255]) });
+        return release;
+    });
     if (!source) throw new Error('Expected a held Computer picture');
     return source;
 }
@@ -746,7 +749,7 @@ it.runIf(packagePresent)('watches the held Computer region from live frames and 
         });
         const watch = feature.regionWatch;
         watch.start(binding, frames);
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
+        expect(watch.read(binding)).toBeNull();
         deliver(pixel(0, 0));
         deliver(pixel(0, 9));
         expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
@@ -814,9 +817,10 @@ it.runIf(packagePresent)('ends the watch on the shared picture with Stop sharing
     try {
         const binding = await share();
         binding.marks.present({ id: 'held', image: { width: 2, height: 1, scale: 1 }, uri: 'data:image/png;base64,AQID' });
-        feature.regionWatch.start(binding, () => () => {});
-        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
+        const started = feature.regionWatch.start(binding, () => () => {});
+        expect(feature.regionWatch.read(binding)).toBeNull();
         feature.stopSharing();
+        expect(await started).toBe('tool_cancelled');
         // The person ended it, so there is no result to announce.
         expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'stopped' });
 

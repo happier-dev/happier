@@ -310,7 +310,9 @@ export async function executeVoiceConversationAction(
             return notification ? { status: 'completed', voice: current.voice, notification } : unavailable('voice_watch_unavailable');
         }
         let refused: string | null = 'invalid_voice_action_input';
-        if (target.kind === 'marked_region') refused = feature.regionWatch.startShared(target.mode === 'continuous');
+        if (target.kind === 'marked_region') {
+            refused = await feature.regionWatch.startShared(target.mode === undefined ? undefined : target.mode === 'continuous');
+        }
         else if (target.kind === 'browser') refused = await feature.browserWatch.startShared(target.locator, target.mode === 'continuous');
         else if (target.kind === 'run' || (target.kind === 'session' && 'sessionId' in target)) {
             const sessionId = target.sessionId ?? deps.run?.sessionId;

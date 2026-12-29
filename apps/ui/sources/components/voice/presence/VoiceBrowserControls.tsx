@@ -332,7 +332,7 @@ function BrowserConditionWatch({ feature, selection }: Readonly<{
     const timeoutMs = Number(seconds) * 1000;
     const locatorValue = locator.trim();
     const message = resolveVoiceBrowserWatchMessage(state);
-    const watching = state?.status === 'watching' || (state?.status === 'changed' && 'continuing' in state && state.continuing);
+    const watching = watch.isActive(selection);
     return <View style={styles.column}>
         {watching ? <RoundButton size="small" display="secondary"
             testID="voice-glance-browser-stop-watch" title={t('voicePresence.browser.stopWatch')} onPress={() => feature.stopWatching(selection)} />

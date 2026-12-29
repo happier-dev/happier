@@ -70,11 +70,11 @@ const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
  * What a watch of this attempt speaks for: the whole Session, or one of its Runs. The general notices about it only
  * inform Voice. `told` lasts until the Session gets new input: its last answer and Ready often arrive after the end.
  */
-type VoiceSessionWatch = 'watching' | 'told' | Readonly<{ runId: string }>;
+type VoiceSessionWatch = { runs: Set<string>; session: boolean; told: boolean };
 type OwedSessionAnswer = Readonly<{ localId: string; account: ServerAccountScopeLifetime }>;
 type AwaitingSessionAnswer = { ready: boolean; owed?: OwedSessionAnswer };
 /** An explicit watch takes precedence over an answer owed or already delivered by a tool. */
-const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | OwedSessionAnswer | AwaitingSessionAnswer | 'answered'>();
+const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | OwedSessionAnswer | AwaitingSessionAnswer | 'answered' | 'told'>();
 
 type VoiceDebugEvent =
   | 'voice_contextual_update'
@@ -326,12 +326,20 @@ function isToldByWatch(address: SessionAddress, messages: readonly Message[], al
     voiceAttemptSessionWatches.delete(key);
     return false;
   }
-  // The Session answers the end of its Run next, and the watch has that covered.
-  if (typeof watch === 'object' && 'runId' in watch && messages.some(message => tellsRunEnded(message, watch.runId))) {
-    voiceAttemptSessionWatches.set(key, 'told');
-    return true;
+  if (typeof watch !== 'object' || !('runs' in watch)) return watch === 'told';
+  if (watch.told && messages.some(message => message.kind === 'user-text')) watch.told = false;
+  // The Session answers the end of each watched Run next.
+  for (const runId of watch.runs) {
+    if (messages.some(message => tellsRunEnded(message, runId))) {
+      watch.runs.delete(runId);
+      watch.told = true;
+    }
   }
-  return watch === 'watching' || watch === 'told';
+  if (!watch.session && !watch.runs.size) {
+    if (watch.told) voiceAttemptSessionWatches.set(key, 'told');
+    else voiceAttemptSessionWatches.delete(key);
+  }
+  return watch.session || watch.told;
 }
 
 function voiceSessionWatchKey(address: SessionAddress): string {
@@ -493,10 +501,19 @@ export const voiceHooks = {
     return true;
   },
 
-  /** `null` leaves the Session to the general notices again. */
-  onSessionWatch(address: SessionAddress, watch: VoiceSessionWatch | null): void {
+  /** Follow each Run's effect on its Session's general notices independently. */
+  onSessionWatch(address: SessionAddress, runId: string | undefined, state: 'watching' | 'told' | null): void {
     const key = voiceSessionWatchKey(address);
-    if (watch) voiceAttemptSessionWatches.set(key, watch);
+    const previous = voiceAttemptSessionWatches.get(key);
+    const watch = typeof previous === 'object' && 'runs' in previous
+      ? previous
+      : { runs: new Set<string>(), session: false, told: previous === 'told' };
+    if (runId === undefined) watch.session = state === 'watching';
+    else if (state === 'watching') watch.runs.add(runId);
+    else watch.runs.delete(runId);
+    if (state === 'told') watch.told = true;
+    if (watch.session || watch.runs.size) voiceAttemptSessionWatches.set(key, watch);
+    else if (watch.told) voiceAttemptSessionWatches.set(key, 'told');
     else voiceAttemptSessionWatches.delete(key);
   },
 

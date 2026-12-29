@@ -19,8 +19,8 @@ export function startComputerRegionWatch(
     binding: VoiceVisualComputerBinding,
     request: ComputerScreenStreamRequest,
     continuing?: boolean,
-): void {
-    if (request.sourceId !== binding.sourceId || !request.accountLifetime) return;
+): Promise<string | null> {
+    if (request.sourceId !== binding.sourceId || !request.accountLifetime) return Promise.resolve('voice_watch_unavailable');
     const { onStatusChange: _viewerStatus, clipboardShortcut: _viewerClipboard, ...relay } = request;
     const stream = createComputerWatchStream({ ...relay,
         accountLifetime: readServerAccountScopeOwnerLifetime(request.accountLifetime),
@@ -28,7 +28,7 @@ export function startComputerRegionWatch(
         // The call owns this relay from outside the viewer's page, where the desktop workspace hides everything.
         readsWhileHidden: true,
     });
-    watch.start(binding, subscribeComputerWatchFrames(stream), stream, continuing);
+    return watch.start(binding, subscribeComputerWatchFrames(stream), stream, continuing);
 }
 
 /** Decode one frame at a time; the latest waiting frame replaces the previous one. */

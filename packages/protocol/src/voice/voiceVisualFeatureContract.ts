@@ -378,7 +378,8 @@ export type VoiceVisualFeatureModule = Readonly<{
     createVoiceWatch(
         publish: (state: VoiceVisualWatchState) => void, reportCleanupError: (error: unknown) => void, surfaceSignal?: AbortSignal,
     ): Readonly<{
-        start<K extends VoiceVisualWatchKind>(source: VoiceVisualWatchSource<K>): void;
+        start<K extends VoiceVisualWatchKind>(source: VoiceVisualWatchSource<K>, ready?: (code: string | null) => void): void;
+        isActive(): boolean;
         stop(): void;
     }>;
     createRunWatchSource(signal: AbortSignal, waitForTerminal: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): VoiceVisualWatchSource<'run'>;

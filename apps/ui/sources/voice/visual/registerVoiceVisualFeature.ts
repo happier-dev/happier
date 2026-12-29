@@ -140,6 +140,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     stopComputerRecording(selection: VoiceVisualComputerBinding, recording: ComputerRecordingSessionV1): Promise<void>;
     browserWatch: Readonly<{
         read(selection: VoiceVisualSelection): VoiceVisualWatchState | null;
+        isActive(selection: VoiceVisualSelection): boolean;
         subscribe(listener: () => void): () => void;
         readSpoken(): boolean;
         start(selection: VoiceVisualSelection, input: VoiceBrowserAutomationOperandsV1, requestId: string,
@@ -162,13 +163,13 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         subscribe(listener: () => void): () => void;
         start(binding: VoiceVisualComputerBinding,
             frames: VoiceVisualComputerFrameSubscription,
-            stream?: ComputerWatchStream, continuing?: boolean): void;
+            stream?: ComputerWatchStream, continuing?: boolean): Promise<string | null>;
         /** Voice says the current result aloud, so a screen reader doesn't repeat it. */
         readSpoken(): boolean;
         /** The viewer of this share is the one that can open its frames; Voice starts the same watch through it. */
-        offer(binding: VoiceVisualComputerBinding, start: (continuing: boolean) => void): void;
+        offer(binding: VoiceVisualComputerBinding, start: (continuing: boolean) => Promise<string | null>): void;
         /** Start watching the current share: what the person marked there, else all of it. A code says why it could not. */
-        startShared(continuing: boolean): 'voice_watch_share_required' | 'voice_watch_unavailable' | null;
+        startShared(continuing?: boolean): Promise<string | null>;
     }>;
     /** What Voice may look at now. It says so too when that is nothing, so a missing window, picture or clip is never a guess. */
     readSharedContext(mode?: 'text_only'): string;
@@ -441,7 +442,7 @@ export async function registerVoiceVisualFeature(
     // However the watch was started, its result is spoken once in this call. A call that ends reports nothing.
     const report = (message: string | null, isWanted: () => boolean) =>
         !!message && !attempt.signal.aborted && voiceHooks.onWatchReport(message, isWanted);
-    // Ending a watch replaces its value here, which also takes back a result that still waits to be said.
+    // An unqualified Stop also takes back reports that are still waiting to be said.
     let runReports = {};
     let regionReports = {};
     let browserReports = new AbortController();
@@ -673,32 +674,37 @@ export async function registerVoiceVisualFeature(
             return registered.executeBrowserAction({ actionId, actionRequestId, operands: { ...payload, timeoutMs }, selection, signal, ...observation }, execute);
         };
     const runWatchListeners = new Set<() => void>();
-    let watchedRun: string | null = null;
-    let runWatchState: VoiceRunWatchState | null = null;
-    let watchedSession: VoiceWatchedSession | null = null;
-    let runWatchSpoken = false;
-    const runWatch = registered.createVoiceWatch(state => {
-        if (state.status === 'watching') runReports = {};
-        const name = watchedSession && !watchedSession.runId ? voiceHooks.readSessionName(watchedSession.address) : undefined;
-        runWatchState = name === undefined ? state : { ...state, sessionName: name };
-        if (watchedSession) {
-            const { address, runId } = watchedSession;
-            if (state.status === 'watching') voiceHooks.onSessionWatch(address, runId ? { runId } : 'watching');
-            else if (state.status !== 'finished') voiceHooks.onSessionWatch(address, null);
-            // The Session of a Run answers its end next. Nothing else is going on there, so the watch has that covered too.
-            else if (!runId || !voiceHooks.isSessionWorking(address)) voiceHooks.onSessionWatch(address, 'told');
-        }
-        const reports = runReports;
-        runWatchSpoken = report(resolveVoiceRunWatchMessage(runWatchState), () => runReports === reports);
-        for (const listener of runWatchListeners) listener();
-    }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceRunWatch.cleanup' }));
-    /** The person no longer wants to hear about it, so the general notices don't say it either. */
-    const stopRunWatch = () => {
-        runReports = {};
-        if (runWatchState?.status !== 'watching') return;
-        runWatch.stop();
-        if (watchedSession && !watchedSession.runId) voiceHooks.onSessionWatch(watchedSession.address, 'told');
-    };
+    const activeRunWatches = new Map<string, {
+        watch: ReturnType<typeof registered.createVoiceWatch>;
+        about: VoiceWatchedSession | undefined;
+        state: VoiceRunWatchState | null;
+    }>();
+    let lastRunWatch: Readonly<{ key: string; state: VoiceRunWatchState; spoken: boolean }> | null = null;
+
+    function startRunWatch(key: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>, about?: VoiceWatchedSession) {
+        if (attempt.signal.aborted || activeRunWatches.has(key)) return;
+        const watch = registered.createVoiceWatch(state => {
+            const name = about && !about.runId ? voiceHooks.readSessionName(about.address, 'requested') : undefined;
+            const visibleState = name === undefined ? state : { ...state, sessionName: name };
+            entry.state = visibleState;
+            if (state.status !== 'watching') activeRunWatches.delete(key);
+            if (about) {
+                const { address, runId } = about;
+                if (state.status === 'watching') voiceHooks.onSessionWatch(address, runId, 'watching');
+                else if (state.status === 'stopped' && !runId) voiceHooks.onSessionWatch(address, runId, 'told');
+                else if (state.status !== 'finished') voiceHooks.onSessionWatch(address, runId, null);
+                // The Session can answer its Run's end with a later message. Its notices own that transition.
+                else if (!runId || !voiceHooks.isSessionWorking(address)) voiceHooks.onSessionWatch(address, runId, 'told');
+            }
+            const reports = runReports;
+            const spoken = report(resolveVoiceRunWatchMessage(visibleState), () => runReports === reports);
+            lastRunWatch = { key, state: visibleState, spoken };
+            for (const listener of runWatchListeners) listener();
+        }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceRunWatch.cleanup' }));
+        const entry = { watch, about, state: null as VoiceRunWatchState | null };
+        activeRunWatches.set(key, entry);
+        watch.start(registered.createRunWatchSource(attempt.signal, wait));
+    }
     const browserWatchListeners = new Set<() => void>();
     let watchedBrowser: VoiceVisualSelection | null = null;
     let browserWatchState: VoiceVisualWatchState | null = null;
@@ -798,7 +804,7 @@ export async function registerVoiceVisualFeature(
     } | null = null;
     let regionWatchState: RegionWatchState | null = null;
     let regionWatchSpoken = false;
-    let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: (continuing: boolean) => void }> | null = null;
+    let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: (continuing: boolean) => Promise<string | null> }> | null = null;
     const publishRegion = (state: RegionWatchState) => {
         regionWatchState = state;
         if (state.status === 'unavailable') regionReports = {};
@@ -809,7 +815,6 @@ export async function registerVoiceVisualFeature(
         for (const listener of regionWatchListeners) listener();
     };
     const regionWatch = registered.createVoiceWatch(state => {
-        if (state.status === 'watching') regionReports = {};
         const watched = watchedRegion;
         if (state.status === 'changed' && watched?.continuing) {
             publishRegion({ kind: 'region', status: 'watching', changes: ++watched.changes });
@@ -920,27 +925,25 @@ export async function registerVoiceVisualFeature(
         },
         readWatches() {
             const watches: VoiceWatchSummary[] = [];
-            if (watchedRun && runWatchState?.status === 'watching') {
-                const about = watchedSession;
-                const session = about !== null && about.runId === undefined;
+            for (const [id, { about }] of activeRunWatches) {
+                const session = about && about.runId === undefined;
                 // A Run is known by the Session it belongs to; its ID is never read aloud.
-                watches.push({ id: watchedRun, kind: session ? 'session' : 'run',
+                watches.push({ id, kind: session ? 'session' : 'run',
                     ...(about ? { label: voiceHooks.readSessionName(about.address, 'requested') } : {}) });
             }
-            if (watchedBrowser && !watchedBrowser.signal.aborted && browserWatchState?.status === 'watching') {
+            if (watchedBrowser && mounted.browserWatch.isActive(watchedBrowser)) {
                 watches.push({ id: 'browser', kind: 'browser' });
             }
-            if (watchedRegion && !watchedRegion.binding.signal.aborted && regionWatchState?.status === 'watching') {
+            if (regionWatchState?.status === 'watching' && regionWatch.isActive()) {
                 watches.push({ id: 'marked_region', kind: 'marked_region' });
             }
             return watches;
         },
         stopWatch(id) {
-            const watch = mounted.readWatches().find(watch => watch.id === id);
-            if (!watch) return false;
-            if (watch.kind === 'browser' && watchedBrowser) mounted.stopWatching(watchedBrowser);
-            else if (watch.kind === 'marked_region' && watchedRegion) mounted.stopWatching(watchedRegion.binding);
-            else if (watch.kind === 'session' || watch.kind === 'run') stopRunWatch();
+            const run = activeRunWatches.get(id);
+            if (run) run.watch.stop();
+            else if (id === 'browser' && watchedBrowser && mounted.browserWatch.isActive(watchedBrowser)) mounted.stopWatching(watchedBrowser);
+            else if (id === 'marked_region' && watchedRegion && regionWatch.isActive()) mounted.stopWatching(watchedRegion.binding);
             else return false;
             return true;
         },
@@ -953,7 +956,10 @@ export async function registerVoiceVisualFeature(
                 regionReports = {};
                 regionWatch.stop();
             }
-            if (!selection) stopRunWatch();
+            if (!selection) {
+                runReports = {};
+                for (const { watch } of activeRunWatches.values()) watch.stop();
+            }
         },
         stopSharing(selection) {
             const computer = registered.readComputerShare();
@@ -1164,24 +1170,20 @@ export async function registerVoiceVisualFeature(
             };
         },
         runWatch: {
-            read: key => key === undefined || key === watchedRun ? runWatchState : null,
+            read: key => key === undefined
+                ? lastRunWatch?.state ?? null
+                : activeRunWatches.get(key)?.state ?? (key === lastRunWatch?.key ? lastRunWatch.state : null),
             subscribe(listener) {
                 runWatchListeners.add(listener);
                 return () => { runWatchListeners.delete(listener); };
             },
-            readSpoken: () => runWatchSpoken,
-            start(key, wait, about) {
-                if (attempt.signal.aborted) return;
-                // A new watch replaces a running one, whose Session the general notices report again.
-                if (watchedSession && runWatchState?.status === 'watching') voiceHooks.onSessionWatch(watchedSession.address, null);
-                watchedSession = about ?? null;
-                watchedRun = key;
-                runWatch.start(registered.createRunWatchSource(attempt.signal, wait));
-            },
-            stop(key) { if (key === watchedRun) stopRunWatch(); },
+            readSpoken: () => lastRunWatch?.spoken ?? false,
+            start: startRunWatch,
+            stop(key) { activeRunWatches.get(key)?.watch.stop(); },
         },
         browserWatch: {
             read: selection => selection === watchedBrowser ? browserWatchState : null,
+            isActive: selection => selection === watchedBrowser && browserWatch.isActive(),
             readSpoken: () => browserWatchSpoken,
             subscribe(listener) {
                 browserWatchListeners.add(listener);
@@ -1197,7 +1199,7 @@ export async function registerVoiceVisualFeature(
         },
         regionWatch: {
             read: binding => !binding || binding === watchedRegion?.binding ? regionWatchState : null,
-            readStream: binding => regionWatchState?.status === 'watching' && (!binding || binding === watchedRegion?.binding)
+            readStream: binding => regionWatch.isActive() && (!binding || binding === watchedRegion?.binding)
                 ? watchedRegion?.stream ?? null : null,
             subscribe(listener) {
                 regionWatchListeners.add(listener);
@@ -1205,25 +1207,25 @@ export async function registerVoiceVisualFeature(
             },
             readSpoken: () => regionWatchSpoken,
             offer(binding, start) { offeredRegionWatch = { binding, start }; },
-            startShared(continuing) {
+            async startShared(continuing) {
                 const share = registered.readComputerShare();
                 if (!share || share.signal.aborted) return 'voice_watch_share_required';
                 if (offeredRegionWatch?.binding !== share) return 'voice_watch_unavailable';
-                offeredRegionWatch.start(continuing);
-                return null;
+                return offeredRegionWatch.start(continuing);
             },
-            start(binding, frames, stream, continueOnChange) {
-                if (attempt.signal.aborted || binding !== registered.readComputerShare()) return;
+            async start(binding, frames, stream, continueOnChange) {
+                if (attempt.signal.aborted || binding !== registered.readComputerShare()) return 'tool_cancelled';
                 const continuing = continueOnChange ?? readVoiceVisualPreferences(binding.accountScope).observationMode === 'live_watch';
                 const source = registered.createComputerRegionWatchSource(binding, frames, continuing);
-                if (source) {
-                    watchedRegion = { binding, stream, continuing, changes: 0 };
-                    regionWatch.start(source);
-                } else {
-                    regionWatch.stop();
-                    watchedRegion = { binding, continuing, changes: 0 };
-                    publishRegion({ kind: 'region', status: 'unavailable', code: 'target_unavailable' });
-                }
+                if (!source) return 'target_unavailable';
+                watchedRegion = { binding, stream, continuing, changes: 0 };
+                regionWatchState = null;
+                regionReports = {};
+                return new Promise(resolve => {
+                    regionWatch.start(source, resolve);
+                    // Mount the call's relay while the first frame is still pending.
+                    if (regionWatchState === null) for (const listener of regionWatchListeners) listener();
+                });
             },
         },
         showDesktopGuidance,

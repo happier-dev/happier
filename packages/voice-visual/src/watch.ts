@@ -108,7 +108,8 @@ export function createComputerRegionWatchSource(
                     baseline = current ?? new Uint8Array(frame.rgba.length);
                     baseline.set(frame.rgba);
                 }
-                if (changed) receive({ status: 'changed' });
+                if (!current) receive({ status: 'observing' });
+                else if (changed) receive({ status: 'changed' });
             }, operation, frame => frameRegion(frame, held));
         },
     };
@@ -169,13 +170,25 @@ export function createVoiceWatch(attempt: AbortSignal) {
     return (publish: WatchSurface['publish'], reportCleanupError: WatchSurface['reportCleanupError'], surface?: AbortSignal) => {
         let stopActive: ((publishStop: boolean) => void) | undefined;
 
-        function start<K extends WatchKind>(source: WatchSource<K>): void {
-            if (attempt.aborted || surface?.aborted) return;
+        function start<K extends WatchKind>(source: WatchSource<K>, ready?: (code: string | null) => void): void {
+            if (attempt.aborted || surface?.aborted) {
+                ready?.('tool_cancelled');
+                return;
+            }
             stopActive?.(false);
 
             const { kind } = source;
             const operation = new AbortController();
             let release: (() => void) | undefined;
+            function finishStart(code: string | null) {
+                const complete = ready;
+                ready = undefined;
+                complete?.(code);
+            }
+            const watching = () => {
+                publish({ kind, status: 'watching' });
+                finishStart(null);
+            };
 
             function unsubscribe(dispose: () => void) {
                 try {
@@ -194,6 +207,7 @@ export function createVoiceWatch(attempt: AbortSignal) {
                 operation.abort();
                 if (release) unsubscribe(release);
                 if (result) publish(result);
+                finishStart(result?.status === 'unavailable' ? result.code : 'tool_cancelled');
             }
 
             function retire(signal: AbortSignal, fallback: string) {
@@ -212,11 +226,15 @@ export function createVoiceWatch(attempt: AbortSignal) {
             attempt.addEventListener('abort', retireAttempt, { once: true });
             source.signal.addEventListener('abort', retireSource, { once: true });
             surface?.addEventListener('abort', unmount, { once: true });
-            publish({ kind, status: 'watching' });
+            if (kind !== 'region') watching();
             if (operation.signal.aborted) return;
             try {
                 release = source.subscribe(event => {
-                    if (operation.signal.aborted || event.status === 'observing') return;
+                    if (operation.signal.aborted) return;
+                    if (event.status === 'observing') {
+                        if (kind === 'region') watching();
+                        return;
+                    }
                     if (event.status === 'changed' && source.continueOnChange) publish({ kind, ...event });
                     else settle({ kind, ...event });
                 }, operation.signal);
@@ -227,6 +245,6 @@ export function createVoiceWatch(attempt: AbortSignal) {
             if (release && operation.signal.aborted) unsubscribe(release);
         }
 
-        return { start, stop() { stopActive?.(true); } };
+        return { start, isActive: () => stopActive !== undefined, stop() { stopActive?.(true); } };
     };
 }
