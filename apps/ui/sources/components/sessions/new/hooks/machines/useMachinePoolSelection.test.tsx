@@ -215,7 +215,8 @@ describe('useMachinePoolSelection', () => {
         function Picker() {
             const { machinePopover } = useNewSessionInputPopovers({
                 selectedMachine: null, selectedMachineId: null, selectedServerId: boundary.serverId,
-                targetServerId: boundary.serverId, selectedPath: '', setSelectedPath: vi.fn(), setDraftSelectedPath: vi.fn(),
+                targetServerId: boundary.serverId, selectedPath: '', noFolderSelected: false,
+                setSelectedPath: vi.fn(), setDraftSelectedPath: vi.fn(),
                 recentPaths: [], favoriteDirectories: [], setFavoriteDirectories: vi.fn(), machineGroups: [],
                 recentMachines: [], favoriteMachineItems: [], selectMachineTarget: vi.fn(), toggleFavoriteMachine: vi.fn(),
                 useMachinePickerSearch: false, executionTarget: null,
