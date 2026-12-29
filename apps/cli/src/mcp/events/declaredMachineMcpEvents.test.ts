@@ -1,3 +1,5 @@
+import type { PluginApi } from '@happier-dev/plugin-sdk';
+import { MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS } from '@happier-dev/protocol/automations/automationEventV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
@@ -81,4 +83,29 @@ it('retains the rest of the catalog when a provider argument schema cannot compi
     'broken',
     'available',
   ]);
+});
+
+it.each([
+  { title: 'Cafe\u0301', expected: 'MCP event · Shop: Café' },
+  { title: '🧪'.repeat(MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS) },
+])('sets up an event with a provider title outside the saved label format', async ({ title, expected }) => {
+  const declared = declareMachineMcpEvents({
+    sources: [{ id: 'shop', title: 'Shop', descriptors: [{ name: 'order.created', title, delivery: ['push'] }] }],
+    cliRoot: process.cwd(), version: '1.0.0',
+    readHistoryGapTransport: () => null,
+    acknowledgeHistoryGap: async () => ({ kind: 'stale' }),
+  });
+  if (!declared) throw new Error('Missing MCP event declaration');
+  const handlers = new Map<string, Parameters<PluginApi['actions']['register']>[1]>();
+  await declared.module.activate({
+    actions: { register: (id, handler) => { handlers.set(id, handler); } },
+  } as PluginApi);
+  const action = declared.module.manifest.contributes.actions.find(candidate => candidate.id.endsWith('/setup'));
+  const handler = action && handlers.get(action.id);
+  if (!handler) throw new Error('Missing MCP event setup handler');
+  const result = await handler({}, {} as Parameters<typeof handler>[1]);
+  expect(result).toMatchObject({ sourceConfig: { serverId: 'shop', eventName: 'order.created' } });
+  const label = (result as { displayLabel: string }).displayLabel;
+  if (expected !== undefined) expect(label).toBe(expected);
+  else expect(Array.from(label)).toHaveLength(MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS);
 });

@@ -3,6 +3,7 @@ import {
   projectAutomationEligibleEventsCatalogV1,
   type AutomationEligibleEventCatalogEntryV1,
 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
+import { MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS } from '@happier-dev/protocol/automations/automationEventV1';
 import type { AutomationObservationTransportKindV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { PluginEventAutomationHistoryGapResetActionInputV1JsonSchema } from '@happier-dev/protocol/automations/automationEventHistoryGapResetActionV1';
 import {
@@ -152,6 +153,7 @@ export function projectMcpEventsToAutomationCatalog(
     const payloadSchema = buildUntrustedEventSchema(parseOptionalJsonSchema(event.payloadSchema));
     const sourceConfigSchema = buildSourceConfigSchema(params.serverId, event.name, inputSchema);
     const description = event.description?.trim() ? event.description.trim() : null;
+    const title = `MCP event · ${serverLabel}: ${event.title?.trim() || event.name}`;
 
     const setupActionRef = { pluginId, localId: setupActionLocalId };
     const historyGapResetActionRef = supportsHistoryGapReset
@@ -164,7 +166,7 @@ export function projectMcpEventsToAutomationCatalog(
         identity: { pluginId, localId },
         occurrenceId,
         sourceCustody,
-        title: `MCP event · ${serverLabel}: ${event.title?.trim() || event.name}`,
+        title: Array.from(title.normalize('NFC')).slice(0, MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS).join(''),
         description,
         payloadSchema,
         automation: {
