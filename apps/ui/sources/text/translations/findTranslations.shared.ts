@@ -37,6 +37,8 @@ export type FindTranslations = Readonly<{
         /** Review Find while unopened changed files load to be searched. */
         searchingChanges: string;
         offlineOlder: string;
+        fileFirst: (params: Readonly<{ size: string }>) => string;
+        fileLast: (params: Readonly<{ size: string }>) => string;
         terminalKept: (params: Readonly<{ lines: string }>) => string;
     }>;
 }>;
@@ -94,6 +96,8 @@ export const en: FindTranslations = {
         searchingOlder: 'Looking through older messages, decrypted on this device',
         searchingChanges: 'Looking through the changed files',
         offlineOlder: 'Older messages can be searched once you’re back online.',
+        fileFirst: ({ size }) => `Searched only the first ${size}.`,
+        fileLast: ({ size }) => `Searched only the last ${size}.`,
         terminalKept: ({ lines }) => `Searched the last ${lines} lines this terminal keeps.`,
     },
 };

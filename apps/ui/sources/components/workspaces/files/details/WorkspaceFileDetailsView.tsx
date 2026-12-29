@@ -1836,7 +1836,11 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     <FileViewerFindSurface key={readingMemory.identity} surfaceId={findSurfaceId} active={readingFindActive} focusRootRef={findFocusRoot}
                         initialFind={{ query: fileView.findQuery ?? '', open: fileView.findOpen === true }} onRememberFind={rememberFind}
                         onOpenChange={reportFindOpen}
-                        content={{ path: filePath, mode: displayMode, text: displayMode === 'diff' ? (surface ? surface.unifiedDiff : diffContent) : fileContent?.isBinary ? null : fileContent?.content ?? null }}
+                        content={{
+                            path: filePath, mode: displayMode,
+                            text: displayMode === 'diff' ? (surface ? surface.unifiedDiff : diffContent) : fileContent?.isBinary ? null : fileContent?.content ?? null,
+                            partial: displayMode === 'diff' ? null : partial,
+                        }}
                         findSeed={props.findSeed} onFindSeedConsumed={props.onFindSeedConsumed}>
                     {(find) => (
                     <FileContentPanel

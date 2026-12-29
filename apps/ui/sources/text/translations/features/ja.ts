@@ -7832,6 +7832,8 @@ const ja: FindTranslations = {
         searchingOlder: '過去のメッセージを検索中（このデバイス上で復号）',
         searchingChanges: '変更されたファイルを検索中',
         offlineOlder: 'オンラインに戻ると過去のメッセージを検索できます。',
+        fileFirst: ({ size }) => `先頭の ${size} のみ検索しました。`,
+        fileLast: ({ size }) => `末尾の ${size} のみ検索しました。`,
         terminalKept: ({ lines }) => `このターミナルが保持している直近 ${lines} 行を検索しました。`,
     },
 };

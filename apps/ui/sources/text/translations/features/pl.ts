@@ -7899,6 +7899,8 @@ const pl: FindTranslations = {
         searchingOlder: 'Przeszukiwanie starszych wiadomości, odszyfrowanych na tym urządzeniu',
         searchingChanges: 'Przeszukiwanie zmienionych plików',
         offlineOlder: 'Starsze wiadomości przeszukasz po powrocie do trybu online.',
+        fileFirst: ({ size }) => `Przeszukano tylko pierwsze ${size}.`,
+        fileLast: ({ size }) => `Przeszukano tylko ostatnie ${size}.`,
         terminalKept: ({ lines }) => `Przeszukano ostatnie ${lines} wierszy przechowywanych przez ten terminal.`,
     },
 };

@@ -7875,6 +7875,8 @@ const ca: FindTranslations = {
         searchingOlder: 'Revisant missatges anteriors, desxifrats en aquest dispositiu',
         searchingChanges: 'Revisant els fitxers canviats',
         offlineOlder: 'Podràs cercar els missatges anteriors quan tornis a estar en línia.',
+        fileFirst: ({ size }) => `Només s’han cercat els primers ${size}.`,
+        fileLast: ({ size }) => `Només s’han cercat els darrers ${size}.`,
         terminalKept: ({ lines }) => `S’han cercat les últimes ${lines} línies que conserva aquest terminal.`,
     },
 };

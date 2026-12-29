@@ -7772,6 +7772,8 @@ const zhHans: FindTranslations = {
         searchingOlder: '正在查找较早的消息，在此设备上解密',
         searchingChanges: '正在查找已更改的文件',
         offlineOlder: '恢复联网后即可查找较早的消息。',
+        fileFirst: ({ size }) => `仅搜索了文件开头的 ${size}。`,
+        fileLast: ({ size }) => `仅搜索了文件末尾的 ${size}。`,
         terminalKept: ({ lines }) => `已查找此终端保留的最近 ${lines} 行。`,
     },
 };

@@ -7793,6 +7793,8 @@ const zhHant: FindTranslations = {
         searchingOlder: '正在尋找較早的訊息，於此裝置上解密',
         searchingChanges: '正在尋找已變更的檔案',
         offlineOlder: '恢復連線後即可尋找較早的訊息。',
+        fileFirst: ({ size }) => `只搜尋了檔案開頭的 ${size}。`,
+        fileLast: ({ size }) => `只搜尋了檔案結尾的 ${size}。`,
         terminalKept: ({ lines }) => `已尋找此終端機保留的最近 ${lines} 行。`,
     },
 };

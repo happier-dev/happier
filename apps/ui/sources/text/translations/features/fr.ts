@@ -7908,6 +7908,8 @@ const fr: FindTranslations = {
         searchingOlder: 'Recherche dans les messages plus anciens, déchiffrés sur cet appareil',
         searchingChanges: 'Recherche dans les fichiers modifiés',
         offlineOlder: 'Les messages plus anciens pourront être recherchés une fois de retour en ligne.',
+        fileFirst: ({ size }) => `Recherche effectuée uniquement dans les premiers ${size}.`,
+        fileLast: ({ size }) => `Recherche effectuée uniquement dans les derniers ${size}.`,
         terminalKept: ({ lines }) => `Recherche effectuée dans les ${lines} dernières lignes conservées par ce terminal.`,
     },
 };

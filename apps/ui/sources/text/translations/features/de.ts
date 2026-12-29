@@ -7884,6 +7884,8 @@ const de: FindTranslations = {
         searchingOlder: 'Ältere Nachrichten werden durchsucht und auf diesem Gerät entschlüsselt',
         searchingChanges: 'Geänderte Dateien werden durchsucht',
         offlineOlder: 'Ältere Nachrichten lassen sich durchsuchen, sobald du wieder online bist.',
+        fileFirst: ({ size }) => `Nur die ersten ${size} wurden durchsucht.`,
+        fileLast: ({ size }) => `Nur die letzten ${size} wurden durchsucht.`,
         terminalKept: ({ lines }) => `Die letzten ${lines} Zeilen durchsucht, die dieses Terminal behält.`,
     },
 };

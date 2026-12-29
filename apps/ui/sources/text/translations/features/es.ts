@@ -7770,6 +7770,8 @@ const es: FindTranslations = {
         searchingOlder: 'Revisando mensajes anteriores, descifrados en este dispositivo',
         searchingChanges: 'Revisando los archivos cambiados',
         offlineOlder: 'Podrás buscar en los mensajes anteriores cuando vuelvas a estar en línea.',
+        fileFirst: ({ size }) => `Solo se buscó en los primeros ${size}.`,
+        fileLast: ({ size }) => `Solo se buscó en los últimos ${size}.`,
         terminalKept: ({ lines }) => `Se buscó en las últimas ${lines} líneas que conserva este terminal.`,
     },
 };
