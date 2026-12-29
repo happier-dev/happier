@@ -285,6 +285,7 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
   });
   const failure = (result: unknown) => ActionExecuteFailureSchema.safeParse(result).data ?? null;
   const privateReads: string[] = [];
+  const privateDetail = { status: null as 'unreachable' | 'not_found' | null };
   if (options.privateSourceBesideFriend) {
     // The private catalog answers only inside a computer's network.
     setRuntimeFetch((input, init) => {
@@ -305,8 +306,11 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
         const { machineId } = transport.target;
         privateReads.push(machineId);
         const item = machineItems.get(machineId)!;
-        return actionId === 'registries.items.read' ? { item }
-          : { pages: [{ sourceId, status: { state: 'ok', fetchedAt: 1 }, items: [item.summary], nextCursor: null }] };
+        if (actionId === 'registries.items.read') {
+          const state = privateDetail.status;
+          return state ? { ok: false, errorCode: state, error: state, details: { registryStatus: { state } } } : { item };
+        }
+        return { pages: [{ sourceId, status: { state: 'ok', fetchedAt: 1 }, items: [item.summary], nextCursor: null }] };
       },
     });
   }
@@ -576,6 +580,7 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
     mode,
     machineItems,
     privateReads,
+    privateDetail,
     dispose: () => account.dispose(),
   };
 }
@@ -1960,6 +1965,50 @@ it.each([
     await waitForHomeGovernance(() => expect(fixture.preparations.map(input => input.machineId)).toEqual(['second-target']));
     await waitForHomeGovernance(() => expect(sheet!.findHostByTestId('store.app.prepare.confirm')).toBeTruthy());
   } finally { await sheet?.unmount(); await page.unmount(); await fixture.dispose(); }
+});
+
+async function browseAppFromNewApp(sourceId: string) {
+  const { Modal } = await import('@/modal');
+  const { NewAppScreen } = await import('@/components/projects/starters/NewAppScreen');
+  const show = vi.mocked(Modal.show);
+  show.mockClear();
+  const closeNewApp = vi.fn();
+  const screen = await renderScreen(<NewAppScreen onClose={closeNewApp} />);
+  onTestFinished(() => screen.unmount());
+  await screen.pressByTestIdAsync('newApp.fromCatalog');
+  await waitForHomeGovernance(() => expect(show).toHaveBeenCalled());
+  const config = show.mock.calls.at(-1)![0];
+  const Chooser = config.component;
+  const closeChooser = vi.fn();
+  const chooser = await renderScreen(<Chooser {...config.props} onClose={closeChooser} setChrome={() => {}} />);
+  onTestFinished(() => chooser.unmount());
+  const collection = () => chooser.findAll(node => node.props?.testID === 'newApp.chooseApp:collection'
+    && typeof node.props?.model?.actions?.open === 'function')[0];
+  const { CapabilityAddModalBody } = await import('@/components/capabilities/add/CapabilityAddModal');
+  const catalogItems = () => (chooser.findByType(CapabilityAddModalBody).props.config as {
+    catalog: { items: Array<{ key: string; item: { sourceId: string; itemId: string } }> };
+  }).catalog.items;
+  const appRow = () => catalogItems().find(({ item }) => item.sourceId === sourceId && item.itemId === 'uptime-kuma');
+  await waitForHomeGovernance(() => expect(appRow()).toBeDefined());
+  await act(async () => collection()!.props.model.actions.open(appRow()!.key));
+  return { screen, chooser, closeChooser, closeNewApp, show };
+}
+
+it.each(['unreachable', 'not_found'] as const)('settles a Browse all apps detail read with %s', async state => {
+  const fixture = await createFixture([], { machineCatalogs: true, privateSourceBesideFriend: true });
+  onTestFinished(fixture.dispose);
+  fixture.privateDetail.status = state;
+  const { chooser, closeChooser } = await browseAppFromNewApp(fixture.sourceId);
+  if (state === 'not_found') {
+    await waitForHomeGovernance(() => expect(chooser.getTextContent()).toContain(t('capabilities.store.listing.removed')));
+    expect(chooser.findByTestId('newApp.chooseApp.detail.unavailable-action')).toBeNull();
+    return;
+  }
+  await waitForHomeGovernance(() => expect(chooser.getTextContent()).toContain(t('capabilities.store.listing.failed')));
+  fixture.privateDetail.status = null;
+  await chooser.pressByTestIdAsync('newApp.chooseApp.detail.unavailable-action');
+  await waitForHomeGovernance(() => expect(chooser.findByTestId('store.app.listing.header')).toBeTruthy());
+  expect(closeChooser).not.toHaveBeenCalled();
 });
 
 it.each(['shared', 'own'] as const)('opens the catalog and the starters from New app with only a(n) %s computer online', async holder => {

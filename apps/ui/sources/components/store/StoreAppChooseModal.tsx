@@ -21,6 +21,7 @@ import {
   StoreAppListingController,
   type StoreAppListingControllerState,
 } from './StoreAppListing';
+import { StoreAppListingUnavailable } from './StoreAppListingUnavailable';
 import {
   isStoreOwnSourceGroup,
   useRegistryRows,
@@ -272,13 +273,14 @@ function StoreAppChooseListing(
       />
     );
   }
-  return (
-    <SurfaceStateCard
-      testID={`${TEST_ID}.detail.unavailable`}
-      kind="unavailable"
-      size="line"
-      title={t('capabilities.store.listing.removed')}
-      reason={t('capabilities.store.listing.removedBody')}
-    />
-  );
+  return listing.kind === 'unavailable' ? (
+    <StoreAppListingUnavailable listing={listing} size="line" testID={`${TEST_ID}.detail.unavailable`}
+      removed={<SurfaceStateCard
+        testID={`${TEST_ID}.detail.unavailable`}
+        kind="unavailable"
+        size="line"
+        title={t('capabilities.store.listing.removed')}
+        reason={t('capabilities.store.listing.removedBody')}
+      />} />
+  ) : null;
 }
