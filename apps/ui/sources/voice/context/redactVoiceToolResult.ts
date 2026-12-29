@@ -23,7 +23,8 @@ import {
   type ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSpokenSpawnModelChoices } from '@happier-dev/protocol/actions/actionExecutor';
-import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1, isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { projectAgentBrowserSnapshot } from '@happier-dev/protocol/browser/automation/redaction';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import { ActionInputOptionSchema } from '@happier-dev/protocol/actions/actionInputHints';
 import { REDACTED_PATH_TOKEN, redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
@@ -506,10 +507,15 @@ function compactSessionAwarenessRow(value: unknown, projectionVersion: unknown):
 }
 
 /**
- * A list of Sessions stays in the conversation until the call ends, so its empty and repeated fields are left out.
- * Only on delivery: a kept result may be redacted again, and that needs the whole row.
+ * Compact repeated data on delivery. Kept results can be redacted again and need their full shape.
  */
 export function compactVoiceToolResultForProvider(actionId: string, value: unknown, wrapped: boolean): unknown {
+  if (actionId === BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1) {
+    if (!wrapped) return projectAgentBrowserSnapshot(value);
+    const outer = readResultRecord(value);
+    const result = projectAgentBrowserSnapshot(outer.result);
+    return result === outer.result ? value : { ...outer, result };
+  }
   if (actionId !== SESSION_LIST_ACTION_ID_V1) return value;
   const outer = readResultRecord(value);
   const body = wrapped ? readResultRecord(outer.result) : outer;

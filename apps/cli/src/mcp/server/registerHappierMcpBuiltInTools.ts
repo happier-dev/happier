@@ -9,7 +9,7 @@ import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/worksp
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
-import { isRecord } from '@happier-dev/protocol/common/records';
+import { projectAgentBrowserSnapshot } from '@happier-dev/protocol/browser/automation/redaction';
 import { describeMachineReachabilityActionWarning, describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
@@ -97,14 +97,6 @@ function resolveMcpToolAnnotations(tool: HappierBuiltInToolDefinition): ToolAnno
 function stringifyMcpToolTextPayload(value: unknown): string {
     const text = JSON.stringify(value);
     return typeof text === 'string' ? text : 'null';
-}
-
-function projectAgentBrowserSnapshot(result: unknown): unknown {
-    if (!isRecord(result) || !isRecord(result.resultSummary)) return result;
-    const { interactiveElements, ...summary } = result.resultSummary;
-    if (!Array.isArray(summary.elements) || !Array.isArray(interactiveElements)
-        || !isDeepStrictEqual(summary.elements, interactiveElements)) return result;
-    return { ...result, resultSummary: summary };
 }
 
 function augmentProjectExecutionOutputReadResult(requestedActionId: unknown, result: unknown): unknown {

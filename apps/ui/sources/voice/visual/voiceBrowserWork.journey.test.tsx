@@ -311,6 +311,94 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     });
     afterAll(() => vi.restoreAllMocks());
 
+    it.each(['Hosted', 'Local'] as const)('delivers Browser row context and disabled controls to the %s model', async engine => {
+        const { BrowserAutomationActionResultV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
+        const { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsBrowser');
+        const { VOICE_ACTION_EXECUTE_TOOL_NAME, VOICE_ACTION_FUNCTION_NAME } = await import('@happier-dev/protocol/voice/actions');
+        const { encodeOpenAiToolResult } = await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
+        const { bindDirectVoiceTurn } = await import('../../../../cli/src/agent/voice/agent/directVoiceTurn');
+        const { buildVoiceAgentTurnPayload } = await import('../agent/buildVoiceAgentTurnPayload');
+        document.body.innerHTML = `
+            <form>
+                <label>Name <input id="name"></label>
+                <label>Email <input id="email" type="email"></label>
+                <label>City <input id="city"></label>
+                <label>Note <textarea id="note"></textarea></label>
+                <table>
+                    <tr><th scope="row">Anna</th><td><label>Reason <input id="reason-a"></label></td></tr>
+                    <tr><th scope="row">Lucia</th><td><label>Reason <input id="reason-b"></label></td></tr>
+                </table>
+                <fieldset disabled><button id="send">Send</button></fieldset>
+            </form>`;
+        const args = { actionId: BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1, input: { payload: {} } };
+        const { settings } = storage.getState();
+        const switches = {
+            shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false,
+            shareDeviceInventory: false, shareRecentMessages: false, shareToolNames: false, shareToolArgs: false,
+        };
+        const policies = [
+            { ...switches, currentUiContextMode: 'off' },
+            ...Object.keys(switches).map(key => ({ ...switches, [key]: true, currentUiContextMode: 'off' as const })),
+            { ...switches, currentUiContextMode: 'on_demand' },
+            { ...switches, currentUiContextMode: 'automatic' },
+        ] as const;
+        const parseSummary = (output: string) => {
+            const answer = JSON.parse(output) as { ok?: boolean; result?: unknown };
+            expect(answer.ok, output).toBe(true);
+            return BrowserAutomationActionResultV1Schema.parse(answer.result).resultSummary;
+        };
+
+        if (engine === 'Hosted') {
+            const publicResult = await draft.call(BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1, args.input);
+            const { resultSummary } = BrowserAutomationActionResultV1Schema.parse(publicResult.result);
+            expect(resultSummary.elements).toHaveLength(7);
+            expect(resultSummary.interactiveElements).toEqual(resultSummary.elements);
+        }
+
+        const local = engine === 'Local' ? beginLocalVoiceSpokenDecisionLedger() : undefined;
+        if (local) onTestFinished(() => local.dispose());
+        for (const [index, policy] of policies.entries()) {
+            storage.setState({ settings: { ...settings, voice: { ...settings.voice, privacy: { ...settings.voice.privacy, ...policy } } } });
+            const callId = `snapshot-${index}`;
+            let output: string | undefined;
+            if (engine === 'Hosted') {
+                await draft.tools([{ t: 'action_execute', args }]);
+                const delivery = JSON.parse(draft.modelDelivery() ?? '[]');
+                const event = encodeOpenAiToolResult(delivery[0]) as { item: { output: string } };
+                output = event.item.output;
+            } else {
+                const directTurn = bindDirectVoiceTurn(() => async request => {
+                    if ('toolResults' in request) {
+                        expect(request.toolResults[0]?.id).toBe(callId);
+                        output = request.toolResults[0]?.output;
+                        return { text: 'I read the form.', toolCalls: [] };
+                    }
+                    return { text: '', toolCalls: [{ id: callId, name: VOICE_ACTION_FUNCTION_NAME, args: { t: VOICE_ACTION_EXECUTE_TOOL_NAME, args } }] };
+                });
+                await runVoiceAgentTurnWithTools({
+                    sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Read this form.', durableLocalId: callId,
+                    voiceAgentSessions: {
+                        async sendTurn(sessionId, userText) {
+                            const { payloadText } = buildVoiceAgentTurnPayload({ sessionId, userText, pendingContext: [] });
+                            const reply = await directTurn({ userText: payloadText, prompt: payloadText,
+                                signal: new AbortController().signal });
+                            return { assistantText: reply.text, actions: reply.actions.map(call => attachVoiceAgentActionEffectId(call, callId)) };
+                        },
+                    },
+                    onAssistantTurn: () => local?.ledger.markReadoutFinished(),
+                });
+            }
+            expect(output).toBeDefined();
+            const summary = parseSummary(output!);
+            expect.soft(summary.elements).toEqual(expect.arrayContaining([
+                expect.objectContaining({ name: 'Reason', selector: '#reason-a', context: 'Anna', disabled: false }),
+                expect.objectContaining({ name: 'Reason', selector: '#reason-b', context: 'Lucia', disabled: false }),
+                expect.objectContaining({ name: 'Send', selector: '#send', disabled: true }),
+            ]));
+            expect.soft(summary).not.toHaveProperty('interactiveElements');
+        }
+    });
+
     it('marks the Browser picture sent to Voice', async () => {
         const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
