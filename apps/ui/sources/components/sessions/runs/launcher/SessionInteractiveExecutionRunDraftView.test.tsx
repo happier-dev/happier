@@ -4505,7 +4505,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             descriptor: { surfaceId: 'launcher', resourceKey: draft.key, scope, region: 'details', status: 'available' },
             callbacks: { closeTab: owner === 'workspace' ? close : undefined,
                 replaceTab: (key, tab, options) => pane.replaceDetailsTab(key, tab, options) } });
-        const unsent = () => projectAgentStartDrafts(pane.scopeState.details).map(row => row.tabKey);
+        const details = () => {
+            const scopeState = pane.scopeState;
+            if (!scopeState) throw new Error('Expected the launcher pane scope');
+            return scopeState.details;
+        };
+        const unsent = () => projectAgentStartDrafts(details()).map(row => row.tabKey);
         if (outcome === 'refused') answerReviewStart = () => ({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
         if (outcome === 'uncertain') loseReviewStartAcknowledgement = true;
         screen = await renderScreen(<AppPaneProvider><Control />{element}</AppPaneProvider>);
@@ -4514,14 +4519,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         if (outcome !== 'run') await reviewers(['claude']);
         await send('Inspect the change');
         if (outcome === 'run') {
-            expect(pane.scopeState.details.tabs.map(tab => tab.resource)).toEqual([expect.objectContaining({ kind: 'executionRun', runId: 'run_1' })]);
+            expect(details().tabs.map(tab => tab.resource)).toEqual([expect.objectContaining({ kind: 'executionRun', runId: 'run_1' })]);
             expect(unsent()).toEqual([]);
             return;
         }
         expect(relayedReviewStarts).toHaveLength(1);
         if (outcome === 'accepted') {
             expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId }));
-            expect(pane.scopeState.details.tabs).toEqual([]);
+            expect(details().tabs).toEqual([]);
             expect(unsent()).toEqual([]);
         } else {
             expect(reviewRouterPush).not.toHaveBeenCalled();
