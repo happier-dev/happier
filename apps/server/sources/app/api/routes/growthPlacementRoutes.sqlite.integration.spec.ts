@@ -521,11 +521,11 @@ async function submitGrowthSchedule(token: string, raw: unknown) {
     return { set: { automationId, revision: 1 }, triggerId };
 }
 
-it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Console secret', async () => {
+it('exchanges Google OAuth on an own Home and refreshes a consented Search Console secret there', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
     const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const client = { clientId: 'home-gsc-web', clientSecret: 'home-only-gsc-secret' };
-    harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: HAPPIER_CLOUD_ORIGIN, HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 30,
+    harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: 'https://own.example', HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 30,
         supporter: null, plans: [{ id: 'pro', name: 'Pro', limits: { sessionRetentionDays: null,
             subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
             artifactStorageBytes: null, growthGscSyncsPerMonth: 31 },
@@ -540,13 +540,25 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
     const collection = createInMemoryAccountCollection({ definition: sites, pluginId: seo.manifest.id }).collection;
     const keywords = createInMemoryAccountCollection({ definition: keywordLists, pluginId: seo.manifest.id }).collection;
     let bridgeFailure: unknown;
-    const seoHost = await createPluginTestkit({ manifest: seo.manifest, module: { activate: seo.activate, activateAccount(api, target) {
+    let refuseRetirement = false;
+    let refuseRestore = false;
+    const siteStorage = {
+        ...collection,
+        put(...args: Parameters<typeof collection.put>) {
+            if (refuseRestore && args[0].syncGscDaily === true) {
+                throw new PluginError({ code: 'plugin_collection_conflict' });
+            }
+            return collection.put(...args);
+        },
+    };
+    const createSeoHost = () => createPluginTestkit({ manifest: seo.manifest, module: { activate: seo.activate, activateAccount(api, target) {
         const bing = bingAccount.declaration.authentication.account;
         if (target?.artifactId === bing.artifactId && target.exportName === bing.exportName) return activateBing(api);
         return activateAccount(api, target);
     } },
         resolveCurrentPluginMaterializationRef: () => null, services: {
-        storage: { account: { collection: (definition: { id: string }) => definition.id === sites.id ? collection : keywords } },
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+        storage: { account: { collection: (definition: { id: string }) => definition.id === sites.id ? siteStorage : keywords } },
         growthPlacement: { read: store.readPlacement, listSiteRows: async (target: string, kind: string, page: { take: number; idPrefix?: string; afterId?: string }) => {
             const query = new URLSearchParams({ kind, take: String(page.take) });
             if (page.idPrefix) query.set('idPrefix', page.idPrefix);
@@ -560,6 +572,7 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
             try {
                 if (action === 'workflow.trigger.add') return await submitGrowthSchedule(token, input);
                 expect(action).toBe('workflow.trigger.remove');
+                if (refuseRetirement) throw new PluginError({ code: 'approval_required' });
                 const removed = WorkflowTriggerRemoveRequestV1Schema.parse(input);
                 const row = await db.automation.findUniqueOrThrow({ where: { id: removed.automationId }, include: { triggers: true } });
                 expect(row.triggers).toMatchObject([{ id: removed.triggerId }]);
@@ -579,6 +592,7 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
             }
         } },
     } as unknown as PluginInvocationContext['services'] });
+    const seoHost = await createSeoHost();
     const siteSettings = { displayName: 'Growth site', baseUrl: 'https://example.com', homeMachineId: 'offline-site-machine',
         serverId: 'test-home', workspaceTarget: { directory: '/site', machineId: 'offline-site-machine' } };
     const invoke = { surface: 'ui' as const, requesterAccount: { accountId: owner.id } };
@@ -641,10 +655,7 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         expect((await exchange(token, 'other-client')).statusCode).toBe(403);
         expect((await exchange(token)).json()).toMatchObject({ accessToken: 'code-access', refreshToken: 'refresh-gsc' });
         expect((await credential.list()).json()).toEqual({ resources: [] });
-        const beforeTerms = await credential.create(false);
-        expect(beforeTerms.statusCode, beforeTerms.body).toBe(403);
-        expect(beforeTerms.json()).toEqual({ error: 'terms_acceptance_required' });
-        const receipt = await credential.create(true);
+        const receipt = await credential.create(false);
         expect(receipt.statusCode, receipt.body).toBe(200);
         const secret = receipt.json<{ resourceId: string; revision: number }>();
         expect((await credential.list()).json()).toMatchObject({ resources: [secret] });
@@ -713,6 +724,26 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         await expect(audit()).resolves.toMatchObject({ findings: expect.not.arrayContaining([
             expect.objectContaining({ code: 'gsc_keyword_cannibalization' }),
         ]) });
+        const nextDue = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        const turnOff = () => seoHost.invokeAction(seo.SEO_ACTION_IDS.siteSave, {
+            ...siteSettings, id: siteId, gscProperty: 'sc-domain:example.com', gscConnectedAccountId: ref.accountId,
+            cloudGscSecret: secret, syncGscDaily: false,
+        }, invoke);
+        refuseRetirement = refuseRestore = true;
+        await expect(turnOff()).rejects.toMatchObject({ code: 'approval_required' });
+        refuseRetirement = refuseRestore = false;
+        await turnOff();
+        const reopened = await createSeoHost();
+        try {
+            await expect(reopened.invokeAction(seo.SEO_ACTION_IDS.sitesList, {}, invoke)).resolves.toMatchObject({
+                items: [{ id: siteId, syncGscDaily: false }],
+            });
+        } finally {
+            await reopened.dispose();
+        }
+        vi.setSystemTime(nextDue.nextRunAt!.getTime() + 1);
+        await expect(runAutomationScheduleWorkerPass({ now: new Date() })).resolves.toMatchObject({ failed: false });
+        expect(await db.automationRun.count({ where: { automationId } })).toBe(2);
     } finally {
         await worker.stop();
         vi.useRealTimers();

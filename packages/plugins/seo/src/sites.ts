@@ -341,7 +341,7 @@ export async function putSiteWithTriggerCleanup(desired: Site, previous: Awaited
     }
 }
 
-export async function updateSavedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: PluginAccountActionContext,
+export async function updateSavedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: SiteActionContext,
     update: (refs: SiteTriggers) => Promise<void>) {
     const { value } = row;
     const refs = { ...value.workflowTriggers };

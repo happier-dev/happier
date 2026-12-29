@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '@happier-dev/plugin-sdk/protocol';
 import { cleanUpSiteTriggers, cloudCrawlLimits, hasSiteTriggerWork, httpUrl, matchesSiteTriggerPlacement, mutateHistory, readHistoryPlacement, readSite,
-    putSiteWithTriggerCleanup, retireSiteTriggers, saveSiteInput, SITE_PAGE_LIMIT, triggerKinds, unreferencedTriggers, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
+    putSiteWithTriggerCleanup, retireSiteTriggers, saveSiteInput, SITE_PAGE_LIMIT, triggerKinds, unreferencedTriggers, updateSavedSiteTriggers, wantsTrigger, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
 import { enrollMissingSiteTriggers, prepareDeployWatcher, triggerProject } from './siteTriggerEnrollment.js';
 
 function triggerScope(site: Site, kind: TriggerKind, cloud: boolean) {
@@ -85,18 +85,24 @@ async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<ty
     const cloud = placementKind === 'cloud';
     for (const kind of triggerKinds) {
         const ref = refs[kind];
-        if (ref && (!matchesSiteTriggerPlacement(site, kind, ref, placementKind)
-            || !isDeepStrictEqual(old && triggerProject(old), project)
-            || !isDeepStrictEqual(old && triggerScope(old, kind, cloud), triggerScope(site, kind, cloud)))) {
+        if (old && ref && (!wantsTrigger(old, kind) || !matchesSiteTriggerPlacement(site, kind, ref, placementKind)
+            || !isDeepStrictEqual(triggerProject(old), project)
+            || !isDeepStrictEqual(triggerScope(old, kind, cloud), triggerScope(site, kind, cloud)))) {
             superseded[kind] = ref;
             delete refs[kind];
         }
     }
 
     async function save() {
-        const desired = { ...site, ...(Object.keys(refs).length || old?.workflowTriggers ? { workflowTriggers: refs } : {}) };
-        if (old && isDeepStrictEqual(desired, old)) return { site: old };
-        const row = await putSiteWithTriggerCleanup({ ...desired, updatedAt: now }, previous, superseded, context);
+        // An Off save keeps custody until the trigger owner confirms removal.
+        const savedRefs = { ...refs };
+        for (const kind of triggerKinds) {
+            const ref = superseded[kind];
+            if (ref && !wantsTrigger(site, kind)) savedRefs[kind] = ref;
+        }
+        const desired = { ...site, ...(Object.keys(savedRefs).length || old?.workflowTriggers ? { workflowTriggers: savedRefs } : {}) };
+        const row = previous && isDeepStrictEqual(desired, old) ? previous
+            : await putSiteWithTriggerCleanup({ ...desired, updatedAt: now }, previous, superseded, context);
         if (old?.workflowTriggers && Object.keys(superseded).length) {
             const surviving = { ...old.workflowTriggers };
             try {
@@ -120,7 +126,12 @@ async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<ty
                 throw error;
             }
         }
-        return { site: row.value };
+        const saved = await updateSavedSiteTriggers(row, context, async retained => {
+            for (const kind of triggerKinds) {
+                if (!wantsTrigger(site, kind)) delete retained[kind];
+            }
+        });
+        return { site: saved.value };
     }
 
     try {

@@ -3863,7 +3863,7 @@ describe('SEO daemon Actions', () => {
 
     it('preserves the trigger retirement error if restoring the site is refused', async () => {
         const { baseUrl } = await siteFixture();
-        const { site, action, removalErrors, siteStore, triggers } = await hostFixture(baseUrl, { siteOptions: { syncGscDaily: true } });
+        const { site, action, removalErrors, siteStore, triggers, hostServices } = await hostFixture(baseUrl, { siteOptions: { syncGscDaily: true } });
         const [old] = triggers.keys();
         removalErrors.set(old, new PluginError({ code: 'approval_required' }));
         siteStore.putError = new PluginError({ code: 'plugin_collection_conflict' });
@@ -3872,8 +3872,22 @@ describe('SEO daemon Actions', () => {
             id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
             gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: false,
         })).rejects.toMatchObject({ code: 'approval_required' });
-        expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [{ syncGscDaily: false }] });
+        expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [{ syncGscDaily: false,
+            workflowTriggers: { daily: { automationId: old } } }] });
         expect([...triggers.keys()]).toEqual([old]);
+
+        removalErrors.clear();
+        siteStore.putError = undefined;
+        siteStore.refuseExpectedRevision = undefined;
+        await action(SEO_ACTION_IDS.siteSave, {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: false,
+        });
+        const otherClient = await createSeoTestHost(hostServices);
+        expect(await otherClient.invokeAction(SEO_ACTION_IDS.sitesList, {}, placement)).toMatchObject({
+            items: [{ syncGscDaily: false, workflowTriggers: {} }],
+        });
+        expect(triggers.size).toBe(0);
     });
 
     it('reconciles site workflow triggers on save and remove without writes on refresh', async () => {
