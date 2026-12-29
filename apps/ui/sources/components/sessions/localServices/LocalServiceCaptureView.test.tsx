@@ -1168,7 +1168,7 @@ describe('LocalServiceCaptureView', () => {
       await settle();
       const text = screen.getTextContent();
       // DBW review R6 N3: the failed count leads the line on its own (the only part in the failure tone); the figures stay quiet.
-      expect(text).toMatch(/9 failed\s*·\s*38 requests · 22\s?ms · 23% in database/);
+      expect(text).toMatch(/9 failed\s*·\s*web\s*·\s*38 requests · 22\s?ms · 23% in database/);
       // DBW review R5 M6: one request is "1 request".
       expect(text).toMatch(/(^|[^0-9])1 request · /);
       expect(text).not.toMatch(/(^|[^0-9])1 requests/);

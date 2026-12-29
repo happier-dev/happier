@@ -50,7 +50,7 @@ describe('SplitCanvasDivider', () => {
         expect(handle).toBeTruthy();
 
         await act(async () => {
-            invokeTestInstanceHandler(handle, 'onPressIn', {
+            invokeTestInstanceHandler(handle, 'onPointerDown', {
                 clientX: 100,
                 preventDefault: vi.fn(),
                 stopPropagation: vi.fn(),

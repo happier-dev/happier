@@ -461,7 +461,9 @@ it.each([
         const pointReads = rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ);
         if (targeted) expect(pointReads.length).toBeGreaterThan(0);
         else expect(pointReads).toHaveLength(0);
-        if (projectContext) expect(props.canonicalHostApi?.target).toEqual({ ...projectContext.target, installationId: machines[0]!.installationId });
+        if (projectContext) expect(props.canonicalHostApi?.target).toEqual({
+            ...projectContext.target, installationId: machines[0]!.installationId, checkoutMachineName: 'tester.local',
+        });
         const invocationAbort = new AbortController();
         const invoke = () => props.hostApi!.handleRequest({ version: 1, requestId: 'latest-action',
             surface: props.surfaceContext!, method: 'executeAction', payload: { action: 'list', input: {} } }, { signal: invocationAbort.signal });

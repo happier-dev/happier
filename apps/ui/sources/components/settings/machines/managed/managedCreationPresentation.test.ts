@@ -287,7 +287,7 @@ describe('managed creation presentation', () => {
     if (!read) throw new Error('Expected the retained machine to open');
     expect(describeManagedCreation(read)).toMatchObject({
       cause: t('managedMachines.creation.homeFilesMissing'), word: t('managedMachines.inspect.notCreated'),
-      actions: ['remove'],
+      actions: ['remove', 'createAnother'],
     });
     expect(isManagedMachineListArchived(read)).toBe(true);
   });
@@ -695,7 +695,7 @@ describe('managed creation presentation', () => {
     });
     it('says why nothing was created', () => {
       expect(describeManagedCreation({ ...machine, resource: undefined, enrolledMachineId: undefined, allocation: 'confirmed-absent',
-        homeCreation: { errorCode: 'insufficient_credits' } })).toMatchObject({ cause: t('session.startFailure.cause.insufficient_credits'), actions: ['remove'] });
+        homeCreation: { errorCode: 'insufficient_credits' } })).toMatchObject({ cause: t('session.startFailure.cause.insufficient_credits'), actions: ['remove', 'createAnother'] });
     });
     it('shows a person’s Stop as cancellation while the Home deletes the computer and afterwards', async () => {
       const canceled = { enrolledMachineId: undefined, creationState: 'canceled', desired: 'delete',
