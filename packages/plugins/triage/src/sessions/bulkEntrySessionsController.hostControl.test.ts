@@ -50,6 +50,39 @@ describe('bulk host Action control preparation', () => {
             expect(phase.kind === 'settled' ? phase.failure : 'not settled').toBeUndefined();
         } finally { owner.dispose(); }
     });
+    it('reports the retry refusal without claiming the earlier start was resolved', async () => {
+        let first = true;
+        const creationKeys: string[] = [];
+        const executeAction = async (ref: unknown, input: unknown) => {
+            const actionId = testkitTriageActionId(ref);
+            if (actionId === 'projects.list') return { items: [], truncated: false };
+            if (actionId === 'actions/read-v1') return { v: 1, availability: 'parsed', revision: '1', actions: [request.action] };
+            if (actionId !== 'sessions/start-entry-v1') throw new Error('Unexpected host Action: ' + actionId);
+            const { destination } = TriageStartEntrySessionInputV1Schema.parse(input);
+            if (destination.kind !== 'new') throw new Error('Expected a new Session');
+            creationKeys.push(destination.creationKey);
+            if (first) {
+                first = false;
+                throw new Error('The reply was lost');
+            }
+            return { v: 1, type: 'workspacePreparationFailed', reason: 'refused', retryable: false,
+                failure: { codes: ['permission_denied'], requestId: 'refused-retry' } };
+        };
+        const owner = createTriageBulkEntrySessionsController({ executeAction } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({ ...request, settlementForEntries: () => ({
+                executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } },
+                directory: { kind: 'path', path: '/workspaces/example' },
+            }) });
+            expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', results: [{ status: 'unknownOutcome' }] });
+            owner.getSnapshot().retry();
+            expect((await owner.waitForSettled()).phase).toMatchObject({
+                kind: 'settled', results: [{ status: 'unknownOutcome' }], failure: { codes: ['permission_denied'], requestId: 'refused-retry' },
+            });
+            expect(creationKeys).toEqual([creationKeys[0], creationKeys[0]]);
+        } finally { owner.dispose(); }
+    });
     it('says why every unit of a bulk start was refused', async () => {
         const executeAction = async (ref: unknown) => {
             const actionId = testkitTriageActionId(ref);

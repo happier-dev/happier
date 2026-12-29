@@ -12,7 +12,7 @@ import { TriageRunConfiguredActionInputV1Schema, TriageRunConfiguredActionResult
 import type { TriageConfiguredStartRecoveryV1, TriageLegacyRunConfiguredActionResultV1 as TriageRunConfiguredActionResultV1 } from '../actions/configuredActionRunProtocol.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
-import { resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
+import { describeTriageEntrySessionPhaseV1, resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
 import { canShareTriageNewSessionCheckoutV1, triageActionDefaultSeedV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
 import { readTriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
 import { readTriageCreationResumeV1 } from './entrySessionStartController.js';
@@ -286,8 +286,10 @@ export function mergeTriageBulkRetryResultsV1(
             && (replacement.status !== 'settled'
                 || !resolvesTriageUnknownSessionStartV1(replacement.outcome.start))) {
             // Still unknown, but why is what the latest try was told.
-            return replacement.status === 'settled' || replacement.failure === undefined
-                ? result : Object.freeze({ ...result, failure: replacement.failure });
+            const failure = replacement.status === 'settled'
+                ? describeTriageEntrySessionPhaseV1({ kind: 'settled', result: replacement.outcome.start })?.failure
+                : replacement.failure;
+            return failure === undefined ? result : Object.freeze({ ...result, failure });
         }
         if (result.status !== 'settled' || replacement.status !== 'settled') return replacement;
         return Object.freeze({
