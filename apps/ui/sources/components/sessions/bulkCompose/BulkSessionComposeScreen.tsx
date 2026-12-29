@@ -229,17 +229,20 @@ function BulkSessionComposer(
       composer.setSelection({ ...composer.selection, ...fields });
     },
   );
-  const sharedAgentTarget = React.useMemo(() => {
-    const first = facts.find(fact => fact.status === 'ready')?.agentTarget;
-    if (!first) return null;
-    const key = buildBackendTargetKeyV2(first);
-    return facts.every(fact => fact.status !== 'ready'
-      || (fact.agentTarget && buildBackendTargetKeyV2(fact.agentTarget) === key)) ? first : null;
+  const { sharedAgentTarget, hasMixedModels } = React.useMemo(() => {
+    const first = facts.find(fact => fact.status === 'ready');
+    if (!first?.agentTarget) return { sharedAgentTarget: null, hasMixedModels: false };
+    const key = buildBackendTargetKeyV2(first.agentTarget);
+    const sameAgent = facts.every(fact => fact.status !== 'ready'
+      || (fact.agentTarget && buildBackendTargetKeyV2(fact.agentTarget) === key));
+    return {
+      sharedAgentTarget: sameAgent ? first.agentTarget : null,
+      hasMixedModels: sameAgent && facts.some(fact => fact.status === 'ready' && fact.modelId !== first.modelId),
+    };
   }, [facts]);
-  // While the targets run different Agents nothing is chosen in the model pane (lab §3b): "Running: Mixed".
   const engineMixedSelection = React.useMemo(
-    () => (sharedAgentTarget ? undefined : { label: mixedLabel, applyTiming: t('agentInput.model.applyTimingNextMessage') }),
-    [mixedLabel, sharedAgentTarget],
+    () => (!sharedAgentTarget || hasMixedModels ? { label: mixedLabel, applyTiming: t('agentInput.model.applyTimingNextMessage') } : undefined),
+    [hasMixedModels, mixedLabel, sharedAgentTarget],
   );
   const engineCatalogRetries = React.useMemo(() => {
     if (!composer.agentSwitchingEnabled) return [];
@@ -264,13 +267,15 @@ function BulkSessionComposer(
     ?? (sharedBundledAgentId ? resolveAgentCatalogTitle(sharedBundledAgentId) : mixedLabel);
   const engineLabel = composer.selection.agentTarget
     ? enginePicker.label
-    : engineControl.kind === 'options'
-      ? (engineControl.options.find(
-          (option) => option.id === engineControl.selectedOptionId,
-        )?.label ??
-        engineControl.unselectedLabel ??
-        mixedLabel)
-      : sharedAgentLabel;
+    : hasMixedModels
+      ? mixedLabel
+      : engineControl.kind === 'options'
+        ? (engineControl.options.find(
+            (option) => option.id === engineControl.selectedOptionId,
+          )?.label ??
+          engineControl.unselectedLabel ??
+          mixedLabel)
+        : sharedAgentLabel;
   const engineAgentType =
     enginePicker.agentId ??
     (composer.selection.agentTarget ? undefined : (sharedAgentOption?.agentId ?? sharedBundledAgentId ?? undefined));
