@@ -3140,6 +3140,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       } else {
         accept(opened.work, opened.revision);
       }
+      if (revisionAhead(active.revision, opened.revision)
+          && (!observedRevision || revisionAhead(active.revision, observedRevision))) {
+        observedRevision = active.revision;
+      }
       active.revision = opened.revision;
       active.storageMode = opened.storageMode;
       installMedia(opened.media);

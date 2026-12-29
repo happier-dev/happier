@@ -242,6 +242,34 @@ it.each(['proposal', 'comment'] as const)('offers the newest proposal under a co
     expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.read')).toHaveLength(0);
 });
 
+it('keeps the known proposal head after Implement goes back to As drawn', async () => {
+    const home = await createDesignMixFixture();
+    onTestFinished(home.dispose);
+    const original = home.rows.get(ref.artifactId)!;
+    await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Old proposal'), target: target() } as Invocation);
+    home.advance(ref.artifactId, work('Saved refinement', { ...pinned('destination'), frameRevision: frameRevision + 1 }));
+    const head = home.revisions.get(ref.artifactId)!;
+    const implement = vi.fn(async () => revision);
+    const view = surface();
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+        executeAction: homeActions(home), retainSavedRevision: true, refinement: true, hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn() },
+        opened: { artifactId: ref.artifactId, revision: head, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        reopen: async () => ({ artifactId: ref.artifactId, revision, title: 'Plans', work: original }),
+        onImplement: implement,
+        editorOptions: { focusNodeId: frameId, initialSelection: { frameId, layerId: 'copy' } },
+    }); });
+    await act(async () => view.chip()!.click());
+    expect(view.button('Accept')).toBeUndefined();
+    await act(async () => view.element.querySelector<HTMLButtonElement>('[aria-label="Close review"]')!.click());
+    await view.press('Implement');
+    expect(implement).toHaveBeenCalledWith(expect.objectContaining({ revision: head }), frameId);
+    await act(async () => view.chip()!.click());
+    expect.soft(view.button('Accept')).toBeUndefined();
+    expect(view.button('Refine latest')).toBeDefined();
+});
+
+
 it('reads no replies for a comment thread people wrote', async () => {
     const home = await createDesignMixFixture();
     onTestFinished(home.dispose);
