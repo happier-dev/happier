@@ -348,7 +348,7 @@ it('opens a bundled plugin starter as a draft and saves it through the recipient
         expect(artifactStores.get(publisher)?.list()).toEqual([]);
         const crewId = crewIdFromResult(await draft.save({ ...draft.crew, name: 'Our release reviews' }));
         expect(await execute('crews.get', { crewId })).toMatchObject({
-            ok: true, result: { crew: { name: 'Our release reviews', members: [{ label: 'Check the notes' }] } },
+            ok: true, result: { crew: { name: 'Our release reviews', members: starter?.copy.crew.members.map(({ label }) => ({ label })) } },
         });
         expect(await execute('roles.get', { roleId: draft.crew.lead?.roleId })).toMatchObject({
             ok: true, result: { role: { name: 'Release lead' } },

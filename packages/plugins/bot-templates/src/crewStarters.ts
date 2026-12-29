@@ -34,7 +34,7 @@ export const bundledCrewContributions: Record<string, { copy: PortableCrewV1 }> 
             name: 'Release review',
             description: 'Review the release notes and flag anything that could hold up the release.',
             lead: { rowId: 'row-1', as: 'session', roleId: 'role-1', job: 'Decide what needs a closer look.' },
-            members: [{ rowId: 'row-2', as: 'subagent', label: 'Check the notes', job: 'Compare the notes with the changes that are shipping.' }],
+            members: [{ rowId: 'row-2', as: 'subagent', label: 'Reviewer', job: 'Compare the notes with the changes that are shipping.' }],
         },
         roles: [sessionRole('Release lead', 'Group the user-facing changes and flag release blockers.', 'deny')],
         presets: [],
