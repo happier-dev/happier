@@ -1,7 +1,7 @@
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MACHINE_PAIRING_STATUS_QUERY_V1, MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1, MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -120,6 +120,7 @@ type MachineRowsReadOptions = Readonly<{
     readTransport: CapturedServerReadTransport;
     signal?: AbortSignal;
     includeAccessClass?: boolean;
+    includePairingStatus?: true;
     projection?: typeof MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 | typeof MACHINE_PREPARED_BIRTH_PROJECTION_V1;
     /** Conditional mutation/readback witnesses must not borrow an older read. */
     fresh?: boolean;
@@ -129,7 +130,7 @@ type MachineRowsReadOptions = Readonly<{
 export function prepareMachineRows(params: MachineRowsReadOptions) {
     const transportKey = params.readTransport.key;
     const projection = params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
-    const reservation = selectedReads.reserve(JSON.stringify(['machine-exact-v1', transportKey, projection, params.includeAccessClass === true]), {
+    const reservation = selectedReads.reserve(JSON.stringify(['machine-exact-v1', transportKey, projection, params.includeAccessClass === true, params.includePairingStatus === true]), {
         scope: params.readTransport.scope ?? transportKey, signal: params.signal, fresh: params.fresh,
     });
     return {
@@ -146,7 +147,7 @@ export function prepareMachineRows(params: MachineRowsReadOptions) {
 export type PreparedMachineRows = ReturnType<typeof prepareMachineRows>;
 
 type MachineRowsRequest = (path: string, init: RequestInit, options?: ServerFetchOptions) => Promise<Response>;
-type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection' | 'includeAccessClass'> & (
+type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection' | 'includeAccessClass' | 'includePairingStatus'> & (
     Readonly<{ readTransport: CapturedServerReadTransport; request?: MachineRowsRequest }>
     | Readonly<{ readTransport?: CapturedServerReadTransport; request: MachineRowsRequest }>
 );
@@ -156,7 +157,7 @@ export async function readMachineRows(params: MachineRowsSource & Readonly<{ mac
         return await prepareMachineRows({ ...params, readTransport: params.readTransport }).read(params.machineIds);
     }
     // A request-only carrier proves equivalence for the same callable and exact selection.
-    const key = JSON.stringify(['machine-exact-request-v1', params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1, params.machineIds, params.includeAccessClass === true]);
+    const key = JSON.stringify(['machine-exact-request-v1', params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1, params.machineIds, params.includeAccessClass === true, params.includePairingStatus === true]);
     return await selectedReads.run(key, params.machineIds, (ids, signal) => readMachineRowsBatch(params, ids, signal),
         { scope: params.request, signal: params.signal, fresh: params.fresh });
 }
@@ -197,10 +198,12 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
             assertMachineReadResponse(response);
             return MachineReadBatchResponseV1Schema.parse(normalizeMachineBatchAccessClasses(await response.json()));
         };
+        const path = source.includePairingStatus
+            ? `/v1/machines/read-batch?${MACHINE_PAIRING_STATUS_QUERY_V1}=1` : '/v1/machines/read-batch';
         const body = source.readTransport
-            ? await source.readTransport.read('/v1/machines/read-batch', init, { requestOrigin: REQUEST_ORIGIN }, consume)
+            ? await source.readTransport.read(path, init, { requestOrigin: REQUEST_ORIGIN }, consume)
             // Request-only API-token/embed Accounts have no shared read transport.
-            : await consume(await source.request!('/v1/machines/read-batch', init, { requestOrigin: REQUEST_ORIGIN }));
+            : await consume(await source.request!(path, init, { requestOrigin: REQUEST_ORIGIN }));
         const expected = new Set(machineIds);
         for (const row of body.results) {
             if (!expected.delete(row.machineId) || (row.status === 'found' && row.machine.id !== row.machineId)) {
@@ -222,6 +225,7 @@ export async function readMachineCensus(params: Readonly<{
     fresh?: boolean;
     validator?: string;
     compactRevoked?: true;
+    includePairingStatus?: true;
     daemonStateScope?: 'active';
     /** Shared Home+Account key for coalescing ambient census reads when no captured readTransport is supplied. */
     sharedScopeKey?: string;
@@ -229,6 +233,7 @@ export async function readMachineCensus(params: Readonly<{
     const query = new URLSearchParams({ includeRevoked: 'true' });
     if (params.compactRevoked) query.set('revokedProjection', 'compact');
     if (params.daemonStateScope) query.set('daemonStateScope', params.daemonStateScope);
+    if (params.includePairingStatus) query.set(MACHINE_PAIRING_STATUS_QUERY_V1, '1');
     const path = `/v1/machines?${query}`;
     const headers = new Headers(params.headers);
     const rawAuthorization = headers.get('Authorization');

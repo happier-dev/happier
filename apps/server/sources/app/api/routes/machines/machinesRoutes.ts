@@ -16,7 +16,8 @@ import { db, isPrismaErrorCode } from "@/storage/db";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
-import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
+import { isMachineCliSignIn, readEndedMachineSignInIdsInTx } from "@/app/auth/accountSignIns";
+import { MACHINE_PAIRING_STATUS_QUERY_V1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -155,6 +156,8 @@ async function readRunnerClaimsInTx(tx: Tx, creatorAccountId: string,
     return claims;
 }
 
+const machinePairingStatusQuery = { [MACHINE_PAIRING_STATUS_QUERY_V1]: z.optional(z.literal('1')) };
+
 async function readAccessibleMachineProjectionsInTx(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; machineIds: readonly string[]; request: FastifyRequest; projection?: MachineReadProjection;
@@ -206,6 +209,18 @@ async function readAccessibleMachineProjectionsInTx(
         ...(input.includeOwnInstallationProof ? { includeInstallationKeySelfBinding: true as const } : {}),
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
+    const wantsPairingStatus = input.projection === undefined && schedulesAccountRepair && !externalActionExecutionAuthorized
+        && input.request.query != null && typeof input.request.query === 'object'
+        && MACHINE_PAIRING_STATUS_QUERY_V1 in input.request.query
+        && input.request.query[MACHINE_PAIRING_STATUS_QUERY_V1] === '1';
+    const pairingCandidates = wantsPairingStatus ? [...openings.values()].filter(({ owned, machine }) =>
+        owned && machine.signInId && isPersistentMachine(machine)
+        && !machine.managedResource && !machine.deploymentAppDeploymentId && machine.accessClass !== 'restricted'
+        && classifyMachineAvailabilityState(machine) === 'available') : [];
+    const endedSignIns = pairingCandidates.length ? await readEndedMachineSignInIdsInTx(tx, input.actorAccountId,
+        pairingCandidates[0]?.machine.account.legacySignInsRevoked === true, pairingCandidates.flatMap(({ machine }) => machine.signInId ? [machine.signInId] : [])) : null;
+    const pairingRequiredIds = new Set(pairingCandidates.flatMap(({ machine }) =>
+        machine.signInId && endedSignIns?.has(machine.signInId) ? [machine.id] : []));
     const accessClasses = wantAccessClass
         ? input.admission
             ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
@@ -257,6 +272,7 @@ async function readAccessibleMachineProjectionsInTx(
                 recipientAccountStoredContentProtocolVersion: recipientProtocolVersion,
             }),
             ...(accessClass ? { accessClass } : {}),
+            ...(pairingRequiredIds.has(machineId) ? { pairingRequired: true as const } : {}),
             ...installationRecipient,
             ...(ownInstallation && (input.projection === undefined || installationRecipient)
                 && opening.access.resourceMode === 'e2ee'
@@ -1065,7 +1081,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                     const requiredSignInId = changesMachineInstallationKey(currentInstallationIdentityUpdate.data)
                         ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)
                         : undefined;
-                    await bindMachineRegistrationCredentialInTx(tx, current, registrationCredential);
+                    const reboundSignIn = await bindMachineRegistrationCredentialInTx(tx, current, registrationCredential);
                     const currentWantsInstallationUpdate = Object.keys(currentInstallationIdentityUpdate.data).length > 0;
 
                     // Registration metadata/state/envelope are create-only. Existing metadata also contains
@@ -1076,9 +1092,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                         ? await updateMachineInstallationIdentityInTx(tx, current, currentInstallationIdentityUpdate.data)
                         : current;
 
-                    if (
-                        currentWantsInstallationUpdate
-                    ) {
+                    if (currentWantsInstallationUpdate || (reboundSignIn && registrationCredential.rePairInstallation)) {
                         await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: updatedMachine.id });
                     }
 
@@ -1375,7 +1389,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     app.get('/v1/machines', {
         preHandler: app.authenticate,
         schema: {
-            querystring: z.object({ includeRevoked: z.optional(z.enum(['true', 'false'])),
+            querystring: z.object({ ...machinePairingStatusQuery, includeRevoked: z.optional(z.enum(['true', 'false'])),
                 revokedProjection: z.optional(z.literal('compact')),
                 daemonStateScope: z.optional(z.literal('active')),
                 sharedWithTeamId: z.optional(z.string().check(z.minLength(1))) }),
@@ -1491,7 +1505,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     app.post('/v1/machines/read-batch', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "machines") },
-        schema: { body: MachineReadBatchRequestV1Schema },
+        schema: { body: MachineReadBatchRequestV1Schema, querystring: z.object(machinePairingStatusQuery) },
     }, async (request, reply) => {
         const ids = [...new Set(request.body.machineIds)];
         const mediaType = request.headers.accept;
@@ -1564,7 +1578,8 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         schema: {
             params: z.object({
                 id: z.string()
-            })
+            }),
+            querystring: z.object(machinePairingStatusQuery),
         }
     }, async (request, reply) => {
         const { id } = request.params;

@@ -11758,6 +11758,11 @@ const translated = Shared_machineDetailPageTranslations.translated;
 
 const machineDetailPageTranslations = { es: translated({
         machineDetailPage: {
+            pairAgain: {
+                signedOut: "Se cerró la sesión de esta máquina. Vuelve a vincularla para continuar.",
+                action: "Volver a vincular",
+                instruction: "Ejecuta este comando en la misma máquina y aprueba la vinculación con esta cuenta.",
+            },
             isolation: {
                 title: "Aislamiento",
                 whereTitle: "Dónde se ejecutan las sesiones",

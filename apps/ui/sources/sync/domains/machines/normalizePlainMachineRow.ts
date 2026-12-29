@@ -46,6 +46,7 @@ export type FetchedMachineRow = Readonly<{
     dataEncryptionKey?: string | null;
     keyBasis?: Machine['keyBasis'];
     access?: Machine['access'];
+    pairingRequired?: Machine['pairingRequired'];
     isShared?: boolean;
     historicalContentOmitted?: true;
     recipientWorkPending?: boolean;
@@ -108,6 +109,7 @@ export function readMachinePublishedContext(machine: FetchedMachineRow) {
         ...(machine.keyBasis !== undefined ? { keyBasis: machine.keyBasis } : {}),
         ...(machine.access !== undefined ? { access: machine.access } : {}),
         ...(machine.isShared !== undefined ? { isShared: machine.isShared } : {}),
+        pairingRequired: machine.pairingRequired === true ? true as const : undefined,
     };
 }
 

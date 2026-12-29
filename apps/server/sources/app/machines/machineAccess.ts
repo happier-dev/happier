@@ -106,6 +106,8 @@ const MACHINE_OPENING_API_TOKEN_BOOTSTRAP_SELECT = {
 } as const;
 const MACHINE_OPENING_BASE_SELECT = {
     ...MACHINE_RESOURCE_FACTS_SELECT,
+    signInId: true,
+    account: { select: { ...MACHINE_RESOURCE_FACTS_SELECT.account.select, legacySignInsRevoked: true } },
     managedResource: true,
     runnerContentKeyBinding: true,
     installationPublicKey: true,

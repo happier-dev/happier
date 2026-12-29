@@ -105,7 +105,7 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
         && resolveManagedInstallationRecovery(managedMachine, null, { guestOnline: false }) === 'restartDaemon';
     // Plan 20's vitals body: live while this tab is shown, its history and Alerts line. Offline, it opens with the one
     // banner that says what being offline means, so it leads the page: the cause before the work it blocks (TH D-I).
-    const offlineExplained = runtimePresence.nextAction !== 'retry' || managedRecoveryExplains;
+    const offlineExplained = machine.pairingRequired || runtimePresence.nextAction !== 'retry' || managedRecoveryExplains;
     const vitals = (
         <React.Activity mode={vitalsPresented ? 'visible' : 'hidden'}>
             <MachineVitalsOverview serverId={props.serverId} machine={machine} machineName={props.machineName} online={props.online}

@@ -11857,6 +11857,11 @@ const translated = Shared_machineDetailPageTranslations.translated;
 
 const machineDetailPageTranslations = { pt: translated({
         machineDetailPage: {
+            pairAgain: {
+                signedOut: "A sessão desta máquina foi terminada. Emparelhe-a novamente para continuar.",
+                action: "Emparelhar novamente",
+                instruction: "Execute este comando na mesma máquina e aprove o emparelhamento com esta conta.",
+            },
             isolation: {
                 title: "Isolamento",
                 whereTitle: "Onde as sessões rodam",

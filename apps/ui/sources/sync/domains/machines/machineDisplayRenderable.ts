@@ -25,6 +25,7 @@ export interface MachineDisplayRenderable {
     managedInputRuntime?: Machine['managedInputRuntime'];
     access?: Machine['access'];
     accessClass?: Machine['accessClass'];
+    pairingRequired?: Machine['pairingRequired'];
     kind?: Machine['kind'];
     updatedAt: number;
     active: boolean;
@@ -74,6 +75,7 @@ export function buildMachineDisplayRenderableFromMachine(machine: Machine, lastK
         ...(machine.managedInputRuntime !== undefined ? { managedInputRuntime: machine.managedInputRuntime } : {}),
         ...(machine.access ? { access: machine.access } : {}),
         ...(machine.accessClass ? { accessClass: machine.accessClass } : {}),
+        ...(machine.pairingRequired ? { pairingRequired: machine.pairingRequired } : {}),
         kind: machine.kind,
         updatedAt: machine.updatedAt,
         active: machine.active,
@@ -131,6 +133,7 @@ function areMachineDisplayValuesEqual(
         && previous.access?.resourceMode === next.access?.resourceMode
         && previous.access?.accessState === next.access?.accessState
         && previous.access?.reason === next.access?.reason
+        && previous.pairingRequired === next.pairingRequired
         && previous.accessClass === next.accessClass
         && previous.kind === next.kind
         && (!includeHeartbeatTimestamps || previous.updatedAt === next.updatedAt)

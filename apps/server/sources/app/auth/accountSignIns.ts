@@ -7,6 +7,7 @@ import type { SessionInputMachineTargetV1 } from "@happier-dev/protocol/sessions
 
 import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { log } from "@/utils/logging/log";
 import { markAccountPushRegistrationsChanged } from "@/app/activity/markAccountPushRegistrationsChanged";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -79,6 +80,22 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
         });
     }
     return id;
+}
+
+/** Bulk sign-out retains each Machine's former sign-in reference. A missing record
+ * can also be a legacy sign-in until the Account has retired those credentials. */
+export async function readEndedMachineSignInIdsInTx(
+    tx: Tx, accountId: string, legacySignInsRevoked: boolean, signInIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+    if (!legacySignInsRevoked) return new Set();
+    const ended = new Set(signInIds);
+    for (const ids of portableQueryChunks({ values: [...ended], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const recorded = await tx.accountSignIn.findMany({
+            where: { accountId, id: { in: [...ids] } }, select: { id: true },
+        });
+        for (const { id } of recorded) ended.delete(id);
+    }
+    return ended;
 }
 
 /** The other computer named by a sign-in when a person ends it. */

@@ -11818,6 +11818,11 @@ const translated = Shared_machineDetailPageTranslations.translated;
 
 const machineDetailPageTranslations = { ja: translated({
         machineDetailPage: {
+            pairAgain: {
+                signedOut: "このマシンはサインアウトされました。続けるには再ペアリングしてください。",
+                action: "再ペアリング",
+                instruction: "同じマシンでこのコマンドを実行し、このアカウントでペアリングを承認してください。",
+            },
             isolation: {
                 title: "分離",
                 whereTitle: "セッションの実行場所",

@@ -32,8 +32,8 @@ export type SessionViewConnectionStatus = Readonly<{
     accountAction?: 'sign_in';
     /** This Session's Home can't be used: the line offers the Home notice's own way out. */
     homeAction?: 'recover';
-    /** The Session's sleeping machine: the line offers the step that starts it. */
-    machineAction?: 'start';
+    /** Recovery for the Machine this Session uses. */
+    machineAction?: 'start' | 'pair_again';
 }>;
 
 export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_online' | 'keep_queued'
@@ -56,6 +56,7 @@ export type SessionViewPendingQueueLine = Readonly<{
     wrapAction?: boolean;
     /** Null when the queue offers no recovery the viewer can take. */
     action: SessionViewPendingQueueAction | null;
+    machineAction?: 'pair_again';
     color: string;
 }>;
 
@@ -156,6 +157,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     sessionUnservable?: boolean;
     /** The Machine this Session runs on is known to be offline: nothing there answers now. */
     machineOfflineText?: string | null;
+    machinePairingText?: string | null;
     /** The person's Stop holds this Session: nothing answers until they resume it. */
     stoppedByPersonText?: string | null;
     providerBinding?: SessionViewProviderBindingLine | null;
@@ -199,6 +201,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     // A refused start's notice says why the Session is not running, with its Retry (the same Resume): a queue line
     // that only says it is stopped, or offers that Resume again, defers to it. A different cause with its own step speaks.
     const queueLineStatedByStartFailure = input.composerNotice === 'start_failure'
+        && !input.pendingQueue?.line?.machineAction
         && (input.pendingQueue?.line?.action == null || input.pendingQueue.line.action === 'resume' || input.pendingQueue.line.action === 'retry');
     const queueLine = input.usageLimitRecoveryCardShown === true || queueLineStatedByStartFailure ? null : input.pendingQueue?.line ?? null;
     // A message that waits says so, with its recovery: it outranks the promise that a message wakes the Session.
@@ -226,6 +229,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             dotColor: queueLine.color,
             isPulsing: false,
             ...(queueLine.action ? { pendingQueueAction: queueLine.action } : {}),
+            ...(queueLine.machineAction ? { machineAction: queueLine.machineAction } : {}),
         };
     }
     const queueCountText = input.pendingQueue?.countText ?? null;
@@ -279,6 +283,13 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         return queueCountText
             ? { text: queueCountText, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false }
             : null;
+    }
+    if (input.machinePairingText && !restartActive && !input.sessionStatusResuming
+        && (input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown'
+            || input.sessionStatusState === 'ready' || input.sessionStatusState === 'waiting')) {
+        const color = input.guard?.attentionColor ?? input.sessionStatusColor;
+        return { text: [input.machinePairingText, queueCountText].filter(Boolean).join(' · '),
+            color, dotColor: color, isPulsing: false, wrapText: true, machineAction: 'pair_again' };
     }
     // Inactive recovery wording explains missing reachability; it must not replace the
     // canonical presenter's more specific failure, current request or process-terminal fact.

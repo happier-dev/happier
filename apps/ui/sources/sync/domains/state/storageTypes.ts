@@ -366,6 +366,8 @@ export interface Machine {
     replacementReason?: string | null;
     replacementSource?: string | null;
     replacementActorUserId?: string | null;
+    /** The Home observed that this Machine's sign-in ended and it needs pairing again. */
+    pairingRequired?: true;
     /** Home-projected access class; absent means the Home does not project it, never that the Machine is Restricted. */
     accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
     installationId?: string | null;

@@ -672,8 +672,8 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
         ...(view === 'grid' ? {} : { byline: (item: MachineIndexItem, layout?: Readonly<{ fieldColumns: boolean }>) => {
             if (!layout?.fieldColumns) return <MachineIndexListLine item={item} columns={metrics.length > 0} />;
             if (item.enrollmentRecovery) return <MachineEnrollmentRecoveryLine />;
-            const line = describeMachineIndexFacts(item);
-            return line ? <Text testID={`machines.index.facts.${item.key}`} numberOfLines={1} style={stylesheet.quiet}>{line}</Text> : null;
+            const line = item.pairingRequired ? item.reason : describeMachineIndexFacts(item);
+            return line ? <Text testID={`machines.index.facts.${item.key}`} numberOfLines={item.pairingRequired ? 2 : 1} style={stylesheet.quiet}>{line}</Text> : null;
         } }),
         // Where the field columns are gone (a phone), CPU, Memory and Disk stand as the row's end column, each a figure
         // over a short meter, named once on each group heading (the popover's columns; INVENTORY Q4, lab a2).
@@ -748,7 +748,7 @@ const MachineIndexListLine = React.memo(function MachineIndexListLine(props: Rea
     if (item.enrollmentRecovery) return <MachineEnrollmentRecoveryLine />;
     const quiet = item.reason ?? (item.online ? null : item.presence);
     const money = describeCloudMoney(item);
-    if (quiet !== null) return <Text numberOfLines={1} style={stylesheet.quiet}>{[quiet, money].filter(Boolean).join(' · ')}</Text>;
+    if (quiet !== null) return <Text numberOfLines={item.pairingRequired ? 2 : 1} style={stylesheet.quiet}>{[quiet, money].filter(Boolean).join(' · ')}</Text>;
     if (!attention) return <MachineWorkCell item={item} money={money} />;
     return <MachineIndexMeter item={item} enabled={!props.columns}>
         <MachineListRowSummaryContent publishedHeadline={attention} testID={`machines.index.strip.${item.key}`} serverId={item.serverId}

@@ -11863,6 +11863,11 @@ const translated = Shared_machineDetailPageTranslations.translated;
 
 const machineDetailPageTranslations = { ca: translated({
         machineDetailPage: {
+            pairAgain: {
+                signedOut: "S’ha tancat la sessió d’aquesta màquina. Torna-la a vincular per continuar.",
+                action: "Torna a vincular",
+                instruction: "Executa aquesta ordre a la mateixa màquina i aprova la vinculació amb aquest compte.",
+            },
             isolation: {
                 title: "Aïllament",
                 whereTitle: "On s’executen les sessions",

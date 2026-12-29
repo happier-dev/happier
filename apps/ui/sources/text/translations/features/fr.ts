@@ -11896,6 +11896,11 @@ const translated = Shared_machineDetailPageTranslations.translated;
 
 const machineDetailPageTranslations = { fr: translated({
         machineDetailPage: {
+            pairAgain: {
+                signedOut: "Cette machine a été déconnectée. Associez-la de nouveau pour continuer.",
+                action: "Associer de nouveau",
+                instruction: "Exécutez cette commande sur la même machine, puis approuvez l’association avec ce compte.",
+            },
             isolation: {
                 title: "Isolation",
                 whereTitle: "Où s’exécutent les sessions",

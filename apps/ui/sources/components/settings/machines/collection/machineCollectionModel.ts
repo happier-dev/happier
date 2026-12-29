@@ -91,6 +91,7 @@ type MachineCollectionRowPresentation = Readonly<{
     lastSeenAt?: number;
     /** A machine issue the person needs to see in the row. */
     reason: string | null;
+    pairingRequired?: true;
     enrollmentRecovery?: MachineEnrollmentRecovery;
     ownership: string | null;
     /** Whose machine it is, when someone shared it with you (their display name). */
@@ -372,7 +373,9 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                     online: presence.online,
                     status: presence.status,
                     presence: presence.label,
-                    reason: describeMachineLockedReason(machine) ?? resolveSessionCliVersionNotice({
+                    ...(machine.pairingRequired ? { pairingRequired: machine.pairingRequired } : {}),
+                    reason: machine.pairingRequired ? t('machineDetailPage.pairAgain.signedOut')
+                        : describeMachineLockedReason(machine) ?? resolveSessionCliVersionNotice({
                         machineVersion: machine.metadata?.happyCliVersion,
                         machineLabel: title,
                     })?.title ?? null,

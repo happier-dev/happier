@@ -11872,6 +11872,11 @@ const translated = Shared_machineDetailPageTranslations.translated;
 
 const machineDetailPageTranslations = { de: translated({
         machineDetailPage: {
+            pairAgain: {
+                signedOut: "Diese Maschine wurde abgemeldet. Kopple sie erneut, um fortzufahren.",
+                action: "Erneut koppeln",
+                instruction: "Führe diesen Befehl auf derselben Maschine aus und bestätige die Kopplung mit diesem Konto.",
+            },
             isolation: {
                 title: "Isolation",
                 whereTitle: "Wo Sessions laufen",

@@ -84,7 +84,7 @@ function readParam(value: string | string[] | undefined): string | null {
 
 /** Presence first, as every machine row reads (K1 picker anatomy), then the row's own facts. */
 function statusLine(row: MachineCollectionRow, withHost: boolean): string {
-    return [row.presence, row.reason, row.ownership, withHost ? row.host : null, withHost && !row.ownership ? row.platformLabel : null].filter(Boolean).join(' · ');
+    return [row.pairingRequired ? null : row.presence, row.reason, row.ownership, withHost ? row.host : null, withHost && !row.ownership ? row.platformLabel : null].filter(Boolean).join(' · ');
 }
 
 function openHref(router: ReturnType<typeof useRouter>, href: string, replace: boolean, tag: string) {

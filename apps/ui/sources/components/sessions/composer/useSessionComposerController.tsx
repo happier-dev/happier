@@ -160,6 +160,7 @@ import { SPAWN_SESSION_ERROR_CODES } from "@happier-dev/protocol/spawnSession";
 import { useEventCallback } from "@/hooks/ui/useEventCallback";
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { Modal } from "@/modal";
+import { openMachinePairingHelp } from "@/components/machines/add/openMachinePairingHelp";
 import { useSessionModelUnarm } from "@/providers/session/useSessionModelUnarm";
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
@@ -6478,6 +6479,7 @@ export function useSessionComposerController({
         // producer (`resolvePendingActivationBanner`) keeps the fact; the line states it with one recovery.
         // A managed wake keeps its own badge and popover, which own its observed stages.
         const pendingQueueMachineName = getMachineSentenceName(sessionMachineRecord);
+        const machinePairingRequired = sessionMachineRecord?.pairingRequired === true && !isEmbedWindowContext();
         // The main transcript's queue size, said once on the line instead of a header over the queue.
         // Count acknowledged input that is still in the queue. A launch owns its first message
         // and a message already being delivered has a committed transcript slot.
@@ -6533,6 +6535,11 @@ export function useSessionComposerController({
             }
             const presentation = pendingActivationPresentation;
             if (!presentation || presentation.managedWakeProjection && presentation.kind !== 'waking') return null;
+            if (machinePairingRequired && (presentation.kind === 'queued_offline'
+                || presentation.kind === 'held_offline' || presentation.kind === 'waiting_offline')) {
+                return { text: t('machineDetailPage.pairAgain.signedOut'), wrapText: true,
+                    action: null, machineAction: 'pair_again', color: theme.colors.state.attention.textForeground };
+            }
             const action: SessionViewPendingQueueAction | null = presentation.primaryAction && presentation.row
                 ? presentation.primaryAction
                 : presentation.secondaryAction && presentation.row?.localId ? 'keep_queued' : null;
@@ -6547,7 +6554,7 @@ export function useSessionComposerController({
                 color: presentation.kind === 'failed' || presentation.detailKey
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
-        }, [canOpenSession, connectedServicesAuthRecoveryChip, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName]);
+        }, [canOpenSession, connectedServicesAuthRecoveryChip, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, machinePairingRequired, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName]);
         // An agent exchange paused for the person (lab T1): the held input carries its exact original root.
         const exchangeCheckInRoot = React.useMemo(() => findExchangeCheckInRoot(pendingMessages), [pendingMessages]);
         // Its first message states the launch outcome (a Bot's quiet first-run seed does not).
@@ -6810,6 +6817,7 @@ export function useSessionComposerController({
             guard: { state: guardComposerState, idleStopShownInTranscript,
                 attentionColor: theme.colors.state.attention.textForeground, quietColor: theme.colors.text.tertiary },
             sessionUnservable: isAskHappierStatusOfferState(sessionStatus.state),
+            machinePairingText: machinePairingRequired ? t('machineDetailPage.pairAgain.signedOut') : null,
             machineOfflineText: machineReachability === 'unreachable'
                 ? machinePower ? `${pendingQueueMachineName} · ${machinePower.word}` : t('session.pendingActivation.queued_offline.title', { machine: pendingQueueMachineName })
                 // A created computer that was started is on before anything there answers.
@@ -6857,6 +6865,7 @@ export function useSessionComposerController({
             providerBindingLine,
             pendingQueueLine,
             pendingQueueMachineName,
+            machinePairingRequired,
             machinePower,
             providerBindingStatus.awaitingReturn,
             sessionMachineRecord?.managedMachineRef,
@@ -7069,6 +7078,8 @@ export function useSessionComposerController({
                 : connectionStatus.homeAction === 'recover' && homeNoticeActionLabel !== null
                     ? { ...connectionStatus, action: { label: homeNoticeActionLabel, onPress: () => { void recoverHome(); } },
                         secondaryAction: homeNoticeRetryLabel ? { label: homeNoticeRetryLabel, onPress: () => { void retryHome(); } } : undefined }
+                : connectionStatus.machineAction === 'pair_again'
+                    ? { ...connectionStatus, action: { label: t('machineDetailPage.pairAgain.action'), onPress: openMachinePairingHelp } }
                 : connectionStatus.machineAction === 'start' && machineStartLabel !== null
                     ? { ...connectionStatus, action: { label: machineStartLabel, onPress: () => { startSleepingMachine(); } } }
                 : connectionStatus.guardAction === 'keep_running' && guardMachineId

@@ -2309,6 +2309,29 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('shows how to pair the same Machine again while the Session message waits', async () => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'manual' } });
+        setMachineOnline(false, { pairingRequired: true });
+        homeSendResult = () => offlineHomeSendRefusal;
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            expect(queueLine(screen)).toMatchObject({ text: 'machineDetailPage.pairAgain.signedOut' });
+            await changeText(screen, 'Keep this queued draft');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            const localId = String(pendingWrites()[0]?.body.localId);
+            await publishDurablePendingState(durablePendingRow(localId, 'enqueue'));
+
+            expect(queueLine(screen)).toMatchObject({ text: 'machineDetailPage.pairAgain.signedOut' });
+            await pressQueueLineAction(screen, 'machineDetailPage.pairAgain.action');
+            expect(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[1]).toContain('happier auth login --force --keep-machine-id');
+
+            await act(async () => { setMachineOnline(true); });
+            expect(queueLine(screen)).toMatchObject({ text: 'session.pendingActivation.queued.title',
+                action: { label: 'session.pendingActivation.actions.resume' } });
+        } finally { await screen.unmount(); }
+    });
+
     it.each([
         { away: 'asleep', text: 'status.permissionRequired · managedPower.asleep. session.permissionUnreachable.detail' },
         { away: 'offline', text: 'session.permissionUnreachable.status' },

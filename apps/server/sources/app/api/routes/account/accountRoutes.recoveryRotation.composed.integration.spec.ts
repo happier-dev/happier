@@ -1473,6 +1473,25 @@ describe('Account recovery key rotation', () => {
             expect(liveOlderSignIns.statusCode, liveOlderSignIns.body).not.toBe(200);
             await db.account.update({ where: { id: accountId }, data: { legacySignInsRevoked: true } });
             expect(await refusedEarlier.stored()).toEqual(beforeRefusals);
+            const [, earlierComputer] = earlierMachines;
+            const readEarlierComputer = () => app.inject({ method: 'GET', url: `/v1/machines/${earlierComputer.machineId}?pairingStatus=1`,
+                headers: headers(currentToken) });
+            const beforePairing = await readEarlierComputer();
+            expect(beforePairing.statusCode).toBe(200);
+            expect(beforePairing.json().machine).toMatchObject({ id: earlierComputer.machineId, pairingRequired: true });
+            const readEarlierComputerBatch = (query: string) => app.inject({ method: 'POST',
+                url: `/v1/machines/read-batch${query}`, headers: headers(currentToken), payload: { machineIds: [earlierComputer.machineId] } });
+            const batch = await readEarlierComputerBatch('?pairingStatus=1');
+            expect(batch.statusCode).toBe(200);
+            expect(batch.json().results).toMatchObject([{ machineId: earlierComputer.machineId, status: 'found',
+                machine: { pairingRequired: true } }]);
+            const census = await app.inject({ method: 'GET', url: '/v1/machines?includeRevoked=true&pairingStatus=1',
+                headers: headers(currentToken) });
+            expect(census.statusCode).toBe(200);
+            expect(census.json()).toContainEqual(expect.objectContaining({ id: earlierComputer.machineId, pairingRequired: true }));
+            const withoutOptIn = await readEarlierComputerBatch('');
+            expect(withoutOptIn.statusCode).toBe(200);
+            expect(withoutOptIn.json().results[0].machine.pairingRequired).toBeUndefined();
             // Approved before this replacement: not ready until the person approves the same Machine again.
             for (const earlier of earlierMachines) {
                 expect(await earlier.target()).toBe('upgrade-pending');
@@ -1487,6 +1506,10 @@ describe('Account recovery key rotation', () => {
                 expect(await earlier.convertKey()).toBe('committed');
             }
 
+            const afterPairing = await readEarlierComputer();
+            expect(afterPairing.statusCode).toBe(200);
+            expect(afterPairing.json().machine.id).toBe(earlierComputer.machineId);
+            expect(afterPairing.json().machine.pairingRequired).toBeUndefined();
 
             const unlocked = await app.inject({ method: 'POST', url: '/v1/auth/email/unlock', payload: {
                 v: 1, email: fixture.email, authKey: toWire(fixture.passwordAuthKey),

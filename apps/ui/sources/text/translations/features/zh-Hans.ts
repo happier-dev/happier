@@ -11758,6 +11758,11 @@ const translated = Shared_machineDetailPageTranslations.translated;
 
 const machineDetailPageTranslations = { 'zh-Hans': translated({
         machineDetailPage: {
+            pairAgain: {
+                signedOut: "此机器已退出登录。请重新配对以继续。",
+                action: "重新配对",
+                instruction: "在同一台机器上运行此命令，然后使用此账户批准配对。",
+            },
             isolation: {
                 title: "隔离",
                 whereTitle: "会话在哪里运行",

@@ -11898,6 +11898,11 @@ const translated = Shared_machineDetailPageTranslations.translated;
 
 const machineDetailPageTranslations = { pl: translated({
         machineDetailPage: {
+            pairAgain: {
+                signedOut: "Ta maszyna została wylogowana. Sparuj ją ponownie, aby kontynuować.",
+                action: "Sparuj ponownie",
+                instruction: "Uruchom to polecenie na tej samej maszynie, a następnie zatwierdź parowanie za pomocą tego konta.",
+            },
             isolation: {
                 title: "Izolacja",
                 whereTitle: "Gdzie działają sesje",

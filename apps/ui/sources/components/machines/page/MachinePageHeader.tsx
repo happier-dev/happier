@@ -2,6 +2,7 @@ import * as React from 'react';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { openMachinePairingHelp } from '@/components/machines/add/openMachinePairingHelp';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { View } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -331,8 +332,9 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     // sentence under its name.
     const managedPowerWord = props.managedIdentity?.presence && runtimePresence?.showStatus ? runtimePresence.label || null : null;
     // The visible elapsed-time fact reuses the shared clock, with no Machine read.
-    const lastSeenAt = runtimePresence?.lastSeenAt ?? null;
-    const factsOnline = online && !runtimePresence?.showStatus;
+    const pairingRequired = machine?.pairingRequired === true;
+    const lastSeenAt = pairingRequired ? null : runtimePresence?.lastSeenAt ?? null;
+    const factsOnline = !pairingRequired && online && !runtimePresence?.showStatus;
     const bootedAt = factsOnline ? published?.host?.bootedAt ?? null : null;
     const hostViewed = useHostActivelyViewed();
     const readFactsDeadline = React.useCallback((nowMs: number) => {
@@ -369,7 +371,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     // The header's own controls, each shown only when it applies. With none of them (an offline machine), "⋯" is all
     // the header keeps, and a phone's navigation bar draws it.
     const showPresetsChip = Boolean(attachedPresets?.length);
-    const showStartSession = headerPrimary !== 'startSession' && startReadiness?.status !== 'offline';
+    const showStartSession = !pairingRequired && headerPrimary !== 'startSession' && startReadiness?.status !== 'offline';
     const showOpenTerminal = canOpenTerminal && !terminalInMenu;
     const hasHeaderActions = showPresetsChip || showStartSession || Boolean(editRolesHref) || showOpenTerminal || needsYou;
     // Start session can lead (the header primary on a calm Overview); the needs-you action is always a bordered control.
@@ -435,7 +437,8 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
             actionsPlacement="page"
             title={identified ? machineName : t('machineDetailPage.placeholderTitle')}
             titlePending={namePending}
-            description={identified && machine && !managedPowerWord && (published || runtimePresence?.showStatus) ? (
+            description={pairingRequired ? t('machineDetailPage.pairAgain.signedOut')
+                : identified && machine && !managedPowerWord && (published || runtimePresence?.showStatus) ? (
                 <MachineSentence serverId={target.serverId} machineId={machine.id} attention={published?.attention ?? null}
                     online={online && !runtimePresence?.showStatus} offlineLine={runtimePresence?.label}
                     lastSeenAt={lastSeenAt} waitsForPassword={passwordOperationId !== null}
@@ -455,7 +458,9 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                             context: readSafeFailureDetails(shellFailure.details) }) }} />
             ) : undefined}
             // One header order: the page's controls, its primary (the needs-you action, or Start session), then "⋯".
-            primaryAction={identified && headerPrimary === 'startSession' ? startSessionPrimary : undefined}
+            primaryAction={pairingRequired
+                ? { testID: 'machine-detail-pair-again', title: t('machineDetailPage.pairAgain.action'), onPress: openMachinePairingHelp }
+                : identified && headerPrimary === 'startSession' ? startSessionPrimary : undefined}
             actions={identified && hasHeaderActions ? (
                 <View style={styles.actions}>
                     {showPresetsChip && attachedPresets ? <MachineAttachedPresetsChip serverId={target.serverId} attached={attachedPresets}
