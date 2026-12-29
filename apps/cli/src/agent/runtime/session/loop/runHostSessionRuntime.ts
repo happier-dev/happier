@@ -4410,8 +4410,9 @@ async function runHostedSessionRuntime(
         );
       const initialSelection = unavailableSavedModel && !claimedSession.canWriteOwnerMetadata()
         ? startupSeed.modelSelection : null;
-      const freshSelection = freshTypedIntent || initialSelection ? resolveHostActiveModelSelection({
-        agentTargetKey: modelTargetKey, runtimeSelection: freshTypedIntent ?? initialSelection,
+      const typedSelection = freshTypedIntent ?? initialSelection;
+      const freshSelection = typedSelection ? resolveHostActiveModelSelection({
+        agentTargetKey: modelTargetKey, runtimeSelection: typedSelection,
       }) : freshLegacyIntent?.selection;
       const freshUpdatedAt = freshTypedIntent?.updatedAt ?? freshLegacyIntent?.updatedAt ?? initialSelection?.updatedAt;
       const dropped = await dropUnavailableSavedModel(claimedSession, freshSelection, freshUpdatedAt);

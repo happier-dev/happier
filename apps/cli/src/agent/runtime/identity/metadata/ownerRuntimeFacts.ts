@@ -209,17 +209,18 @@ type ModelMutationScope = NonNullable<Parameters<typeof createModelIntentMetadat
  * the owner key and by its daemon otherwise; the scope is the writer's own Account and Session.
  */
 type SessionModelIntentWrite = NonNullable<SessionOwnerRuntimeFacts['modelIntent']>;
+type SessionModelIntentCandidate = ReturnType<typeof createModelIntentMetadataCasCandidate>;
 
 export function createSessionModelIntentCandidate(
   input: SessionModelIntentWrite,
   ownerScope: ModelMutationScope | undefined,
-) {
+): SessionModelIntentCandidate {
   const nowMs = () => Math.max(Date.now(), input.notBefore);
   const { selection, expected } = input;
   const requiredBefore = 'requiredBefore' in input ? input.requiredBefore : undefined;
-  const candidate = selection === null
+  const candidate: SessionModelIntentCandidate = selection === null
     ? {
-      update: <TMetadata extends Metadata>(metadata: TMetadata): TMetadata => {
+      update: <TMetadata extends Parameters<SessionModelIntentCandidate['update']>[0]>(metadata: TMetadata): TMetadata => {
         const cleared = clearModelIntentSessionMetadata(metadata);
         const { modelSelectionIntentV2: _previous, ...rest } = cleared;
         return rest as TMetadata;
@@ -239,7 +240,7 @@ export function createSessionModelIntentCandidate(
   // replace, whichever of the two saved forms (personal or account-bound) either choice has.
   let current = false;
   return Object.freeze({
-    update<TMetadata extends Parameters<typeof candidate.update>[0]>(metadata: TMetadata): TMetadata {
+    update<TMetadata extends Parameters<SessionModelIntentCandidate['update']>[0]>(metadata: TMetadata): TMetadata {
       current = readModelIntentUpdatedAtFromMetadata(metadata) === expected.updatedAt;
       return current ? candidate.update(metadata) : metadata;
     },
