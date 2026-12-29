@@ -69,7 +69,7 @@ import { readSessionContentAvailability } from "@/sync/domains/session/encrypted
 import { appendSessionDraftText } from "@/components/sessions/composer/sessionDraftAppendAction";
 import { Session } from "@/sync/domains/state/storageTypes";
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from "@/sync/domains/session/readSessionOwnerMetadataView";
-import { resolveAgentUiBehaviorFromSessionMetadata } from "@/agents/registry/registryUiBehavior";
+import { resolveAgentUiBehavior } from "@/agents/registry/registryUiBehavior";
 import { presentTranscriptLoadIssue } from '@/components/sessions/shell/transcriptLoadIssuePresentation';
 import { buildExternalSessionsAgentBrowseHref } from '@/components/sessions/external/browse/externalSessionBrowseNavigation';
 import { usePreferredLanguage } from '@/text';
@@ -1235,7 +1235,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const ownerMetadata = session
         ? readSessionOwnerMetadataView(session)
         : null;
-    const cloudSession = sessionUsesCloudRuntime(ownerMetadata);
+    const homeSession = session?.runtimePlacement?.kind === 'home';
+    const cloudSession = homeSession || sessionUsesCloudRuntime(ownerMetadata);
     const embedded = readEmbeddedSessionPresentation(props.presentation);
     const isDataReady = useIsDataReady();
     const { theme } = useUnistyles();
@@ -1442,13 +1443,13 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const attachmentsUploadsEnabled = !cloudSession && attachmentsUploadsFeatureEnabled
         && resolveEmbeddedComposerControls(embedded)?.attachments !== false;
     const attachmentsUploadsAvailable = attachmentsUploadsEnabled && attachmentsUploadsTransferAvailable;
-    const homePicturesTransferEnabled = useFeatureEnabled(cloudSession ? 'attachments.homeSessionPictures' : null, {
+    const homePicturesTransferEnabled = useFeatureEnabled(homeSession ? 'attachments.homeSessionPictures' : null, {
         scopeKind: 'spawn', serverId: currentSessionRouteServerId,
     });
-    const homePictureMaxFileBytes = cloudSession && session?.runtimePlacement?.kind === 'home'
+    const homePictureMaxFileBytes = homeSession
         && session.encryptionMode === 'plain' && homePicturesTransferEnabled
         && resolveEmbeddedComposerControls(embedded)?.attachments !== false
-        ? resolveAgentUiBehaviorFromSessionMetadata(ownerMetadata, sessionAccountBinding?.scope)?.cloud?.inputPictures?.maxFileBytes
+        ? resolveAgentUiBehavior(readSessionPresentationAgentId(session)).cloud?.inputPictures?.maxFileBytes
         : undefined;
     const sessionBrowserContextRuntime = useSessionBrowserContextRuntime({
         // The runtime only serves this Session's own subtree (its composer and Browser pane); it is not a

@@ -127,6 +127,29 @@ describe('Home Session picture upload admission and custody', () => {
         });
     });
 
+    it('stages a Can steer picture under the guest account and refuses a Can view guest', async () => {
+        const createAccount = () => db.account.create({ data: { encryptionMode: 'plain' } });
+        const [owner, editor, viewer] = await Promise.all([createAccount(), createAccount(), createAccount()]);
+        const sessionId = await createHomeSession(owner.id);
+        for (const [guest, accessLevel] of [[editor, 'edit'], [viewer, 'view']] as const) {
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: owner.id,
+                accountId: guest.id, accessLevel } });
+        }
+        await withApp(async app => {
+            const staged = await postPicture(app, await personToken(editor.id), { sessionId });
+            expect(staged.statusCode, staged.body).toBe(200);
+            const { uploadId } = staged.json<{ uploadId: string }>();
+            const picture = await db.uploadedFile.findUniqueOrThrow({ where: { id: uploadId } });
+            expect(picture.accountId).toBe(editor.id);
+            expect(Buffer.from(await readPrivateFile(picture.path))).toEqual(png);
+
+            const refused = await postPicture(app, await personToken(viewer.id), { sessionId });
+            expect(refused.statusCode, refused.body).toBe(404);
+            expect(refused.json()).toEqual({ error: 'session_input_picture_target_unavailable' });
+            expect(await db.uploadedFile.count({ where: { accountId: { in: [viewer.id, owner.id] } } })).toBe(0);
+        });
+    });
+
     it('refuses an encrypted target Session before capturing any bytes', async () => {
         const { accountId } = await createRotatedE2eeAccount();
         const sessionId = await createHomeSession(accountId, 'e2ee');

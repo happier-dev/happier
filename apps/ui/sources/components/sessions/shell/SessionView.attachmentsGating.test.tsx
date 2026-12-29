@@ -529,6 +529,59 @@ describe('SessionView attachments gating', () => {
     });
   });
 
+  it('sends a guest picture to the Session Home while its Cursor answer is running', async () => {
+    featureEnabledState['attachments.uploads'] = true;
+    featureEnabledState['attachments.homeSessionPictures'] = true;
+    attachmentsTransferAvailableState.value = false;
+    sessionState.session = createSessionFixture({ ...sessionState.session, runtimePlacement: { kind: 'home' },
+      access: createSessionAccessFixture('edit'), pendingVersion: 0, latestTurnStatus: 'in_progress',
+      latestTurnStatusObservedAt: Date.now(),
+      metadata: { path: '', host: '', flavor: 'cursor',
+        runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
+      },
+    });
+    applySessionFixture();
+    const previousAnswer = answerHome;
+    const pictureBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const requests: unknown[] = [];
+    answerHome = async (url, init) => {
+      const target = new URL(String(url));
+      if (init?.method === 'POST' && target.pathname === '/v1/session-input-pictures') {
+        requests.push({ home: target.origin, sessionId: target.searchParams.get('sessionId'),
+          bearer: new Headers(init.headers).get('authorization'),
+          bytes: [...new Uint8Array(await new Response(init.body).arrayBuffer())] });
+        return Response.json({ uploadId: 'guest-picture' });
+      }
+      if (init?.method === 'POST'
+        && target.pathname === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_MESSAGE_SEND_ACTION_ID_V1}`) {
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+        const input = SessionSendMessageInputSchema.parse(request.input);
+        if (!('message' in input) || !input.localId) throw new Error('Expected an identified Session message');
+        requests.push({ home: target.origin, bearer: new Headers(init.headers).get('authorization'), input });
+        return Response.json({ v: 1, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: request.requestId,
+          execution: { ok: true, result: { status: 'accepted', localId: input.localId } } });
+      }
+      return previousAnswer(url, init);
+    };
+    const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" routeServerId={sessionHomeId} /></AppPaneProvider>, true);
+    expect(sessionState.session.access?.level).toBe('edit');
+    expect(readSessionOwnerMetadataView(sessionState.session)).toBeNull();
+    const composer = () => screen.tree.findByType(AgentInput);
+    await renderer.act(async () => {
+      composer().props.onChangeText('Explain this picture');
+      await composer().props.onAttachmentsAdded?.([], { sources: [{
+        kind: 'memory', name: 'picture.png', mimeType: 'image/png', bytes: pictureBytes,
+      }] });
+    });
+    await sendComposerAndWaitForTerminal(composer());
+    const address = { home: 'https://attachments-session.test', bearer: `Bearer ${account.credentials.token}` };
+    expect(requests, JSON.stringify(modalAlertSpy.mock.lastCall)).toEqual([
+      { ...address, sessionId: 's1', bytes: [...pictureBytes] },
+      { ...address, input: expect.objectContaining({ sessionId: 's1', message: 'Explain this picture',
+        homePictureUploadIds: ['guest-picture'], requestedAction: { v: 1, kind: 'enqueue' } }) },
+    ]);
+  });
+
   it.each([
     ['session_encryption_mode_mismatch', true, 'attachments.alerts.homePictureEncryptionMismatch'],
     ['storage_policy_requires_plaintext', true, 'attachments.alerts.homePictureEncryptionMismatch'],

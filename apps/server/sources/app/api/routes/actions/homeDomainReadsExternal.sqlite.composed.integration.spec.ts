@@ -2338,7 +2338,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         }
     });
 
-    it('sends Home pictures to Cursor on Start and through a waiting Send after restart', () =>
+    it('sends Home pictures to Cursor on Start and through a waiting guest Send after restart', () =>
         exerciseCursorRuntime({ branch: 'pictures' }), 300_000);
 
     it('sends parallel draft pictures in one Home Start and enforces the Agent picture limit', () =>
@@ -3633,15 +3633,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         execution: { ok: true, result: { status: 'rejected', code: 'session_input_invalid' } },
                     });
                 }
-                const ownPicture = await upload(new URLSearchParams({ sessionId }), startHeaders);
                 const queued = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
-                    sessionId, message: 'waiting picture', homePictureUploadIds: [ownPicture],
-                }, startHeaders, targetApp);
+                    sessionId, message: 'waiting picture', homePictureUploadIds: [otherPicture],
+                }, reopenHeaders, targetApp);
                 expect(queued.json(), queued.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
                 const waitingId = queued.json().execution.result.localId;
                 const waiting = (await readPending()).find(({ localId }: { localId: string }) => localId === waitingId);
                 const { homePictureUploadIdsV1: omittedPictureRefs, ...editMeta } = waiting.content.v.meta;
-                expect(omittedPictureRefs).toEqual([ownPicture]);
+                expect(omittedPictureRefs).toEqual([otherPicture]);
                 const replacementLocalId = randomUUID();
                 const editPictureText = (headers: typeof startHeaders) => targetApp.inject({
                     method: 'PATCH', url: `/v2/sessions/${sessionId}/pending/${waitingId}`, headers,
@@ -3649,19 +3648,25 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         content: { t: 'plain', v: { ...waiting.content.v, meta: editMeta,
                         content: { type: 'text', text: 'edited waiting picture' } } } },
                 });
-                const editedByOther = await editPictureText(reopenHeaders);
-                expect.soft(editedByOther.statusCode, editedByOther.body).toBe(403);
-                const edited = await editPictureText(startHeaders);
+                const editedByOwner = await editPictureText(startHeaders);
+                expect.soft(editedByOwner.statusCode, editedByOwner.body).toBe(403);
+                const edited = await editPictureText(reopenHeaders);
                 expect(edited.statusCode, edited.body).toBe(200);
                 expect(await readPending()).toContainEqual(expect.objectContaining({ localId: replacementLocalId }));
                 expect(vendorSubmissions).toHaveLength(1);
                 await restartHomeCloud();
                 await homeCloud.takeUpRunningTurns([sessionId]);
                 firstRunFinished = true;
-                await vi.waitFor(() => expect(vendorSubmissions).toEqual([
-                    { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt', images: [image] } }) },
-                    { path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text: 'edited waiting picture', images: [image] } }) },
-                ]), { timeout: 30_000 });
+                await vi.waitFor(async () => {
+                    expect(vendorSubmissions).toEqual([
+                        { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt', images: [image] } }) },
+                        { path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text: 'edited waiting picture', images: [image] } }) },
+                    ]);
+                    await expect(db.sessionMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId: replacementLocalId } },
+                        select: { authorAccountId: true },
+                    })).resolves.toEqual({ authorAccountId: requester.id });
+                }, { timeout: 30_000 });
                 const { homePictureUploadIds: _firstDraftPictures, ...startFields } = startInput;
                 const second = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
                     ...startFields, creationKey: randomUUID(), initialInput: { text: 'second session' },
