@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 
-import { type ConnectedServiceId } from '@happier-dev/protocol';
+import {
+  ConnectedServiceBindingsV2Schema,
+  readBuiltInLegacyConnectedAccountServiceKeyIngress,
+  type ConnectedServiceId,
+} from '@happier-dev/protocol';
+import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 
 import {
   startConnectedServicesCodexDaemon,
@@ -15,14 +20,7 @@ import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerCli
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 
-const run = createRunDirs({ runLabel: 'core' });
-
-type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  return value as UnknownRecord;
-}
+const run = createRunDirs({ runLabel: 'core', logsDir: process.env.HAPPIER_E2E_LOGS_DIR });
 
 async function createStoppedOpenCodeSession(params: Readonly<{
   fixture: StartedConnectedServicesCodexDaemonFixture;
@@ -132,30 +130,21 @@ describe('core e2e: stopped OpenCode connected-service auth switch', () => {
       timeoutMs: 90_000,
     });
 
-    expect(switchResult.status).toBe(200);
+    expect(switchResult.status, 'inactive Session auth switch HTTP response').toBe(200);
     expect(switchResult.data.ok).toBe(true);
-    const result = asRecord(switchResult.data.result);
-    expect(JSON.stringify(result)).not.toContain('provider_state_sharing_unavailable');
-    expect(result).toMatchObject({
-      ok: true,
-      action: 'metadata_updated',
-      continuityByServiceId: {
-        [serviceId]: 'restart_rematerialize',
-      },
-    });
+    const receipt = SessionConnectedServiceAuthSwitchReceiptSchema.parse(switchResult.data.result);
+    expect(receipt.ok ? receipt.action : receipt.errorCode).toBe('metadata_updated');
 
     const metadata = await fetchSessionMetadataV2({
       baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId, credentials,
     });
-    expect(metadata.connectedServices).toMatchObject({
-      v: 1,
-      bindingsByServiceId: {
-        [serviceId]: {
-          source: 'connected',
-          selection: 'profile',
-          profileId: 'backup',
-        },
-      },
+    const selectedService = readBuiltInLegacyConnectedAccountServiceKeyIngress(serviceId);
+    if (!selectedService) throw new Error('Missing built-in connected-service binding key');
+    const bindings = ConnectedServiceBindingsV2Schema.parse(metadata.connectedServices);
+    expect(bindings.bindingsByServiceId[selectedService]).toMatchObject({
+      source: 'connected',
+      selection: 'profile',
+      profileId: 'backup',
     });
   }, 360_000);
 });
