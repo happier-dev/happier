@@ -74,7 +74,7 @@ export default {
     { at: '10 am', focus: [780, 330, 560, 560], phone: [780, 490, 500, 390], says: 'One of them has sat with Leila over the seating plan since spring. She gives that one the clipboard. It knows everything already.' },
     { at: '10:05 am', focus: [450, 340, 1270, 630], phone: [780, 470, 560, 490], says: 'How far does it go? To the ribbon. And the small questions, it answers by itself.' },
     { at: '10:30 am', focus: [500, 330, 1310, 620], phone: [560, 330, 760, 540], says: 'Lights, tables, cake and music were busy already. Now a garland runs to each of them, and everybody knows whom to ask.' },
-    { at: '1 pm', focus: [500, 340, 900, 640], phone: [860, 520, 500, 450], says: 'Round tables or long? It knows. Rain at four? It asks Leila.' },
+    { at: '1 pm', focus: [500, 340, 900, 640], phone: [860, 484, 500, 466], says: 'Round tables or long? It knows. Rain at four? It asks Leila.' },
     { at: '4 pm', focus: [840, 420, 620, 540], phone: [900, 550, 520, 400], says: 'Somebody wants to light something. However well the clipboard knows her, this yes can only come from Leila.', shot: { crop: [474, 420, 706, 230] } },
     { at: '5:30 pm', focus: [500, 430, 900, 510], phone: [560, 560, 640, 380], shot: { crop: [1104, 466, 1296, 650] }, says: 'She goes from sign to sign. Everything is done, and one thing is different from the plan. It says so, and it says why.' },
   ],

@@ -634,6 +634,14 @@ const ASSISTANT_APPROVE = plain(
   ${notice({ tone: 'needs', title: 'Waiting for you', text: 'Nothing reaches the session until you allow it.', acts: `${btn('Deny')}${btn('Allow once', 'primary')}` })}`,
 );
 
+/** Solo builders, the last step: Maya's own app, live at her own address, on the server she already runs (the site card a session shows). */
+const SOLO_LIVE = plain(
+  'Maya’s app Shipfast, live at shop.example.com, on harbor-1, her own server. Open is beside it.',
+  `${say('It’s live, with your own secrets.')}
+  <div style="border:1px solid var(--line);border-radius:14px;overflow:hidden"><div style="background:#fbf5ea;color:#2b2a33;padding:18px 20px 20px"><p style="display:flex;justify-content:space-between;align-items:center;margin:0 0 18px;font-size:13px"><b style="color:#1f5f7d;font-size:15px">Shipfast</b><span style="background:#1f5f7d;color:#fff;border-radius:8px;padding:5px 11px;font-weight:600">Sign in</span></p><p style="margin:0;font-size:21px;font-weight:650;letter-spacing:-.01em">Your parcel leaves today.</p><p style="margin:5px 0 16px;font-size:13px;color:#5d5a66">Weigh it, print the label, done.</p><p style="display:flex;gap:10px;margin:0;font-size:13px">${[['Small', '€4.90'], ['Medium', '€6.90'], ['Large', '€9.90']].map(([a, b]) => `<span style="flex:1;background:#fff;border-radius:9px;padding:9px 11px"><b>${a}</b><br><span style="color:#5d5a66">${b}</span></span>`).join('')}</p></div>
+  <p style="display:flex;align-items:center;gap:12px;margin:0;padding:12px 14px;border-top:1px solid var(--line)"><i style="width:9px;height:9px;border-radius:50%;background:#3fae6a;flex:none"></i><span style="flex:1;min-width:0"><b>shop.example.com</b><br><small style="color:var(--fg-3);font-size:12.5px">Live on harbor-1, your server</small></span>${btn('Open')}</p></div>`,
+);
+
 const steps = {
   'assistant/skill': ASSISTANT_SKILL,
   'assistant/approve': ASSISTANT_APPROVE,
@@ -650,6 +658,7 @@ const steps = {
   'd2c/figma': D2C_FIGMA,
   'cr/map': CR_MAP,
   'solo/profile': SOLO_PROFILE,
+  'solo/live': SOLO_LIVE,
   'team/share': TEAM_SHARE,
   'team/requests': TEAM_REQUESTS,
   'team/activity': TEAM_ACTIVITY,

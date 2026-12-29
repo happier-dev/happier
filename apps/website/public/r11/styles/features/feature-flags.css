@@ -112,7 +112,7 @@
 .ed--feature-flags .sw .sw__t { position: relative; z-index: 1; display: grid; justify-items: center; align-content: end; height: 52px; margin-bottom: 8px; color: var(--on); }
 .ed--feature-flags .sw .sw__t b { font-size: 22px; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .ed--feature-flags .sw .sw__t span { order: -1; font-size: 14px; line-height: 1.3; white-space: nowrap; color: var(--on-2); }
-.ed--feature-flags .sw .sh-s { fill: var(--skin); transition: fill .4s; } .ed--feature-flags .sw .sh-l { stroke: var(--skin); stroke-width: 11; stroke-linecap: round; fill: none; transition: stroke .4s; }
+.ed--feature-flags .sw .sh-s { fill: var(--skin); } .ed--feature-flags .sw .sh-l { stroke: var(--skin); stroke-width: 11; stroke-linecap: round; fill: none; }
 .ed--feature-flags .sw .sh-d { fill: #e08a4c; } .ed--feature-flags .sw .is-new .sh-d { fill: #d2573c; } .ed--feature-flags .sw li:nth-child(even):not(.is-new) .sh-d { fill: #e7a45f; }
 .ed--feature-flags .sw .sh-w path { stroke: #79c4dd; stroke-width: 3.2; stroke-linecap: round; fill: none; stroke-dasharray: 13 15; animation: ff-rain .5s linear infinite; animation-delay: calc(var(--d) * -1); opacity: .85; }
 @keyframes ff-rain { to { stroke-dashoffset: -28; } }
@@ -120,14 +120,12 @@
 @keyframes ff-steam { 0% { opacity: 0; transform: translateY(14px); } 45% { opacity: .75; } 100% { opacity: 0; transform: translateY(-30px); } }
 .ed--feature-flags .sw .sh-p { animation: ff-sway 2.6s ease-in-out infinite alternate; animation-delay: calc(var(--i) * -.7s); transform-origin: 75px 260px; }
 @keyframes ff-sway { from { transform: rotate(-1.6deg); } to { transform: rotate(1.6deg); } }
-.ed--feature-flags .sw :is(.sh-no, .sh-hug) { opacity: 0; }
-.ed--feature-flags .sw .sh-hug { stroke: var(--skin); stroke-width: 12; stroke-linecap: round; fill: none; }
+.ed--feature-flags .sw :is(.sh-no, .sh-up, .sh-ice) { opacity: 0; transition: opacity .15s; }
 .ed--feature-flags .sw .sh-turn { transform-origin: 126px 150px; transition: transform .7s cubic-bezier(.3, .9, .3, 1); }
 .ed--feature-flags .sw .sh-arm { opacity: 0; transform: translate(70px, -150px); transition: transform .4s cubic-bezier(.3, .9, .3, 1); }
-.ed--feature-flags .sw:is([data-s="cold"], [data-s="alone"], [data-s="turn"]) .is-new { --skin: #8fbfe0 !important; }
-.ed--feature-flags .sw:is([data-s="cold"], [data-s="alone"], [data-s="turn"]) .is-new .sh-p { animation: ff-shiver .09s linear infinite alternate; }
-@keyframes ff-shiver { from { transform: translateX(-2.2px); } to { transform: translateX(2.2px); } }
-.ed--feature-flags .sw:is([data-s="cold"], [data-s="alone"], [data-s="turn"]) .is-new :is(.sh-no, .sh-hug) { opacity: 1; }
+.ed--feature-flags .sw:is([data-s="cold"], [data-s="alone"], [data-s="turn"]) .is-new .sh-p { animation: ff-jump .58s cubic-bezier(.3, .6, .4, 1) infinite; }
+@keyframes ff-jump { 0%, 100% { transform: none; } 45% { transform: translateY(-20px) rotate(3deg); } }
+.ed--feature-flags .sw:is([data-s="cold"], [data-s="alone"], [data-s="turn"]) .is-new :is(.sh-no, .sh-up, .sh-ice) { opacity: 1; }
 .ed--feature-flags .sw:is([data-s="cold"], [data-s="alone"], [data-s="turn"]) .is-new :is(.sh-ok, .sh-foam, .sh-m) { display: none; }
 .ed--feature-flags .sw:is([data-s="cold"], [data-s="alone"], [data-s="turn"]) .is-new .sh-w path { stroke: #2f86d8; opacity: 1; }
 .ed--feature-flags .sw:is([data-s="cold"], [data-s="alone"], [data-s="turn"]) .is-new .sh-turn { transform: rotate(180deg); }

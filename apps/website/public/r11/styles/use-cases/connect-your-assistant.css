@@ -47,7 +47,7 @@
 .ed--uc-connect-your-assistant .back[aria-pressed="false"] .back__b, .ed--uc-connect-your-assistant .back[aria-pressed="true"] .back__a { display: none; } .ed--uc-connect-your-assistant .back { background: #8f2447; color: #fff; } .ed--uc-connect-your-assistant .back[aria-pressed="true"] { background: #fff; color: #1c1a18; }
 .ed--uc-connect-your-assistant .ask { visibility: hidden; } .ed--uc-connect-your-assistant .ask b { display: block; font-weight: 500; } .ed--uc-connect-your-assistant .ask button { min-height: 40px; margin-top: 8px; padding: 6px 14px; border: 0; border-radius: 11px; background: #17683f; color: #fff; font: inherit; cursor: pointer; } .ed--uc-connect-your-assistant .ask button:focus-visible { outline: 3px solid #1c1a18; outline-offset: 2px; } .ed--uc-connect-your-assistant .ask .ask__d, .ed--uc-connect-your-assistant [data-ok] .ask :is(.ask__t, button) { display: none; } .ed--uc-connect-your-assistant [data-ok] .ask .ask__d { display: block; }
 .ed--uc-connect-your-assistant [data-at="4"] .ask { opacity: 1; visibility: visible; pointer-events: auto; animation: hl-fade .3s 1.4s backwards; }
-@media (max-width: 999px) { .ed--uc-connect-your-assistant .st__over .q--what { display: none; } .ed--uc-connect-your-assistant [data-at="3"][data-room] .q--two { display: none; } }
+@media (max-width: 999px) { .ed--uc-connect-your-assistant .st__over .q--what { display: none; } .ed--uc-connect-your-assistant .st__over .ask { max-width: 162px; } .ed--uc-connect-your-assistant [data-at="3"][data-room] .q--two { display: none; } }
 @keyframes hl-fade { from { opacity: 0; } }
 @keyframes hl-gone { from { opacity: 1; } to { opacity: 0; } }
 @keyframes hl-say { 0% { opacity: 0; } 12% { opacity: 1; } 88% { opacity: 1; } 100% { opacity: 0; } }

@@ -89,3 +89,5 @@
 @keyframes ld-jump { from { transform: translate(1400px, 556px); } 30% { transform: translate(1312px, 556px); } 42% { transform: translate(1306px, 566px); } 58% { transform: translate(1270px, 470px); } 78% { transform: translate(1232px, 800px); } to { transform: translate(1228px, 742px); } }
 @keyframes ld-slide { from { transform: translate(1452px, 380px); } 34% { transform: translate(1370px, 440px) rotate(-24deg); } 56% { transform: translate(1320px, 560px) rotate(-30deg); } 78% { transform: translate(1236px, 800px); } to { transform: translate(1228px, 742px); } }
 @keyframes ld-splash { from { opacity: 1; transform: none; } to { opacity: 0; transform: translate(var(--x), var(--y)); } }
+/* Beside a card, on a small screen: no words on other words. */
+@media (min-width: 1000px) and (max-width: 1500px) { .ed--uc-marketing .q--toe { margin-left: -24px; } .ed--uc-marketing .q--toe::after { left: calc(50% - -24px); } }

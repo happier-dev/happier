@@ -37,11 +37,17 @@ const TELL = fig(
   <svg viewBox="0 0 400 128" width="100%" style="display:block;margin:14px 0 6px">${BARS.map((v, i) => `<rect x="${6 + i * 28}" y="${118 - v * 5}" width="18" height="${v * 5}" rx="4" fill="${v < 10 ? '#d98a2b' : 'currentColor'}" opacity="${v < 10 ? 1 : 0.28}"/>`).join('')}<path d="M0 68H400" stroke="#d98a2b" stroke-width="2" stroke-dasharray="6 6"/></svg>
   ${group({ rows: [row({ g: 'bell', title: 'Would have told you once', sub: 'In the last two weeks' })] })}`,
 );
+const UNPAID = fig(
+  'Who hasn’t paid yet? Three rows from the shop’s database, all open: Anna Holm, €42, for 9 days; Piet Smit, €68, for 6 days; Café Lumen, €115, for 2 days. The login may only read.',
+  `${you('Who hasn’t paid yet?')}
+  ${group({ rows: [['Anna Holm', '€42', 'Open for 9 days'], ['Piet Smit', '€68', 'Open for 6 days'], ['Café Lumen', '€115', 'Open for 2 days']].map(([title, meta, sub]) => row({ title, sub, meta })) })}
+  <p class="aui-note">3 rows from invoices · read only</p>`,
+);
 const TELEGRAM = fig(
-  'A Telegram chat with the Bot Shop: “How did today go?” It answers: 23 orders, €1,140, the most wanted was the large bowl, and two people have written.',
+  'A Telegram chat with the Bot Shop: “How did today go?” It answers: 23 orders, €1,140, the most wanted was the large bowl, three haven’t paid yet, and two people have written.',
   `<div class="aui-head"><span class="aui-head__mark">${icon('chat', 18)}</span><span class="aui-head__t"><b>Shop</b><small>Your Bot, in Telegram</small></span></div>
   ${you('How did today go?')}
-  ${say('23 orders, €1,140. Most wanted: the large bowl.')}
+  ${say('23 orders, €1,140. Most wanted: the large bowl. Three haven’t paid yet.')}
   ${say('Two people asked something. One of them needs you: can the jug go in the dishwasher?')}`,
 );
 
@@ -107,4 +113,4 @@ const SHARE = fig(
   ${acts(btn('Cancel'), btn('Send', 'primary'))}`,
 );
 
-export default { 'office/open': OPEN, 'office/point': POINT, 'office/change': CHANGE, 'office/slide': SLIDE, 'office/versions': VERSIONS, 'office/share': SHARE, 'oss/sorted': SORTED, 'oss/alike': ALIKE, 'oss/stranger': STRANGER, 'oss/release': RELEASE, 'shop/admin': ADMIN, 'shop/headline': HEADLINE, 'shop/price': PRICE, 'shop/tell': TELL, 'shop/telegram': TELEGRAM };
+export default { 'office/open': OPEN, 'office/point': POINT, 'office/change': CHANGE, 'office/slide': SLIDE, 'office/versions': VERSIONS, 'office/share': SHARE, 'oss/sorted': SORTED, 'oss/alike': ALIKE, 'oss/stranger': STRANGER, 'oss/release': RELEASE, 'shop/admin': ADMIN, 'shop/headline': HEADLINE, 'shop/price': PRICE, 'shop/tell': TELL, 'shop/unpaid': UNPAID, 'shop/telegram': TELEGRAM };

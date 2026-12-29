@@ -13,7 +13,7 @@ const scenes = [...page.querySelectorAll('.scenes > section')];
 describe('Home', () => {
     it('reads in the approved order', () => {
         const names = [...page.querySelectorAll<HTMLElement>('body > section, .scenes > section')].map((s) => s.dataset.scene ?? (s.id || s.className));
-        expect(names).toEqual(['hero', 's proof', 'swarm', 'needs', 'workflow', 'goal', 'steer', 'index', 'laptop', 'phone', 'terminal', 'switch', 'notch', 'voice', 'assistant', 'factory', 'point', 'design', 'documents', 'database', 'reviews', 'testing', 'sandbox', 'approvals', 'undo', 'ship', 'tell-me-when', 'visitors', 'bots', 'repeat', 'memory', 'team', 'slack', 'boards', 'people', 'plans', 'old-computers', 'app', 'privacy', 'own', 'faq', 'dusk']);
+        expect(names).toEqual(['hero', 's proof', 'swarm', 'needs', 'workflow', 'goal', 'steer', 'index', 'laptop', 'notch', 'phone', 'terminal', 'switch', 'voice', 'assistant', 'factory', 'point', 'design', 'documents', 'testing', 'database', 'reviews', 'sandbox', 'ship', 'undo', 'approvals', 'tell-me-when', 'visitors', 'bots', 'repeat', 'memory', 'team', 'people', 'boards', 'slack', 'plans', 'old-computers', 'app', 'privacy', 'own', 'faq', 'dusk']);
     });
 
     it('says everything in its HTML: a named heading per section and all questions with their answers', () => {

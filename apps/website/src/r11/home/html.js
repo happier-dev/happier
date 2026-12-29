@@ -48,7 +48,8 @@ const feature = (slug, at = '') => { const page = PAGES.find((p) => p.slug === s
 const link = (href, text) => `<a href="${href}">${text} ${ARROW}</a>`;
 
 /** Each scene's name (its module), the page behind its one quiet link, and its id. The ids are the ones the sections before
- *  these scenes had, wherever a scene took a section's place, so a link somebody saved still lands on the same subject; `was` holds the ids of parts that went into it. */
+ *  these scenes had, wherever a scene took a section's place, so a link somebody saved still lands on the same subject; `was` holds the ids of parts that went into it.
+ *  The order: two scenes with a strong ground of their own never touch, and neither do two in which something breaks. */
 const SCENES = [
   { name: 'swarm', id: 'together', html: swarm, more: feature('agent-swarms') },
   { name: 'needs', id: 'room', html: needs, more: feature('decisions') },
@@ -57,32 +58,32 @@ const SCENES = [
   { name: 'steer', id: 'steer', html: steer, more: feature('sessions') },
   { name: 'map', id: 'index', was: ['toolbox'] },
   { name: 'laptop', id: 'setup', was: ['run-anywhere'], html: laptop, more: feature('machines') },
+  { name: 'notch', id: 'notch', html: notch, more: feature('desktop') },
   { name: 'phone', id: 'everywhere', html: phone, more: feature('mobile') },
   { name: 'terminal', id: 'terminal', html: terminal, more: feature('terminal') },
   { name: 'switch', id: 'switch', html: switchAgent, more: feature('agents') },
-  { name: 'notch', id: 'notch', html: notch, more: feature('desktop') },
   { name: 'voice', id: 'voice', html: voice, more: feature('voice-control') },
   { name: 'assistant', id: 'assistant', html: assistant, more: feature('connect-your-assistant') },
   { name: 'factory', id: 'production', html: factory, more: link('/features/software-factory', 'More on the software factory') },
   { name: 'point', id: 'point', html: point, more: feature('browser') },
   { name: 'design', id: 'design', html: design, more: feature('design') },
   { name: 'documents', id: 'documents', html: documents, more: feature('office-files') },
+  { name: 'testing', id: 'testing', html: testing, more: feature('app-testing') },
   { name: 'database', id: 'database', html: database, more: feature('databases') },
   { name: 'reviews', id: 'reviews', html: reviews, more: feature('reviews') },
-  { name: 'testing', id: 'testing', html: testing, more: feature('app-testing') },
   { name: 'sandbox', id: 'sandbox', html: sandbox, more: feature('machines', 'isolation') },
-  { name: 'approvals', id: 'approvals', html: approvals, more: feature('actions', 'approvals') },
-  { name: 'undo', id: 'undo', html: undo, more: feature('agents', 'undo-more') },
   { name: 'ship', id: 'ship', html: ship, more: feature('deployments') },
+  { name: 'undo', id: 'undo', html: undo, more: feature('agents', 'undo-more') },
+  { name: 'approvals', id: 'approvals', html: approvals, more: feature('actions', 'approvals') },
   { name: 'tell-me-when', id: 'tell-me-when', html: tellMeWhen, more: feature('tell-me-when') },
   { name: 'visitors', id: 'visitors', html: visitors, more: feature('ab-testing') },
   { name: 'bots', id: 'bots', html: bots, more: feature('bots') },
   { name: 'repeat', id: 'repeat', html: repeat, more: feature('workflows') },
   { name: 'memory', id: 'memory', html: memory, more: feature('search') },
   { name: 'team', id: 'team', html: team, more: `${feature('teams')} ${link('/enterprise', 'For companies')}` },
-  { name: 'slack', id: 'slack', html: slack, more: feature('channels') },
-  { name: 'boards', id: 'boards', html: boards, more: feature('boards') },
   { name: 'people', id: 'people', html: people, more: link('/use-cases', 'See what people do with it') },
+  { name: 'boards', id: 'boards', html: boards, more: feature('boards') },
+  { name: 'slack', id: 'slack', html: slack, more: feature('channels') },
   { name: 'plans', id: 'plans', html: plans, more: feature('usage') },
   { name: 'old-computers', id: 'old-computers', html: oldComputers, more: feature('machines') },
   { name: 'app', id: 'modular', html: app, more: feature('extensibility') },

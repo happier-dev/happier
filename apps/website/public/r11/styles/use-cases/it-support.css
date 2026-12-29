@@ -57,7 +57,7 @@
 .ed--uc-it-support .ask button { visibility: hidden; } .ed--uc-it-support [data-at="2"]:not([data-ok]) .ask--ok { opacity: 1; animation: ae-in .3s 1.5s backwards; } .ed--uc-it-support [data-at="2"]:not([data-ok]) .ask--ok button, .ed--uc-it-support [data-at="4"]:not([data-cur]) .ask--cur button { visibility: visible; pointer-events: auto; }
 .ed--uc-it-support .shirt-q span { display: flex; gap: 4px; margin: 4px 0 0 -8px; } .ed--uc-it-support .shirt-q i { padding: 4px 10px 5px; border-radius: 9px; font-size: 14px; font-style: normal; color: #6c6250; } .ed--uc-it-support .shirt-q[aria-pressed="false"] .y { background: #17683f; color: #fff; } .ed--uc-it-support .shirt-q[aria-pressed="true"] .n { background: #4a4336; color: #fff; }
 .ed--uc-it-support [data-at="3"] .shirt-q { opacity: 1; visibility: visible; pointer-events: auto; animation: ae-in .3s 1.9s backwards; }
-@media (max-width: 999px) { .ed--uc-it-support .ask { padding: 9px 12px 10px; } .ed--uc-it-support .ask--ok { max-width: 236px; } .ed--uc-it-support .ask--ok span { display: none; } .ed--uc-it-support .q--one { display: none; } }
+@media (max-width: 999px) { .ed--uc-it-support .ask { padding: 9px 12px 10px; } .ed--uc-it-support .ask--ok { max-width: 236px; } .ed--uc-it-support .ask--ok span { display: none; } .ed--uc-it-support .q--one { display: none; } .ed--uc-it-support .q--in { margin-left: -130px; } }
 @keyframes ae-drift { to { transform: translateX(60px); } }
 @keyframes ae-wind { to { transform: translateX(2600px); } }
 @keyframes ae-tumble { from { transform: translateY(-16px) rotate(-60deg); } to { transform: translateY(22px) rotate(110deg); } }
@@ -82,3 +82,5 @@
 /* Happier Runner, as his computer shows it */
 .ed--uc-it-support .ed-runner { height: auto; box-shadow: 0 0 0 1px var(--rn-line); } .ed--uc-it-support .ed-runner__s { margin-top: 8px !important; font-size: 13.5px; color: var(--rn-muted); }
 @media (min-width: 1000px) { .ed--uc-it-support .ed-runner:has(dl) { zoom: .84; } .ed--uc-it-support .ed-runner:has(dl) .ed-runner__main { padding: 14px 18px 16px; } .ed--uc-it-support .ed-runner__k { display: none; } .ed--uc-it-support .ed-runner dl { margin-top: 9px; } .ed--uc-it-support .ed-runner:has(dl) :is(.ed-runner__more, .ed-runner__h, .ed-runner__main > dl:first-of-type > .ed-runner__row:nth-child(n + 2)) { display: none; } .ed--uc-it-support .ed-runner:has(dl) .ed-runner__row { padding-block: 6px; } .ed--uc-it-support .ed-runner__q { margin-top: 11px !important; } }
+/* Beside a card, on a small screen: no words on other words. */
+@media (min-width: 1000px) and (max-width: 1500px) { .ed--uc-it-support .q--in { margin-left: -150px; } }

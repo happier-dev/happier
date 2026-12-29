@@ -62,3 +62,5 @@
 @keyframes gd-tap { to { transform: rotate(-22deg); } }
 @keyframes gd-come { from { transform: translate(720px, 640px); } }
 @keyframes gd-flame { to { transform: translateY(-2px); opacity: .75; } }
+/* Beside a card, on a small screen: no words on other words. */
+@media (min-width: 1000px) and (max-width: 1500px) { .ed--uc-client-review .q--henry { margin-left: 52px; } .ed--uc-client-review .q--henry::after { left: calc(50% - 52px); } }

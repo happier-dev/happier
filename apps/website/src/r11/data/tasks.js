@@ -1,5 +1,5 @@
 // Plans and tasks: a big job on one page. Each chapter is one familiar thing: a tower of glasses (the opening), pictures for a wall (#start), the plan
-// itself as a hundred squares (#picture), a removal van (#order), a baby at a family party (#hand-over), a picnic and the rain (#change), a dinner where
+// itself as a hundred squares (#picture), a removal van (#order), a sleeping cat that is passed on (#hand-over), a picnic and the rain (#change), a dinner where
 // everybody brings something (#issues) and the school play (#again). Agent swarms tells how a lead and its crews work, Software factory how issues are
 // taken from a queue, Boards what else stands on a board, Issues the list they come from: this page links to them.
 // Truth: .project/plans/2026-12-27-agents-at-work/04-plans-and-saved-tasks.md, 05-outside-tasks.md, CONTRACT.md 1 to 3, 5, 7 and 11, design/big-plan.md.
@@ -7,7 +7,7 @@
 // giving to a person asks and starts nothing; there is no percentage and no forecast. Scenes: ../scenes/tasks. Styles: /features/tasks.
 import { facts } from '../scenes/markup.js';
 import { JOB_PAGE, PHONE, PLAN_CARD, REVIEW, SHARED, UNSURE } from '../scenes/tasks/app.js';
-import * as baby from '../scenes/tasks/baby.js';
+import * as cat from '../scenes/tasks/cat.js';
 import * as nail from '../scenes/tasks/nail.js';
 import * as picnic from '../scenes/tasks/picnic.js';
 import * as picture from '../scenes/tasks/picture.js';
@@ -114,7 +114,7 @@ export default {
       id: 'hand-over',
       title: 'You always know<br>who has it.',
       lede: 'Give a task to an agent, to a colleague or to a conversation you already have open. Take it back whenever you like. Press somebody to pass it on.',
-      ...scene(baby, [
+      ...scene(cat, [
         ['Everything goes along', 'The request, the earlier result, what the review found and the links. You can change the request before you hand it over.'],
         ['Never two at once', 'If somebody was faster, your message isn’t sent, and your draft is still there.'],
         ['It goes on from there', 'The next task starts from the branch the last one brought back. If that branch isn’t on this computer, you see it and choose another start.'],

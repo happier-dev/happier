@@ -47,7 +47,7 @@
 /* Saturday: both caves, and who sits in the boat */
 .ed--uc-let-visitors-decide [data-at="7"] .co { opacity: 0; } .ed--uc-let-visitors-decide [data-at="7"]:not([data-idea="tale"]) .q--la, .ed--uc-let-visitors-decide [data-at="7"][data-idea="tale"] .q--boo { opacity: 1; animation: gw-in .3s .9s backwards; } .ed--uc-let-visitors-decide [data-at="7"] .tosser { opacity: 0; }
 .ed--uc-let-visitors-decide .st__card .aui--sheet .aui-row { min-height: 0; padding-block: 8px; }
-@media (max-width: 999px) { .ed--uc-let-visitors-decide :is(.q--2, .q--left, .q--all, .q--five, .q--zzz, .q--last) { display: none; } .ed--uc-let-visitors-decide .pick button { padding: 0 11px; } }
+@media (max-width: 999px) { .ed--uc-let-visitors-decide :is(.q--2, .q--left, .q--all, .q--five, .q--zzz, .q--last) { display: none; } .ed--uc-let-visitors-decide .q--3 { margin-left: 16px; } .ed--uc-let-visitors-decide .q--3::after { left: calc(50% - 16px); } .ed--uc-let-visitors-decide .pick button { padding: 0 11px; } }
 @keyframes gw-in { from { opacity: 0; } }
 @keyframes gw-glow { from { opacity: .35; } to { opacity: 1; } }
 @keyframes gw-hang { from { opacity: 0; transform: rotate(16deg) translateY(-50px); } }
@@ -66,3 +66,5 @@
 @keyframes gw-fly2 { from { transform: translate(60px, 60px) rotate(10deg); } to { transform: translate(-70px, 160px) rotate(-12deg); } }
 @keyframes gw-off { 0% { opacity: 1; transform: none; } 80% { opacity: 1; } 100% { opacity: 0; transform: translateY(330px) rotate(8deg); } }
 @keyframes gw-dot { from { opacity: 0; transform: scale(.2); } }
+/* Beside a card, on a small screen: no words on other words. */
+@media (min-width: 1000px) and (max-width: 1500px) { .ed--uc-let-visitors-decide .q--2 { margin-top: -22px; } }

@@ -1,5 +1,5 @@
 /* The dumplings (src/r11/scenes/stories/plan-to-accepted-work). [data-at] is the step being read, [data-been~="n"] every step so far. */
-.ed--uc-plan-to-accepted-work .st__stage { --wall: #35687a; --edge: #4b8192; --cloth: #c73a56; --out: #8ea6bd; --town: #6b7f98; --street: #59687f; --lit: #b9c4cf; --cone: .1; --veil: 0; --h: 135deg; --m: 180deg; background: #35687a; }
+.ed--uc-plan-to-accepted-work .st__stage { --wall: #35687a; --edge: #4b8192; --cloth: #c73a56; --out: #8ea6bd; --town: #6b7f98; --street: #59687f; --lit: #b9c4cf; --cone: .1; --veil: 0; --h: 130deg; --m: 120deg; background: #35687a; }
 .ed--uc-plan-to-accepted-work .st__stage:is([data-at="3"], [data-at="4"]) { --wall: #2c5969; --edge: #417485; --cloth: #b93350; --out: #5f7495; --town: #44546f; --street: #3a465c; --lit: #ffd98a; --cone: .2; }
 .ed--uc-plan-to-accepted-work .st__stage:is([data-at="5"], [data-at="6"]) { --wall: #234a59; --edge: #376575; --cloth: #a92c49; --out: #2a3658; --town: #1e2744; --street: #1a2138; --lit: #ffd98a; --cone: .28; }
 :root[data-theme="dark"] .ed--uc-plan-to-accepted-work .st__stage:not([data-at="5"], [data-at="6"]) { --wall: #2b5666; --edge: #3f7081; --cloth: #b03350; }
@@ -53,7 +53,7 @@
 .ed--uc-plan-to-accepted-work [data-at="3"] .note, .ed--uc-plan-to-accepted-work [data-at="5"] .yes { opacity: 1; visibility: visible; pointer-events: auto; } .ed--uc-plan-to-accepted-work [data-at="3"] .note { transition-delay: 1.4s; }
 .ed--uc-plan-to-accepted-work .note { display: flex; align-items: center; gap: 12px; padding: 7px 8px 7px 15px; background: #fff6d8; } .ed--uc-plan-to-accepted-work .note b { font-weight: 500; } .ed--uc-plan-to-accepted-work .note span { display: flex; gap: 3px; } .ed--uc-plan-to-accepted-work .note i { padding: 4px 10px 5px; border-radius: 9px; font-size: 14px; font-style: normal; color: #6c6250; } .ed--uc-plan-to-accepted-work .note[aria-pressed="false"] .note__y { background: #17683f; color: #fff; } .ed--uc-plan-to-accepted-work .note[aria-pressed="true"] .note__n { background: #4a4336; color: #fff; }
 .ed--uc-plan-to-accepted-work .yes { padding: 10px 18px 11px; background: #1c1a18; color: #fff; text-align: center; } .ed--uc-plan-to-accepted-work .yes b { font-weight: 500; } .ed--uc-plan-to-accepted-work .yes i { display: none; font-style: normal; } .ed--uc-plan-to-accepted-work .yes[aria-pressed="true"] { background: #17683f; } .ed--uc-plan-to-accepted-work .yes[aria-pressed="true"] b { display: none; } .ed--uc-plan-to-accepted-work .yes[aria-pressed="true"] i { display: inline; }
-@media (max-width: 999px) { .ed--uc-plan-to-accepted-work :is(.q--both, .q--mine) { display: none; } }
+@media (max-width: 999px) { .ed--uc-plan-to-accepted-work :is(.q--both, .q--mine) { display: none; } .ed--uc-plan-to-accepted-work .note { margin-top: 15px; } }
 @keyframes pa-in { from { opacity: 0; } }
 @keyframes pa-say { from { opacity: 0; } 8%, 92% { opacity: 1; } to { opacity: 0; } }
 @keyframes pa-rain { to { transform: translate(-22px, 70px); } }

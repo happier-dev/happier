@@ -53,8 +53,8 @@ const linkCard = ({ sub, act, actSmall, rows, foot }) => `<div class="bal bx-gla
 </div>`;
 const SWITCH_ON = '<span class="bal-sw is-on" aria-hidden="true"></span>';
 
-const CLIENT_LINK = linkCard({
-  sub: 'Winter launch · Design snapshot · revision 9',
+const clientLink = (what) => linkCard({
+  sub: `${what} · Design snapshot · revision 9`,
   act: 'Anyone with the link · expires in 7 days',
   actSmall: 'Opened 3 times',
   rows: [
@@ -103,8 +103,12 @@ const CLIENT_REPLY = `<div class="bas bx-glass">
 export default {
   'design/side-chat': SIDE_CHAT,
   'client/public-link': art(
-    CLIENT_LINK,
+    clientLink('Winter launch'),
     'Public link options for the Winter launch design, revision 9: anyone with the link can open and comment on it, it expires in 7 days, and it has been opened 3 times.',
+  ),
+  'client/harbor-link': art(
+    clientLink('Harbor &amp; Co'),
+    'Public link options for the Harbor & Co design, revision 9: anyone with the link can open and comment on it, it expires in 7 days, and it has been opened 3 times.',
   ),
   'client/snapshot': art(
     CLIENT_SNAPSHOT,

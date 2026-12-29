@@ -4,7 +4,7 @@ import { head } from '../../scenes/markup.js';
 import { STILL, bitmap, clamp, ease, ink, isDark, lerp, run, set } from '../../scenes/scene.js';
 import { box, cross, disc, line, oval, poly, tick, words } from '../../scenes/software-factory/parts.js';
 
-const MOVES = ['Arms up', 'Dance a little', 'Run for the bus', 'Sit down'], LONG = [0.9, 1.35, 1.15, 1.4], RIP = 3, COAT = '#e5794e', JOINT = '#2c2f45', CLOTH = '#4a78d8', FOLD = '#3a62b8', PATCH = '#f4b942', SHOE = '#c0452f';
+const MOVES = ['Arms up', 'Dance a little', 'Run for the bus', 'Sit down'], LONG = [0.9, 1.35, 1.15, 1.4], RIP = 3, COAT = '#9fb3a6', JOINT = '#2c2f45', CLOTH = '#4a78d8', FOLD = '#3a62b8', PATCH = '#f4b942', SHOE = '#c0452f';
 const SAY = ['It looks fine. Now move.', 'Only the mirror saw it.', 'Mended. The same moves again.', 'All four pass. They run again with every change.'];
 export const html = ({ id, more }) => `${head({ id, more, h2: 'Somebody tries it before your customers&nbsp;do.', p: 'Agents use your app the way people do, and keep every move as a test.' })}
   <div class="tro"><canvas class="sc__c" aria-hidden="true"></canvas><p class="tro__s">${SAY[1]}</p></div>
@@ -45,7 +45,7 @@ export function mount(el) {
 
   const scene = {
     el: box_, canvas, still: 0, threshold: 0.4,
-    async layout(w, h, phone, dpr) { W = w; H = h; small = phone; k = small ? 0.86 : clamp(W / 1500, 0.9, 1.12); floor = H - 74; const mid = W / 2 + (small ? 0 : 120 * k); me = mid - (small ? 62 : 96) * k; glass = { x: mid + (small ? 92 : 128) * k, w: (small ? 132 : 172) * k, h: 296 * k }; rail = { x: mid - 480 * k, w: 270 * k }; face = await bitmap('claude', Math.round(60 * k * dpr), '#f09a72'); },
+    async layout(w, h, phone, dpr) { W = w; H = h; small = phone; k = small ? 0.86 : clamp(W / 1500, 0.9, 1.12); floor = H - 74; const mid = W / 2 + (small ? 0 : 120 * k); me = mid - (small ? 62 : 96) * k; glass = { x: mid + (small ? 92 : 128) * k, w: (small ? 132 : 172) * k, h: 296 * k }; rail = { x: mid - 480 * k, w: 270 * k }; face = await bitmap('cursor', Math.round(60 * k * dpr), '#dfeae2'); },
     frame(c, t, dt) {
       if (!STILL) at += dt; const move = alone >= 0 ? alone : step, len = LONG[Math.min(3, Math.max(0, move))], quick = mended && alone < 0 ? 1.25 : 1, v = at * quick;
       // One round: look, four moves, the rip on the last one, a needle, and the same four again.

@@ -34,9 +34,10 @@ export function mount(host) {
   const count = (k) => { const all = JOB.filter((t) => t.phase === k), d = all.filter((t) => stateAt(t, now) === 'done').length; return d === all.length ? 'Done' : `${d} of ${all.length}`; };
   function board() {
     const [left, w] = room(), out = [], tags = [], by = ORDER.map((s) => JOB.filter((t) => stateAt(t, now) === s));
-    if (phone) { let y = 6; const p = Math.min(24, w / 14); [2, 3, 1, 4, 0].forEach((k) => { tags.push([left, y, SAYS[ORDER[k]], by[k].length]); y += 26; by[k].sort((a, b) => a.i - b.i).forEach((t, i) => { out[t.i] = [left + (i % 14) * p, y + Math.floor(i / 14) * p, p - 4]; }); y += Math.max(1, Math.ceil(by[k].length / 14)) * p + 12; }); return [out, tags]; }
-    const col = w / 5, p = Math.min(33, (col - 34) / 6);
-    [2, 3, 1, 4, 0].forEach((k, c) => { const x = left + c * col + 6; tags.push([x, 12, SAYS[ORDER[k]], by[k].length]); by[k].forEach((t, i) => { out[t.i] = [x + (i % 6) * p, 66 + Math.floor(i / 6) * p, p - 4.5]; }); });
+    if (phone) { let y = 6; const p = Math.min(24, w / 14, (H - 200) / 12); [2, 3, 1, 4, 0].forEach((k) => { tags.push([left, y, SAYS[ORDER[k]], by[k].length]); y += 26; by[k].sort((a, b) => a.i - b.i).forEach((t, i) => { out[t.i] = [left + (i % 14) * p, y + Math.floor(i / 14) * p, p - 4]; }); y += Math.max(1, Math.ceil(by[k].length / 14)) * p + 12; }); return [out, tags]; }
+    // Most tasks stand in the last two, waiting or done: those are nine wide, so even a hundred end above the edge.
+    const p = Math.min(33, (w - 5 * 34) / 36, (H - 70) / 12), spare = (w - p * 36) / 5; let x = left + 6;
+    [2, 3, 1, 4, 0].forEach((k, c) => { const n = c > 2 ? 9 : 6, at = x; tags.push([at, 12, SAYS[ORDER[k]], by[k].length]); by[k].forEach((t, i) => { out[t.i] = [at + (i % n) * p, 66 + Math.floor(i / n) * p, p - 4.5]; }); x += n * p + spare; });
     return [out, tags];
   }
   function flow() {

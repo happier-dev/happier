@@ -94,7 +94,7 @@ export default {
     { at: 'Tuesday', focus: [440, 420, 1140, 490], phone: [396, 440, 600, 380], says: 'First the paddling pool. Carmen tries it with her toe, and only then does the big one fill up. The plug stays where she can reach it.' },
     { at: 'Two minutes later', focus: [-110, 330, 640, 330], phone: [-70, 330, 460, 310], says: 'An agent walks round to the street and looks at the bath as a stranger would. The water is in. The gate still says closed, and the frame for the poster is empty.' },
     { at: 'Wednesday', focus: [-1010, 220, 1010, 440], phone: [-640, 280, 560, 380], says: 'Three balls with her words on them, ready for the village. Carmen reads every word. Not one goes over the wall before her yes.' },
-    { at: 'Friday', focus: SHOW, phone: [1230, 20, 440, 480], says: 'More people came than last week, and more climbed up. But at the top they look down, say “nope” and climb back. The board has counted it.' },
+    { at: 'Friday', focus: SHOW, phone: [1220, 20, 700, 580], says: 'More people came than last week, and more climbed up. But at the top they look down, say “nope” and climb back. The board has counted it.' },
     { at: 'Friday evening', focus: [1080, 330, 860, 330], phone: [1190, 360, 480, 280], says: 'Carmen writes it under the numbers. Tomorrow’s crew starts from her note.' },
   ],
   end: { at: 'Saturday', focus: [640, 90, 1060, 800], phone: [820, 380, 640, 420], title: 'Everybody’s\u00a0in. Even\u00a0Walter.', text: 'Carmen has a bath in her own colours, words that went out the way she read them, and a number that says what to try next. The ten-metre board has a cat on it.' },

@@ -69,7 +69,7 @@ export default {
     { at: 'Monday, 11 am', focus: [420, 200, 920, 700], phone: [620, 276, 720, 614], says: 'She asks an agent that may only look. Its hands stay behind its back. “What happens at twelve?” It follows the way from the hour wheel to the figures.', caption: 'She chooses the second one.' },
     { at: 'Tuesday', focus: [560, 220, 720, 470], phone: [660, 160, 560, 500], says: 'While it draws, she asks the small question everybody in town has been afraid of. The answer is in the wheel itself. Pull it, if you must.' },
     { at: 'Wednesday night', focus: [420, 200, 920, 700], phone: [840, 380, 500, 520], says: 'A whole crew with torches goes through every wheel, one part after another. Three things are broken, and beside each it says how you can see it.' },
-    { at: 'Friday', focus: [300, 60, 1040, 840], phone: [420, 330, 740, 560], says: 'Now everything has a label, with what it’s for and why. Also the things that nobody needs.' },
+    { at: 'Friday', focus: [300, 60, 1040, 840], phone: [670, 320, 590, 560], says: 'Now everything has a label, with what it’s for and why. Also the things that nobody needs.' },
   ],
   end: { at: 'Saturday noon', focus: [4260, -120, 900, 1080], phone: [4390, 90, 520, 480], title: 'Once you know what the spoon is for, you can give it back.', text: 'The wheel has a new pin, and the cook has his spoon. The repair took ten minutes. Finding out what to repair was the week, and the next person has it on a label.' },
   close: 'What is the spoon in your project?',

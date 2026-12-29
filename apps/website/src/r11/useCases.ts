@@ -606,11 +606,11 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureSlug: '/features/databases',
                 featureLabel: 'Databases',
                 shot: {
-                    kind: 'media',
-                    id: 'databases/browse-phone',
-                    size: [780, 1688],
-                    crop: [20, 566, 600, 330],
-                    alt: 'Invoices on a phone: each with its number, whether it is paid or open, its currency and its amount.',
+                    kind: 'demo',
+                    id: 'shop/unpaid',
+                    ar: 1.3,
+                    w: 460,
+                    alt: 'Three open invoices: Anna Holm €42, Piet Smit €68 and Café Lumen €115, with how long each has been open.',
                 },
             },
             {
@@ -623,7 +623,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'shop/telegram',
                     ar: 1.3,
                     w: 460,
-                    alt: 'The Bot answers in Telegram: 23 orders, the most wanted bowl, and one question that needs you.',
+                    alt: 'The Bot answers in Telegram: 23 orders, the most wanted bowl, three who haven’t paid, and one question that needs you.',
                 },
             },
         ],
@@ -806,11 +806,11 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureSlug: '/features/deployments',
                 featureLabel: 'Deployments',
                 shot: {
-                    kind: 'lab',
-                    id: 'deployments/agent-live-noid',
-                    size: [2880, 1880],
-                    mcrop: [960, 800, 1040, 1060],
-                    alt: 'The deployed site live beside the session, which offers to set up its domain.',
+                    kind: 'demo',
+                    id: 'solo/live',
+                    ar: 1.2,
+                    w: 460,
+                    alt: 'Maya’s app Shipfast, live at shop.example.com on her own server.',
                 },
             },
         ],
@@ -3590,7 +3590,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 featureLabel: 'Artifacts',
                 shot: {
                     kind: 'demo',
-                    id: 'client/public-link',
+                    id: 'client/harbor-link',
                     ar: 1.45,
                     w: 520,
                     alt: 'The link sheet for a design snapshot: anyone with the link can view and comment, with an expiry.',
@@ -3905,7 +3905,7 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'Enroll the server and check its vitals',
-                detail: 'Enroll the Linux server from Servers. Its CPU, memory and disk appear beside your other machines, and it is ready for deploys and checks.',
+                detail: 'Enroll the server from Servers. Its CPU, memory and disk appear beside your other machines, and it is ready for deploys and checks.',
                 featureSlug: '/features/servers',
                 featureLabel: 'Servers',
                 shot: {

@@ -30,7 +30,9 @@ export function mount(host) {
   const el = host.querySelector('.ws'), items = [...el.querySelectorAll('li')], says = el.querySelector('.ws__f p span'), key = el.querySelector('.ws__go'); let phase = STILL ? 1 : 0, held = false, idle = 0, n = 0, turn = 0;
   const show = () => { el.dataset.p = phase; says.innerHTML = PHASES[phase].says; set(key, PHASES[phase].key); items.forEach((li) => { li.querySelector('button').disabled = phase === 2 && li.dataset.note === 'out'; }); };
   const flick = (i) => { const li = items[i]; li.toggleAttribute('data-up'); if (i === LAMP) el.toggleAttribute('data-dark', li.hasAttribute('data-up')); set(says, ODD[i] || NOTHING);
-    el.querySelector('.ws__a')?.remove(); if (STILL) return; const a = document.createElement('span'); a.className = 'ws__a'; a.setAttribute('aria-hidden', 'true'); a.textContent = HEAR[i] || 'Nothing'; a.onanimationend = () => a.remove(); li.append(a); };
+    el.querySelector('.ws__a')?.remove(); if (STILL) return; const a = document.createElement('span'); a.className = 'ws__a'; a.setAttribute('aria-hidden', 'true'); a.textContent = HEAR[i] || 'Nothing'; a.onanimationend = () => a.remove(); li.append(a);
+    // Near the right edge of a phone it moves in far enough to be read whole.
+    const over = li.getBoundingClientRect().left + a.offsetLeft + a.offsetWidth - document.documentElement.clientWidth + 12; if (over > 0) a.style.marginLeft = `${-over}px`; };
   items.forEach((li, i) => { li.querySelector('button').onclick = () => { held = true; idle = 0; flick(i); }; });
   key.onclick = () => { held = true; idle = 0; phase = (phase + 1) % 3; show(); }; show();
   // By itself somebody tries a switch now and then, until the visitor does.

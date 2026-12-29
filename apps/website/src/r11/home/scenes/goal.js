@@ -99,7 +99,7 @@ export function mount(el) {
     frame(c, t, dt) {
       since += dt; const L = LOOK[isDark() ? 'dark' : 'light'];
       if (!STILL) {
-        if (state === 'calm') { if (since > 3.4) look(); } else if (state === 'fall') { if (since > 5.6) { things.forEach((q) => { q.from = [q.x, q.y, q.a]; }); to('tidy'); } }
+        if (state === 'calm') { if (since > 4.2) look(); } else if (state === 'fall') { if (since > 5.6) { things.forEach((q) => { q.from = [q.x, q.y, q.a]; }); to('tidy'); } }
         else if (state === 'tidy') { if (since > 2.5) to('done'); } else if (since > 4.6) { fill(); to('calm'); }
       }
       const s = since;
@@ -110,13 +110,13 @@ export function mount(el) {
       if (state === 'tidy' || state === 'done') for (const q of things) { const v = state === 'done' ? 1 : ease((s - 0.1 - 1.7 * hash(q.i, 9)) / 0.6), [hx, hy] = q.home; put(c, art[v > 0.5 && LATER.has(q.kind) ? 'ticked' : q.kind], lerp(q.from[0], hx, v), lerp(q.from[1], hy, v) - Math.sin(v * Math.PI) * 130 * k, q.r * lerp(1, q.small, v), lerp(q.from[2] % TAU, 0, v)); }
       if (state === 'calm' || state === 'fall') { doors(); if (state === 'calm') { c.save(); c.translate(at.x + 2, at.y - at.h * 0.86); c.rotate(0.2 + beat * 0.5); c.drawImage(art.sock, -14 * k, -4 * k, 36 * k, 36 * k); c.restore(); } } else { c.save(); doors(); c.restore(); }
       // The one who looks: a step aside, in time.
-      const lx = at.x + (phone ? 196 : 262) * k, ly = at.y + 30 * k, step2 = state === 'fall' ? ease(s / 0.3) * (phone ? 6 : 26) * k : 0, size = (phone ? 158 : 172) * k; robot(c, 'codex', lx + step2, ly, size, faces, { legs: true, lean: state === 'calm' && s > 1.1 ? -0.06 : 0, arms: [[lx + step2 - 62 * k, ly - (state === 'done' ? 128 : 66) * k], [lx + step2 + 34 * k, ly - 46 * k]] });
+      const lx = at.x + (phone ? 196 : 262) * k, ly = at.y + 30 * k, step2 = state === 'fall' ? ease(s / 0.3) * (phone ? 6 : 26) * k : 0, size = (phone ? 158 : 172) * k; robot(c, 'claude', lx + step2, ly, size, faces, { legs: true, lean: state === 'calm' && s > 1.1 ? -0.06 : 0, arms: [[lx + step2 - 62 * k, ly - (state === 'done' ? 128 : 66) * k], [lx + step2 + 34 * k, ly - 46 * k]] });
       // The one who tidied: holds the doors; goes under; comes up with a sock on; does it properly.
       const big = (phone ? 178 : 190) * k, push = beat * 7 * k; let x = at.x, y = at.y + 30 * k, lean = push * 0.004, arms = [[x - 98 * k, y - 142 * k - push], [x + 98 * k, y - 142 * k + push]];
       if (state === 'fall') { const down = STILL ? 0 : ease(s / 0.25) - ease((s - 1.9) / 0.35); y += down * 190 * k; lean = down * 0.5 + (s > 1.9 && !STILL ? Math.sin(s * 9) * 0.05 * Math.max(0, 3 - s) : 0); arms = null; }
       if (state === 'tidy') { x += Math.sin(s * 8) * (phone ? 90 : 230) * k; y -= Math.abs(Math.sin(s * 16)) * 14 * k; lean = Math.cos(s * 8) * 0.14; arms = [[x - 60 * k, y - 120 * k], [x + 60 * k, y - 120 * k]]; }
       if (state === 'done') { x -= ease(s / 0.6) * (phone ? 96 : 214) * k; arms = [[x - 56 * k, y - 44 * k], [x + 52 * k, y - (128 + Math.sin(s * 9) * 9 * Math.max(0, 1 - s / 3)) * k]]; }
-      robot(c, 'claude', x, y, big, faces, { legs: true, lean, arms });
+      robot(c, 'antigravity', x, y, big, faces, { legs: true, lean, arms });
       if (state === 'fall') {
         if (STILL || s > 1.9) { c.save(); c.translate(x + Math.sin(lean) * big, y - big * 1.04); c.rotate(0.5 + lean); c.drawImage(art.sock2, -20 * k, -30 * k, 44 * k, 44 * k); c.restore(); }
         for (const q of things) if (q.i < out) put(c, art[q.kind], q.x, q.y, q.r, q.a);

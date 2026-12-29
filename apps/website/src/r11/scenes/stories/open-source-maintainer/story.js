@@ -68,7 +68,7 @@ export default {
     { at: '9:40 pm', focus: [500, 170, 940, 520], phone: [640, 210, 760, 460], says: 'Tomás comes up after work, and the parcels already stand on their shelves. Engines, houses, the same again. Only five have a question mark.' },
     { at: '9:55 pm', focus: [200, 380, 700, 300], phone: [210, 380, 480, 290], says: 'Twelve letters say the train falls off. He gives all twelve to one helper: what have they in common? The same bend.' },
     { at: '10:10 pm', focus: [-560, 440, 760, 390], phone: [-530, 350, 500, 480], says: 'Somebody has built an engine. It looks wonderful, and nobody knows what it does. It waits on a track of its own until he says so.' },
-    { at: '10:30 pm', focus: [500, 370, 660, 320], phone: [690, 370, 420, 290], says: 'A bridge from a stranger. One helper reads it with a glass: too low, and pink. Tomás passes on the first and keeps the second to himself.', shot: { crop: [868, 604, 1164, 700] } },
+    { at: '10:30 pm', focus: [500, 370, 660, 320], phone: [722, 370, 420, 290], says: 'A bridge from a stranger. One helper reads it with a glass: too low, and pink. Tomás passes on the first and keeps the second to himself.', shot: { crop: [868, 604, 1164, 700] } },
     { at: '10:50 pm', focus: [-560, 480, 900, 350], phone: [-540, 520, 420, 320], says: 'The same question every week. He answered it once, in March. Now somebody at the ladder says it for him, and he goes on building.' },
     { at: '11:20 pm', focus: [180, 180, 960, 500], phone: [320, 190, 520, 420], says: 'What’s new tonight is written on the board. He reads it, strikes out nothing, and blows the whistle.' },
   ],

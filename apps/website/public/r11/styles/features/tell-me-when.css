@@ -217,7 +217,7 @@
 .ed--tell-me-when .hr__f > svg:first-child { position: absolute; left: 0; bottom: 0; width: 100%; overflow: visible; transition: opacity .2s; }
 .ed--tell-me-when .hr__w li:not([data-seen]) .hr__f > svg:first-child { opacity: 0; }
 .ed--tell-me-when .hr__w li:not([data-seen]) :is(b, .hr__t) { opacity: 0; }
-.ed--tell-me-when .hr-none { fill: #d8cfbf; }
+.ed--tell-me-when .hr-none { fill: none; }
 .ed--tell-me-when .hr-none2 { fill: none; }
 .ed--tell-me-when .hr__w li[data-none] .hr__f { background: #d8cfbf; }
 .ed--tell-me-when .hr__w li[data-none] .hr__f::after { content: "?"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 32px; font-weight: 500; color: #6d6353; }
@@ -395,8 +395,8 @@
   .ed--tell-me-when .hr__w { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 30px 8px; padding-inline: 16px; }
   .ed--tell-me-when .hr__f { box-shadow: 0 0 0 3px #8a5e3c; }
   .ed--tell-me-when .hr__d { margin-top: 10px; font-size: 12.5px; }
-  .ed--tell-me-when .hr__t { gap: 0; font-size: 11.5px; letter-spacing: -.02em; }
-  .ed--tell-me-when .hr__w li[data-told] .hr__t { padding: 0 6px; }
+  .ed--tell-me-when .hr__t { gap: 0; height: 32px; font-size: 12px; line-height: 14px; white-space: normal; } .ed--tell-me-when .hr__t > span { width: min-content; } /* two words, two lines: seven days stand side by side */
+  .ed--tell-me-when .hr__w li[data-told] .hr__t { padding: 0 6px; border-radius: 9px; }
   .ed--tell-me-when .hr__w li[data-told] .hr__t .tw-bell { display: none; }
   .ed--tell-me-when .hf__p { width: 92px; height: 184px; flex: none; }
   .ed--tell-me-when .hf__p .pp { width: 92px; height: 184px; }

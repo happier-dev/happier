@@ -69,7 +69,7 @@ export default {
     { at: 'Monday', focus: SHED, phone: [-20, 210, 560, 440], says: 'Mrs Adeyemi turns eighty on Saturday and wants a camel made of ice. Mateo is on number nine. Seven and eight stay on the shelf.', shot: { crop: [865, 180, 500, 400], mcrop: undefined } },
     { at: 'Tuesday', focus: [560, 120, 1060, 550], phone: [790, 230, 800, 440], says: 'Number nine goes into her garden, under glass, and stays exactly as it is. Mateo goes on carving behind his own door. Who may come in?' },
     { at: 'Tuesday, after her nap', focus: GARDEN, phone: [1050, 80, 560, 580], says: 'She has no key and no password. She has paper umbrellas, and she sticks each one exactly where she means it.' },
-    { at: 'Wednesday', focus: [1760, 200, 830, 470], phone: [2050, 290, 540, 390], says: 'Four steps lead to the party. She has thoughts about number three.' },
+    { at: 'Wednesday', focus: [1760, 200, 830, 470], phone: [1985, 290, 606, 390], says: 'Four steps lead to the party. She has thoughts about number three.' },
     { at: 'Thursday', focus: [930, 90, 940, 600], phone: [990, 60, 620, 620], says: 'Number ten takes the same pedestal, with two humps. Her notes stay in number nine, which is slowly becoming a pond.' },
   ],
   end: { at: 'Saturday evening', focus: GARDEN, phone: [950, 130, 660, 540], title: 'Eighty\u00a0candles. Two\u00a0humps.', text: 'She said what she wanted, right where she wanted it, and never had to learn a thing. Mateo has every version, every note, and an invitation for next year.' },

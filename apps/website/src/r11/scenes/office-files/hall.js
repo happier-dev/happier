@@ -32,7 +32,7 @@ export const html = `<div class="hl"><div class="hl__s"><div class="hl__w">${HAL
     ${KIDS.map((x, i) => `<div class="hl__k" data-m="so" style="left:${(i - 2) * GAP - FW / 2}px;top:${FLOOR + 12 - FH}px;width:${FW}px">${file(x.k, x.body, x.extra)}</div>`).join('')}
     ${AGENTS.map(([id, x]) => `<i class="hl__r" style="left:${x - 52}px">${robot(id)}</i>`).join('')}
     <svg class="hl__arm" viewBox="-800 0 1600 460" aria-hidden="true"><path fill="none" stroke-width="11" stroke-linecap="round"/><g><circle r="9"/><path d="M-19-20q13-8 24-1 13-7 24 5 5 15-4 27-13 8-24 2-13 6-22-4-5-15 2-29z" fill="#fff" stroke="#7fb0dc" stroke-width="2"/><path d="M-14-9q19-6 38 1M-16 2q20-5 41 1M-3-20q-6 20-1 33M12-21q-3 20 1 34" fill="none" stroke="#a9cbe8" stroke-width="2.500"/></g></svg>
-    ${KIDS.map((x, i) => { const [a, b] = spot(i); return `<p class="hl__q" style="left:${(i - 2) * GAP + 20}px;top:${FLOOR - FH - 26}px">${x.says}</p><button type="button" class="hl__b" style="left:${a - x.w / 2}px;top:${b - 25}px;width:${x.w}px" aria-label="Fix ${x.name}"><i>${cursor()}</i></button>`; }).join('')}</div></div>
+    ${KIDS.map((x, i) => { const [a, b] = spot(i); return `<p class="hl__q${x.says.length > 14 ? ' is-long' : ''}" style="left:${(i - 2) * GAP + 20}px;top:${FLOOR - FH - 26}px">${x.says}</p><button type="button" class="hl__b" style="left:${a - x.w / 2}px;top:${b - 25}px;width:${x.w}px" aria-label="Fix ${x.name}"><i>${cursor()}</i></button>`; }).join('')}</div></div>
   <p class="of-say ed-reserve"><span aria-live="polite">${FIRST}</span>${reserveHTML([FIRST, ...KIDS.map((x) => x.line)])}</p></div>`;
 
 /** Seconds: you point, the arm is there, it rubs, the place is right, the arm is back. */

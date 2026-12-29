@@ -54,7 +54,7 @@ const over = [
   say('q q--third', 508, 500, 'The third one is nine.'), say('q q--much', 92, 498, 'Ninety was a bit much.'),
   say('q q--next', 508, 500, 'Next, please?'), say('q q--wait', 900, 530, 'We’re not in a hurry.'), say('q q--sorry', 742, 560, 'After you.'),
   say('q q--who', 508, 500, 'Who hasn’t paid yet?'), say('q q--ah', 900, 540, 'Ah.'), say('q q--pock', 1024, 560, 'No pockets.'),
-  say('q q--day', -158, 540, 'How did today go?'), say('q q--sold', -350, 470, '214 sold. Three haven’t paid.'), say('q q--hat', -330, 470, 'The snowman kept a hat.'),
+  say('q q--day', -158, 540, 'How did today go?'), say('q q--sold', -350, 470, '23 orders. Three haven’t paid.'), say('q q--hat', -330, 470, 'The snowman kept a hat.'),
 ].join('');
 
 export default {
@@ -68,7 +68,7 @@ export default {
     { at: '10 am', focus: [100, 190, 860, 530], phone: [104, 200, 620, 520], says: 'The sign is much too long. She writes a shorter one herself, and the small one on the counter says the same.' },
     { at: 'Noon', focus: [-160, 200, 780, 520], phone: [-150, 396, 440, 330], says: 'Six prices on the board, and the third is wrong. Only the third. The others stay as they are.' },
     { at: '3 pm', focus: [100, 200, 1080, 520], phone: [440, 340, 660, 390], says: 'The bell has been quiet all day. Now it rings: nobody has bought anything, twice in a row. Dolores looks up, and sees why.' },
-    { at: '5 pm', focus: [100, 200, 1080, 520], phone: [476, 350, 740, 380], says: 'Who hasn’t paid yet? She doesn’t want a lecture, she wants to see them. Three of them.', shot: { crop: [20, 566, 600, 330] } },
+    { at: '5 pm', focus: [100, 200, 1080, 520], phone: [476, 350, 740, 380], says: 'Who hasn’t paid yet? She doesn’t want a lecture, she wants to see them. Three of them.' },
     { at: '7 pm', focus: [-460, 200, 1100, 520], phone: [-450, 400, 440, 330], says: 'The stall is shut. The big one knows how the day went. She only has to ask.' },
   ],
   end: { at: '8 pm', focus: [-460, 190, 1200, 530], phone: [-440, 200, 1210, 520], title: 'It’s winter, and she did it herself.', text: 'The hats, the sign, the price. Nobody had to come by and explain it to her. Tomorrow she sells soup.' },

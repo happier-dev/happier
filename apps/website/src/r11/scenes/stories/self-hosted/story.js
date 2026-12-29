@@ -79,7 +79,7 @@ export default {
   steps: [
     { at: 'Thursday, 8 am', focus: [330, 400, 700, 330], phone: [470, 390, 460, 330], says: 'A letter to the school across the street goes over the pass and back. Birgit has had enough of that. The post office comes as a kit, and by eight it’s open.', shot: { crop: [648, 66, 616, 366] } },
     { at: '12:20 pm', focus: [370, 330, 700, 400], phone: [580, 380, 460, 350], says: 'Are her letters sealed? She looks first. Then a second box goes up, for her phone, with the same pattern as in her hand.' },
-    { at: '4 pm', focus: [1390, 190, 640, 540], phone: [1400, 190, 620, 540], says: 'Up at the hut her post office is on the list already. On the way she takes an old box off the round. Nobody has lived there for years, except for a wren.', shot: { crop: [484, 150, 460, 356] } },
+    { at: '4 pm', focus: [1390, 190, 640, 540], phone: [1400, 136, 620, 594], says: 'Up at the hut her post office is on the list already. On the way she takes an old box off the round. Nobody has lived there for years, except for a wren.', shot: { crop: [484, 150, 460, 356] } },
     { at: 'Friday, 9:14 am', focus: [-470, 380, 1240, 350], phone: [-240, 400, 520, 320], says: 'In the night a storm took the letterbox of the sawmill. A new one goes up under the same name, and the letters and keys from before are in it. The book has it all.' },
   ],
   end: { at: 'Friday, noon', focus: [90, 330, 1150, 400], phone: [520, 380, 720, 340], title: 'Across the street, and not over the mountain.', text: 'The valley keeps its own letters, and Birgit knows which boxes are on the round. On Monday it was about who may come in: that was the insurance with the lift that never stops.' },

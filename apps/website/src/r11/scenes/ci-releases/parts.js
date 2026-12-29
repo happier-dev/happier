@@ -1,7 +1,7 @@
 // What the scenes of CI and releases share: the people of the Teams page with arms, legs and a face that can move, something said out loud, and the
 // buttons and the one line of words under a scene.
 import { reserveHTML } from '../../engines/reserve.js';
-import { TAU, hash } from '../scene.js';
+import { TAU, clamp, hash } from '../scene.js';
 import { C, box, line, oval, poly, words } from '../software-factory/parts.js';
 import { person } from '../teams/people.js';
 
@@ -50,11 +50,11 @@ export function behind(c, { hair, cloth, bun = 0, bald = 0 }, x, y, s) {
   const u = s / 100; c.save(); c.translate(x, y); c.scale(u, u); box(c, -34, -36, 68, 60, cloth, [22, 22, 0, 0]); box(c, -8, -46, 16, 16, '#d9a37c', 5); oval(c, 0, -66, 23, 25, bald ? '#d9a37c' : hair); if (bald) { c.save(); c.beginPath(); c.rect(-30, -66, 60, 40); c.clip(); oval(c, 0, -66, 23, 21, hair); c.restore(); } if (bun) oval(c, 0, -94, 10, 9, hair); if (!bald && !bun) oval(c, 0, -50, 19, 14, hair); c.restore();
 }
 
-/** Somebody says something: a paper bubble whose tail points at (x, y). `show` is 0 to 1; `side` is where it hangs. */
+/** Somebody says something: a paper bubble whose tail points at (x, y). `show` is 0 to 1; `side` is where it hangs, unless the picture ends there. */
 export function bubble(c, text, x, y, size, show = 1, { side = 1, fill = C.paper, ink = C.ink } = {}) {
   if (show <= 0) return; const rows = [text].flat();
-  c.save(); c.translate(x, y); c.scale(show, show); c.font = `600 ${size}px Inter, sans-serif`;
-  const w = Math.max(...rows.map((r) => c.measureText(r).width)) + size * 1.6, h = size * (0.9 + rows.length * 1.3), left = side > 0 ? -size * 1.2 : -w + size * 1.2;
+  const m = c.getTransform(), rim = 12 * m.a, edge = (px) => (px - m.e) / m.a - x; c.save(); c.translate(x, y); c.scale(show, show); c.font = `600 ${size}px Inter, sans-serif`;
+  const w = Math.max(...rows.map((r) => c.measureText(r).width)) + size * 1.6, h = size * (0.9 + rows.length * 1.3), near = -size * 1.2, far = -w + size * 1.2, left = clamp(clamp(side > 0 ? near : far, edge(rim), edge(c.canvas.width - rim) - w), far, near);
   box(c, left, -h - size * 0.7, w, h, fill, size * 0.8); poly(c, [[-size * 0.42, -size * 0.85], [size * 0.5, -size * 0.85], [0, 0]], fill);
   rows.forEach((r, i) => words(c, r, left + w / 2, -h - size * 0.7 + size * (1.08 + i * 1.3), size, ink)); c.restore();
 }

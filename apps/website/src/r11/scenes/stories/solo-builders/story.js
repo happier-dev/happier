@@ -67,7 +67,7 @@ export default {
     { at: '11 am', focus: [350, 380, 820, 380], phone: [350, 400, 760, 350], shot: { crop: [1865, 80, 900, 672] }, says: 'Into the tub with it. Two others come to look, with their hands behind their backs.' },
     { at: '11:30 am', focus: [350, 330, 800, 430], phone: [350, 226, 680, 520], shot: { crop: [812, 1674, 1080, 296] }, says: 'Three notes, and Maya decides. Change one: what you leave stays on the boat until tonight.' },
     { at: '3 pm', focus: [1050, 330, 620, 410], shot: { crop: [1494, 818, 1080, 668] }, says: 'What she said yes to goes on the one real boat. The first tin runs dry in the middle of the stripe. The next one carries on.' },
-    { at: '7 pm', focus: [1500, 400, 760, 440], phone: [1640, 430, 520, 400], shot: { crop: [1026, 878, 726, 526] }, says: 'Down the slip it goes, into her own water, to her own jetty.' },
+    { at: '7 pm', focus: [1500, 400, 760, 440], phone: [1558, 400, 640, 430], says: 'Down the slip it goes, into her own water, to her own jetty.' },
   ],
   end: { at: '9 pm', focus: [1840, 330, 900, 480], phone: [2060, 370, 640, 400], title: 'One builder, one day, and it floats.', text: 'Three ideas in the morning, one reviewed release in the evening. It runs on your subscriptions and on your own server, and the tea is still warm.' },
   close: 'What’s your boat?',

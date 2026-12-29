@@ -58,6 +58,11 @@
 .ed--enterprise .en-party__q { position: absolute; left: 144px; bottom: calc(100% + 14px); translate: -50% 0; width: max-content; opacity: 0; transform: translateY(8px); transition: opacity .18s, transform .18s; pointer-events: none; } .ed--enterprise .en-party__x .en-party__q { left: 52px; }
 .ed--enterprise [data-ask] .en-party__q { opacity: 1; transform: none; }
 .ed--enterprise .en-party__t { left: 566px; top: 240px; width: 260px; z-index: 2; overflow: visible; }
+/* Two in one coat: the upper one sways out of step when they hurry, the lower one looks out between the buttons and eats. */
+.ed--enterprise .en-two__t { transform-origin: 60px 92px; } .ed--enterprise [data-gone] .en-two__t { animation: en-sway .28s ease-in-out infinite alternate; } @keyframes en-sway { from { transform: rotate(-9deg); } to { transform: rotate(9deg); } }
+.ed--enterprise .en-two__e { animation: en-peep 3.4s step-end infinite; } @keyframes en-peep { 0% { transform: translateX(-3px); } 40% { transform: translateX(3px); } 80% { transform: none; } }
+.ed--enterprise .en-two__f { transform-origin: 80px 196px; animation: en-fork 1.3s ease-in-out infinite; } @keyframes en-fork { 0%, 100% { transform: none; } 50% { transform: rotate(-11deg); } } .ed--enterprise [data-gone] .en-two__f { animation: none; }
+@media (prefers-reduced-motion: reduce) { .ed--enterprise .en-two g { animation: none; } }
 
 /* ── The coffee queue ── */
 .ed--enterprise #workspace .en-keys button:is(:hover, [aria-pressed="true"]) { background: rgba(0, 0, 0, .26); }

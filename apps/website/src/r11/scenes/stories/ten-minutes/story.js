@@ -65,7 +65,7 @@ export default {
     { at: '1:04 pm', focus: [250, 170, 1360, 550], phone: [660, 250, 960, 460], says: 'Small questions, short answers. Pick yours, and send them together.' },
     { at: '1:08 pm', focus: [1180, 170, 1000, 550], phone: [1380, 180, 640, 540], says: 'One he can’t judge from here: does it fit under the washing line? So he sends somebody who can measure.' },
     { at: '1:10 pm', focus: [250, 170, 1160, 550], phone: [820, 190, 560, 480], says: 'The ten minutes are over, and now nobody may ring. Tommy on the first floor hasn’t heard yet. The helpers just go on.' },
-    { at: '3:00 pm', focus: [560, 170, 1060, 550], phone: [780, 340, 620, 390], says: 'She’s awake. A tag on every part says that somebody looked at it. Only one lamp is left.', shot: undefined },
+    { at: '3:00 pm', focus: [560, 170, 1060, 550], phone: [780, 340, 620, 390], says: 'She’s awake. A tag on every part says that somebody looked at it. Only one lamp is left.', shot: undefined, caption: 'In the morning it’s the same page.' },
   ],
   end: { at: '7:30 pm', focus: [1010, 150, 1120, 580], phone: [1240, 200, 760, 520], title: 'It fits. Without\u00a0the\u00a0hat.', text: 'Daniel said a few words and rocked a pram. The rest happened without him, the way he wanted it. Mina is allowed to stay up.' },
   close: 'Take your ten minutes.',

@@ -37,7 +37,11 @@
 .ed--office-files .hl__q::after { content: ""; position: absolute; left: 26px; top: calc(100% - 1px); border: 8px solid; border-color: #fff transparent transparent #fff; }
 .ed--office-files .hl__q[data-on] { opacity: 1; transform: none; }
 @media (min-width: 820px) and (max-width: 1500px) { .ed--office-files .hl__w { transform: scale(.86); } .ed--office-files .hl__s { height: 356px; } .ed--office-files .hl__w { top: -88px; } }
-@media (max-width: 819px) { .ed--office-files .hl__w { transform: translateX(calc(var(--cam, 0) * 1px)); } }
+@media (max-width: 819px) {
+  .ed--office-files .hl__w { transform: translateX(calc(var(--cam, 0) * 1px)); }
+  .ed--office-files .hl__q.is-long { margin-left: -92px !important; transform-origin: 60% 100%; }
+  .ed--office-files .hl__q.is-long::after { left: 118px; }
+}
 
 /* ── A conga line, and the phone in your other hand ── */
 .ed--office-files .cg__s { --wire: #b8ad9b; position: relative; height: 640px; margin-top: -10px; overflow-x: clip; }

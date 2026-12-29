@@ -7,13 +7,12 @@ import { BELL, keys, look, times } from './count.js';
 export const DAYS = [61, 58, 41, 60, 57, 55, 63, 44, null, 39, 42, 59, 62, 60];
 const NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], DAY = 0.36, FIRST = 0.35, LEN = FIRST + DAY * 14 + 4.2, HAIR = '#a6442c', DARK = '#7f3020', FACE = '#f1c7a5';
 const spikes = (cx, cy, n, a, b, turn = 0) => Array.from({ length: n * 2 }, (_, i) => { const r = i % 2 ? a : b * (0.82 + 0.18 * ((i * 7) % 5) / 4), w = turn + (i / (n * 2)) * Math.PI * 2; return `${(cx + Math.cos(w) * r).toFixed(1)} ${(cy + Math.sin(w) * r).toFixed(1)}`; }).join('L');
-const curl = (list, r) => list.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${r}"/>`).join('');
-/** What the pillow did: [behind the head, on it]. */
+/** What the pillow did, and once what fell from the frying pan: [behind the head, on it]. */
 const TIDY = [`<path d="M29 62C24 14 96 14 91 62l3 30H26z" fill="${DARK}"/>`, `<path d="M33 60c-4-38 58-38 54 0-12-2-24-10-30-20-4 10-12 17-24 20z" fill="${HAIR}"/>`];
 const WILD = {
   2: [`<path d="M${spikes(60, 52, 15, 34, 56, 0.1)}z" fill="${DARK}"/>`, `<path d="M${spikes(60, 36, 11, 19, 32, 0.3)}z" fill="${HAIR}"/>`],
   7: [`<path d="M30 84C24 40 34 28 60 26c40-2 56-26 58-4 1 12-20 6-22 16 14-4 20 2 16 10-4 9-16 2-20 8l0 28z" fill="${DARK}"/>`, `<path d="M33 60C30 34 44 28 62 28c28 0 44-22 48-8 2 8-18 10-24 22l2 18c-14 0-26-8-32-18-4 9-12 15-23 18z" fill="${HAIR}"/><path d="M104 12l9-8M112 22l10-2" stroke="${HAIR}" stroke-width="4" stroke-linecap="round"/>`],
-  9: [`<g fill="${DARK}">${curl([[24, 70], [16, 50], [22, 30], [38, 14], [60, 8], [82, 14], [98, 30], [104, 50], [96, 70]], 17)}</g>`, `<g fill="${HAIR}">${curl([[34, 44], [40, 28], [54, 20], [70, 20], [82, 30], [87, 45]], 12)}</g><path d="M66 6c-2-12 6-18 14-12 6 5 2 13-6 13z" fill="#5a9be0"/><path d="M80-4l8 2-7 4z" fill="#f0a63a"/><circle cx="76" cy="-3" r="1.800" fill="#1d1a1c"/>`],
+  9: [TIDY[0], `${TIDY[1]}<path d="M10 47C10 24 34 15 60 15s51 8 51 33c0 15-13 16-17 6-3-8-8-11-13-9-8 3-4 15-12 14-7-1-4-14-13-14-8 0-7 12-15 11-7-1-5-9-11-8-8 1-20 12-20-1z" fill="#f3cd86"/><path d="M13 42C15 22 36 11 60 11s46 9 48 31c-14-6-30-8-48-8s-33 2-47 8z" fill="#c77f35"/><path d="M38 20c10-6 36-7 46 1 6 6-2 9-4 15-1 8-8 8-9 1-1-5-12-6-14 0-1 14-11 14-11 2 0-9-16-12-8-19z" fill="#7c3b14"/><path d="M50 10l20-4 4 11-21 5z" fill="#ffe884"/><path d="M53 22l21-5v5l-20 5z" fill="#f3c84a"/>`],
   10: [`<path d="M34 80C26 50 44 44 42 24 41 8 48-6 60-12c12 6 19 20 18 36-2 20 16 26 8 56z" fill="${DARK}"/>`, `<path d="M34 60c-3-20 10-24 12-42C47 4 52-4 60-8c8 4 13 12 14 26 2 18 15 22 12 42-14-2-22-8-26-16-4 8-12 14-26 16z" fill="${HAIR}"/><path d="M46 26q14 8 28 0M48 10q12 7 24 0" fill="none" stroke="${DARK}" stroke-width="3"/>`],
 };
 const head = (i) => {

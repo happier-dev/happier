@@ -71,9 +71,9 @@ export default {
     { at: '10:03', focus: [700, 400, 640, 416], phone: [776, 296, 560, 520], says: 'He had pressed Dog. The machine has been waiting for the dog ever since. An arrow shows him the button he wants.', shot: { crop: [1850, 672, 970, 748] } },
     { at: '10:04', focus: [700, 400, 700, 416], phone: [776, 296, 560, 520], says: 'It could press for him, with the white glove. Or it goes on looking, and he presses. That’s up to Emil.', shot: { crop: [874, 236, 1100, 740] } },
     { at: '10:06', focus: [700, 400, 640, 416], phone: [776, 296, 560, 520], says: 'Person, and the light turns green. “Wait!” The glove stops in the air. The seat, he picks himself.', shot: { crop: [2190, 600, 600, 440] } },
-    { at: '10:08', focus: [700, 400, 640, 416], phone: [776, 296, 560, 520], says: 'Everything is filled in, and it stops once more. Money leaves only when he says so.', shot: { crop: [1186, 1408, 1130, 336] } },
+    { at: '10:08', focus: [700, 400, 640, 416], phone: [776, 262, 560, 554], says: 'Everything is filled in, and it stops once more. Money leaves only when he says so.', shot: { crop: [1186, 1408, 1130, 336] } },
   ],
-  end: { at: '10:12', focus: [1690, 370, 720, 440], phone: [1752, 330, 440, 480], title: 'He’s on the train. So is the dog.', text: 'Emil has his ticket and his seat, and next time he’ll know which button it is. Nobody pressed anything he hadn’t agreed to.' },
+  end: { at: '10:12', focus: [1690, 370, 720, 440], phone: [1752, 306, 620, 504], title: 'He’s on the train. So is the dog.', text: 'Emil has his ticket and his seat, and next time he’ll know which button it is. Nobody pressed anything he hadn’t agreed to.' },
   close: 'What are you stuck on?',
   world, over,
 };
