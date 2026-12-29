@@ -9,7 +9,7 @@ import { registerReviewReadRoutes } from '../../../../server/sources/app/reviews
 import { formatHappierMcpToolFailure } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import nacl from 'tweetnacl';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -1859,6 +1859,7 @@ it("reads the Full guest's accepted Project on its computer", async () => {
   fixture.cleanups.push(() => runtime.dispose());
   const device = await openGuestDevice(fixture, guest, createExecutor);
   await device.sendAnyRequest();
+  expect(guest.accountId).not.toBe(home.accountId);
   const status = await run('session.status.get', { sessionId, includeAcceptedWorkspace: true });
   expect(status, JSON.stringify(status)).toMatchObject({ ok: true, result: { session: { id: sessionId },
     acceptedWorkspace: { checkout: { workspaceId: workspace.id } }, acceptedProject: { projectKey: workspace.projectKey } } });
@@ -1871,6 +1872,16 @@ it("reads the Full guest's accepted Project on its computer", async () => {
   ] } };
   const listed = await run(ACTION_INVOKE_ACTION_ID_V1, listAcceptedProject);
   expect(listed, JSON.stringify(listed)).toMatchObject(expectedTarget);
+
+  // The chosen Project has no running database service and exposes no database through its Project environment.
+  await unlink(join(home.baseDir, '.env'));
+  const unread = await run(ACTION_INVOKE_ACTION_ID_V1, listAcceptedProject);
+  expect(unread, JSON.stringify(unread)).toMatchObject({
+    ok: false,
+    errorCode: 'database_target_unavailable',
+    error: expect.stringMatching(/saved database connections.*Happier App/),
+    details: { details: { reason: 'requester_account_material_unavailable' } },
+  });
 
   const otherGuest = await startSessionHere(fixture, await addGuest(fixture, 'e2ee'), false, 12_373);
   const listFromDevice = (defaultSessionId: string) => runWithServerHttpBaseUrl(home.baseUrl, () =>

@@ -213,28 +213,32 @@ export async function listDatabaseConnectionDescriptors(
     };
 }
 
+type CheckoutConnectionReadFailure = 'requester_account_material_unavailable' | 'plugin_account_storage_unavailable' | 'transport_unproven';
+
 /** A checkout list has no continuation: visit the indexed project pages to find every exact origin. */
 export async function listCheckoutDatabaseConnections(
     scope: Extract<ConnectionOrigin, { kind: 'worktree' }>, context: AccountDataContext,
-): Promise<Pick<DatabaseTargetsListResultV1, 'targets' | 'completeness'>> {
-    if (!context.services.storage.account) return { targets: [], completeness: { complete: false, reason: 'transport_unproven' } };
+): Promise<Pick<DatabaseTargetsListResultV1, 'targets' | 'completeness'> & { unavailableReason?: CheckoutConnectionReadFailure }> {
+    if (!context.services.storage.account) return { targets: [], completeness: { complete: false, reason: 'transport_unproven' },
+        unavailableReason: 'plugin_account_storage_unavailable' };
     const origin = createCanonicalJsonSigningInput(scope);
     const targets: DatabaseDescriptorV1[] = [];
     let cursor: string | undefined;
-    let complete = true;
+    let unavailableReason: CheckoutConnectionReadFailure | undefined;
     try {
         do {
             const page = await listDatabaseConnectionDescriptors({ accountId: scope.accountId, projectKey: scope.projectKey, origin, cursor }, context);
             targets.push(...page.targets);
-            if (!page.completeness.complete && page.completeness.reason !== 'page') complete = false;
+            if (!page.completeness.complete && page.completeness.reason !== 'page') unavailableReason = 'transport_unproven';
             cursor = page.nextCursor;
         } while (cursor);
     } catch (error) {
         if (!isPluginError(error) || (error.code !== 'requester_account_material_unavailable'
             && error.code !== 'plugin_account_storage_unavailable')) throw error;
-        complete = false;
+        unavailableReason = error.code;
     }
-    return { targets, completeness: complete ? { complete: true } : { complete: false, reason: 'transport_unproven' } };
+    return unavailableReason ? { targets, completeness: { complete: false, reason: 'transport_unproven' }, unavailableReason }
+        : { targets, completeness: { complete: true } };
 }
 
 export async function admitConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1, context: ConnectionResolution) {

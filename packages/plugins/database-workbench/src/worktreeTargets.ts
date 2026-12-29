@@ -28,7 +28,8 @@ type Request = Readonly<{ identity: Pick<PluginInvocationContext, 'requesterAcco
     storage: LevelStore | undefined; databaseEngines?: DatabaseEnginesServiceV1;
     worktreeEnvironment?: PluginServices['worktreeEnvironment']; signal?: AbortSignal }>;
 type ListRequest = Request & Readonly<{ input: Pick<DatabaseTargetsListInputV1, 'include'> & { scope: WorktreeListScope };
-    storage: (LevelStore & Pick<StorageService['daemon'], 'getMany'>) | undefined; accountContext?: AccountDataContext }>;
+    storage: (LevelStore & Pick<StorageService['daemon'], 'getMany'>) | undefined; accountContext?: AccountDataContext;
+    fromSession?: boolean }>;
 type AdmissionRequest = Request & Readonly<{ input: DatabaseOperationInputV1; access: DatabaseOperationClassV1 }>;
 
 function unavailable(): never { throw new PluginError({ code: 'database_target_unavailable' }); }
@@ -275,6 +276,17 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                         : undefined;
                 }).filter(item => item !== undefined) : [];
             const candidates = [...launched.map(item => item.selected), ...dotenv];
+            if (request.fromSession && request.requester === 'agent' && candidates.length === 0
+                && saved?.targets.length === 0 && saved.unavailableReason) {
+                const reason = saved.unavailableReason;
+                const message = {
+                    requester_account_material_unavailable: 'This computer does not have your Account key to open the saved database connections for this Project.',
+                    plugin_account_storage_unavailable: 'Account storage is unavailable on this computer, so it could not read the saved database connections for this Project.',
+                    transport_unproven: 'This computer could not read all the saved database connections for this Project.',
+                }[reason];
+                throw new PluginError({ code: 'database_target_unavailable',
+                    message: message + ' Check the Project’s Databases panel in your Happier App.', details: { reason } });
+            }
             const levels = request.requester === 'agent' && candidates.length > 0
                 ? await levelStore(request).getMany(candidates.map(candidate => worktreeAccessKey(candidate.target)), { signal: request.signal })
                 : [];

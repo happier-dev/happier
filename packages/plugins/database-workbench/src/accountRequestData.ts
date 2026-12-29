@@ -186,7 +186,7 @@ export const databaseRequestDataActions = {
                 requesterAccount: { accountId }, agentCaller: false, authority: 'present_user',
                 services: { storage: context.services.storage }, signal: context.signal, invokedAtMs: context.invokedAtMs,
             });
-            return { ...saved, targets: saved.targets.map(projectDatabaseDescriptor) };
+            return { targets: saved.targets.map(projectDatabaseDescriptor), completeness: saved.completeness };
         },
     },
     'request-data': {

@@ -113,7 +113,8 @@ const runtime = createDatabaseRuntime({
             return listSavedCatalogue(input.scope, requester.accountId, context, linked && (async () => linked.listTargets(input)));
         }
         const scope = input.scope.kind === 'session' ? await readSessionWorktreeScope(context) : input.scope;
-        return worktreeTargets.list({ input: { ...input, scope }, ...worktreeRequest(context), accountContext: context });
+        return worktreeTargets.list({ input: { ...input, scope }, ...worktreeRequest(context), accountContext: context,
+            fromSession: input.scope.kind === 'session' });
     },
     async resolve({ input, context, access }) {
         if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).resolve(input, access);
