@@ -437,7 +437,8 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             const parsed = HealthCheckSourceConfigV1ProtocolSchema.safeParse(definition?.sourceConfig);
             return parsed.success ? time + Math.min(...parsed.data.checks.map(check => check.periodMs)) : null;
         },
-    } satisfies PluginCheckpointedEventSourceAdapterV1<HealthCheckSourceConfigV1, Candidate>;
+    } satisfies PluginCheckpointedEventSourceAdapterV1<HealthCheckSourceConfigV1, Candidate>
+        & Readonly<{ readLastCheckedAt: ReadEnvironmentHealthLastCheckedAt }>;
 }
 
 type HealthSource = HealthCheckSourceConfigV1 | SavedHealthTransitionSource;

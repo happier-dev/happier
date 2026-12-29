@@ -24,6 +24,9 @@ const targetKeys = Object.keys(targetFields);
 const resultSchema = { type: 'object', additionalProperties: false, properties: {
   [buildCommandPath]: { type: 'string' }, [outputDirectoryPath]: { type: 'string' } },
   required: [buildCommandPath, outputDirectoryPath] } satisfies PluginJsonSchema;
+const updateInputSchema = { type: 'object', additionalProperties: false,
+  properties: { ...targetFields, ...resultSchema.properties },
+  required: [...targetKeys, buildCommandPath, outputDirectoryPath] } satisfies PluginJsonSchema;
 
 type ProjectInput = Readonly<{ providerAccountId: string; providerResourceId: string; projectName: string;
   buildCommand?: string; outputDirectory?: string }>;
@@ -47,8 +50,7 @@ export const pagesBuildSettingsActions = {
       inputFields: [{ path: 'projectName', title: { key: 'bundledPlugins.shared.projectName', fallback: 'Project name' } },
         ...pagesBuildFieldHints.map(({ path, title }) => ({ path, title }))],
     },
-    inputSchema: { type: 'object', additionalProperties: false,
-      properties: { ...targetFields, ...resultSchema.properties }, required: [...targetKeys, buildCommandPath, outputDirectoryPath] },
+    inputSchema: updateInputSchema,
     resultSchema,
     async run(value: JsonValue, context: CloudflareAccountIo) {
       const input = value as unknown as ProjectInput;
