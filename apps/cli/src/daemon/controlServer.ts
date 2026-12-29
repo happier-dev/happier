@@ -4898,7 +4898,7 @@ export function createDaemonControlApp({
     preHandler: requireAuth,
   }, async (request, reply) => {
     const stopSessions = request.body?.stopSessions === true;
-    const sessionResults: Array<{ sessionId: string; result: StopSessionResult }> = [];
+    const sessionResults = new Map<string, StopSessionResult>();
     const releaseDrain = admissionDrain.beginTemporaryDrain(stopSessions);
     try {
     logger.debug('[CONTROL SERVER] Stop daemon request received', {
@@ -4907,38 +4907,60 @@ export function createDaemonControlApp({
 
     if (stopSessions) {
       let cleanupComplete = true;
-      for (const child of getChildren()) {
-        const sessionId = typeof child.happySessionId === 'string' ? child.happySessionId.trim() : '';
-        const fallbackSessionId = Number.isFinite(child.pid) && child.pid > 1 ? `PID-${Math.trunc(child.pid)}` : '';
-        const id = sessionId || fallbackSessionId;
-        if (!id) {
-          cleanupComplete = false;
-          continue;
+      const seen = new Set<TrackedSession['trackingKey']>();
+      let pending = getChildren();
+      while (pending.length > 0) {
+        const bySession = new Map<string, TrackedSession[]>();
+        for (const child of pending) {
+          seen.add(child.trackingKey);
+          const sessionId = typeof child.happySessionId === 'string' ? child.happySessionId.trim() : '';
+          const fallbackSessionId = Number.isFinite(child.pid) && child.pid > 1 ? `PID-${Math.trunc(child.pid)}` : '';
+          const id = sessionId || fallbackSessionId;
+          if (!id) {
+            cleanupComplete = false;
+            continue;
+          }
+          const siblings = bySession.get(id);
+          if (siblings) siblings.push(child);
+          else bySession.set(id, [child]);
         }
-        if (prepareStopSession) {
+        for (const [id, children] of bySession) {
+          if (prepareStopSession) {
+            for (const child of children) {
+              try {
+                // eslint-disable-next-line no-await-in-loop
+                await prepareStopSession(child);
+              } catch (error) {
+                logger.debug(`[CONTROL SERVER] Failed to prepare session ${id} for stop`, error);
+              }
+            }
+          }
           try {
             // eslint-disable-next-line no-await-in-loop
-            await prepareStopSession(child);
+            const result = await stopSession(id, 'lifecycle_control');
+            const previous = sessionResults.get(id);
+            if (!previous || (previous.status !== 'incomplete' && result.status !== 'not_found')) {
+              sessionResults.set(id, result);
+            }
+            if (result.status !== 'stopped' && result.status !== 'not_found') {
+              cleanupComplete = false;
+              logger.debug(`[CONTROL SERVER] Session ${id} stop incomplete`, result);
+            }
           } catch (error) {
-            logger.debug(`[CONTROL SERVER] Failed to prepare session ${id} for stop`, error);
-          }
-        }
-        try {
-          // eslint-disable-next-line no-await-in-loop
-          const result = await stopSession(id, 'lifecycle_control');
-          sessionResults.push({ sessionId: id, result });
-          if (result.status !== 'stopped' && result.status !== 'not_found') {
             cleanupComplete = false;
-            logger.debug(`[CONTROL SERVER] Session ${id} stop incomplete`, result);
+            if (sessionResults.get(id)?.status !== 'incomplete') {
+              sessionResults.set(id, { status: 'incomplete', reason: 'explicit_stop_failed' });
+            }
+            logger.debug(`[CONTROL SERVER] Failed to stop session ${id}`, error);
           }
-        } catch (error) {
-          cleanupComplete = false;
-          sessionResults.push({ sessionId: id, result: { status: 'incomplete', reason: 'explicit_stop_failed' } });
-          logger.debug(`[CONTROL SERVER] Failed to stop session ${id}`, error);
         }
+        // A host handover or a restart already admitted before the drain can
+        // publish its next launch while Stop settles the captured launch.
+        pending = getChildren().filter(child => !seen.has(child.trackingKey));
       }
       if (!cleanupComplete) {
-        return { status: 'session_cleanup_incomplete', sessionResults };
+        return { status: 'session_cleanup_incomplete',
+          sessionResults: [...sessionResults].map(([sessionId, result]) => ({ sessionId, result })) };
       }
     }
 
@@ -4972,7 +4994,9 @@ export function createDaemonControlApp({
       reply.raw.once('close', shutdownAfterResponse);
     }
 
-    return { status: 'stopping', ...(stopSessions ? { sessionResults } : {}) };
+    return { status: 'stopping', ...(stopSessions ? {
+      sessionResults: [...sessionResults].map(([sessionId, result]) => ({ sessionId, result })),
+    } : {}) };
     } finally { releaseDrain(); }
   });
 

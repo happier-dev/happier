@@ -141,6 +141,7 @@ import { createOwnerOnlyLocalEndpoint, resolveOwnerOnlySocketRoot } from '@/util
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 
 import { createDaemonControlApp } from '../controlServer';
+import { throwIfDaemonStopRefused } from '../controlClientCore';
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
@@ -1910,6 +1911,96 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     } finally {
       finishExit.resolve();
       original.releaseAll();
+    }
+  });
+
+  it.each(['computer', 'single'] as const)('handles a replaced launch during %s Stop', { timeout: 120_000 }, async scope => {
+    const captureStarted = Promise.withResolvers<void>();
+    const continueStop = Promise.withResolvers<void>();
+    const harness = await createHarness();
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const sessionId = 'stop-replaced-launch';
+    const { record } = await harness.spawnSession(sessionId);
+    const controlToken = 'bulk-stop-control';
+    const stop = createStopSession({
+      trackedSessionsByKey: harness.tracked,
+      waitForTrackedRunnersExit: async () => { throw new Error('Expected hosted End observation'); },
+      ownerRemainder: {
+        capture: async () => { captureStarted.resolve(); await continueStop.promise; return undefined; },
+        captureTree: async () => undefined,
+        observeEnd: async () => ({ status: 'complete', outcomes: [] }),
+        end: async () => ({ status: 'complete', outcomes: [] }),
+      },
+    });
+    const app = createDaemonControlApp({ getChildren: () => [...harness.tracked.values()],
+      machineId: 'bulk-stop-machine', controlToken, stopSession: id => stop(id),
+      spawnSession: async () => { throw new Error('Unexpected spawn'); }, onHappySessionWebhook() {}, requestShutdown() {} });
+    try {
+      const stopping = scope === 'single' ? stop(sessionId) : app.inject({ method: 'POST', url: '/stop',
+        headers: { 'x-happier-daemon-token': controlToken }, payload: { stopSessions: true } }).then(response => {
+        expect(response.json()).toEqual({ status: 'stopping', sessionResults: [{ sessionId, result: { status: 'stopped' } }] });
+        return { status: 'stopped' };
+      });
+      await captureStarted.promise;
+      await expect(record.hostedSession!.end()).resolves.toEqual({ status: 'termination_requested' });
+      await record.hostedSession!.observed;
+      const replacement = await harness.spawnSession(sessionId);
+      expect(replacement.result).toMatchObject({ type: 'success', sessionId });
+      expect(replacement.record.trackingKey).not.toBe(record.trackingKey);
+      continueStop.resolve();
+      await expect(stopping).resolves.toEqual({ status: 'stopped' });
+      expect(harness.tracked.has(replacement.record.trackingKey)).toBe(scope === 'single');
+    } finally {
+      continueStop.resolve();
+      harness.releaseAll();
+      await app.close();
+    }
+  });
+
+  it('reports the Session that refuses End after stopping its sibling and cleaning up its processes', { timeout: 120_000 }, async () => {
+    let refuseNextCaller = false;
+    const harness = await createHarness(undefined, async () => {
+      if (!refuseNextCaller) return captureProcessBirthWitness(process.pid);
+      refuseNextCaller = false;
+      return null;
+    });
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const refusing = await harness.spawnSession('stop-refuses-end');
+    const sibling = await harness.spawnSession('stop-ends-sibling');
+    const endRemainder = vi.fn(async () => ({ status: 'complete' as const, outcomes: [] }));
+    const stop = createStopSession({
+      trackedSessionsByKey: harness.tracked,
+      waitForTrackedRunnersExit: async () => { throw new Error('Expected hosted End observation'); },
+      ownerRemainder: {
+        capture: async owner => {
+          if (owner.kind === 'session' && owner.sessionId === refusing.record.happySessionId) refuseNextCaller = true;
+          return undefined;
+        },
+        captureTree: async () => undefined,
+        observeEnd: async () => ({ status: 'complete', outcomes: [] }),
+        end: endRemainder,
+      },
+    });
+    const app = createDaemonControlApp({ getChildren: () => [...harness.tracked.values()],
+      machineId: 'bulk-stop-machine', controlToken: 'bulk-stop-control', stopSession: id => stop(id),
+      spawnSession: async () => { throw new Error('Unexpected spawn'); }, onHappySessionWebhook() {},
+      requestShutdown: () => { throw new Error('The refusing Session must retain its daemon'); } });
+    try {
+      const response = await app.inject({ method: 'POST', url: '/stop',
+        headers: { 'x-happier-daemon-token': 'bulk-stop-control' }, payload: { stopSessions: true } });
+      const result = response.json();
+      expect(result.status).toBe('session_cleanup_incomplete');
+      await expect(throwIfDaemonStopRefused(result)).rejects.toMatchObject({
+        incompleteSessions: [{ sessionId: refusing.record.happySessionId,
+          result: { status: 'incomplete', reason: 'runner_signal_incomplete' } }],
+        message: expect.stringContaining('stop-refuses-end (runner_signal_incomplete)'),
+      });
+      expect(harness.tracked.has(refusing.record.trackingKey)).toBe(true);
+      expect(harness.tracked.has(sibling.record.trackingKey)).toBe(false);
+      expect(endRemainder).toHaveBeenCalledExactlyOnceWith({ kind: 'session', sessionId: sibling.record.happySessionId }, undefined);
+    } finally {
+      harness.releaseAll();
+      await app.close();
     }
   });
 
