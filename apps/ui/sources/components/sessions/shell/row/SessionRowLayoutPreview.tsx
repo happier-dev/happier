@@ -100,11 +100,11 @@ export const SessionRowLayoutPreview = React.memo(function SessionRowLayoutPrevi
     const { showWord, showMark } = projectSessionRowStatus(lanes, status, words, false);
     // A calm row gives the status slot to its age.
     const showAge = sample?.age !== undefined && resolveWorkStatusRowMark(status) === 'none' && lanes.statusForm !== 'hideAge';
-    const labelOf = (slot: keyof typeof SESSION_ROW_SLOT_LABELS) => <SessionRowLineText textScale={textScale} tone="quiet">{t(SESSION_ROW_SLOT_LABELS[slot])}</SessionRowLineText>;
+    const labelOf = (slot: keyof typeof SESSION_ROW_SLOT_LABELS) => <SessionRowLineText tone="quiet">{t(SESSION_ROW_SLOT_LABELS[slot])}</SessionRowLineText>;
     const part = (slot: SessionRowSamplePartSlot) => {
         if (!sample) return labelOf(slot);
         const value = sample.parts[slot];
-        return value ? <SessionRowLineText textScale={textScale} tone={slot === 'currentWork' ? 'secondary' : 'quiet'} icon={value.icon}>{value.text}</SessionRowLineText> : null;
+        return value ? <SessionRowLineText tone={slot === 'currentWork' ? 'secondary' : 'quiet'} icon={value.icon}>{value.text}</SessionRowLineText> : null;
     };
     // The count, pull request and changes are the list's own chips, drawn from the sample's typed values.
     const progress = !sample ? labelOf('progress') : sample.progress ? <SessionRowProgressChip sessionId={PREVIEW_SESSION.id} progress={sample.progress} /> : null;
@@ -119,10 +119,10 @@ export const SessionRowLayoutPreview = React.memo(function SessionRowLayoutPrevi
         /> : null}
         title={<CollectionRowTitle textScale={textScale} density="compact" touchCompact={touchCompact}>{sample?.title ?? t('sessionRowLayout.previewTitle')}</CollectionRowTitle>}
         status={showWord || showMark || showAge ? <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            {showWord ? <SessionRowLineText textScale={textScale} testID="session-row-layout-preview-status-word" tone="quiet">{status.word}</SessionRowLineText> : null}
+            {showWord ? <SessionRowLineText testID="session-row-layout-preview-status-word" tone="quiet">{status.word}</SessionRowLineText> : null}
             {showMark ? <WorkStatusRowMark status={status} testIDSuffix={`layout-preview-${layout.preset}`}
                 animationEnabled={false} workingIndicator={PREVIEW_WORKING_INDICATOR} /> : null}
-            {showAge ? <SessionRowLineText textScale={textScale} tone="quiet">{sample.age!}</SessionRowLineText> : null}
+            {showAge ? <SessionRowLineText tone="quiet">{sample.age!}</SessionRowLineText> : null}
         </View> : null}
         parts={{ currentWork: part('currentWork'), progress, project: part('project'), machine: part('machine'),
             branch: part('branch'), engine: part('engine'), agents: part('agents'), pullRequest, changes,
