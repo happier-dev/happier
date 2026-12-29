@@ -5,6 +5,7 @@ import { SignedBrokerPressV1Schema } from '@happier-dev/protocol/broker/brokerJo
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { z } from "zod/mini";
+import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { sendTransactionUnavailable } from '@/app/api/utils/sendTransactionUnavailable';
 import { AutonomousExchangeControlRequestV1Schema, AutonomousExchangeStatusV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SessionMessageReplyAdmissionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -69,6 +70,7 @@ import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnv
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+import { captureHomeCloudActionRequester } from "@/app/session/cloud/homeCloudRequester";
 import { PendingActivationFailureQueryV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Schema, PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import {
@@ -855,9 +857,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
         },
         async (request, reply) => {
             const { sessionId, localId } = request.params;
+            const requester = captureHomeCloudActionRequester(request, undefined, request.id);
             const res = await updatePendingRequestedAction({
-                actorUserId: request.userId,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
+                actorUserId: requester.accountId,
+                authentication: requester.authentication,
                 sessionId,
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                 localId,
@@ -893,6 +896,17 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(res.activationTarget ? { activationTarget: res.activationTarget } : {}),
                 ...(res.resetStartWakeTarget ? { resetStartWakeTarget: res.resetStartWakeTarget } : {}),
             });
+            if (res.homeWakePlacement) {
+                const reportCleanupFailure = (error: unknown) => logUnexpectedRequestError(error, {
+                    module: 'fastify-error', httpRequestId: request.id, method: request.method, route: request.routeOptions.url,
+                });
+                const placement = res.homeWakePlacement;
+                void import('@/app/session/cloud/reopenAdmittedHomeCloudSession').then(({ scheduleIdleHomeCloudWake }) =>
+                    scheduleIdleHomeCloudWake({
+                        placement, localId, requester, openPublisher: app.openHomeCloudPublisher, reportCleanupFailure,
+                        context: { surface: 'api', serverId: placement.homeId, actionRequestId: requester.requestId },
+                    })).catch(reportCleanupFailure);
+            }
             return reply.send({ ok: true, didUpdate: res.didUpdate, requestedAction: res.requestedAction, ...toPendingStateJson(res, request.params.runId) });
         },
     );

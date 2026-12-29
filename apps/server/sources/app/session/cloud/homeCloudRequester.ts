@@ -27,14 +27,18 @@ export type HomeCloudRequester = Readonly<{
 /** Capture the already verified Action caller for Session admission and subsequent effects. */
 export function captureHomeCloudActionRequester(
     request: FastifyRequest,
-    principal: ExternalActionServerPrincipalV1,
+    principal?: ExternalActionServerPrincipalV1,
     requestId?: string,
 ): HomeCloudRequester {
+    const sessionActionOrigin = principal
+        ? ('sessionActionOrigin' in principal ? principal.sessionActionOrigin : undefined)
+        : request.externalActionExecutionAuthorized === true
+            ? request.externalActionExecutionAuthorizationBinding?.sessionActionOrigin : undefined;
     return {
-        accountId: principal.accountId,
+        accountId: principal?.accountId ?? request.userId,
         requestId: requestId ?? randomUUID(),
         authentication: readSessionAccessAuthenticationFromRequest(request, principal),
-        ...('sessionActionOrigin' in principal ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
+        ...(sessionActionOrigin ? { sessionActionOrigin } : {}),
     };
 }
 

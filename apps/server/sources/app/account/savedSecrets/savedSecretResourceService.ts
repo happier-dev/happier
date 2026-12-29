@@ -1284,8 +1284,10 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
     ownerAccountId: string;
     ref?: QualifiedConnectedAccountRef;
     heldSecretResourceId?: string;
-    /** A removed connection or replaced Broker credential may have consent without a Home key copy. */
-    includeConsentWithoutCopy?: boolean;
+    /** The Connected Account writer already settled consent for its own ref in this transaction. */
+    exceptRef?: QualifiedConnectedAccountRef;
+    /** The same Connected Account and static credential custody are being rotated. */
+    retainConsent?: true;
 }>): Promise<void> {
     const rows = await tx.savedSecretResource.findMany({
         where: {
@@ -1297,9 +1299,9 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
     const copies = rows.flatMap(row => {
         const content = readStoredContent(row.id, row.storedContent);
         const ref = readHomeCloudConsentRef(content);
-        if (!ref || (input.ref && !sameQualifiedConnectedAccountRef(input.ref, ref))) return [];
-        if (!input.includeConsentWithoutCopy && !readHomeCloudCredentialCopy(content) && !readHomeCloudEmailEndpoints(content)) return [];
-        const withdrawn = removeHomeCloudCredentialConsent(content);
+        if (!ref || (input.ref && !sameQualifiedConnectedAccountRef(input.ref, ref))
+            || (input.exceptRef && sameQualifiedConnectedAccountRef(input.exceptRef, ref))) return [];
+        const withdrawn = input.retainConsent ? redactHomeCloudCredential(content) : removeHomeCloudCredentialConsent(content);
         return withdrawn ? [{ row, ref, withdrawn }] : [];
     });
     if (copies.length === 0) return;
@@ -1316,7 +1318,7 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
                 data: { revision, storedContent: storeContent(row.id, withdrawn) },
             });
         }
-        await markResourceChangedForAccounts(tx, row.id, revision, [input.ownerAccountId], { dropEnvironmentGrants: true });
+        await markResourceChangedForAccounts(tx, row.id, revision, [input.ownerAccountId], { dropEnvironmentGrants: !input.retainConsent });
     }
 }
 
@@ -3279,7 +3281,7 @@ export async function updateSavedSecretResource(
 
 export async function updateSavedSecretResourceInTx(
     tx: Tx,
-    input: UpdateSavedSecretResourceInput,
+    input: UpdateSavedSecretResourceInput & Readonly<{ connectedAccountCredentialWrite?: QualifiedConnectedAccountRef }>,
     acknowledgedDigest?: string | null,
 ): Promise<SavedSecretResourceUpdateResult> {
     const ownership = await tx.savedSecretResource.findUnique({
@@ -3293,7 +3295,9 @@ export async function updateSavedSecretResourceInTx(
     // upgrade while holding the Secret, and mode/key reads follow admission.
     const recheckAudience = await acquireSavedSecretPublicationAccountsInTx(tx, input.accountId,
         () => listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId), 'serializing');
-    return await applySavedSecretResourceUpdateInTx(tx, input, { acknowledgedDigest, recheckAudience });
+    return await applySavedSecretResourceUpdateInTx(tx, input, {
+        acknowledgedDigest, recheckAudience, connectedAccountCredentialWrite: input.connectedAccountCredentialWrite,
+    });
 }
 
 async function applySavedSecretResourceUpdateInTx(
@@ -3303,6 +3307,7 @@ async function applySavedSecretResourceUpdateInTx(
         acknowledgedDigest?: string | null;
         recheckAudience?: () => Promise<void>;
         transition?: SavedSecretAccountModeTransition;
+        connectedAccountCredentialWrite?: QualifiedConnectedAccountRef;
     }>,
 ): Promise<SavedSecretResourceUpdateResult> {
     const { acknowledgedDigest, recheckAudience, transition } = options;
@@ -3341,7 +3346,9 @@ async function applySavedSecretResourceUpdateInTx(
     }
     if (!transition && accountMode === 'e2ee' && !previousCopy && !readHomeCloudCredentialCopy(storedContent)) {
         // A held Saved Secret can change without changing its Connected Account revision.
-        await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: input.accountId, heldSecretResourceId: input.resourceId });
+        await withdrawHomeCloudCredentialCopiesInTx(tx, {
+            ownerAccountId: input.accountId, heldSecretResourceId: input.resourceId, exceptRef: options.connectedAccountCredentialWrite,
+        });
     }
     await markResourceChangedForAccounts(tx, input.resourceId, input.expectedRevision + 1, authorizedAccountIds,
         { dropEnvironmentGrants: pureCloudWithdrawal });

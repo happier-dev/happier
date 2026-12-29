@@ -30,6 +30,10 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
     computeExternalActionRequestEnvelopeDigestV1, type ExternalActionRequestEnvelopeV1,
+    bindExternalActionExecutionAuthorizationHttpPathV1, encodeExternalActionResolvedTargetV1,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    ExternalActionExecutionAuthorizationV1Schema, signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionActionRpcOriginV1Schema, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -2165,12 +2169,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
             accountId: guest.id, accessLevel: 'edit', canApprovePermissions: true } });
         const program = await auth.createApiToken({ accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, 'Sends messages'),
             grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [SESSION_MESSAGE_SEND_ACTION_ID_V1] } } });
-        for (const [message, sender] of [['From the guest', await headers(guest.id)],
-            ['From a program', { authorization: `Bearer ${program.token}` }]] as const) {
+        const senders = [['From the guest', await headers(guest.id)],
+            ['From a program', { authorization: `Bearer ${program.token}` }]] as const;
+        for (const [message, sender] of senders) {
             const response = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, sender);
             expect(response.json(), response.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
         }
-        const waiting = await db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' }, select: { authorAccountId: true, content: true } });
+        const waiting = await db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' }, select: { localId: true, authorAccountId: true, content: true } });
         expect(waiting.map(({ authorAccountId, content }) => ({ authorAccountId,
             producer: (content as { v: { meta: { happierProvenanceV1: { producer?: string } } } }).v.meta.happierProvenanceV1.producer }))).toEqual([
             { authorAccountId: owner.id, producer: 'happierApp' },
@@ -2183,6 +2188,28 @@ describe('External Home-domain reads on an encrypted Account', () => {
         await vi.waitFor(async () => expect(await db.sessionPendingMessage.findMany({ where: { sessionId }, select: {
             status: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true,
         } })).toEqual([missing, missing, missing]), { timeout: 10_000 });
+
+        const retry = (localId: string, sender: Awaited<ReturnType<typeof headers>>) => app.inject({
+            method: 'PATCH', url: `/v2/sessions/${sessionId}/pending/${localId}/action`, headers: sender,
+            payload: { requestedAction: { v: 1, kind: 'send_now' } },
+        });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: owner.id,
+            accountId: outsider.id, accessLevel: 'view', canApprovePermissions: false } });
+        const viewer = await headers(outsider.id);
+        const deniedSend = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'Viewer input' }, viewer);
+        expect(deniedSend.json()).toMatchObject({ execution: { ok: true, result: { status: 'rejected' } } });
+        const deniedRetry = await retry(waiting[0].localId, viewer);
+        expect([403, 404], deniedRetry.body).toContain(deniedRetry.statusCode);
+        await expect(db.sessionPendingMessage.count({ where: { sessionId } })).resolves.toBe(3);
+        for (const [index, [message, sender]] of senders.entries()) {
+            const { localId } = waiting[index + 1];
+            const response = await retry(localId, sender);
+            expect(response.statusCode, response.body).toBe(200);
+            // PATCH first clears the refusal. Only the same automatic wake as fresh Send can restore it.
+            await vi.waitFor(async () => expect(
+                await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } } }), message,
+            ).toMatchObject(missing), { timeout: 3000 });
+        }
     });
 
     const cursorRuntimeCases = [
@@ -4420,7 +4447,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const requesterAgent = await createAgent(requester.id, reopenHeaders);
             const ownerAgent = await createAgent(owner.id, startHeaders);
             expect(await db.machine.count({ where: { accountId: { in: [owner.id, requester.id] } } })).toBe(0);
-            const invokeFromAgent = async (actionId: ActionId, input: object, agent = requesterAgent) => {
+            const invokeFromAgent = async (actionId: ActionId, input: object, agent = requesterAgent, authorizationOnly = false) => {
                 const origin = SessionActionRpcOriginV1Schema.parse({
                     v: 1, caller: { kind: 'session', sessionId: agent.sessionId, starterDepth: 0, turnDepth: 0 },
                     callerPermissionMode: 'yolo',
@@ -4440,7 +4467,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     } },
                 });
                 return app.inject({
-                    method: 'POST', url: `/v1/actions/${actionId}`, headers: agent.headers,
+                    method: 'POST', url: authorizationOnly ? bindExternalActionExecutionAuthorizationHttpPathV1(actionId) : `/v1/actions/${actionId}`,
+                    headers: agent.headers,
                     payload: { v: 1, machineId: machine.id, envelope, installationProof,
                         sessionActionOrigin: origin, sessionActionSource: source },
                 });
@@ -4455,11 +4483,42 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 if (branch === 'wake_refusal') {
                     const waiting = await invokeFromAgent(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'Cannot wake this Session' });
                     expect(waiting.json(), waiting.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
-                    await vi.waitFor(async () => expect(await db.sessionPendingMessage.findMany({ where: { sessionId }, select: {
-                        deliveryState: true, deliveryBlockedReason: true,
-                    } })).toEqual([{ deliveryState: 'blocked', deliveryBlockedReason: 'provider_rejected_before_acceptance' }]));
+                    const { localId } = waiting.json().execution.result as { localId: string };
+                    const expectHeld = () => vi.waitFor(async () => expect(
+                        await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } } }),
+                    ).toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'provider_rejected_before_acceptance',
+                        deliveryFailure: expect.objectContaining({ code: 'unsupported_action' }) }), { timeout: 3000 });
+                    await expectHeld();
+                    const retryFromAgent = async () => {
+                        const actionId = 'session.pending.action.set';
+                        const body = { requestedAction: { v: 1, kind: 'send_now' } };
+                        const issued = await invokeFromAgent(actionId, { sessionId, localId, ...body }, requesterAgent, true);
+                        expect(issued.statusCode, issued.body).toBe(200);
+                        const { token, binding } = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                        const path = `/v2/sessions/${encodeURIComponent(sessionId)}/pending/${encodeURIComponent(localId)}/action`;
+                        const response = await app.inject({
+                            method: 'PATCH', url: path, payload: body, headers: {
+                                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: token,
+                                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(binding.target),
+                                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                                    authorizationToken: token, effectActionId: actionId, installationId,
+                                    target: binding.target, requestId: binding.requestId, method: 'PATCH', path, body, privateKey: keyPair.secretKey,
+                                }),
+                            },
+                        });
+                        expect(response.statusCode, response.body).toBe(200);
+                    };
+                    await retryFromAgent();
+                    await expectHeld();
                     await expect(readSession()).resolves.toMatchObject({ active: false });
                     expect(vendorSubmissions).toHaveLength(1);
+                    await expect(setSessionManager({
+                        accountId: requester.id, sessionId, managerSessionId: requesterAgent.sessionId,
+                        expectedManagerSessionId: null, authentication: createPresentUserSessionAccessAuthentication(),
+                    })).resolves.toMatchObject({ ok: true });
+                    await retryFromAgent();
+                    await vi.waitFor(() => expect(vendorSubmissions).toHaveLength(2), { timeout: 5000 });
                     return;
                 }
                 // The owner's own Agent needs no lead; only the person's Stop holds it.

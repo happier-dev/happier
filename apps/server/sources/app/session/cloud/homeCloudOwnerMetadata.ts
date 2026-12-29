@@ -68,6 +68,7 @@ export async function readAdmittedHomeCloudOwnerMetadata(params: Readonly<{
     }
     return {
         ownerEnvelope: envelope,
+        accountEncryptionMode: ownerMode.mode,
         publisherGeneration: row.publisherGeneration,
         active: row.active,
         hasTurn: row.latestTurnId !== null,

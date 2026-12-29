@@ -746,23 +746,27 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         }
     });
 
-    it.each(['withdrawal', 'replacement', 'held Secret replacement', 'disconnect', 'turning encryption off'] as const)(
+    it.each(['withdrawal', 'replacement', 'held Secret replacement', 'disconnect', 'turning encryption off',
+        'held Secret replacement after rotation', 'turning encryption off after rotation'] as const)(
         'erases an admitted Cloud credential copy after %s and keeps it out of owner reads', async invalidation => {
         const signing = tweetnacl.sign.keyPair();
         const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
         const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey });
-        const heldRecipient = invalidation === 'held Secret replacement' ? await createSavedSecretWriteRecipient(105) : undefined;
+        const copyless = invalidation.endsWith('after rotation');
+        const editsHeldSecret = invalidation.startsWith('held Secret replacement');
+        const heldRecipient = editsHeldSecret ? await createSavedSecretWriteRecipient(copyless ? 109 : 105) : undefined;
         const owner = heldRecipient ?? await db.account.create({ data: { publicKey: Buffer.from(signing.publicKey).toString('hex'),
             encryptionMode: 'e2ee', contentPublicKey, contentPublicKeySig } });
         const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'cloud-copy' };
         const heldSecretId = randomUUID();
-        const source = heldRecipient?.rotated ? sealQualifiedConnectedAccountContentEnvelope({
+        const sealCredential = (legacyByte: number) => heldRecipient?.rotated ? sealQualifiedConnectedAccountContentEnvelope({
             accountMode: 'e2ee', kind: 'credential',
             payload: { v: 1, values: {}, secretRefs: { apiKey: formatSharedSavedSecretRefV1(heldSecretId) } },
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }),
             material: { type: 'contentRoot', contentRoot: new Uint8Array(heldRecipient.rotated.rotatedRoot) },
             randomBytes: tweetnacl.randomBytes,
-        }) : { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(64).fill(13), 'base64') };
+        }) : { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(64).fill(legacyByte), 'base64') };
+        const source = sealCredential(13);
         const sealHeldSecret = (value: string) => sealSavedSecretResourceStoredContentV1({
             resourceId: heldSecretId, mode: 'e2ee', resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
             content: { v: 1, name: 'Held key', kind: 'token', value }, randomBytes: tweetnacl.randomBytes,
@@ -778,7 +782,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         const written = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
             expectedCredentialRevision: null, authenticationModeId: 'api-key', content: source,
             metadata: { kind: 'token', scopes: [] },
-            ...(invalidation === 'held Secret replacement' ? {
+            ...(editsHeldSecret ? {
                 savedSecretResourceIds: [heldSecretId],
                 savedSecretRevisions: [{ resourceId: heldSecretId, expectedRevision: 1 }],
             } : {}),
@@ -868,6 +872,21 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                     cloudSessionCredential: { credentialRevision: written.credentialRevision },
                 } });
             }
+            let activeCredentialRevision = written.credentialRevision;
+            if (copyless) {
+                const rotated = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
+                    expectedCredentialRevision: activeCredentialRevision, expectedConfigurationRevision: null,
+                    authenticationModeId: 'api-key', metadata: { kind: 'token', scopes: [] },
+                    content: sealCredential(17),
+                });
+                if (rotated.status !== 'written') throw new Error(`Fixture could not rotate credential: ${rotated.status}`);
+                activeCredentialRevision = rotated.credentialRevision;
+                consentRevision += 1;
+                const withoutCopy = await readStored();
+                expect(withoutCopy.row.revision).toBe(consentRevision);
+                expect(withoutCopy.envelope).toMatchObject({ t: 'plain', v: { hostedWorkerConsents: [cloudConsent, otherConsent] } });
+                expect(withoutCopy.envelope.t === 'plain' && withoutCopy.envelope.v).not.toHaveProperty('cloudSessionCredential');
+            }
             switch (invalidation) {
                 case 'withdrawal': {
                     vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'required_e2ee');
@@ -886,7 +905,8 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                         content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(17), 'base64') },
                     })).toMatchObject({ status: 'written' });
                     break;
-                case 'held Secret replacement': {
+                case 'held Secret replacement':
+                case 'held Secret replacement after rotation': {
                     const replacement = sealHeldSecret('replacement-fixture-key');
                     const updated = await app.inject({
                         method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'), headers,
@@ -896,7 +916,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                     expect(updated.statusCode, updated.body).toBe(200);
                     expect(updated.json()).toEqual({ resourceId: heldSecretId, revision: 2 });
                     expect(await readQualifiedConnectedServiceCredential({ accountId: owner.id, ref })).toMatchObject({
-                        status: 'resolved', credential: { content: source, credentialRevision: written.credentialRevision },
+                        status: 'resolved', credential: { credentialRevision: activeCredentialRevision },
                     });
                     break;
                 }
@@ -906,6 +926,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                     })).toMatchObject({ status: 'deleted' });
                     break;
                 case 'turning encryption off':
+                case 'turning encryption off after rotation':
                     expect(await inTx(tx => migrateSavedSecretResourcesForAccountModeInTx(tx, {
                         accountId: owner.id, fromMode: 'e2ee', toMode: 'plain',
                         directive: undefined, ownerContentPublicKeyFingerprint: null,
@@ -914,12 +935,17 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             }
             const { row, envelope } = await readStored();
             expect(row.revision).toBe(consentRevision + 1);
-            if (verifyCopyResponses) {
+            if (invalidation === 'replacement') {
+                expect((await listCloudConsent()).json()).toMatchObject({ resources: [{ resourceId, revision: row.revision }] });
+            } else if (verifyCopyResponses || copyless) {
                 expect((await listCloudConsent()).json()).toEqual({ resources: [] });
             }
-            expect(envelope).toMatchObject({ t: 'plain', v: { ...base, hostedWorkerConsents: [otherConsent] } });
+            const remainingConsents = invalidation === 'replacement' ? [cloudConsent, otherConsent] : [otherConsent];
+            expect(envelope).toMatchObject({ t: 'plain', v: { ...base, hostedWorkerConsents: remainingConsents } });
             expect(envelope.t === 'plain' && envelope.v).not.toHaveProperty('cloudSessionCredential');
-            expect(await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, { ownerAccountId: owner.id, ref }))).toBeNull();
+            expect(await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
+                ownerAccountId: owner.id, ref, accountEncryptionMode: 'e2ee',
+            }))).toBeNull();
         } finally {
             vi.unstubAllEnvs();
             await app.close();

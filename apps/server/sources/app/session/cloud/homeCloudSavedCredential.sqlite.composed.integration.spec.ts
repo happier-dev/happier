@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
+import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
+import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { CONNECTED_SERVICES_SAVE_CREDENTIALS_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -12,11 +14,15 @@ import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/se
 import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 
+import { withdrawHomeCloudCredentialCopiesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { inTx } from '@/storage/inTx';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
@@ -39,7 +45,15 @@ const providers = [
     { agent: 'droid', service: 'factory-cloud', environment: 'environment:env-one', origin: 'https://api.factory.ai', post: '/api/v0/droid/execute' },
 ] as const;
 
-it.each(providers)('starts $agent on the Home from an encrypted App account with a separate saved key', async provider => {
+it.each([
+    ...providers.map(provider => ({ ...provider, accountMode: 'e2ee' as const, retry: null, replaceKey: false })),
+    { ...providers[0], accountMode: 'e2ee' as const, retry: 'restarted', replaceKey: false },
+    { ...providers[0], accountMode: 'e2ee' as const, retry: 'restarted', replaceKey: true },
+    { ...providers[0], accountMode: 'plain' as const, retry: 'restarted', replaceKey: false },
+    { ...providers[0], accountMode: 'e2ee' as const, retry: 'active', replaceKey: false },
+    { ...providers[0], accountMode: 'e2ee' as const, retry: 'racing-wake', replaceKey: false },
+    { ...providers[0], accountMode: 'e2ee' as const, retry: 'allow', replaceKey: false },
+])('starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey)', async provider => {
     const homeOrigin = 'https://cloud-home.example.test';
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'home-cloud-saved-key-', env: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
@@ -49,10 +63,13 @@ it.each(providers)('starts $agent on the Home from an encrypted App account with
     const homes = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(homes);
     const key = `synthetic-${provider.agent}-vendor-key`;
-    const authorization = provider.agent === 'cursor' ? `Basic ${Buffer.from(`${key}:`).toString('base64')}` : `Bearer ${key}`;
+    let authorization = provider.agent === 'cursor' ? `Basic ${Buffer.from(`${key}:`).toString('base64')}` : `Bearer ${key}`;
     const requests: { method: string; path: string; authenticated: boolean }[] = [];
     const reply = 'Reply from the test vendor';
     const vendorId = 'bc-00000000-0000-0000-0000-000000000001';
+    const followupPath = `/v1/agents/${vendorId}/runs`;
+    let refuseFollowup = true;
+    let holdFollowupResponse: (() => Promise<void>) | undefined;
     const fetchVendor = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const method = input instanceof Request ? input.method : init?.method ?? 'GET';
         const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
@@ -67,6 +84,15 @@ it.each(providers)('starts $agent on the Home from an encrypted App account with
             return Response.json({ session_id: vendorId, org_id: 'org-fixture', url: `https://app.devin.ai/sessions/${vendorId}`,
                 status: 'running', tags: [], created_at: 1700000000, updated_at: 1700000010 });
         }
+        if (provider.agent === 'cursor' && method === 'POST' && url.pathname === followupPath) {
+            if (refuseFollowup || headers.get('authorization') !== authorization) return new Response(null, { status: 401 });
+            await holdFollowupResponse?.();
+            return Response.json({ run: { id: 'run-2', agentId: vendorId, status: 'CREATING' } });
+        }
+        if (provider.agent === 'cursor' && url.pathname === `${followupPath}/run-2/stream`) {
+            const frame = JSON.stringify({ runId: 'run-2', status: 'FINISHED', text: 'Recovered reply' });
+            return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+        }
         if (provider.agent === 'cursor' && url.pathname === '/v1/environments/fixture') {
             return Response.json({ id: 'fixture', name: 'Selected environment' });
         }
@@ -80,7 +106,7 @@ it.each(providers)('starts $agent on the Home from an encrypted App account with
     const warn = vi.spyOn(logging, 'warn');
     const log = vi.spyOn(logging, 'log');
     const app = createAuthenticatedTestApp({ authentication: 'real' });
-    const publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+    let publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
     let device: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     try {
         registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Expected to start on the Home'); } });
@@ -89,27 +115,30 @@ it.each(providers)('starts $agent on the Home from an encrypted App account with
         registerAccountEncryptionRoutes(app);
         registerPrivateLabelRecipientCensusRoute(app);
         sessionPendingRoutes(app);
+        registerSessionListingRoutes(app);
+        registerSessionReadBatchRoute(app);
         const homeId = await readCurrentServerIdentityId();
         if (!homeId) throw new Error('Expected a Home identity');
         const secret = randomBytes(32);
         const contentKey = resolveAccountContentSecretKey({ type: 'legacy', secret });
         const { id: accountId } = await db.account.create({ data: {
-            encryptionMode: 'e2ee',
-            ...createSignedAccountContentBinding(nacl.box.keyPair.fromSecretKey(contentKey).publicKey, nacl.sign.keyPair.fromSeed(secret)),
+            encryptionMode: provider.accountMode,
+            ...(provider.accountMode === 'e2ee' ? createSignedAccountContentBinding(
+                nacl.box.keyPair.fromSecretKey(contentKey).publicKey, nacl.sign.keyPair.fromSeed(secret)) : {}),
         } });
-        await enrollE2eeFixtureAccount(accountId, secret);
+        if (provider.accountMode === 'e2ee') await enrollE2eeFixtureAccount(accountId, secret);
         const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
-        const credentials = { token, secret: encodeBase64(secret, 'base64url') };
+        const credentials = provider.accountMode === 'e2ee' ? { token, secret: encodeBase64(secret, 'base64url') } : { token };
         const headers = { authorization: `Bearer ${token}` };
         await homes.addHome({ name: 'Cloud Home', serverUrl: homeOrigin, serverIdentityId: homeId,
-            accountId, credentials, accountEncryptionMode: 'e2ee' });
+            accountId, credentials, accountEncryptionMode: provider.accountMode });
         const refusals: string[] = [];
         device = await restoreServerAccountForTest({
             serverUrl: homeOrigin, serverIdentityId: homeId, accountId, credentials, configureSocket: configureConnectedServerSocketBoundary,
             async request(input, init) {
                 const url = new URL(String(input));
                 if (!url.pathname.startsWith('/v1/actions/') && !url.pathname.startsWith('/v4/connect/qualified/') && !url.pathname.startsWith('/v1/account/saved-secrets/')
-                    && url.pathname !== '/v1/account/encryption/currentness'
+                    && !url.pathname.startsWith('/v2/sessions/') && url.pathname !== '/v1/account/encryption/currentness'
                     && url.pathname !== PRIVATE_LABEL_RECIPIENT_CENSUS_PATH) {
                     return homes.request(input, init);
                 }
@@ -165,7 +194,7 @@ it.each(providers)('starts $agent on the Home from an encrypted App account with
             }
             const snapshot = await persistence.readCredential(ref);
             if (!snapshot) throw new Error('Expected the App to persist the credential');
-            const plaintext = await persistence.content.open('credential', 'e2ee', snapshot.content);
+            const plaintext = await persistence.content.open('credential', provider.accountMode, snapshot.content);
             const field = provider.agent === 'cursor' ? 'apiKey' : 'token';
             expect(JSON.stringify(plaintext).includes(key)).toBe(false);
             expect(plaintext).toMatchObject({ secretRefs: { [field]: expect.any(String) } });
@@ -185,21 +214,24 @@ it.each(providers)('starts $agent on the Home from an encrypted App account with
                 account, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: `new-session-attempt-${randomUUID()}`, input,
                 context: { surface: 'ui', authority: 'present_user' },
             });
-            const withoutAllow = await start();
-            expect(JSON.stringify(withoutAllow).includes(key)).toBe(false);
-            expect(withoutAllow).toMatchObject({ ok: false, errorCode: 'cloud_credential_missing', effectAttempted: false });
-            expect(requests).toEqual([]);
-
-            const copy = await prepareHomeCloudConsentCredentialCopy({ scope, ref });
-            if (!copy.ok) throw new Error(copy.code);
-            expect(copy.credentialCopy.values[field] === key).toBe(true);
-            expect(copy.credentialCopy.credentialRevision).toBe(snapshot.credentialRevision);
-
             const executeHomeAction = createHomeDomainActionExecutorForScope(scope, undefined, undefined, account);
-            const allowed = await createSavedSecretResource({
+            let cloudSessionCredential;
+            if (provider.accountMode === 'e2ee') {
+                const withoutAllow = await start();
+                expect(JSON.stringify(withoutAllow).includes(key)).toBe(false);
+                expect(withoutAllow).toMatchObject({ ok: false, errorCode: 'cloud_credential_missing', effectAttempted: false });
+                expect(requests).toEqual([]);
+
+                const copy = await prepareHomeCloudConsentCredentialCopy({ scope, ref });
+                if (!copy.ok) throw new Error(copy.code);
+                expect(copy.credentialCopy.values[field] === key).toBe(true);
+                expect(copy.credentialCopy.credentialRevision).toBe(snapshot.credentialRevision);
+                cloudSessionCredential = copy.credentialCopy;
+            }
+            const allow = () => createSavedSecretResource({
                 scope, name: 'Allow Cloud Session', kind: 'token', source: { kind: 'qualified-connected-account', ref },
                 accountGrants: [], teamGrants: [], groupGrants: [], hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
-                createdForCloudSession: true, cloudSessionCredential: copy.credentialCopy,
+                createdForCloudSession: true, cloudSessionCredential,
                 termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
                 executeAdmittedMutation: async ({ actionId, input, parse }) => {
                     const result = await executeHomeAction({ actionId, input, context: { surface: 'ui', authority: 'present_user' } });
@@ -209,10 +241,12 @@ it.each(providers)('starts $agent on the Home from an encrypted App account with
                         : { kind: 'succeeded', value: parse(result) };
                 },
             });
+            const allowed = await allow();
             expect(allowed.ok, JSON.stringify({ code: allowed.ok ? undefined : allowed.failure?.code, refusals })).toBe(true);
             const started = await start();
             expect(JSON.stringify(started).includes(key)).toBe(false);
-            expect(started, refusals.join(', ')).toMatchObject({ ok: true, result: { sessionId: expect.any(String) } });
+            expect(started, JSON.stringify({ code: started.ok ? undefined : started.errorCode, refusals }))
+                .toMatchObject({ ok: true, result: { sessionId: expect.any(String) } });
             if (!started.ok) throw new Error(started.errorCode);
             const { sessionId } = started.result as { sessionId: string };
             await vi.waitFor(async () => {
@@ -232,6 +266,225 @@ it.each(providers)('starts $agent on the Home from an encrypted App account with
             const logs = JSON.stringify([debug.mock.calls, warn.mock.calls, log.mock.calls], (_name, value) =>
                 value instanceof Error ? { name: value.name, message: value.message } : value);
             expect(logs.includes(key) || logs.includes(authorization)).toBe(false);
+            if (provider.retry === 'allow') {
+                await publisher.close();
+                publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+                await inTx(tx => withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: accountId, ref }));
+                const pendingUrl = `/v2/sessions/${sessionId}/pending`;
+                const localIds = [randomUUID(), randomUUID()];
+                for (const [index, localId] of localIds.entries()) {
+                    const input = { sessionId, localId, message: `Held follow-up ${index}` };
+                    const sent = await executeAccountHomeCloudAction({
+                        account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: randomUUID(),
+                        sessionEncryptionMode: 'plain', input,
+                        context: { surface: 'ui', authority: 'present_user' },
+                    });
+                    expect(sent).toMatchObject({ ok: true });
+                }
+                await vi.waitFor(async () => {
+                    const rows = await db.sessionPendingMessage.findMany({ where: { sessionId, localId: { in: localIds } },
+                        orderBy: { position: 'asc' }, select: { localId: true, deliveryState: true, deliveryFailure: true } });
+                    expect(rows).toEqual(localIds.map(localId => ({ localId, deliveryState: 'blocked',
+                        deliveryFailure: expect.objectContaining({ code: 'cloud_credential_missing' }) })));
+                });
+                expect(await allow()).toMatchObject({ ok: true });
+                refuseFollowup = false;
+                const { sync } = await import('../../../../../ui/sources/sync/sync');
+                const { releaseHomeCloudCredentialBlockedPending } = await import(
+                    '../../../../../ui/sources/sync/domains/session/input/releaseHomeCloudCredentialBlockedPending');
+                const wake = vi.fn(async () => {
+                    const input = { sessionId, intent: 'resume' };
+                    const opened = await executeAccountHomeCloudAction({
+                        account, actionId: SESSION_OPEN_ACTION_ID_V1, requestId: randomUUID(),
+                        sessionEncryptionMode: 'plain', input,
+                        context: { surface: 'ui', authority: 'present_user' },
+                    });
+                    expect(opened).toMatchObject({ ok: true, result: { ok: true } });
+                });
+                const requeued: string[] = [];
+                await releaseHomeCloudCredentialBlockedPending({
+                    localIds, isCurrent: () => account.accountLifetime.isCurrent(), wake,
+                    requeue: async localId => {
+                        requeued.push(localId);
+                        const url = `${pendingUrl}/${localId}`;
+                        if (localId === localIds[0]) {
+                            const removed = await app.inject({ method: 'DELETE', url, headers });
+                            expect(removed.statusCode, removed.body).toBe(200);
+                        }
+                        await sync.updatePendingRequestedAction(sessionId, localId, { v: 1, kind: 'enqueue' }, {
+                            serverId: account.serverId, accountLifetime: account.accountLifetime,
+                        });
+                    },
+                });
+                expect(requeued).toEqual(localIds);
+                expect(wake).toHaveBeenCalledTimes(1);
+                expect(refusals).toContainEqual(expect.stringMatching(/\/action (404|409) /));
+                await vi.waitFor(async () => {
+                    const messages = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                    expect(JSON.stringify(messages)).toContain('Recovered reply');
+                    expect(JSON.stringify(messages)).toContain('Held follow-up 1');
+                    expect(JSON.stringify(messages)).not.toContain('Held follow-up 0');
+                });
+                expect(requests.filter(({ method, path }) => method === 'POST' && path === followupPath)).toHaveLength(1);
+            } else if (provider.retry) {
+                const localId = randomUUID();
+                const text = 'Retry this held follow-up';
+                const input = { sessionId, message: text, localId };
+                const submitted = await executeAccountHomeCloudAction({
+                    account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                    requestId: randomUUID(), sessionEncryptionMode: 'plain',
+                    input,
+                    context: { surface: 'ui', authority: 'present_user' },
+                });
+                expect(submitted, refusals.join(', ')).toMatchObject({ ok: true });
+                const pendingUrl = `/v2/sessions/${sessionId}/pending`;
+                await vi.waitFor(async () => {
+                    const response = await app.inject({ method: 'GET', url: pendingUrl, headers });
+                    expect(response.json().pending).toContainEqual(expect.objectContaining({ localId, deliveryStatus: expect.objectContaining({ status: 'blocked' }) }));
+                });
+                if (provider.replaceKey) {
+                    const listConsent = async (target = ref) => SharedHostedCredentialListOutputV1Schema.parse(await executeHomeAction({
+                        actionId: SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, input: { purpose: 'cloud_session', ref: target },
+                        context: { surface: 'ui', authority: 'present_user' },
+                    }));
+                    const before = await listConsent();
+                    expect(before).toMatchObject({ cloudSelection: 'ready', resources: [{ resourceId: expect.any(String) }] });
+                    const replacement = 'synthetic-rotated-cursor-key';
+                    const saved = await createUiConnectedServiceAction(account)({
+                        actionId: CONNECTED_SERVICES_SAVE_CREDENTIALS_ACTION_ID_V1,
+                        input: { account: ref, modeId: 'api-key', fields: { token: replacement },
+                            expectedCredentialRevision: snapshot.credentialRevision },
+                        context: { surface: 'ui', authority: 'present_user' },
+                    });
+                    expect(saved, refusals.join(', ')).toMatchObject({ account: ref });
+                    authorization = `Basic ${Buffer.from(`${replacement}:`).toString('base64')}`;
+                    expect(await listConsent()).toMatchObject({ cloudSelection: 'ready',
+                        resources: [{ resourceId: before.resources[0].resourceId }] });
+                    expect(await listConsent({ ...ref, accountId: randomUUID() })).toMatchObject({ resources: [] });
+                }
+                if (provider.retry === 'restarted' || provider.retry === 'racing-wake') {
+                    await publisher.close();
+                    publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+                }
+                const projected = await app.inject({ method: 'GET', url: `/v2/sessions/${sessionId}`,
+                    headers: { ...headers, 'x-happier-account-stored-content-protocol': '4' } });
+                expect(projected.json().session).toMatchObject({ active: provider.retry === 'active', runtimePlacement: { kind: 'home' } });
+
+                if (provider.retry === 'racing-wake') {
+                    const pressSendNow = () => app.inject({
+                        method: 'PATCH', url: `${pendingUrl}/${localId}/action`, headers,
+                        payload: { requestedAction: { v: 1, kind: 'send_now' } },
+                    });
+
+                    await inTx(tx => withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: accountId, ref }));
+                    const beforeRefusal = log.mock.calls.length;
+                    const reportedWakeRefusal = (from: number) => log.mock.calls.slice(from).some(([entry, message]) =>
+                        message === 'Unexpected HTTP request error' && typeof entry === 'object'
+                        && entry !== null && 'module' in entry && entry.module === 'fastify-error'
+                        && 'method' in entry && entry.method === 'PATCH');
+                    expect((await pressSendNow()).statusCode).toBe(200);
+                    await vi.waitFor(async () => {
+                        expect(reportedWakeRefusal(beforeRefusal)).toBe(true);
+                        const response = await app.inject({ method: 'GET', url: pendingUrl, headers });
+                        expect(response.statusCode).toBe(200);
+                        expect(response.json().pending).toContainEqual(expect.objectContaining({
+                            localId, deliveryStatus: expect.objectContaining({
+                                status: 'blocked', reason: 'provider_rejected_before_acceptance',
+                                runtimeIssueV1: expect.objectContaining({ code: 'cloud_credential_missing' }),
+                            }),
+                        }));
+                    });
+
+                    let winnerActive: boolean | undefined;
+                    let loserActive: boolean | undefined;
+                    const resumeWinner = Promise.withResolvers<void>();
+                    const resumeLoser = Promise.withResolvers<void>();
+                    let vendorReached = false;
+                    const accept = Promise.withResolvers<void>();
+                    let wakeReads = 0;
+                    const findUnique = db.session.findUnique.bind(db.session);
+                    const readSession = vi.spyOn(db.session, 'findUnique').mockImplementation(args => {
+                        const query = findUnique(args);
+                        if (args.where.id !== sessionId || args.where.accountId !== accountId
+                            || !args.select?.latestTurnStatus || !args.select.ownerMetadata || !args.select.active) return query;
+                        const holdWinner = ++wakeReads === 1;
+                        // With the winner parked, the loser's third read captures inactivity after its credential refusal.
+                        const holdLoser = wakeReads === 4;
+                        if (!holdWinner && !holdLoser) return query;
+                        return new Proxy(query, {
+                            get(target, property, receiver) {
+                                if (property !== 'then') return Reflect.get(target, property, receiver);
+                                return (...callbacks: Parameters<typeof query.then>) => query.then(async row => {
+                                    if (holdWinner) {
+                                        winnerActive = row?.active;
+                                        await resumeWinner.promise;
+                                    } else {
+                                        loserActive = row?.active;
+                                        await resumeLoser.promise;
+                                    }
+                                    return row;
+                                }).then(...callbacks);
+                            },
+                        });
+                    });
+                    holdFollowupResponse = async () => {
+                        vendorReached = true;
+                        await accept.promise;
+                    };
+                    const beforeRace = requests.filter(({ method, path }) => method === 'POST' && path === followupPath).length;
+                    const beforeLosingReport = log.mock.calls.length;
+                    try {
+                        expect((await pressSendNow()).statusCode).toBe(200);
+                        await vi.waitFor(() => expect(winnerActive).toBe(false));
+                        const losingPress = await pressSendNow();
+                        expect(losingPress.statusCode).toBe(200);
+                        await vi.waitFor(() => expect(loserActive).toBe(false));
+
+                        expect(await allow()).toMatchObject({ ok: true });
+                        refuseFollowup = false;
+                        resumeWinner.resolve();
+                        await vi.waitFor(() => expect(vendorReached).toBe(true));
+                        resumeLoser.resolve();
+                        await vi.waitFor(() => expect(reportedWakeRefusal(beforeLosingReport)).toBe(true));
+
+                        const retry = await pressSendNow();
+                        accept.resolve();
+                        await vi.waitFor(async () => {
+                            const messages = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                            expect(JSON.stringify(messages)).toContain('Recovered reply');
+                        });
+                        expect(requests.filter(({ method, path }) => method === 'POST' && path === followupPath))
+                            .toHaveLength(beforeRace + 1);
+                        expect(retry.statusCode).toBe(409);
+                        expect(retry.json()).toEqual({ error: 'action-conflict' });
+                    } finally {
+                        resumeWinner.resolve();
+                        resumeLoser.resolve();
+                        accept.resolve();
+                        readSession.mockRestore();
+                    }
+                    return;
+                }
+
+                refuseFollowup = false;
+                const { sync } = await import('../../../../../ui/sources/sync/sync');
+                const retry = () => sync.sendPendingMessageNow(sessionId, {
+                    localId, text, createdAt: 0,
+                    rawRecord: { role: 'user', content: { type: 'text', text } },
+                }, { serverId: account.serverId, accountLifetime: account.accountLifetime });
+                const attempts = await Promise.allSettled([retry(), retry()]);
+                expect(attempts).toContainEqual({ status: 'fulfilled', value: { type: 'retry_scheduled' } });
+                for (const attempt of attempts) {
+                    if (attempt.status === 'rejected') {
+                        expect(['already-sent', 'action-conflict']).toContain(attempt.reason?.code);
+                    }
+                }
+                await vi.waitFor(async () => {
+                    const messages = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                    expect(JSON.stringify(messages)).toContain('Recovered reply');
+                });
+                expect(requests.filter(({ method, path }) => method === 'POST' && path === followupPath)).toHaveLength(2);
+            }
         } finally {
             account.dispose();
         }

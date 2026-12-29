@@ -116,6 +116,7 @@ export async function sendWorkflowHomeOriginInput(params: Readonly<{
         const { signal } = new AbortController();
         void wakeIdleHomeCloudSession({
             placement, requester, localId, signal,
+            continuingAdmittedBrokerWork: true,
             context: { surface: 'api', serverId: placement.homeId, actionRequestId: localId, signal },
             openPublisher: params.openPublisher, reportCleanupFailure: params.reportPublicationFailure,
         }).catch(params.reportPublicationFailure);

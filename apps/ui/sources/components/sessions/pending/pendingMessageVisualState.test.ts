@@ -55,6 +55,21 @@ describe('getPendingMessageVisualState', () => {
         }).labelKey).toBe('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain');
     });
 
+    it('shows that the connected credential is unavailable on an exact blocked message', () => {
+        const { deliveryBlockedPresentation } = getPendingMessageVisualState(pendingMessage({
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                occurredAt: 123, code: 'cloud_credential_missing',
+            },
+        }));
+        expect(deliveryBlockedPresentation).toMatchObject({
+            labelKey: 'session.pendingMessages.discarded.failedTitle',
+            message: t('session.startFailure.cause.credential_unavailable'),
+        });
+    });
+
     it('says that a message stopped before the Agent read it was not sent, and keeps its send choices', async () => {
         const refused = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance' });
         const stopped = { ...refused, pendingDeliveryRuntimeIssue: {

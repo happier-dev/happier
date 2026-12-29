@@ -3788,6 +3788,7 @@ export type UpdatePendingRequestedActionResult =
         recipientCursors: RecipientCursor[];
         activationTarget?: PendingActivationTarget;
         resetStartWakeTarget?: PendingResetStartWakeTarget;
+        homeWakePlacement?: HomeSessionRuntimePlacement;
       }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "not-found" | "already-sent" | "action-conflict" | "reset-start-unsupported" | "internal" }
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number };
@@ -3834,16 +3835,23 @@ export async function updatePendingRequestedAction(params: Readonly<{
             || params.resumeWhenAvailable !== undefined || params.automaticResetReleaseTarget)) {
         return { ok: false, error: "invalid-params" };
     }
+    const requestsHomeWake = targetExecutionRunId === null
+        && (requestedActionResult.data.kind === "send_now" || requestedActionResult.data.kind === "steer_now");
     const accessDecision = params.automaticResetReleaseTarget ? undefined : await resolveSessionAccessForOperation(db, {
         accountId: actorUserId,
         sessionId,
         authentication: params.authentication,
         capability: "submitAgentInput",
+        ...(requestsHomeWake ? { routing: "placement" as const } : {}),
     });
     if (accessDecision) {
         if (accessDecision.status !== "allowed") return { ok: false, error: projectPendingSessionAccessError(accessDecision.status) };
         if (!accessDecision.access.capabilities.submitAgentInput) return { ok: false, error: "forbidden" };
     }
+
+    const routing = accessDecision?.routingSession;
+    const placement = routing?.placement
+        ? readStoredCommittedSessionInputMachineTarget({ ...routing, ...routing.placement }) : undefined;
 
     try {
         // Freeze the request's observed revision before transaction acquisition. `inTx` may
@@ -3952,7 +3960,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
             && readSessionInputAuthority(readPlainMessageMeta(existing.content as SessionStoredMessageContent), 'stored') !== null
             && StoredPendingRequestEqualityEvidenceV1Schema.safeParse(existing.requestEqualityEvidenceV1).success;
 
-        return await inTx(async (tx) => pendingPublicationResult<UpdatePendingRequestedActionResult>(async () => {
+        const result = await inTx(async (tx) => pendingPublicationResult<UpdatePendingRequestedActionResult>(async () => {
             const controllerAccountIds = await readPendingActivationControllerAccountIdsInTx(
                 tx, readStoredSessionInputAdmissionReceipt(existing.inputAdmissionReceipt)?.admittedTarget?.machineId,
             );
@@ -4099,6 +4107,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 ...(requested.kind === 'reset_start' && resetTarget ? { resetStartWakeTarget: resetTarget } : {}),
             } as const;
         }));
+        return result.ok && placement && 'kind' in placement ? { ...result, homeWakePlacement: placement } : result;
     } catch (error) {
         reportPendingOperationError({ operation: "requested-action", sessionId, localId, error }, "pending requested action failed");
         if (isTransactionStorageError(error)) {
@@ -5555,6 +5564,7 @@ export async function blockPendingDelivery(params: {
     localId: string;
     reason: PendingDeliveryBlockedReason;
     runtimeIssueV1?: SessionRuntimeIssueV1;
+    onlyIfUnclaimed?: true;
 }): Promise<BlockPendingDeliveryResult> {
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
@@ -5708,6 +5718,33 @@ export async function blockPendingDelivery(params: {
                     || (!exactQuotaStop && !isPendingDeliveryStatusTransitionAllowedV1(current, target))) {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                 }
+                const alreadyBlocked = !exactQuotaStop && existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason;
+                if (alreadyBlocked && params.onlyIfUnclaimed) return { ok: false, error: "delivery-settlement-conflict" } as const;
+                if (!alreadyBlocked) {
+                    const persisted = pendingDeliveryStatusToPersistence(target);
+                    const { count } = await tx.sessionPendingMessage.updateMany({
+                        where: {
+                            sessionId,
+                            localId,
+                            targetExecutionRunId,
+                            ...(params.onlyIfUnclaimed ? {
+                                status: "queued" as const,
+                                deliveryState: null,
+                                providerAction: null,
+                                updatedAt: existing.updatedAt,
+                            } : {}),
+                        },
+                        data: {
+                            ...persisted,
+                            ...(exactQuotaStop ? { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) } : {}),
+                            ...(target.status === "discarded" ? { discardedAt: new Date() } : {}),
+                            deliveryFailure: params.runtimeIssueV1
+                                ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1)
+                                : getActivePrismaRuntime().DbNull,
+                        },
+                    });
+                    if (count !== 1) return { ok: false, error: "delivery-settlement-conflict" } as const;
+                }
                 const progress = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress);
                 const definitiveRefusal = reason === 'provider_rejected_before_acceptance' || reason === 'team_access_removed';
                 if (!exactQuotaStop && reason !== 'delivery_outcome_uncertain' && (params.runtimeIssueV1 || definitiveRefusal)
@@ -5717,22 +5754,9 @@ export async function blockPendingDelivery(params: {
                         : definitiveRefusal && params.runtimeIssueV1 !== undefined)) {
                     await settleUnacceptedSessionInputReplyInTx(tx, sessionId, localId, 'failed', params.runtimeIssueV1);
                 }
-                if (!exactQuotaStop && existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason) {
+                if (alreadyBlocked) {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                 }
-
-                const persisted = pendingDeliveryStatusToPersistence(target);
-                await tx.sessionPendingMessage.update({
-                    where: { sessionId_localId: { sessionId, localId } },
-                    data: {
-                        ...persisted,
-                        ...(exactQuotaStop ? { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) } : {}),
-                        ...(target.status === "discarded" ? { discardedAt: new Date() } : {}),
-                        deliveryFailure: params.runtimeIssueV1
-                            ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1)
-                            : getActivePrismaRuntime().DbNull,
-                    },
-                });
                 await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
 
                 const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({

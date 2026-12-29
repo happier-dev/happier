@@ -31,7 +31,7 @@ import { BROKER_SESSIONS_PATH, privateBrokerModelInventorySchema } from '@/app/d
 import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { readHomeCloudAgentModels } from '@/app/session/cloud/readHomeCloudAgentModels';
 import { readRetainedHomeCloudAction } from '@/app/session/cloud/readRetainedHomeCloudAction';
-import { reopenAdmittedHomeCloudSession, wakeIdleHomeCloudSession } from '@/app/session/cloud/reopenAdmittedHomeCloudSession';
+import { reopenAdmittedHomeCloudSession, scheduleIdleHomeCloudWake } from '@/app/session/cloud/reopenAdmittedHomeCloudSession';
 import { readEncryptionFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { startAdmittedHomeCloudSession } from '@/app/session/cloud/commitAdmittedHomeCloudStart';
@@ -2110,13 +2110,11 @@ export function registerExternalActionRoutes(
                             });
                             const queued = SessionInputEnqueueResultV1Schema.safeParse(sent.ok ? sent.result : null);
                             if (queued.success && queued.data.status !== 'rejected') {
-                                // The message is saved, so the answer doesn't wait for the vendor; the start outlives this request.
-                                const { signal } = new AbortController();
-                                void wakeIdleHomeCloudSession({
-                                    localId: queued.data.localId, placement: retained.placement, requester: retained.requester, signal,
-                                    context: { ...context, signal }, openPublisher: app.openHomeCloudPublisher,
+                                scheduleIdleHomeCloudWake({
+                                    localId: queued.data.localId, placement: retained.placement, requester: retained.requester,
+                                    context, openPublisher: app.openHomeCloudPublisher, continuingAdmittedBrokerWork: true,
                                     reportCleanupFailure: reportHomeCloudCleanupFailure,
-                                }).catch(reportHomeCloudCleanupFailure);
+                                });
                             }
                             return sendHomeRead(sent, envelope.requestId);
                         }

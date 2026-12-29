@@ -76,12 +76,14 @@ their existing protection. The App does not receive the stored copy back.
 An API caller that posts a start directly sends its prompt to Home before Home
 can refuse it for missing consent.
 
-Withdrawing consent, replacing the credential or its held Saved Secret,
-disconnecting the Connected Account, or switching the Account to plain mode
-erases the copy in the same write. A new recovery key re-seals the original
-credential at the same revision and leaves the consent in effect. Withdrawal
-blocks new key acquisitions. Revoke or rotate the old key at the vendor to
-invalidate it there.
+Replacing the static key for the same Connected Account erases the old Home copy
+in the same write and keeps Cloud Sessions consent. When the owner saves the
+replacement in the App, it refreshes the copy under that consent. A different
+Connected Account needs its own consent. Withdrawal, an independent edit to the
+held Saved Secret, disconnection, and switching to plain mode erase the copy
+and remove consent. A new recovery key re-seals the original credential at the
+same revision and leaves the consent in effect. Withdrawal blocks new key
+acquisitions. Revoke or rotate the old key at the vendor to invalidate it there.
 
 ### Passive managed gateway families (0.3 development)
 

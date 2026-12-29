@@ -458,6 +458,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
         labelKey: reason === 'team_access_removed' && session && isSessionAccessOwner(session.access, session.accessLevel) && !isEmbedWindowContext()
             ? 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'
             : lostInitialCloudReceipt ? 'session.pendingMessages.deliveryBlockedReasons.initialCloudDeliveryUncertain'
+            : message.pendingDeliveryRuntimeIssue?.code === 'cloud_credential_missing'
+                ? 'session.pendingMessages.discarded.failedTitle'
             // Only opened, never run by Happier: there is nothing to resume, taking it over helps.
             : reason === 'session_input_target_unavailable' && session
                 && isExternalSessionTakeoverRequiredV1(readSessionOwnerMetadataView(session))

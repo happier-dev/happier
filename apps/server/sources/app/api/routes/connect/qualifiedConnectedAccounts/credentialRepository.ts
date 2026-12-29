@@ -1388,22 +1388,31 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             configurationRevision: latest?.configurationRevision ?? null,
         };
     }
+    const previousPresentation = currentProjection?.presentation;
+    const nextPresentation = metadataSettlement.metadata;
+    const identityChanged = (previousPresentation?.providerIdentity?.accountId ?? null) !== (nextPresentation.providerIdentity?.accountId ?? null)
+        || (previousPresentation?.providerIdentity?.organizationId ?? null) !== (nextPresentation.providerIdentity?.organizationId ?? null);
+    if (accountMode === 'e2ee' && !accountEncryptionTransitionMode) {
+        const rotatesStaticKey = !identityChanged && !resealingLegacy
+            && previousPresentation?.kind === 'token' && nextPresentation.kind === 'token'
+            && previousPresentation.secretLocation !== 'broker' && previousPresentation.secretLocation === nextPresentation.secretLocation;
+        // Clear this profile's old copy before writing its held Secrets, whose independent edits withdraw affected copies.
+        await withdrawHomeCloudCredentialCopiesInTx(tx, {
+            ownerAccountId: params.accountId, ref: params.ref,
+            ...(rotatesStaticKey ? { retainConsent: true as const } : {}),
+        });
+    }
     // A held key changes only with the exact credential revision it was edited
     // against: a refused resource write rolls this credential write back too.
     for (const update of params.savedSecretResourceUpdates ?? []) {
-        const updated = await updateSavedSecretResourceInTx(tx, { accountId: params.accountId, ...update });
+        const updated = await updateSavedSecretResourceInTx(tx, {
+            accountId: params.accountId, ...update,
+            ...(accountMode === 'e2ee' && !accountEncryptionTransitionMode
+                ? { connectedAccountCredentialWrite: params.ref } : {}),
+        });
         if (!updated.ok) throw new SavedSecretResourceTransactionAbort(updated.error === 'backup_rekey_required' ? 'references_conflict' : updated.error);
     }
-    if (accountMode === 'e2ee' && !accountEncryptionTransitionMode) {
-        await withdrawHomeCloudCredentialCopiesInTx(tx, {
-            ownerAccountId: params.accountId, ref: params.ref,
-            includeConsentWithoutCopy: currentProjection?.presentation.secretLocation === 'broker',
-        });
-    }
-    const previousIdentity = currentProjection?.presentation.providerIdentity;
-    const nextIdentity = metadataSettlement.metadata.providerIdentity;
-    if ((previousIdentity?.accountId ?? null) !== (nextIdentity?.accountId ?? null)
-        || (previousIdentity?.organizationId ?? null) !== (nextIdentity?.organizationId ?? null)) {
+    if (identityChanged) {
         await clearProviderUsageSourceForIdentityChange(tx, {
             accountId: params.accountId,
             qualifiedIdentityDigest: identity.qualifiedIdentityDigest,
@@ -3504,7 +3513,7 @@ export async function deleteQualifiedConnectedServiceCredential(
                 }
             }
 
-            await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref, includeConsentWithoutCopy: true });
+            await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref });
             await withdrawSessionConnectedAccountLoanInTx(tx, { accountId: params.accountId, ref });
             await recheckAdmission();
             if (memberships.length > 0) {

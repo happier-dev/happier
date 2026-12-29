@@ -189,6 +189,7 @@ export async function startAdmittedHomeCloudSession(params: AdmittedStart & Read
             const { signal } = new AbortController();
             void wakeIdleHomeCloudSession({
                 placement,
+                continuingAdmittedBrokerWork: true,
                 localId: initialInput.localId,
                 requester: params.requester,
                 signal,

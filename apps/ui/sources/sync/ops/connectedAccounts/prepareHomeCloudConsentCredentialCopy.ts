@@ -1,3 +1,6 @@
+import {
+    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListOutputV1Schema,
+} from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import type { HomeCloudSessionCredentialCopyV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -11,7 +14,9 @@ import { getConnectedAccountAuthentication, getConnectedServiceRegistrySnapshot 
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
+import { log } from '@/log';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { inspectUiDeploymentBrokerCustody } from './connectedAccountBroker';
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
 
@@ -82,5 +87,40 @@ export async function prepareHomeCloudConsentCredentialCopy(input: Readonly<{
         return { ok: false, code: 'cloud_credential_missing' };
     } finally {
         context.dispose();
+    }
+}
+
+/** Republish a rotated key only under an exact grant the Home kept for this profile. */
+export async function refreshRetainedHomeCloudConsentCredentialCopy(
+    context: LazyActionAccountContext,
+    ref: QualifiedConnectedAccountRef,
+    credentialRevision: string,
+    signal?: AbortSignal,
+): Promise<void> {
+    const scope = context.accountLifetime.scope;
+    try {
+        const listed = await requestHomeDomain({
+            scope, requestAuthority: context, signal, method: 'POST', effect: 'read',
+            path: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'],
+            input: { ref, purpose: 'cloud_session' }, schema: SharedHostedCredentialListOutputV1Schema,
+        });
+        if (!listed.ok) {
+            log.log('Could not read the existing Cloud Sessions permission after replacing its key');
+            return;
+        }
+        const [pin, duplicate] = listed.value.resources;
+        if (!pin || duplicate || pin.source !== 'qualified_connected_account' || listed.value.cloudSelection === 'ready') return;
+        const copy = await prepareHomeCloudConsentCredentialCopy({ scope, ref, signal });
+        if (!copy.ok || copy.credentialCopy.credentialRevision !== credentialRevision) return;
+        context.assertCurrent();
+        const { updateSavedSecretResourceInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+        const result = await updateSavedSecretResourceInContext(context, {
+            resourceId: pin.resourceId, expectedRevision: pin.revision, cloudSessionCredential: copy.credentialCopy,
+        });
+        if (!result.ok) log.log('Could not refresh the key for an existing Cloud Sessions permission');
+    } catch {
+        if (!signal?.aborted && context.accountLifetime.isCurrent()) {
+            log.log('Could not refresh the key for an existing Cloud Sessions permission');
+        }
     }
 }

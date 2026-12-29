@@ -5,10 +5,12 @@ import { CONNECTED_SERVICE_POOL_SELECTION_BATCH_RPC_METHOD, CONNECTED_SERVICE_PO
     ConnectedServicePoolSelectionBatchResponseV1Schema, ConnectedServicePoolSelectionBatchResultV1Schema,
     type ConnectedServicePoolSelectionBatchRequestV1, type ConnectedServicePoolSelectionBatchResultV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
-import { QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
+import { QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCredentialUpdateV4Schema,
+    QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
     type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ConnectedServiceApiError, throwConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
+import { log } from '@/log';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import type { PreparedConnectedMetadataCleanup } from '@/sync/api/account/apiConnectedMetadataCatalog';
@@ -178,6 +180,17 @@ export function createUiConnectedServiceAction(
                     const definiteCredentialCreate = expectedEffect === 'qualified-connected-credential-create'
                         ? QualifiedConnectedAccountCredentialMutationSuccessV4Schema.safeParse(result) : null;
                     if (definiteCredentialCreate && !definiteCredentialCreate.success) throw new ConnectedServiceApiError({ code: 'outcome_unknown' });
+                    if (definiteCredentialCreate?.success && !reviewOnly && context.surface === 'ui'
+                        && context.authority === 'present_user' && !signal?.aborted && account.accountLifetime.isCurrent()) {
+                        const replacement = QualifiedConnectedAccountCredentialUpdateV4Schema.safeParse(body);
+                        if (replacement.success && replacement.data.content.t === 'encrypted'
+                            && replacement.data.metadata.kind === 'token' && replacement.data.metadata.secretLocation !== 'broker') {
+                            await import('@/sync/ops/connectedAccounts/prepareHomeCloudConsentCredentialCopy')
+                                .then(({ refreshRetainedHomeCloudConsentCredentialCopy }) => refreshRetainedHomeCloudConsentCredentialCopy(
+                                    account, replacement.data.ref, definiteCredentialCreate.data.credentialRevision, signal))
+                                .catch(() => log.log('Could not refresh the key for an existing Cloud Sessions permission'));
+                        }
+                    }
                     if (!definiteDelete && !definiteCredentialCreate?.success) account.assertCurrent();
                     return definiteDelete ?? (definiteCredentialCreate?.success ? definiteCredentialCreate.data : result);
                 },

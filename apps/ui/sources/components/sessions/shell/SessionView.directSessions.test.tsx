@@ -10605,16 +10605,31 @@ describe('SessionView (direct sessions)', () => {
     }
   });
 
-  it('asks for consent to the existing Home Session’s account after its input is refused', async () => {
-    const { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListInputV1Schema } =
+  it.each([
+    { access: 'owner', settled: null },
+    { access: 'owner', settled: { status: 404, error: 'not-found' } },
+    { access: 'owner', settled: { status: 409, error: 'already-sent' } },
+    { access: 'edit', settled: null },
+  ] as const)('uses the owner’s Cloud consent to release waiting messages in order ($access, $settled)', async ({ access, settled }) => {
+    const { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListInputV1Schema, SharedSavedSecretCreateInputV1Schema } =
       await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
     const listConsent = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'];
+    const createConsent = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'];
+    const heldIds = ['refused-input', 'next-refused-input'];
+    const actionUrls = heldIds.map(localId => `/v2/sessions/s1/pending/${localId}/action`);
+    homes.answer(canonicalDraftScope.serverId, createConsent, { select: input => ({
+        body: { resourceId: SharedSavedSecretCreateInputV1Schema.parse(input).resourceId, revision: 1 },
+    }) });
+    actionUrls.forEach((path, position) => homes.answer(canonicalDraftScope.serverId, path, position === 0 && settled
+      ? { status: settled.status, body: { error: settled.error } }
+      : { body: { ok: true, didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' },
+        pendingCount: 2, pendingBlockedCount: 1 - position, pendingVersion: 3 + position } }));
     const service = { pluginId: 'happier.agent.cursor', localId: 'cursor-account' };
     homes.answer(canonicalDraftScope.serverId, listConsent, { body: { resources: [] } });
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
       runtimePlacement: { kind: 'home' }, encryptionMode: 'plain', active: true,
-      access: createSessionAccessFixture('owner'), accessLevel: 'owner',
+      access: createSessionAccessFixture(access), accessLevel: access,
       metadata: {
         path: '', host: '', flavor: 'cursor',
         runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
@@ -10625,19 +10640,29 @@ describe('SessionView (direct sessions)', () => {
       },
     };
     const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId,
-      pendingRowsBySessionId: { s1: [{
-        localId: 'refused-input', messageRole: 'user',
+      pendingRowsBySessionId: { s1: heldIds.map((localId, position) => ({
+        localId, messageRole: 'user',
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'My existing queued input' } } },
         status: 'queued', deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance',
           runtimeIssueV1: { v: 1, occurredAt: 2, code: 'cloud_credential_missing', status: 'failed',
             scope: 'primary_session', source: 'agent_session_error' } },
-        position: 0, createdAt: 1, updatedAt: 2,
-      }] } });
+        position, createdAt: 1 + position, updatedAt: 2 + position,
+      })) } });
     await act(async () => { await sync.fetchPendingMessages('s1'); });
+    if (access === 'edit') {
+      expect(screen.findByTestId('home-cloud-consent')).toBeNull();
+      expect(homes.requestsFor(listConsent)).toHaveLength(0);
+      expect(homes.requestsFor(createConsent)).toHaveLength(0);
+      return;
+    }
     await waitForHomeGovernance(() => expect(homes.requestsFor(listConsent)).toHaveLength(1));
     expect(SharedHostedCredentialListInputV1Schema.parse(homes.requestsFor(listConsent)[0]?.input))
       .toEqual({ purpose: 'cloud_session', ref: { service, accountId: 'retained-cursor' } });
     expect(screen.findByTestId('home-cloud-consent')).toBeTruthy();
+    await screen.pressByTestIdAsync('home-cloud-consent-action');
+    await waitForHomeGovernance(() => expect(homes.requestsFor(createConsent).filter(request => request.method === 'POST')).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(homes.requests.filter(request => request.method === 'PATCH'
+        && actionUrls.includes(request.path)).map(request => request.path)).toEqual(actionUrls));
     expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
   });
 

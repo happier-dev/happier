@@ -444,6 +444,7 @@ import { formatSessionFailureLine } from "@/components/sessions/presentation/ses
 import { listPermissionRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { resolvePermissionRequestWait, resolveSessionComposerNotice, resolveSessionViewConnectionStatus, type SessionViewPendingQueueAction, type SessionViewPendingQueueLine, type SessionViewProviderBindingLine } from "@/components/sessions/shell/view/resolveSessionViewConnectionStatus";
 import { isPendingMessageForRecipient } from "@/sync/domains/pending/pendingMessageRecipient";
+import { releaseHomeCloudCredentialBlockedPending } from "@/sync/domains/session/input/releaseHomeCloudCredentialBlockedPending";
 import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { resolveSessionGuardComposerState } from "@/components/sessions/shell/view/resolveSessionGuardComposerState";
 import { readSessionListGuardState } from "@/sync/domains/session/listing/sessionListRenderable";
@@ -7753,6 +7754,24 @@ export function useSessionComposerController({
     const stopCloudTaskUrl = stopCloudPresentation?.declaration?.vendorLink?.appendSessionId
         ? stopCloudPresentation.header?.navigation?.url
         : undefined;
+    const handleCloudConsentAllowed = () => {
+        if (!homeCloudAccount || !sessionAccountLifetime?.isCurrent()) return;
+        dismissCloudConsent();
+        const held = pendingMessages.filter(message => isPendingMessageForRecipient(message, undefined)
+            && message.pendingDeliveryStatus === 'blocked'
+            && message.pendingDeliveryRuntimeIssue?.code === 'cloud_credential_missing');
+        fireAndForget(releaseHomeCloudCredentialBlockedPending({
+            localIds: held.map(message => message.localId ?? message.id),
+            isCurrent: () => sessionAccountLifetime.isCurrent(),
+            requeue: localId => sync.updatePendingRequestedAction(sessionId, localId, { v: 1, kind: 'enqueue' }, {
+                serverId: sessionRouteServerId,
+                accountLifetime: sessionAccountLifetime,
+            }),
+            wake: async () => {
+                if (!storage.getState().sessions[sessionId]?.active) await handleResumeSession();
+            },
+        }).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.homeCloudConsent' });
+    };
     const input = hasComposerInput ? (
         <PluginContextualResourceStoreProvider>
             <View onTouchStart={Platform.OS !== 'web' && !embedded && !walkthroughRecipient ? touchSessionSupporterAsk : undefined}>
@@ -7767,7 +7786,7 @@ export function useSessionComposerController({
                     refusalReason={currentCloudConsentPrompt?.reason ?? t('common.requestFailed')}
                     promptStore={composerTextStore}
                     isHeldDraft={() => false}
-                    onAllowed={dismissCloudConsent}
+                    onAllowed={handleCloudConsentAllowed}
                     onUseComputer={continueWithHistory}
                     onDismiss={dismissCloudConsent}
                 />

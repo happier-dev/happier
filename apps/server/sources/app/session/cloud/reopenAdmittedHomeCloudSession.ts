@@ -53,6 +53,7 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
         : [];
     const prepared = await prepareAdmittedHomeCloudRuntime({
         ...selection, ownerAccountId, signal, reportCleanupFailure,
+        accountEncryptionMode: metadata.accountEncryptionMode,
         continuingAdmittedBrokerWork: params.continuingAdmittedBrokerWork,
     });
     // The publisher owns the prepared Agent when Open starts, including on failure.
@@ -67,13 +68,19 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
         address: { sessionId, serverId: homeId } } } as const;
 }
 
+/** The saved Pending row outlives the HTTP request that released it. */
+export function scheduleIdleHomeCloudWake(params: Omit<Parameters<typeof wakeIdleHomeCloudSession>[0], 'signal'>): void {
+    const { signal } = new AbortController();
+    void wakeIdleHomeCloudSession({ ...params, signal, context: { ...params.context, signal } }).catch(params.reportCleanupFailure);
+}
+
 /**
  * A waiting message starts a cloud Session whose runtime ended without anybody stopping it, as when Home restarted.
  * Opening drains the waiting message. A Session somebody stopped keeps it until they resume.
  * When the start fails, the message stays and says why.
  */
 export async function wakeIdleHomeCloudSession(
-    params: Omit<Parameters<typeof reopenAdmittedHomeCloudSession>[0], 'manager' | 'continuingAdmittedBrokerWork'> & Readonly<{ localId: string }>,
+    params: Omit<Parameters<typeof reopenAdmittedHomeCloudSession>[0], 'manager'> & Readonly<{ localId: string }>,
 ): Promise<void> {
     const { sessionId, accountId: ownerAccountId } = params.placement;
     const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId });
@@ -87,7 +94,6 @@ export async function wakeIdleHomeCloudSession(
     // Another person's Agent starts it only when its Session leads this one.
     const manager = params.requester.sessionActionOrigin ? await readSessionManagerInTx(db, sessionId) : null;
     const reopened = await reopenAdmittedHomeCloudSession({ ...params,
-        continuingAdmittedBrokerWork: true,
         manager: manager?.destinationSessionId ? { sessionId: manager.destinationSessionId } : null,
     }).catch(async (error: unknown) => {
         // When another start won, its publisher sends the message.
@@ -106,7 +112,10 @@ export async function wakeIdleHomeCloudSession(
     }
 
     async function sayWhyItWaits(why: Pick<Parameters<typeof blockPendingDelivery>[0], 'reason' | 'runtimeIssueV1'>) {
-        const result = await blockPendingDelivery({ actorUserId: ownerAccountId, sessionId, localId: params.localId, ...why });
+        const result = await blockPendingDelivery({
+            actorUserId: ownerAccountId, sessionId, localId: params.localId, onlyIfUnclaimed: true, ...why,
+        });
+        if (!result.ok && (result.error === 'delivery-settlement-conflict' || result.error === 'not-found')) return;
         await publishBlockedPendingDelivery({ actorUserId: ownerAccountId, sessionId, result });
         if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
     }

@@ -932,7 +932,8 @@ export async function submitSessionUserMessage(
         const localId = effectiveOpts.localId!;
         const requestedAction = effectiveOpts.requestedAction ?? decision.requestedAction ?? { v: 1, kind: 'enqueue' as const };
         const wakeRequested = requestedActionRequiresRuntimeActivation(requestedAction, effectiveOpts);
-        const wakeOpts = wakeRequested ? getPendingQueueWakeResumeOptions({
+        const wakesAtHome = !effectiveOpts.recipient && effectiveOpts.session.runtimePlacement?.kind === 'home';
+        const wakeOpts = wakeRequested && !wakesAtHome ? getPendingQueueWakeResumeOptions({
             sessionId: effectiveOpts.sessionId,
             session: effectiveOpts.session,
             resumeCapabilityOptions: effectiveOpts.resumeCapabilityOptions,
@@ -974,7 +975,7 @@ export async function submitSessionUserMessage(
             };
         }
         if (!wakeOpts) {
-            if (wakeRequested && !isSessionRuntimeRunning(effectiveOpts.session)) return pendingInputWakeUnavailable(localId);
+            if (wakeRequested && !wakesAtHome && !isSessionRuntimeRunning(effectiveOpts.session)) return pendingInputWakeUnavailable(localId);
         } else if (wakesFromUi || ownerStarts) {
             try {
                 const wakeResult = await port.ensureSessionRuntimeForPendingInput({

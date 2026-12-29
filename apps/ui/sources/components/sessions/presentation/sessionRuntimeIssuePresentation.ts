@@ -915,6 +915,7 @@ function presentAttachmentRefusalRecovery(
 /** Localized words for the Protocol owner's closed turn refusals. */
 export function presentProviderRuntimeRefusal(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
     if (isSessionProviderCreditExhausted(issue)) return t('session.runtimeFailure.providerCreditExhausted');
+    if (issue?.code === 'cloud_credential_missing') return t('session.startFailure.cause.credential_unavailable');
     const cause = issue?.failureCause;
     if ((issue?.source === 'agent_session_error' || issue?.source === 'agent_status_error') && issue.code === CLOUD_MESSAGE_REFUSED) {
         const message = t('session.startFailure.cause.cloud_message_refused');
