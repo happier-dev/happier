@@ -423,6 +423,7 @@ export async function recordVerifiedPolarDispute(
 ): Promise<string | undefined> {
     if (!isServerFeatureEnabledForRequest('plans', env) || dispute.order_id !== order.id
         || (dispute.status !== 'lost' && dispute.status !== 'won')) return;
+    const outcome = dispute.status;
     const currency = verifiedCurrency(dispute.currency);
     const occurredAt = dispute.modified_at && verifiedDate(dispute.modified_at);
     if (!currency || !occurredAt || !Number.isSafeInteger(dispute.amount) || (dispute.amount ?? 0) <= 0) return;
@@ -430,9 +431,9 @@ export async function recordVerifiedPolarDispute(
         const orderEntry = await recordVerifiedPolarOrderInTx(tx, order);
         if (!orderEntry) return;
         const lost = await tx.billingRevenueEntry.findUnique({ where: { id: polarDisputeEntryId(dispute.id, 'lost') }, select: { grossCents: true } });
-        if (dispute.status === 'won' && !lost) return;
-        const id = polarDisputeEntryId(dispute.id, dispute.status);
-        const grossCents = dispute.status === 'won' ? 0 - lost!.grossCents
+        if (outcome === 'won' && !lost) return;
+        const id = polarDisputeEntryId(dispute.id, outcome);
+        const grossCents = outcome === 'won' ? 0 - lost!.grossCents
             : await hasStandingDisputeRefundInTx(tx, dispute.id) ? 0 : -dispute.amount!;
         await tx.billingRevenueEntry.upsert({ where: { id }, create: {
             id, accountId: orderEntry.accountId, provider: 'polar', kind: 'dispute', externalId: dispute.id,
@@ -440,7 +441,7 @@ export async function recordVerifiedPolarDispute(
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
             currency, featureKey: polarRevenueProductKey(order), occurredAt,
         }, update: {}, select: { id: true } });
-        if (dispute.status === 'lost' && (await readPolarReferralOrderLossesInTx(tx, [order])).has(order.id)) {
+        if (outcome === 'lost' && (await readPolarReferralOrderLossesInTx(tx, [order])).has(order.id)) {
             await revokeUnusedReferralRewardsForOrderInTx(tx, order.id);
             return order.id;
         }
