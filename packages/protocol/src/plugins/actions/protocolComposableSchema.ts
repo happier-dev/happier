@@ -625,9 +625,10 @@ class ProtocolSchemaLifetime<TOutput> {
 export function isProtocolComposableSchema<TInput, TOutput = TInput>(
   value: unknown,
 ): value is ProtocolComposableSchema<TInput, TOutput> {
+  // Reading `parse` first resolves a deferred definition of our own, which is then known without building its document.
   return isOwnedProtocolComposableSchema(value) || (isProtocolRecord(value)
-    && isProtocolRecord(value.jsonSchema)
     && typeof value.parse === 'function'
+    && (isOwnedProtocolComposableSchema(value) || isProtocolRecord(value.jsonSchema))
     && typeof value.safeParse === 'function'
     && typeof value.optional === 'function'
     && typeof value.nullable === 'function');

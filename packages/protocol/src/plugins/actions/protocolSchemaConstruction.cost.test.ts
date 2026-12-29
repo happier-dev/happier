@@ -5,6 +5,7 @@ import { MachineProvisionerNativeCauseProtocolV1Schema, MachineProvisionerPowerR
   MachineProvisionerCheckInputV1Schema } from '../contributions/machineProvisioners.js';
 import { asProtocolZod } from './internalProtocolZodAdapter.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
+import { lazyDefinition } from '../../lazyZodSchema.js';
 import {
   defineProtocolArray, defineProtocolLiteral, defineProtocolObject,
   defineProtocolString, defineProtocolUnion,
@@ -37,6 +38,20 @@ it('constructs unused parser trees without constructing strict JSON schema docum
     expect(documentConstructions()).toBe(afterFirstRead);
     expect(Object.isFrozen(projection)).toBe(true);
     expect(projection.properties?.tags?.items?.type).toBe('string');
+  } finally {
+    clones.mockRestore();
+  }
+});
+
+it('accepts deferred union members without constructing their JSON schema documents', () => {
+  const clones = vi.spyOn(strictJson, 'cloneStrictPluginJsonValue');
+  try {
+    const member = (state: string) => lazyDefinition(() => defineProtocolObject({ state: defineProtocolLiteral(state) }, { policy: 'closed' }));
+    const schema = defineProtocolUnion([member('open'), member('closed')]);
+    expect(schema.parse({ state: 'closed' })).toEqual({ state: 'closed' });
+    expect(clones.mock.calls.filter(([, path]) => path === 'schema')).toHaveLength(0);
+    expect(schema.jsonSchema.anyOf).toHaveLength(2);
+    expect(() => defineProtocolUnion([member('open'), lazyDefinition(() => ({ parse: () => null })) as never])).toThrow(TypeError);
   } finally {
     clones.mockRestore();
   }
