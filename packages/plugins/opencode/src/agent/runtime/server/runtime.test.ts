@@ -7693,6 +7693,47 @@ describe('createOpenCodeServerRuntime', () => {
     await native.dispose();
   });
 
+  it.each([
+    { waitMs: 45_000, attempt: 1 },
+    { waitMs: 120_000, attempt: 1 },
+    { waitMs: 600_000, attempt: 1 },
+    { waitMs: 45_000, attempt: 0 },
+  ])('shows the first V1 retry during a $waitMs ms upstream wait (native attempt $attempt)', async ({ waitMs, attempt }) => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, harness, client, dialect: 'v1' });
+    runtime.beginTurnLifecycle('upstream-retry-turn');
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const status = { type: 'retry', attempt, message: 'Service Unavailable', next: now + waitMs };
+    const emitStatus = (value: unknown) => runtime.handleProviderEvent({
+      type: 'session.status', properties: { sessionID: 'ses-1', status: value },
+    });
+    try {
+      await emitStatus({ type: 'busy' });
+      vi.mocked(client.sessionStatus).mockResolvedValue(status);
+      await runtime.waitForTurnCompletion();
+      const retries = () => runtimeEvents.filter(event => event.kind === 'turn-progress' && event.retry);
+      expect(retries()).toEqual([expect.objectContaining({
+        turnId: 'upstream-retry-turn', retry: { attempt: 1, reason: 'unknown' },
+      })]);
+      await runtime.waitForTurnCompletion();
+      await emitStatus({ ...status, attempt: 1 });
+      expect(retries()).toHaveLength(1);
+      expect(client.sessionAbort).not.toHaveBeenCalled();
+
+      await runtime.cancelTurn();
+      await emitStatus(status);
+      expect(retries()).toHaveLength(1);
+      expect(client.sessionAbort).toHaveBeenCalledOnce();
+      expect(runtimeEvents).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId: 'upstream-retry-turn' }));
+      expect(runtimeEvents.some(event => event.kind === 'turn-failed')).toBe(false);
+    } finally {
+      clock.mockRestore();
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
   it('keeps accepting same-message text across a retry notification in V1', async () => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
@@ -7769,8 +7810,6 @@ describe('createOpenCodeServerRuntime', () => {
   });
 
   it.each([
-    { label: 'long retry', message: 'Provider is overloaded. Please try again later.',
-      code: 'opencode_session_retry', source: 'agent_status_error' },
     { label: 'endpoint refusal', message: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?',
       code: 'provider_endpoint_unreachable', source: 'agent_status_error' },
     { label: 'usage-limit override', message: 'The usage limit has been reached', code: 'usage_limit', source: 'usage_limit' },
@@ -7807,13 +7846,9 @@ describe('createOpenCodeServerRuntime', () => {
       await lifecycle.drainAcceptedLifecycle();
 
       expect(statusIssues).toEqual([expect.objectContaining({ code, source, agentId: 'opencode' })]);
-      // The transcript keeps the provider's sentence; the status sent to the Home leaves it out.
-      const historyIssue = label === 'long retry'
-        ? { ...statusIssues[0], failureCause: { ...statusIssues[0]?.failureCause, providerErrorMessage: message } }
-        : statusIssues[0];
+      const historyIssue = statusIssues[0];
       expect(historyRows).toEqual([
-        expect.objectContaining({ body: { type: 'message', message: label === 'long retry'
-          ? `OpenCode turn failed: ${message}` : expect.any(String) },
+        expect.objectContaining({ body: { type: 'message', message: expect.any(String) },
           meta: expect.objectContaining({ runtimeIssueV1: historyIssue }) }),
         expect.objectContaining({ body: { type: 'turn_failed', id: expect.any(String) },
           meta: expect.objectContaining({ runtimeIssueV1: historyIssue, runtimeEventKind: 'turn-failed', runtimeTurnId: turnId }) }),
@@ -7828,11 +7863,8 @@ describe('createOpenCodeServerRuntime', () => {
       const issue = SessionRuntimeIssueV1Schema.parse(statusIssues[0]);
       if (label === 'endpoint refusal') {
         expect(issue.failureCause).toEqual({ phase: 'turn', code: 'provider_endpoint_unreachable', failureReason: 'unclassified_provider_error' });
-      } else if (source === 'usage_limit') {
-        expect(issue.failureCause).toEqual({ phase: 'turn', failureReason: 'usage_limit' });
       } else {
-        expect(issue.failureCause).toMatchObject({ phase: 'turn', failureReason: 'unclassified_provider_error' });
-        expect(issue.failureCause).not.toHaveProperty('providerErrorMessage');
+        expect(issue.failureCause).toEqual({ phase: 'turn', failureReason: 'usage_limit' });
       }
       // The retry event carries a sentence without a provider error code.
       expect(issue.failureCause?.providerErrorCode).toBeUndefined();
@@ -9014,10 +9046,9 @@ describe('createOpenCodeServerRuntime', () => {
       // OpenRouter daily account cap captured in https://github.com/can1357/oh-my-pi/issues/4832
       { message: '429 Rate limit exceeded: free-models-per-day', waitMs: 209_999, expected: 'usage_limit',
         quotaScope: 'account', evidence: 'terminal_text' },
-      { message: 'Please try again later.', waitMs: 210_000, expected: 'unclassified_provider_error' },
-      { message: 'Provider is overloaded', waitMs: 210_000, expected: 'unclassified_provider_error' },
-      { message: 'Service Unavailable: HTTP 503. Rate limit status unknown.', waitMs: 210_000,
-        expected: 'unclassified_provider_error' },
+      { message: 'Please try again later.', waitMs: 210_000, expected: null },
+      { message: 'Provider is overloaded', waitMs: 210_000, expected: null },
+      { message: 'Service Unavailable: HTTP 503. Rate limit status unknown.', waitMs: 210_000, expected: null },
       { message: 'Too Many Requests. Retry in 4 minutes.', waitMs: 210_000, expected: 'usage_limit' },
       { message: 'Too Many Requests', waitMs: 120_000, expected: 'usage_limit' },
       { message: 'Too Many Requests', waitMs: 119_999, expected: null },

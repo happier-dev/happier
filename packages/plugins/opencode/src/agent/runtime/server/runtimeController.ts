@@ -3065,8 +3065,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (!isCurrent() || await settleCurrentTurnForProviderErrorStatus(status)) return;
     if (!isCurrent()) return;
     const isNativeCommandTurn = nativeCommandTurnId !== null && state.activeTurnId === nativeCommandTurnId;
-    if (statusType === 'retry' && options.allowRetryProgress !== false && (!isPoll || isNativeCommandTurn)) {
-      retryProgress.observeRetry(status);
+    if (statusType === 'retry' && options.allowRetryProgress !== false && (!isPoll || dialect === 'v1' || isNativeCommandTurn)) {
+      retryProgress.observeRetry(status, isPoll ? 'status-read' : 'event');
     }
     if (statusType === 'busy') {
       if (!isPoll) {

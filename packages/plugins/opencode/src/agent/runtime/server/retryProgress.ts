@@ -31,12 +31,16 @@ export function createOpenCodeRetryProgress(params: Readonly<{
       observedRetryCount = 0;
       retryAttempt = null;
     },
-    observeRetry(status?: unknown): void {
+    observeRetry(status?: unknown, observation: 'event' | 'status-read' = 'event'): void {
       if (params.state.disposed || !params.state.turnInFlight || !params.state.activeTurnId || !params.state.providerSessionId) return;
+      const nativeAttempt = readAgentSessionRuntimeRetryAttempt(asRecord(status)?.attempt);
+      // A repeated snapshot without a comparable attempt does not establish a new retry.
+      if (observation === 'status-read' && retryAttempt !== null
+        && (nativeAttempt === undefined || nativeAttempt === retryAttempt)) return;
       observedRetryCount += 1;
       // V1 admits zero/non-comparable attempts; V2's admitted notification has no attempt contract.
       // In those cases the public positive attempt is this turn's correlated retry observation count.
-      const attempt = readAgentSessionRuntimeRetryAttempt(asRecord(status)?.attempt) ?? observedRetryCount;
+      const attempt = nativeAttempt ?? observedRetryCount;
       if (retryAttempt === attempt) return;
       retryAttempt = attempt;
       publishProgress({ attempt, reason: 'unknown' });

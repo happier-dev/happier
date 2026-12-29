@@ -43,7 +43,7 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
   const isUsageLimitRetry = usageLimit?.limitCategory === 'usage_limit' || rateLimitWithStatedWait;
   // The native retry schedule, together with the refusal, scopes this wait to the dispatched credential.
   const timedCredentialRefusal = rateLimitWithStatedWait && usageLimit.quotaScope === 'unknown';
-  if (!endpointUnreachable && !isUsageLimitRetry && !isLongRetry) {
+  if (!endpointUnreachable && !isUsageLimitRetry) {
     return false;
   }
 
@@ -60,10 +60,10 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
       phase: 'turn',
       code: retryError.code,
       failureReason: 'unclassified_provider_error',
-    } : withOpenCodeReason(isUsageLimitRetry ? {
+    } : withOpenCodeReason({
       phase: 'turn', failureReason: 'usage_limit',
       ...(retryError.allowanceCode ? { providerErrorCode: retryError.allowanceCode } : {}),
-    } : { phase: 'turn', failureReason: 'unclassified_provider_error' }, retryError.message),
+    }, retryError.message),
     ...(isUsageLimitRetry && usageLimit ? {
       ...(timedCredentialRefusal ? {} : { usageLimitEvidence: limit.usageLimitEvidence }),
       usageLimit: {
