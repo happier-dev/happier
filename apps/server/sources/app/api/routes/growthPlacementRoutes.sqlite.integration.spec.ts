@@ -31,6 +31,7 @@ import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerRemoveRequestV1Schema
 
 import { registerApiRoutes } from '@/app/api/api';
 import { createApiServer } from '@/app/api/apiServer';
+import type { Fastify } from '@/app/api/types';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { growthPlacementRoutes } from '@/app/api/routes/growthPlacementRoutes';
@@ -61,7 +62,7 @@ import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/
 import { readDatabaseTransactionTimeoutsFromEnv } from '@/config/databaseTransactions';
 
 let harness: LightSqliteHarness;
-const app = createApiServer().withTypeProvider<ZodTypeProvider>();
+const app = createApiServer().withTypeProvider<ZodTypeProvider>() as unknown as Fastify;
 
 beforeAll(async () => {
     harness = await createLightSqliteHarness({

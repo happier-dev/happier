@@ -1278,7 +1278,7 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             return;
         }
         await vi.waitFor(async () => {
-            const status = (await readSeats(teamId, owner)).pendingRequests.find(request => request.accountId === target)?.status;
+            const status = TeamSeatsV1Schema.parse(await readSeats(teamId, owner)).pendingRequests.find(request => request.accountId === target)?.status;
             expect(status === "pending_approval" || replacement.units > 1).toBe(true);
         });
         expect(replacement.units).toBe(1);

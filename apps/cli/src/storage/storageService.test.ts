@@ -300,7 +300,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 .toMatchObject([{ item: { verdict: 'caution' } }]);
             const reviewed = (await service.itemsCheck([ref], { actor })).items[0];
             expect(reviewed.verdict).toBe('caution');
-            const moved = await service.trashMove({ machineId: 'machine', items: [{ ref: reviewed.ref, expect: reviewed.expect,
+            const moved = await service.trashMove({ items: [{ ref: reviewed.ref, expect: reviewed.expect,
                 claimedVerdict: reviewed.verdict }] }, { actor });
             expect(moved.outcomes).toMatchObject([{ status: 'moved' }]);
             await expect(lstat(log)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -419,7 +419,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(vi.mocked(childProcess.spawn).mock.calls.filter(([, args]) => args?.includes('disk-measure')).length).toBe(initialWalks);
             const checked = (await service.categoryList('caches', { actor })).items.find(item => item.path === cache)!;
             const reviewed = (await service.itemsCheck([{ itemId: checked.itemId, path: cache }], { actor })).items[0];
-            const moved = await service.trashMove({ machineId: 'machine', items: [{ ref: reviewed.ref, expect: reviewed.expect, claimedVerdict: reviewed.verdict }] }, { actor });
+            const moved = await service.trashMove({ items: [{ ref: reviewed.ref, expect: reviewed.expect, claimedVerdict: reviewed.verdict }] }, { actor });
             expect(moved.outcomes).toMatchObject([{ status: 'moved' }]);
             publications = 0;
             await mkdir(cache);
@@ -468,7 +468,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 const checked = { ref: review.items[0].ref, expect: review.items[0].expect, claimedVerdict: review.items[0].verdict };
                 expect((await service.deleteNow({ machineId: 'machine', items: [checked] }, { actor })).outcomes)
                     .toMatchObject([{ status: 'refused' }]);
-                expect((await service.trashMove({ machineId: 'machine', items: [checked] }, { actor })).outcomes)
+                expect((await service.trashMove({ items: [checked] }, { actor })).outcomes)
                     .toMatchObject([{ status: 'refused' }]);
                 await lstat(path);
             }
@@ -477,7 +477,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(ordinaryReview.items[0].verdict).toBe('caution');
             const checked = { ref: ordinaryReview.items[0].ref, expect: ordinaryReview.items[0].expect,
                 claimedVerdict: ordinaryReview.items[0].verdict };
-            const moved = await service.trashMove({ machineId: 'machine', items: [checked] }, { actor });
+            const moved = await service.trashMove({ items: [checked] }, { actor });
             expect(moved.outcomes).toMatchObject([{ status: 'moved' }]);
             await expect(lstat(ordinary)).rejects.toMatchObject({ code: 'ENOENT' });
             expect(await service.trashRestore({ machineId: 'machine', entryIds: moved.trashEntryIds }, { actor }))
@@ -678,7 +678,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 releaseWatch();
                 update.resolve(service.waitForWatchMeasurement(true, false));
             });
-            const moved = await service.trashMove({ machineId: 'machine', items: review.items.map(item => ({ ref: item.ref,
+            const moved = await service.trashMove({ items: review.items.map(item => ({ ref: item.ref,
                 expect: item.expect, claimedVerdict: item.verdict })) }, { actor }).finally(releaseWatch);
             expect(moved.outcomes).toMatchObject([{ status: 'moved' }]);
             expect(await update.promise).toBe(true);
@@ -698,7 +698,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(await readFile(sample)).toEqual(Buffer.alloc(16_384, 7));
             expect((await lstat(sample)).ino).toBe(identity.ino);
             const again = await check();
-            const second = await service.trashMove({ machineId: 'machine', items: again.items.map(item => ({ ref: item.ref,
+            const second = await service.trashMove({ items: again.items.map(item => ({ ref: item.ref,
                 expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
             expect((await service.trashEmpty({ machineId: 'machine', batchId: second.batchId }, { actor })).freedBytes).toBe(size.freesBytes);
             expect(await readFile(outside)).toEqual(Buffer.alloc(16_384, 7));
@@ -1359,7 +1359,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 expect(mixed.items.find(value => value.ref.path === path)).toHaveProperty('trashAvailable', false);
             }
             expect(mixed.items.find(value => value.ref.path === cache)).toBeDefined();
-            const moved = await service.trashMove({ machineId: 'machine', items: mixed.items.map(value => ({
+            const moved = await service.trashMove({ items: mixed.items.map(value => ({
                 ref: value.ref, expect: value.expect, claimedVerdict: value.verdict,
             })) }, { actor });
             expect(moved.outcomes).toEqual(expect.arrayContaining([
@@ -1794,7 +1794,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 .toMatchObject({ pileBytes: otherItem.size.allocatedBytes, pileFreesBytes: otherItem.size.freesBytes });
             expect(diskMeasurements()).toBe(measurementsBeforeCacheCollection);
             const otherReview = await service.itemsCheck(otherCollected.items, { actor });
-            const otherMoved = await service.trashMove({ machineId: 'machine', items: otherReview.items.map(item => ({ ref: item.ref,
+            const otherMoved = await service.trashMove({ items: otherReview.items.map(item => ({ ref: item.ref,
                 expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
             expect(otherMoved.outcomes[0]?.status).toBe('moved');
             expect((await service.scanGet({ machineId: 'machine', scanId: state.scanId,
@@ -1810,7 +1810,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 expect(large.nodes.find(node => node.nodeId === byteId)?.nameBytes).toBe(Buffer.concat([Buffer.from([0xff]), Buffer.from('-bytes')]).toString('base64'));
                 const bytesCollected = await service.pileSet({ machineId: 'machine', add: [{ ...ref, itemId: byteId, path: byteId }] }, { actor });
                 const bytesReview = await service.itemsCheck(bytesCollected.items, { actor });
-                const bytesMoved = await service.trashMove({ machineId: 'machine', items: bytesReview.items.map(item => ({ ref: item.ref,
+                const bytesMoved = await service.trashMove({ items: bytesReview.items.map(item => ({ ref: item.ref,
                     expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
                 expect(bytesMoved.outcomes).toEqual([{ itemId: byteId, status: 'moved' }]);
                 await expect(lstat(bytePath)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -1874,7 +1874,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 await writeFile(join(edited, 'original.txt'), 'edited after review');
                 const result = PileApplyResultV1Schema.parse(mode === 'delete'
                     ? await service.deleteNow({ machineId: 'machine', items }, { actor })
-                    : await service.trashMove({ machineId: 'machine', items, emptyAfter: true }, { actor }));
+                    : await service.trashMove({ items, emptyAfter: true }, { actor }));
                 if (mode === 'delete') {
                     // Delete checks at admission and again before removing an unchanged folder.
                     expect(paths.map((path, index) => fingerprintWalks(path) - afterReview[index]!)).toEqual([1, 1, 2]);
@@ -1889,8 +1889,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 expect(await readFile(join(edited, 'original.txt'), 'utf8')).toBe('edited after review');
 
                 const current = await service.itemsCheck(refs.slice(0, 2), { actor });
-                const moved = await service.trashMove({ machineId: 'machine',
-                    items: current.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
+                const moved = await service.trashMove({ items: current.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
                 expect(moved.outcomes).toEqual(paths.slice(0, 2).map(itemId => ({ itemId, status: 'moved' })));
                 const restored = await service.trashRestore({ machineId: 'machine', batchId: moved.batchId }, { actor });
                 expect(restored.outcomes.map(outcome => outcome.status)).toEqual(['restored', 'restored']);
@@ -1901,7 +1900,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 await writeFile(picked, 'edited after review');
                 const fileItems = file.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict }));
                 expect((mode === 'delete' ? await service.deleteNow({ machineId: 'machine', items: fileItems }, { actor })
-                    : await service.trashMove({ machineId: 'machine', items: fileItems, emptyAfter: true }, { actor })).outcomes)
+                    : await service.trashMove({ items: fileItems, emptyAfter: true }, { actor })).outcomes)
                     .toEqual([{ itemId: picked, status: 'skipped', reason: { code: 'changed_since_review' } }]);
                 expect(await readFile(picked, 'utf8')).toBe('edited after review');
             } finally { service.dispose(); }
@@ -1992,7 +1991,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const collected = await service.pileSet({ machineId: 'machine', add: [{ itemId: root, path: root }] }, { actor });
             const review = await service.itemsCheck(collected.items, { actor });
             expect(review.items[0]).toMatchObject({ verdict: 'keep', absorbs: [expect.any(String)] });
-            const result = await service.trashMove({ machineId: 'machine', items: review.items.map(item => ({ ref: item.ref,
+            const result = await service.trashMove({ items: review.items.map(item => ({ ref: item.ref,
                 expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
             expect(result.outcomes.map(outcome => outcome.status)).toEqual(['moved', protection === 'none' ? 'moved' : 'skipped']);
             expect((await service.trashEntries()).map(entry => entry.originalPath).sort()).toEqual((protection === 'none' ? [upload, root] : [upload]).sort());
@@ -2111,7 +2110,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const pair = await checkPair();
             expect(pair.find(item => item.ref.path === hasSubmodules)).toHaveProperty('trashAvailable', false);
             expect(pair.find(item => item.ref.path === retainable)).not.toHaveProperty('trashAvailable');
-            const trashed = await service.trashMove({ machineId: 'machine', items: pair }, { actor });
+            const trashed = await service.trashMove({ items: pair }, { actor });
             const id = (path: string) => pair.find(item => item.ref.path === path)?.ref.itemId;
             expect(trashed.outcomes).toEqual(expect.arrayContaining([
                 expect.objectContaining({ itemId: id(retainable), status: 'moved' }),
@@ -2216,7 +2215,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const reviewed = await service.itemsCheck(contents.items, { actor });
             expect(reviewed.items[0]?.verdict).toBe('keep');
             inspectionPhase = 'contents.apply';
-            const moved = await service.trashMove({ machineId: 'machine', items: [{ ref: contents.items[0]!, expect: reviewed.items[0]!.expect,
+            const moved = await service.trashMove({ items: [{ ref: contents.items[0]!, expect: reviewed.items[0]!.expect,
                 claimedVerdict: reviewed.items[0]!.verdict }] }, { actor });
             expect(moved.outcomes).toEqual([{ itemId: modules, status: 'moved' }]);
             expect((await execute('git', ['-C', repo, 'worktree', 'list', '--porcelain'])).stdout).toContain(`worktree ${worktree}`);
@@ -2228,7 +2227,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             inspectionPhase = 'exact.review';
             const exactReview = await service.itemsCheck(exact.items, { actor });
             inspectionPhase = 'exact.apply';
-            const retired = await service.trashMove({ machineId: 'machine', items: [{ ref: exact.items[0]!, expect: exactReview.items[0]!.expect,
+            const retired = await service.trashMove({ items: [{ ref: exact.items[0]!, expect: exactReview.items[0]!.expect,
                 claimedVerdict: exactReview.items[0]!.verdict }] }, { actor });
             expect(retired.outcomes).toEqual([{ itemId: worktree, status: 'moved' }]);
             const registrationAfter = (await execute('git', ['-C', repo, 'worktree', 'list', '--porcelain'])).stdout;
@@ -2295,7 +2294,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const withParent = await service.itemsCheck([...items, parent], { actor });
             expect(withParent.staying.map(item => item.item.path)).toEqual(expect.arrayContaining([pack, group]));
             expect(withParent.totalFreesBytes).toBe(review.totalFreesBytes);
-            const applied = await service.trashMove({ machineId: 'machine', items: before.items.map(item => ({
+            const applied = await service.trashMove({ items: before.items.map(item => ({
                 ref: item.ref, expect: item.expect, claimedVerdict: item.verdict,
             })) }, { actor });
             expect(applied.outcomes).toEqual(expect.arrayContaining([
@@ -2351,18 +2350,18 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(checked.items[0]).toMatchObject({ verdict: 'keep', reason: { code: 'contains' } });
             expect(checked.items[0]?.absorbs).toHaveLength(2);
             await writeFile(join(nested, 'changed.txt'), 'edited after review');
-            const changed = await service.trashMove({ machineId: 'machine', items: checked.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
+            const changed = await service.trashMove({ items: checked.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
             expect(changed.outcomes).toEqual([{ itemId: container, status: 'skipped', reason: { code: 'changed_since_review' } }]);
             expect(await service.trashEntries()).toEqual([]);
             const approved = await service.itemsCheck(collected.items, { actor });
             systemPaths = [nested];
-            const forbidden = await service.trashMove({ machineId: 'machine', items: approved.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
+            const forbidden = await service.trashMove({ items: approved.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
             expect(forbidden.outcomes).toEqual([{ itemId: container, status: 'refused', reason: expect.objectContaining({ code: 'contains_forbidden' }) }]);
             expect(await readFile(join(nested, 'changed.txt'), 'utf8')).toBe('edited after review');
             systemPaths = [];
             const current = await service.itemsCheck(collected.items, { actor });
             catalogInventories = 0;
-            const moved = await service.trashMove({ machineId: 'machine', items: current.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
+            const moved = await service.trashMove({ items: current.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) }, { actor });
             expect(moved.outcomes.map(outcome => outcome.status)).toEqual(['moved', 'moved', 'moved']);
             expect(catalogInventories).toBe(1);
             await expect(lstat(container)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -2576,7 +2575,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             ]);
             expect((await service.itemsCheck([{ ...served, path: protectedCache }], { actor })).items).toEqual([]);
             await writeFile(join(cache, 'grew'), Buffer.alloc(32768, 8));
-            const applied = await service.trashMove({ machineId: 'machine', items: [{ ref: collected.items[0]!,
+            const applied = await service.trashMove({ items: [{ ref: collected.items[0]!,
                 expect: review.items[0]!.expect, claimedVerdict: 'safe' }] }, { actor });
             expect(applied.outcomes).toEqual([{ itemId: item.itemId, status: 'moved' }]);
             expect(applied.inTrashBytes).toBeGreaterThan(review.items[0]!.size.allocatedBytes);
@@ -2990,9 +2989,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(assertCurrentCalls).toBe(4);
 
             assertCurrentCalls = 0;
-            const moved = await service.trashMove({
-                machineId: 'machine',
-                items: reviewed.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })),
+            const moved = await service.trashMove({ items: reviewed.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })),
             }, { actor });
             expect(moved.outcomes).toEqual([{ itemId: cached.itemId, status: 'moved' }]);
             // Entry + execute admission + freshFacts(2) + beforeEffect recheck + freshFacts(2) = 7 (down from 13).

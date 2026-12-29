@@ -38,9 +38,9 @@ vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => {
 });
 
 // The Node timer module is the external clock boundary; use Vitest's same fake clock.
-const clockBoundary = vi.hoisted(() => ({ onArm: undefined as (() => void) | undefined }));
+const clockBoundary = vi.hoisted(() => ({ onArm: undefined as ((delay?: number) => void) | undefined }));
 vi.mock('node:timers', () => ({ setTimeout: (callback: () => void, delay?: number) => {
-  const timer = globalThis.setTimeout(callback, delay); clockBoundary.onArm?.(); return timer;
+  const timer = globalThis.setTimeout(callback, delay); clockBoundary.onArm?.(delay); return timer;
 },
   clearTimeout: (handle: ReturnType<typeof globalThis.setTimeout>) => globalThis.clearTimeout(handle) }));
 vi.mock('node:fs/promises', async importOriginal => {
@@ -307,6 +307,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
       expect(preview).toMatchObject({ count: 1, bytes: expect.any(Number) });
       expect(preview.bytes).toBeGreaterThan(0);
       expect(walks()).toBe(2);
+      if (!('reviewedBatch' in preview)) throw new Error('Expected a reviewed batch');
 
       const enable = { ...target, olderThanDays: 30, expectedCurrentDays: null, reviewedBatch: preview.reviewedBatch };
       const saved = join(scratch, `saved-agent-log-${serial++}`);
@@ -461,7 +462,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
         await expect(service.summary({ actor })).rejects.toMatchObject({ code: 'policy_unavailable' });
         await expect(service.itemsCheck([{ itemId: item.itemId, path: item.path }], { actor })).rejects.toMatchObject({ code: 'policy_unavailable' });
         const items = reviewed.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict }));
-        await expect(service.trashMove({ machineId: 'machine', items }, { actor })).rejects.toMatchObject({ code: 'policy_unavailable' });
+        await expect(service.trashMove({ items }, { actor })).rejects.toMatchObject({ code: 'policy_unavailable' });
         await expect(service.deleteNow({ machineId: 'machine', items }, { actor })).rejects.toMatchObject({ code: 'policy_unavailable' });
         await expect(service.trashRestore({ machineId: 'machine', entryIds: [retained.entryId] }, { actor })).resolves.toMatchObject({
           outcomes: [{ entryId: retained.entryId, status: 'failed', reason: { code: 'policy_unavailable' } }],
@@ -711,7 +712,8 @@ describe('one due-time storage maintenance owner with real retained files', () =
       expect(after.find(state => 'volumeId' in state.target && state.target.volumeId === 'volume-1')).toBeDefined();
       // A later due pass is held again, then policy-off retires pending admission.
       secondComplete = createDeferred(); blocked = createDeferred<'blocked' | 'second_native'>(); powerChecked = createDeferred(); idle = true; closeMakesBusy = true;
-      const rearmed = createDeferred<void>(); clockBoundary.onArm = () => rearmed.resolve();
+      // The pass that just scanned still arms next week's date; wait for the new time.
+      const rearmed = createDeferred<void>(); clockBoundary.onArm = delay => { if (delay !== undefined && delay <= 60_000) rearmed.resolve(); };
       await f.setPolicy({ scheduledScan: schedule() }); await rearmed.promise; clockBoundary.onArm = undefined;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(await blocked.promise).toBe('blocked');
