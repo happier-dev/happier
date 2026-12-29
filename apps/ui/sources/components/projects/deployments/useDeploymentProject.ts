@@ -257,6 +257,6 @@ export function useServicesDeploymentInventory(lifetime: ServerAccountScopeLifet
 export function useDeploymentEnvironmentPreviews(lifetime: ServerAccountScopeLifetime | null, demand: DeploymentReadDemandV1,
     query: Readonly<{ previewTemplateEnvironmentId: string; cursor?: string }>) {
     const read = useDeploymentInventory(lifetime, demand, query);
-    return { ...read, result: projectDeploymentEnvironmentTabResult(read.snapshot, read.snapshot.value?.items ?? [], read.refresh),
+    return { ...read, result: projectDeploymentEnvironmentTabResult(read.snapshot, read.snapshot.value?.items ?? [], read.refresh, read.snapshot.value?.coverage),
         retry: read.refresh };
 }

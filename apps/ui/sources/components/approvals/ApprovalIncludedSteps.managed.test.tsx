@@ -191,3 +191,16 @@ it('names each DNS record an approval writes, although one Action writes them al
   expect(text).toContain('CNAME app.example.test → cname.platform.test');
   expect(text).toContain('TXT _verify.example.test → token=one, token=two');
 });
+
+it('only lists Machine routing from a host-admitted child plan', async () => {
+  standardCleanup();
+  await harness.reset();
+  const child = { action: 'machines.managed.retention.update', role: 'retention' };
+  const page = (scopeInput: unknown) => <ApprovalIncludedSteps serverId={null} testID="steps"
+    preview={{ hostReviewedChildren: { children: [{ ...child, scopeInput }] } }} />;
+  const machine = { machineId: 'reviewed-machine' };
+  const screen = await renderScreen(page(machine));
+  expect(screen.getTextContent()).toContain('Steps it includes');
+  await screen.update(page([machine]));
+  expect(screen.getTextContent()).not.toContain('Steps it includes');
+});

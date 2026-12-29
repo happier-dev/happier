@@ -255,7 +255,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
       ...(phone ? {} : { description: t('projects.deployments.services.description') }),
       alwaysShowTitle: true,
       ...(columnsMenu ? { actions: columnsMenu } : {}),
-      search: create && !besideColumn ? search : null,
+      search: create && !besideColumn && view === 'apps' ? search : null,
       create: create ? deployCreate : null,
       ...(create && !phone ? { createTrigger: <DeployAppButton onPress={openDeployApp} /> } : {}),
       band: viewTabs || (view === 'apps' && notBackedUpFilter) ? <>{viewTabs}{view === 'apps' ? notBackedUpFilter : null}</> : undefined,

@@ -368,13 +368,17 @@ function domainActions(detail: Detail) {
 }
 
 /** Opens a pending provider Domain's record form, picks the account and zone, and presses Add records. */
-async function addPendingRecords(records: readonly (readonly [name: string, type: string])[], create: () => unknown) {
+async function addPendingRecords(
+  records: readonly (readonly [name: string, type: string])[],
+  create: () => unknown,
+  refreshedRevision?: number,
+) {
   const detail = platformDetail();
   const pending = domain('provider-domain', 'app.example.test', { target: { kind: 'provider' }, healthCheck: undefined,
     providerObservation: { v: 1, hostname: 'app.example.test', state: 'pending',
       dns: records.map(([name, type]) => ({ type, name, value: 'cname.vercel-dns.com' })) } });
   const rowId = 'project-deployments.environment.domains';
-  const createDomainDns = vi.fn(create);
+  const createDomainDns = vi.fn<(input: unknown) => unknown>(create);
   const inspectPlatformTarget = vi.fn<DomainIngressInspection>(async () => ({ ok: true, value: { kind: 'ready', options: [],
     zones: [{ zoneId: 'zone', name: 'example.test' }],
     dnsRecordAction: { pluginId: 'happier.deploy.cloudflare', localId: 'records-create' } } }));
@@ -384,6 +388,10 @@ async function addPendingRecords(records: readonly (readonly [name: string, type
     await settle(`${rowId}.provider-domain`);
     await screen.pressByTestIdAsync(`${rowId}.provider-domain.dnsProvider`);
     await settle(`${rowId}.dns.form`);
+    if (refreshedRevision !== undefined) {
+      await seedDomains(detail.environment.id, [{ ...pending, domain: { ...pending.domain, revision: refreshedRevision } }]);
+      await act(async () => { await controller.refreshDemanded(); });
+    }
     const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
     await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account',
       account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'dns-account' } }, null));
@@ -392,7 +400,7 @@ async function addPendingRecords(records: readonly (readonly [name: string, type
     await screen.pressByTestIdAsync(`${rowId}.dns.save`);
     await vi.waitFor(() => expect(createDomainDns).toHaveBeenCalledOnce());
   } catch (error) { await close(); throw error; }
-  return { screen, close, text: () => screen.getTextContent(), formOpen: () => screen.findByTestId(`${rowId}.dns.form`) !== null };
+  return { screen, close, createDomainDns, text: () => screen.getTextContent(), formOpen: () => screen.findByTestId(`${rowId}.dns.form`) !== null };
 }
 
 /** What a refused Action answers with, as the Home delivers it. */
@@ -791,6 +799,37 @@ describe('Environment → Domains: add form (P6)', () => {
         }
       } finally { await screen.unmount(); controller.retire(); }
     }
+  });
+
+  it('closes the DNS records form when an open Domain disappears from the inventory', async () => {
+    const detail = platformDetail();
+    const pending = domain('provider-domain', 'app.example.test', { target: { kind: 'provider' }, healthCheck: undefined,
+      providerObservation: { v: 1, hostname: 'app.example.test', state: 'pending',
+        dns: [{ type: 'CNAME', name: 'app.example.test', value: 'cname.vercel-dns.com' }] } });
+    const rowId = 'project-deployments.environment.domains';
+    const createDomainDns = vi.fn();
+    const { screen, controller, settle } = await renderDomains(detail, [pending], {
+      ...domainActions(detail), createDomainDns, inspectPlatformTarget: vi.fn<DomainIngressInspection>(),
+    });
+    try {
+      await settle(`${rowId}.provider-domain`);
+      await screen.pressByTestIdAsync(`${rowId}.provider-domain.dnsProvider`);
+      expect(await settle(`${rowId}.dns.form`)).not.toBeNull();
+      await seedDomains(detail.environment.id, []);
+      await act(async () => { await controller.refreshDemanded(); });
+      await vi.waitFor(() => expect(screen.findByTestId(`${rowId}.provider-domain`)).toBeNull());
+      expect(screen.findByTestId(`${rowId}.dns.form`)).toBeNull();
+      expect(createDomainDns).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('uses the refreshed Domain revision when writing records from the open form', async () => {
+    const { createDomainDns, close } = await addPendingRecords([['app.example.test', 'CNAME']], () => ({
+      ok: true, domainId: 'provider-domain', records: [{ name: 'app.example.test.', type: 'CNAME', result: { kind: 'configured' } }],
+    }), 2);
+    try {
+      expect(createDomainDns.mock.calls[0]?.[0]).toMatchObject({ expectedDomainRevision: 2 });
+    } finally { await close(); }
   });
 
   it.each([['configured', false], ['unknown', true]] as const)('keeps the record picker open with the reason unless every record was accepted (%s)', async (kind, open) => {

@@ -183,6 +183,8 @@ describe('Projects → All deployments', () => {
 
       listView.mockClear();
       await screen.update(<Page controller={controller} view="domains" />);
+      const header = screen.root.findAll(node => node.props.testID === 'all-deployments.header' && 'search' in node.props)[0]!;
+      expect(header.props.search).toBeNull();
       expect(listView).toHaveBeenCalledTimes(0);
       expect(spaceHeader).toHaveBeenCalledTimes(0);
     } finally {
@@ -824,6 +826,31 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       controller.retire();
     }
   });
+  it('clears the Databases heading count when a definitive refusal drops populated rows', async () => {
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const shop = createDeploymentEnvironmentHeaderV1({ id: 'env-shop', projectSourceId: 'source-shop' });
+    const original = createDeploymentEnvironmentDetailV1().content;
+    const content = { ...original, template: { ...original.template!, data: [{ service: 'shop-db', engine: 'postgres' as const }] } };
+    let failure: null | 'machine_offline' | 'deployment_access_denied' = null;
+    const { controller } = controllerFor(() => page([]), {
+      listDataServicePage: async () => failure
+        ? { ok: false, failure: { code: failure, retryable: failure === 'machine_offline' } }
+        : { ok: true, value: { nextCursor: null, items: [{ environment: shop, content, title: 'Production' }] } },
+    });
+    const screen = await renderScreen(<Page controller={controller} view="databases" />);
+    const count = t('projects.deployments.services.countDatabases', { count: 1 });
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(count));
+      failure = 'machine_offline';
+      await act(async () => { await controller.refreshDemanded(); });
+      expect(screen.getTextContent()).toContain(count);
+      failure = 'deployment_access_denied';
+      await act(async () => { await controller.refreshDemanded(); });
+      await vi.waitFor(() => expect(screen.findHostByTestId('services.databases.error')).not.toBeNull());
+      expect(screen.getTextContent()).not.toContain(count);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('moves past a page of Environments without databases to the page that has them (the read pages every Environment)', async () => {
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
     const bare = createDeploymentEnvironmentHeaderV1({ id: 'env-bare', projectSourceId: 'source-bare' });

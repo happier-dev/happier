@@ -712,6 +712,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
             <Text style={deploymentSheetStyles.lead}>{t('projects.deployments.databaseConnectLead')}</Text>
             <DeploymentEnvironmentChooser
               controller={controller}
+              lifetime={lifetime}
               testID="project-deployments.connect.destination"
               title={t('projects.deployments.databaseConnectDestination')}
               eligible={(row) => row.environment.id !== source.environment.id && row.environment.capabilities.manage}

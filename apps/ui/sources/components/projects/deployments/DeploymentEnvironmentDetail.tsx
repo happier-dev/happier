@@ -1420,7 +1420,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           if (!props.promote || !activeReceipt || !promotionTarget) return;
           const { showDeploymentPromotionSheet } = await import('./DeploymentPromotionSheet');
           showDeploymentPromotionSheet({
-            controller: props.controller, serverId: props.serverId, sourceEnvironmentId: detail.environment.id,
+            controller: props.controller, lifetime: props.lifetime, serverId: props.serverId, sourceEnvironmentId: detail.environment.id,
             sourceDeploymentId: activeReceipt.deployment.id, target: promotionTarget,
             production: { source: detail.environment, create: props.onCreateProduction },
             name: environmentContent.name, version: servingVersion ?? activeReceipt.deployment.id,

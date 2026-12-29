@@ -1,5 +1,6 @@
 import { DeploymentAddReview, showDeploymentAppSourcesSheet } from './DeploymentAddReview';
 import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
+import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { ProjectSourceWorkspaceChoice, useProjectSourceWorkspaceChoice } from '@/components/projects/sources/ProjectSourceWorkspaceChoice';
 import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 import { randomUUID } from '@/platform/randomUUID';
@@ -76,6 +77,7 @@ import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protoc
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { DeploymentManagedDataSheet, type DeploymentManagedDataInput } from './DeploymentManagedData';
 import { showManagedDatabaseWriteRebind } from './DeploymentWorkbenchReview';
+import { prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import { useDeploymentChangePress, useDeploymentPress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
 import {
@@ -201,6 +203,11 @@ export function DeploymentDatabasePage(
     return () => { operation.abort(); rebindLifetime.current = null; };
   }, [lifetime, presented, props.environmentId, selectedManagedLink]);
   const projectSourceId = detail?.environment.projectSourceId ?? null;
+  const deploySource = useProjectSource(
+    presented && database?.kind === 'selfHosted' && database.neverDeployed
+      && detail?.content?.definition.kind === 'repository' ? lifetime : null,
+    projectSourceId,
+  );
   const actions = React.useMemo(
     () =>
       lifetime && projectSourceId
@@ -459,10 +466,13 @@ export function DeploymentDatabasePage(
                 busy: deployPress.running,
                 disabled: deployPress.running || deployPress.reviewPending,
                 onPress: () => {
-                  void deployPress.press(() => deployAction({
-                    environmentId: detail.environment.id,
-                    targetLinkId: availability.targetLinkId,
-                  }));
+                  void deployPress.press(async () => {
+                    if (lifetime) await prepareDeploymentSourceCheckout(lifetime, detail, deploySource.resolveSource);
+                    return deployAction({
+                      environmentId: detail.environment.id,
+                      targetLinkId: availability.targetLinkId,
+                    });
+                  });
                 },
               } : backAction}
               {...(canDeploy ? { secondaryAction: backAction } : {})}

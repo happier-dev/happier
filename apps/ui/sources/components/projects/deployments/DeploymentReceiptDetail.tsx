@@ -694,7 +694,7 @@ export const DeploymentReceiptDetail = React.memo(
     const onPromoteMenu = () => {
       if (!environmentValue || !promotionTarget || !promote) return;
       showDeploymentPromotionSheet({
-        controller: props.controller, serverId: props.serverId,
+        controller: props.controller, lifetime: props.lifetime, serverId: props.serverId,
         target: promotionTarget, initialDestination: promotionDestination.current,
         ...(environmentValue.environment.protection === 'nonProduction'
           ? { production: { source: environmentValue.environment, create: props.onCreateProduction } } : {}),

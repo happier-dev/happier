@@ -57,7 +57,11 @@ type RunningGlanceProps = Readonly<{
  * the Services pane or the explicit Local services glance; this default section acquires no daemon watch.
  */
 export function RunningGlance(props: RunningGlanceProps) {
-  if (props.measurementOnly) return null;
+  if (props.measurementOnly) {
+    return <WidgetFrame testID={props.testID} presentation={props.presentation} frameStyle={props.frameStyle}
+      placement="companion" mark="play" title={t('sessionCompanion.sections.running')}
+      body={{ kind: 'loading', accessibilityLabel: t('common.loading') }} />;
+  }
   return <RunningLiveGlance {...props} />;
 }
 

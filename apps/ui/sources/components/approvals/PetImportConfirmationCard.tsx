@@ -18,6 +18,10 @@ import { usePetSelectionAction } from '@/components/pets/source/usePetSelectionA
 import { usePetSpritesheetSourceResult } from '@/components/pets/render/usePetSpritesheetSource';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { Modal } from '@/modal';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { useStorage } from '@/sync/domains/state/storage';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -84,6 +88,9 @@ export const PetImportConfirmationCard = React.memo(
     const addedPet = outcome?.kind === 'added' && state?.kind !== 'removed' ? outcome.pet : null;
     const wearPet = React.useMemo(() => (addedPet ? createAccountPetReferenceV1(addedPet) : null), [addedPet]);
     const selectPet = usePetSelectionAction();
+    const selectionScope = useStorage(storage => storage.settingsScope);
+    const onSelectionHome = props.serverId === null
+      || (selectionScope != null && areServerProfileIdentifiersEquivalent(props.serverId, selectionScope.serverId));
     const open = usePetSettingsOpeners();
     const name = validation.manifest.displayName;
     const outcomeProps = state ? {
@@ -92,10 +99,12 @@ export const PetImportConfirmationCard = React.memo(
       sourceTitle: machine ?? t('runs.unknownMachine'),
       size: phone ? ('normal' as const) : ('small' as const),
       ...(wearPet ? { wearPet } : {}),
-      ...(addedPet ? { onMakeCompanion: () => fireAndForget(
-        selectPet({ petRef: { kind: 'accountPet', accountPetId: addedPet.accountPetId } }),
-        { tag: 'PetImportConfirmationCard.companion' },
-      ) } : {}),
+      ...(addedPet && onSelectionHome ? { onMakeCompanion: () => fireAndForget((async () => {
+        const result = await selectPet({ petRef: { kind: 'accountPet', accountPetId: addedPet.accountPetId } });
+        if (!result.ok && result.errorCode !== 'approval_canceled' && result.errorCode !== 'approval_required') {
+          Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(result, t('common.requestFailed')) ?? t('common.requestFailed'));
+        }
+      })(), { tag: 'PetImportConfirmationCard.companion' }) } : {}),
       ...(onUndo ? { onUndo } : {}),
       onOpenSettingsPets: open.pets,
       onOpenFeatures: open.features,

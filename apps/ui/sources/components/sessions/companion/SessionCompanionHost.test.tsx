@@ -218,6 +218,16 @@ describe('SessionCompanionHost (mounted, desktop/tablet)', () => {
         expect(renderer.findByTestId('session-companion-content')).not.toBeNull();
     });
 
+    it('measures a cold Running-only rail through its passive frame', async () => {
+        storedPreference.value = { ...storedPreference.value as object, items: [{ kind: 'builtin', id: 'running' }] };
+        const renderer = await render({ sessionId: 'session-running-only', paneScopeId: 'session:session-running-only' });
+        expect(renderer.findByTestId('session-companion-reserved-rail')).toBeNull();
+        expect(renderer.findHostByTestId('session-companion-measurement-content-glance-builtin:running')).not.toBeNull();
+        const item = renderer.findByTestId('session-companion-measurement-content-item-builtin:running');
+        React.act(() => item?.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 240, height: 100 } } }));
+        expect(renderer.findByTestId('session-companion-reserved-rail')).not.toBeNull();
+    });
+
     it('measures outer rail bounds and stabilizes repeated cold/visible layout cycles at the readable child floor', async () => {
         const openFullSurface = vi.fn();
         const renderer = await render({

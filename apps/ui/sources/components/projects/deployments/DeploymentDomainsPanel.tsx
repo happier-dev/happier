@@ -200,7 +200,11 @@ export function DeploymentDomainsPanel(
   const draftKey = inlineAddDraftKey(props.controller.scope, props.environmentId, 'domains');
   const [addRequested, setAdding] = useInlineAddDraftField(draftKey, INLINE_ADD_OPEN, false);
   const adding = canAdd && addRequested;
-  const [dnsFor, setDnsFor] = React.useState<DomainItem | null>(null);
+  const [dnsDomainId, setDnsDomainId] = React.useState<string | null>(null);
+  const dnsFor = items.find(item => item.domain.id === dnsDomainId);
+  React.useEffect(() => {
+    if (dnsDomainId !== null && !dnsFor && domains.snapshot.status === 'ready') setDnsDomainId(null);
+  }, [dnsDomainId, dnsFor, domains.snapshot.status]);
   const [checkSetup, setCheckSetup] = React.useState<Readonly<{ item: DomainItem }> | null>(null);
   const refresh = domains.refresh;
   const onSettled = React.useCallback(() => {
@@ -356,7 +360,7 @@ export function DeploymentDomainsPanel(
   const canBind = setBindings !== undefined && content !== null;
   const missingFor = React.useCallback((item: DomainItem) => missingCredentials(item, bound), [bound]);
   const canCheck = manage && !!editing && !!props.healthSetup;
-  const addDnsRecords = useEventCallback((item: DomainItem) => setDnsFor(item));
+  const addDnsRecords = useEventCallback((item: DomainItem) => setDnsDomainId(item.domain.id));
   const canWriteDns = manage && !!editing?.actions.createDomainDns && !!editing.actions.inspectPlatformTarget;
   const canVerify = deploy && !!editing;
   const canRemove = manage && !!editing;
@@ -368,7 +372,7 @@ export function DeploymentDomainsPanel(
   } : null, [addDnsRecords, adopt, canAdd, canBind, canCheck, canRemove, canVerify, canWriteDns, checkAgain, checkHealth, choose, configureChecks, missingFor, remove, verify]);
   // An add's outcome shows inside the open form, beside the Add domain the person pressed.
   const addOutcome = adding && change.outcomeAt === ADD_AT;
-  const dnsOutcome = dnsFor !== null && change.outcomeAt === DNS_AT;
+  const dnsOutcome = dnsFor !== undefined && change.outcomeAt === DNS_AT;
   const addAction = canAdd && !adding ? (
     <SectionActionButton
       testID="project-deployments.environment.domains.add"
@@ -504,12 +508,12 @@ export function DeploymentDomainsPanel(
               {outcome.kind === 'refused' ? <DomainDnsRecordOutcomes details={outcome.failure?.details} /> : null}
             </>
           ) : null}
-          onCancel={() => setDnsFor(null)}
+          onCancel={() => setDnsDomainId(null)}
           onCreate={async (dns) => {
             const created = await press(async () => settleDomainDnsRecords(await editing.actions.createDomainDns!({
               environmentId: props.environmentId, expectedRevision: editing.environmentRevision, domainId: dnsFor.domain.id,
               expectedDomainRevision: dnsFor.domain.revision, dns })), DNS_AT);
-            if (created) setDnsFor(null);
+            if (created) setDnsDomainId(null);
           }}
         />
       ) : null}

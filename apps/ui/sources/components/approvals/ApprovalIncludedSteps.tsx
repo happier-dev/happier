@@ -1,7 +1,7 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { HostReviewedChildrenPlanV1Schema } from '@happier-dev/protocol/actions/executor/hostReviewedChildrenV1';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { DeploymentDomainDnsRecordInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
 import { presentManagedAcquireStep } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 
@@ -73,22 +73,13 @@ function readStepMachineIds(input: unknown): readonly string[] {
  * plan: a plan it would not replay folds nothing, so the page names nothing.
  */
 export function readApprovalIncludedSteps(preview: unknown): readonly IncludedStep[] {
-  const plan = readObject(readObject(preview)?.hostReviewedChildren);
-  if (!plan || !Array.isArray(plan.children) || Object.keys(plan).some((key) => key !== 'children')) return [];
-  const children: readonly unknown[] = plan.children;
-  const steps: IncludedStep[] = [];
-  for (const child of children) {
-    const entry = readObject(child);
-    const builtIn = ActionIdSchema.safeParse(entry?.action);
-    const plugin = builtIn.success ? null : PluginContributionIdentityV1Schema.safeParse(entry?.action);
-    const action = builtIn.success ? builtIn.data : plugin?.success ? plugin.data : null;
-    if (!action || typeof entry?.role !== 'string' || !entry.role
-      || Object.keys(entry).some((key) => key !== 'action' && key !== 'role' && key !== 'input' && key !== 'scopeInput')) return [];
-    const machineIds = readStepMachineIds(entry.input === undefined ? entry.scopeInput : entry.input);
-    steps.push({ action, role: entry.role, input: entry.input,
-      machineIds: entry.input === undefined && machineIds.length === 0 ? null : machineIds, keepsOn: readKeepsOn(action, entry.input) });
-  }
-  return steps;
+  const plan = HostReviewedChildrenPlanV1Schema.safeParse(readObject(preview)?.hostReviewedChildren);
+  if (!plan.success) return [];
+  return plan.data.children.map(({ action, role, input, scopeInput }) => {
+    const machineIds = readStepMachineIds(input === undefined ? scopeInput : input);
+    return { action, role, input, machineIds: input === undefined && machineIds.length === 0 ? null : machineIds,
+      keepsOn: readKeepsOn(action, input) };
+  });
 }
 
 /**

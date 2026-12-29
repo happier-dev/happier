@@ -217,6 +217,7 @@ async function renderDatabase(
     databaseRuntimeName?: string;
     countEnvironmentAcquisitions?: boolean;
     neverDeployed?: boolean;
+    observeFirstCheckout?: () => void;
     noRuntimeLink?: boolean;
     detached?: boolean;
     /** Open from the Project Source route with a saved Workflow to link. */
@@ -247,6 +248,7 @@ async function renderDatabase(
     plainPasswordCredential?: boolean;
     /** Register workflow.run.start for Cross-Machine Connect tests. */
     connectWorkflow?: boolean;
+    connectForeignHome?: boolean;
     connectAcrossProjects?: boolean;
     /** Publish a joined private network with absent base firewall table and answer machines.setup.plan. */
     connectPrivateNetworkBaseSetup?: boolean;
@@ -335,6 +337,20 @@ async function renderDatabase(
   });
   const base = createDeploymentEnvironmentDetailV1();
   const environmentId = base.environment.id;
+  if (input.connectForeignHome) {
+    const member = base.targetLinks[0]!.targetLink.members[0]!;
+    const namedMachine = (host: string) => {
+      const fixture = createMachineFixture({ id: member.machineId, activeAt: Date.now() });
+      return { ...fixture, metadata: { ...fixture.metadata!, host } };
+    };
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [namedMachine('Correct Machine')]);
+    const other = await homes.addHome({ name: 'Other', serverUrl: 'https://other-database-home.test',
+      serverIdentityId: `srv_${'9'.repeat(32)}`, accountId: 'other-account', currentAccount: true });
+    const otherAccount = await captureLazyActionAccountContext(other);
+    try {
+      await publishMachineInventoryForTest(otherAccount.accountLifetime.scope, [namedMachine('Wrong Machine')]);
+    } finally { otherAccount.dispose(); }
+  }
   machineRpc.read.mockReset().mockRejectedValue(new Error('controller_unavailable'));
   const local = input.localMoveBackup ? BACKUP_PLUGIN_MANIFEST.contributes.backupDestinations?.find(entry => entry.resticTransport === 'local') : undefined;
   if (input.localMoveBackup) {
@@ -470,6 +486,37 @@ async function renderDatabase(
     homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}/deployments`, { body: {
       ok: true, items: [], nextCursor: null,
     } });
+  }
+  if (input.observeFirstCheckout) {
+    const { OpenProjectInputV1Schema } = await import('@happier-dev/protocol/projects/openProjectV1');
+    const sourceId = detail.environment.projectSourceId;
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+      id: machineId, installationId: 'installation-a', activeAt: Date.now(),
+      metadata: { host: 'devbox', platform: 'linux', homeDir: '/home/me', happyHomeDir: '/home/me/.happier', happyCliVersion: '0.0.0' },
+    })]);
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture() });
+    homes.answer(serverId, `GET /v1/projects/sources/${sourceId}`, {
+      body: { ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'Database app',
+        owner: { kind: 'account', accountId: account.accountId }, audience: [], createdByAccountId: account.accountId,
+        repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+          repository: { nameWithOwner: 'owner/app' }, protocol: 'https' } } },
+    });
+    const reviewDigest = 'R'.repeat(43);
+    await answerExternalActionAccountForHome(homes, serverId, { machineId, installationId: 'installation-a',
+      actionId: 'projects.open', tokenEpoch: 0, requesterInvocation: 'optional',
+      failure: result => typeof result === 'object' && result !== null && 'reviewRequired' in result
+        ? { errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+            details: { review: { actionArgs: result.reviewRequired, preview: { summary: 'Clone /home/me/src/app' } }, reviewDigest } }
+        : null,
+      execute: (raw, context) => {
+        const operand = OpenProjectInputV1Schema.parse(raw);
+        expect(operand).toMatchObject({ machineId, source: { kind: 'source', id: sourceId }, materialization: { kind: 'clone' } });
+        if (context.invocation?.presentUserConfirmation?.reviewDigest !== reviewDigest) return { reviewRequired: operand };
+        input.observeFirstCheckout?.();
+        return { kind: 'opened', workspace: { serverId, machineId, workspaceId: 'checkout', rootPath: '/home/me/src/app' },
+          directory: '/home/me/src/app', setup: 'approvalRequired' };
+      },
+    });
   }
   const moved = createDeploymentEnvironmentDetailV1({
     environment: { ...detail.environment, id: 'database-dedicated', revision: 3, runtimeTargetLinkId: 'target-database-dedicated',
@@ -3069,6 +3116,19 @@ describe('Environment → Data → Database page (P9)', () => {
     }
   });
 
+  it('names the Connect destination using the database Home when Machine IDs collide', async () => {
+    const view = await renderDatabase({ shared: true, connectWorkflow: true, connectAcrossProjects: true, connectForeignHome: true });
+    try {
+      expect(await view.settle(`${page}.connect`)).not.toBeNull();
+      await view.screen.pressByTestIdAsync(`${page}.connect`);
+      const id = 'project-deployments.connect.destination:environment-web';
+      expect(await view.settle(id)).not.toBeNull();
+      const { Item } = await import('@/components/ui/lists/Item');
+      const row = view.screen.findAllByType(Item).find(node => node.props.testID === id);
+      expect(row?.props.subtitle).toContain('Correct Machine');
+    } finally { await view.dispose(); }
+  });
+
   it('connects a database to an app in another Project through the one-review composed Workflow', async () => {
     const view = await renderDatabase({ shared: true, connectWorkflow: true, connectAcrossProjects: true });
     try {
@@ -3788,6 +3848,7 @@ describe('Environment → Data → Database page (P9)', () => {
     const view = await renderDatabase({
       readDatabaseAutomations: true,
       neverDeployed: true,
+      storedDefinition: true,
       deploy: deploy as never,
       onOpenReceipt,
     });
@@ -3805,6 +3866,43 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally {
       await view.dispose();
     }
+  });
+
+  it('withholds the first database Deploy when its repository checkout cannot be prepared', async () => {
+    const deploy = vi.fn(async () => ({ ok: true as const, deploymentId: 'deployment-first' }));
+    const view = await renderDatabase({ readDatabaseAutomations: true, neverDeployed: true, deploy });
+    try {
+      expect(await view.settle(`${page}.deploy`)).not.toBeNull();
+      await view.screen.pressByTestIdAsync(`${page}.deploy`);
+      expect(deploy).not.toHaveBeenCalled();
+    } finally { await view.dispose(); }
+  });
+
+  it('reviews a fresh database checkout and deploys once after acceptance', async () => {
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+    const effects: string[] = [];
+    const deploy = vi.fn(async () => { effects.push('deploy'); return { ok: true as const, deploymentId: 'first' }; });
+    const view = await renderDatabase({ readDatabaseAutomations: true, neverDeployed: true, deploy,
+      observeFirstCheckout: () => { effects.push('open'); } });
+    const approve = 'actions.confirmation-review.decision-approve';
+    const reject = 'actions.confirmation-review.decision-reject';
+    try {
+      expect(await view.settle(`${page}.deploy`)).not.toBeNull();
+      act(() => { view.screen.pressByTestId(`${page}.deploy`); });
+      expect(await view.settle(reject), JSON.stringify({ text: view.screen.getTextContent(),
+        requests: view.requests().map(request => request.path).filter(path => /project|actions/.test(path)), effects })).not.toBeNull();
+      await view.screen.pressByTestIdAsync(reject);
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId(reject)).toBeNull());
+      expect(effects).toEqual([]);
+
+      act(() => { view.screen.pressByTestId(`${page}.deploy`); });
+      expect(await view.settle(approve)).not.toBeNull();
+      expect(effects).toEqual([]);
+      await view.screen.pressByTestIdAsync(approve);
+      await waitForHomeGovernance(() => expect(effects).toEqual(['open', 'deploy']));
+      expect(deploy).toHaveBeenCalledOnce();
+    } finally { await view.dispose(); }
   });
 
   it('offers an authored upload destination without guessing the database from its backup source id', async () => {

@@ -99,6 +99,30 @@ describe('the Session pet card after Keep (R12 §16: the Store listing\'s outcom
     expect(screen.findByTestId('card:undo')).not.toBeNull();
   });
 
+  it('only offers Make companion on the Home that returned the pet receipt', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const before = storage.getState().settingsScope;
+    const served = await serveActionHomes({ homes: [
+      { key: 'origin', serverUrl: 'https://pet-origin.test', accountId: 'alice' },
+      { key: 'other', serverUrl: 'https://pet-other.test', accountId: 'bob' },
+    ], route: () => undefined });
+    const origin = served.homes.origin!.profileId;
+    try {
+      storage.setState({ settingsScope: { serverId: origin, accountId: 'alice' } });
+      const screen = await renderScreen(<PetImportConfirmationCard serverId={origin} testID="card"
+        confirmation={confirmation({ kind: 'added', pet, reused: true })} />);
+      expect(screen.findByTestId('card:companion')).not.toBeNull();
+      await act(async () => storage.setState({ settingsScope: { serverId: served.homes.other!.profileId, accountId: 'bob' } }));
+      expect(screen.findByTestId('card:companion')).toBeNull();
+      await act(async () => storage.setState({ settingsScope: { serverId: origin, accountId: 'alice' } }));
+      expect(screen.findByTestId('card:companion')).not.toBeNull();
+    } finally {
+      storage.setState({ settingsScope: before });
+      await standardCleanup();
+      await served.dispose();
+    }
+  });
+
   it('offers no Undo for a reused pet, so the pet you already had survives', async () => {
     const screen = await renderScreen(<PetImportConfirmationCard serverId={null} testID="card"
       confirmation={confirmation({ kind: 'added', pet, reused: true })} />);

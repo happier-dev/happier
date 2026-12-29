@@ -239,7 +239,7 @@ export function ServicesDatabasesView(
   const countParts = React.useMemo(() => read.snapshot.value ? [
     rows.length > 0 ? t('projects.deployments.services.countDatabases', { count: rows.length }) : null,
     uncovered > 0 ? { text: t('projects.deployments.notBackedUpCount', { count: uncovered }), tone: 'warning' as const } : null,
-  ] : null, [read.snapshot.value, rows.length, uncovered]);
+  ] : read.snapshot.status === 'unavailable' ? [] : null, [read.snapshot.status, read.snapshot.value, rows.length, uncovered]);
   useReportViewCount('databases', countParts, props.onCount, uncovered);
   if (!read.snapshot.value) {
     return read.snapshot.status === 'unavailable' ? (
@@ -372,7 +372,7 @@ export function ServicesDomainsView(
     attached: isDeploymentDomainAttachedV1(item.domain, item.environment) })), [domainItems]);
   // The page head's count line (lab svcDom): how many addresses, then the ones that need the person, by their need.
   const countParts = React.useMemo(() => {
-    if (!read.snapshot.value) return null;
+    if (!read.snapshot.value) return read.snapshot.status === 'unavailable' ? [] : null;
     const needs = items.map(item => deploymentDomainNeedKind(item, item.attached));
     const waiting = needs.filter((need) => need === 'waitingForDns').length;
     const unreachable = needs.filter((need) => need === 'notReachable').length;
@@ -382,7 +382,7 @@ export function ServicesDomainsView(
       waiting > 0 ? { text: t('projects.deployments.editors.domainsWaitingForDns', { count: waiting }), tone: 'warning' as const } : null,
       unreachable > 0 ? { text: t('projects.deployments.editors.domainsNotReachable', { count: unreachable }), tone: 'danger' as const } : null,
     ];
-  }, [items, read.snapshot.value]);
+  }, [items, read.snapshot.status, read.snapshot.value]);
   // The Domains tab's needs-you count: the addresses its count line says need the person.
   const domainsNeedYou = React.useMemo(() => items.filter((item) => {
     const need = deploymentDomainNeedKind(item, item.attached);

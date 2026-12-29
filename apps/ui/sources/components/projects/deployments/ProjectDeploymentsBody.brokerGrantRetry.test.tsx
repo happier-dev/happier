@@ -84,3 +84,24 @@ describe('Project deployments removal', () => {
         }
     });
 });
+
+it('carries a detailed withdrawal refusal through Retry, and leaves canceled review idle', async () => {
+    const { DeploymentBrokerGrantWithdrawRow } = await import('./DeploymentBrokerGrantWithdrawal');
+    const { requireActionSuccess } = await import('@/sync/ops/actions/actionResult');
+    const close: DeploymentBrokerGrantCloseV1 = { operation: 'grant.close', homeId: 'home', accountId: 'account-owner',
+        resourceId: 'broker:grant:6f1d0c52-8d3e-4b7a-9f61-2c4e5a7b8d90', projectSourceId: 'source-app',
+        environmentId: 'environment-staging', targetLinkId: 'target-link' };
+    const withdraw = vi.fn(async () => {})
+        .mockImplementationOnce(async () => { requireActionSuccess({ ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' }); })
+        .mockImplementationOnce(async () => { requireActionSuccess({ ok: false, errorCode: 'secret_missing', error: 'secret_missing',
+            details: { deployable: false, missingRequiredSecretNames: ['GRANT_KEY'] } }); });
+    const screen = await renderScreen(<DeploymentBrokerGrantWithdrawRow close={close} withdrawBrokerGrant={withdraw} platform="Example" testID="withdraw" />);
+    try {
+        await screen.pressByTestIdAsync('withdraw');
+        expect(screen.getTextContent()).toContain(t('projects.deployments.platformLink.grantWithdraw'));
+        await screen.pressByTestIdAsync('withdraw');
+        expect(screen.getTextContent()).toContain('GRANT_KEY');
+        await screen.pressByTestIdAsync('withdraw');
+        expect(screen.findHostByTestId('withdraw.done')).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
