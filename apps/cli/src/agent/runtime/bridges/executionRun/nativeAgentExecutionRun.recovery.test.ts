@@ -19,10 +19,7 @@ type RecoveryResult = Readonly<{ status: 'continue'; input: string; prepareResum
     | Readonly<{ status: 'failed' }>;
 
 describe('native Session Run recovery before terminalization', () => {
-    function fixture(prepareRuntimeFailureRecovery: (input: Readonly<{
-        diagnostic: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'];
-        providerSessionId: string; interruptedOriginId: string; signal: AbortSignal;
-    }>) => Promise<RecoveryResult>, behavior: Readonly<{
+    function fixture(prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>, behavior: Readonly<{
         resumeFailure?: Error;
         holdContinuation?: boolean;
         observeNativeTurnIds?: boolean;

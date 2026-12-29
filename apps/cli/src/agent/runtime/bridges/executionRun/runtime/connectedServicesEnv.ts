@@ -111,7 +111,7 @@ export type ResolvedExecutionRunConnectedServicesEnv = Readonly<{
     recoverRejectedStart: (classification: ConnectedServiceRuntimeFailureClassification) => Promise<boolean>;
     refreshRuntimeAuth: RuntimeAuthRefreshViaDaemon;
     recoverRuntimeFailure: (input: Parameters<NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>>[0]) => ReturnType<typeof recoverExecutionRunConnectedServiceRuntimeFailure>;
-    rematerializeForRecovery: (nativeResumeId: string) => Promise<ResolvedExecutionRunConnectedServicesEnv>;
+    rematerializeForRecovery: (nativeResumeId: string | null) => Promise<ResolvedExecutionRunConnectedServicesEnv>;
     completeRuntimeTurn: () => Promise<void>;
 }>;
 
@@ -289,7 +289,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
     cwd: string;
     modelId?: string;
     deps?: MaterializationDeps;
-    recovery?: Readonly<{ activationId: string; nativeResumeId: string }>;
+    recovery?: Readonly<{ activationId: string; nativeResumeId: string | null }>;
 }>): Promise<ResolvedExecutionRunConnectedServicesEnv | null> {
     params.signal?.throwIfAborted();
     const backendId = params.backendId.trim();

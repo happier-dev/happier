@@ -329,7 +329,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     /** Shared daemon recovery, bound to this Run's current materialization. */
     prepareRuntimeFailureRecovery?: (input: Readonly<{
         diagnostic: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'];
-        providerSessionId: string;
+        providerSessionId: string | null;
         interruptedOriginId: string;
         signal: AbortSignal;
         onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void;

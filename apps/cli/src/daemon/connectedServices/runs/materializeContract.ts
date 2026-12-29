@@ -89,7 +89,7 @@ export const ConnectedServiceRunMaterializeRequestSchema = z.strictObject({
     /** Prepare only the requester's own native home. It selects no account and grants no custody. */
     requesterHome: z.optional(z.literal(true)),
     /** Exact retained activation replacement; never a fresh launch or parent Session resume. */
-    recovery: z.optional(z.strictObject({ activationId: z.string().check(z.uuid()), nativeResumeId: z.string().check(z.trim(), z.minLength(1)) })),
+    recovery: z.optional(z.strictObject({ activationId: z.string().check(z.uuid()), nativeResumeId: z.nullable(z.string().check(z.trim(), z.minLength(1))) })),
 });
 export type ConnectedServiceRunMaterializeRequest = z.infer<typeof ConnectedServiceRunMaterializeRequestSchema>;
 
@@ -141,7 +141,7 @@ export type ConnectedServiceRunRuntimeAuthRefreshHandler = (
 
 export const ConnectedServiceRunRuntimeFailureRecoveryRequestSchema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ConnectedServiceRunReleaseRequestSchema, {
     registration: z.optional(ExecutionRunConnectedServicesRegistrationV1Schema),
-    nativeResumeId: z.string().check(z.trim(), z.minLength(1)),
+    nativeResumeId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
     interruptedOriginId: z.string().check(z.trim(), z.minLength(1)),
     classification: z.optional(z.pipe(z.unknown(), z.transform((value, ctx) => {
         const classification = sanitizeConnectedServiceRuntimeFailureClassification(value);

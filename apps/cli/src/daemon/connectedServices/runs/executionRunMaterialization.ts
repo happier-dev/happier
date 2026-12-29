@@ -200,7 +200,7 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
     recordRuntimeTurnCompleted?: (input: Readonly<{ runId: string }>) => Promise<void>;
     classifyRuntimeFailure?: (input: Readonly<{ target: ConnectedServiceRuntimeTarget; diagnostic: unknown }>) => Promise<ConnectedServiceRuntimeFailureClassification | null>;
     recoverRuntimeFailure?: (input: Readonly<{
-        runId: string; parentSessionId: string | null; nativeResumeId: string; interruptedOriginId: string;
+        runId: string; parentSessionId: string | null; nativeResumeId: string | null; interruptedOriginId: string;
         requesterSessionBootstrap?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'];
         selection: ConnectedServiceChildSelection; classification: ConnectedServiceRuntimeFailureClassification;
         refreshCredential(): ReturnType<ConnectedServiceRunRuntimeAuthRefreshHandler>;
@@ -1003,8 +1003,8 @@ export function createExecutionRunConnectedServicesBridge(
                     ?? retainedRun.state.backendId) !== agentId)) {
                 return blocked('Retained execution-run identity does not match this materialization.');
             }
-            const nativeResumeId = input.recovery?.nativeResumeId
-                ?? (retainedRun?.state.resumeHandle?.kind === 'provider_session.v1'
+            const nativeResumeId = input.recovery ? input.recovery.nativeResumeId
+                : (retainedRun?.state.resumeHandle?.kind === 'provider_session.v1'
                     ? retainedRun.state.resumeHandle.providerSessionId : null);
             const recoveryEntry = input.recovery ? retainedCleanupByRunKey.get(runKey) : null;
             if (input.recovery && (!recoveryEntry || recoveryEntry.activationId !== input.recovery.activationId
@@ -1081,8 +1081,8 @@ export function createExecutionRunConnectedServicesBridge(
                         sessionDirectory: input.cwd,
                         vendorResumeId: nativeResumeId,
                         allowQuotaExhaustedPoolLaunch: true,
-                        resumeReachabilityRequired: input.recovery !== undefined
-                            || Boolean(nativeResumeId && contributionLease.catalogEntry?.verifyResumeReachable),
+                        resumeReachabilityRequired: Boolean(nativeResumeId
+                            && (input.recovery || contributionLease.catalogEntry?.verifyResumeReachable)),
                         ...(input.modelId ? { modelId: input.modelId } : {}),
                         resolveQualifiedPurposeBindingSnapshot: (bindings) =>
                             resolveQualifiedPurposeBindingSnapshotForAgentSpawn({

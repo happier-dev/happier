@@ -326,12 +326,12 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
           await opened.dispose();
         }
       },
-      async startReview() {
+      async startReview(connectedServices: ClaudeReviewAuth = claudeSingleAccountBindings) {
         const instructions = 'Review the requested behavior';
         const started = await host!.start({
           sessionId, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
           modelId: engine.model, instructions, permissionMode: 'read_only',
-          retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', connectedServices: claudeSingleAccountBindings,
+          retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', connectedServices,
           resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } }),
           intentInput: ReviewStartInputSchema.parse({ ...(sessionId ? { sessionId } : {}), reviewers: [{ kind: 'engine', engineId: engine.agentId }],
             instructions, scope: 'changes', changeType: 'uncommitted', base: { kind: 'none' } }),
@@ -408,11 +408,12 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   }
 }
 type Ask = (method: string, input: Record<string, unknown>) => Promise<unknown>;
+type ClaudeReviewAuth = typeof claudeSingleAccountBindings | typeof claudeModelPoolBindings;
 type Computer = Readonly<{
   as(accountId: string): Ask;
   readEncryptedAs(accountId: string): Ask;
   startAsGuest: Ask;
-  startReview(): Promise<string>;
+  startReview(connectedServices?: ClaudeReviewAuth): Promise<string>;
   startOwnRun(): Promise<string>;
   startWorkflowRun(workflowRunId: string, localInputId: string): Promise<string>;
   restoreWorkflowRunWait: RestoreWorkflowRunWait;
@@ -564,6 +565,76 @@ async function finishWith(ask: Ask, engine: SimulatedEngine, runId: string, answ
   expect(String(latestToolResult).split(answer)).toHaveLength(2);
   expect(turnResult(run)).toEqual({ kind: 'text', value: latestToolResult });
 }
+
+async function refuseClaudeBeforeIdentity(engine: SimulatedEngine) {
+  const resetsAt = Math.ceil(Date.now() / 1_000) + 3;
+  const [window, refusal] = recording.cases['the five-hour limit is used up'].frames;
+  const rateLimitInfo = { ...window?.rate_limit_info, resetsAt };
+  await engine.vendor.replay!([{ ...refusal,
+    api_error_params: { ...refusal?.api_error_params, rate_limit_info: rateLimitInfo } }]);
+  return resetsAt * 1_000;
+}
+
+it.each([
+  { scope: 'Session', sessionId: RUNNER_SESSION, kind: 'single account' },
+  { scope: 'Session', sessionId: RUNNER_SESSION, kind: 'pool' },
+  { scope: 'detached', sessionId: null, kind: 'single account' },
+  { scope: 'detached', sessionId: null, kind: 'pool' },
+])('replays a refused first Claude $scope Review input without transcript proof on a $kind', ({ sessionId, kind }) =>
+  withClaudeEngine(engine => {
+    const singleAccount = kind === 'single account';
+    return withComputer(engine, async computer => {
+      const ask = computer.as(OWNER);
+      engine.vendor.withholdNextPromptIdentity();
+      const runId = await computer.startReview(singleAccount ? claudeSingleAccountBindings : claudeModelPoolBindings);
+      await prompted(ask, engine, runId, 1);
+      const resetAtMs = await refuseClaudeBeforeIdentity(engine);
+      if (singleAccount) {
+        await vi.waitFor(async () => {
+          const { run } = await readRun(ask, runId);
+          expect(run).toMatchObject({ status: 'running', usageLimitRecovery: { status: 'waiting' } });
+          expect(run.usageLimitRecovery?.nextCheckAtMs).toBeGreaterThanOrEqual(resetAtMs);
+        });
+      }
+      await prompted(ask, engine, runId, 2);
+      expect(computer.daemon.recoveryRequestsAtMs).toHaveLength(1);
+      const [first, second] = engine.vendor.prompts;
+      expect(second?.resumed).toBeNull();
+      expect(second?.text === first?.text).toBe(true);
+      expect(second!.conversation).not.toBe(first!.conversation);
+      expect(computer.logins.map(login => login && basename(login))).toEqual(['primary', singleAccount ? 'primary' : 'backup']);
+      const summary = 'The recovered Review found no issues';
+      await engine.vendor.say(JSON.stringify({ summary, findings: [] }));
+      await engine.vendor.finishTurn();
+      expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'succeeded' });
+      expect((await readRun(ask, runId)).structuredMeta).toMatchObject({
+        kind: 'review_findings.v2', payload: { summary, findings: [] },
+      });
+      expect(engine.vendor.prompts).toHaveLength(2);
+    }, undefined, sessionId, false, undefined, 'plain', undefined, { singleAccount });
+  }), 60_000);
+
+it.each(['output', 'tool use'] as const)('ends a detached Claude Review refused without identity after %s', work =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    engine.vendor.withholdNextPromptIdentity();
+    const runId = await computer.startReview(claudeModelPoolBindings);
+    await prompted(ask, engine, runId, 1);
+    if (work === 'output') {
+      await engine.vendor.say('I started reviewing the changes');
+    } else {
+      await engine.vendor.replay!([{
+        type: 'assistant', uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
+        message: { id: '$id', role: 'assistant', type: 'message',
+          content: [{ type: 'tool_use', id: 'toolu_review', name: 'Read', input: { file_path: 'README.md' } }] },
+      }]);
+    }
+    await refuseClaudeBeforeIdentity(engine);
+    expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'failed' });
+    expect((await readRun(ask, runId)).run.error).toMatchObject({ runtimeIssueV1: { code: 'usage_limit' } });
+    expect(computer.daemon.recoveryRequestsAtMs).toHaveLength(0);
+    expect(engine.vendor.prompts).toHaveLength(1);
+  })), 60_000);
 
 async function waitForHostedRunRetry(computer: Computer, engine: SimulatedEngine) {
   const { ask, runId } = await startAndWaitForRetry(computer, engine, 'bounded', RUNNER_SESSION);

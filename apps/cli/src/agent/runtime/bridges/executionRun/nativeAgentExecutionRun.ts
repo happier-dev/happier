@@ -54,7 +54,7 @@ import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type { CreateCliExecutionRunBackendParams, EngineResolutionAgent } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { AgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { continueNativeRuntimeAfterFailure, createRecoveringAgentSessionRuntime, NativeRuntimeRecoveryAttempt, projectNativeRecoveryRefusal, type RecoveryProgress } from './hostRuntime/recovery';
+import { canReplayFirstInputWithoutIdentity, continueNativeRuntimeAfterFailure, createRecoveringAgentSessionRuntime, NativeRuntimeRecoveryAttempt, projectNativeRecoveryRefusal, recordsNativeConversationWork, type RecoveryProgress } from './hostRuntime/recovery';
 import { withRunScopedSessionContext } from './runtime/sessionContext';
 import {
     createPluginInteractionsService,
@@ -1568,11 +1568,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
 
     async function recoverNativeFailure(
         failure: Extract<AgentExecutionRunEvent, { kind: 'run-failed' | 'run-cancelled' }>,
-        nativeIdentity: string,
+        source: string | Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>,
         attempt: NativeRuntimeRecoveryAttempt,
         failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
     ): Promise<void> {
         const recoverySignal = AbortSignal.any([signal, attempt.signal]);
+        const nativeIdentity = typeof source === 'string' ? source : null;
         const interruptedOriginId = admittedInputMeta?.localInputId ?? params.options.start?.localInputId ?? `${runId}-initial-input`;
         try {
             const continued = await continueNativeRuntimeAfterFailure({
@@ -1585,12 +1586,30 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 prepare: params.options.prepareRuntimeFailureRecovery!,
                 turnId: interruptedOriginId,
                 originalText: activeInputText,
-                reachedAgent: activeInputReachedAgent || !usesSharedConversation,
+                reachedAgent: nativeIdentity !== null && (activeInputReachedAgent || !usesSharedConversation),
                 attempt,
                 onRecoveryProgress: publishRecoveryProgress,
                 retireNative,
-                resumeNative: environment => resumeNative(nativeIdentity, environment, recoverySignal),
+                async resumeNative(environment) {
+                    if (typeof source === 'string') {
+                        await resumeNative(source, environment, recoverySignal);
+                        return;
+                    }
+                    recoverySignal.throwIfAborted();
+                    lastSequence = -1;
+                    openRequest = {
+                        ...source,
+                        ...(environment ? { launchEnvironment: environment } : {}),
+                        localInputId: attempt.continuationInputId,
+                    };
+                    // A create request sends its original admitted input during open.
+                    await openNative(openRequest, recoverySignal);
+                },
                 async sendContinuation(input) {
+                    if (nativeIdentity === null) {
+                        if (recovery === attempt && !recoverySignal.aborted) recovery = null;
+                        return;
+                    }
                     admittedInputMeta = {
                         ...admittedInputMeta,
                         localInputId: attempt.continuationInputId,
@@ -1669,12 +1688,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         }
         if (normalizedEvent.kind === 'checkpoint') checkpointId = normalizedEvent.checkpointId;
         if (recovery && normalizedEvent.kind === 'run-cancelled') return;
-        if (normalizedEvent.kind === 'run-progress' || normalizedEvent.kind === 'output-delta'
+        if ((!usesSharedConversation && normalizedEvent.kind === 'run-progress') || normalizedEvent.kind === 'output-delta'
             || normalizedEvent.kind === 'output-message-committed'
             || normalizedEvent.kind === 'run-complete' || normalizedEvent.kind === 'run-cancelled') {
             providerWorkObserved = true;
         }
-        if (normalizedEvent.kind === 'run-failed' && openingInitialInput && !providerWorkObserved) {
+        if (normalizedEvent.kind === 'run-failed' && openingInitialInput && !providerWorkObserved && !activeInputReachedAgent) {
             const rejection = readExecutionRunRejectedStartDiagnostic(normalizedEvent.diagnostic);
             if (rejection) {
                 logProviderFailure('event', rejection.executionRunErrorCode);
@@ -1688,7 +1707,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             if (!usesSharedConversation) turnInteraction.retire();
             logProviderFailure('event', normalizedEvent.diagnostic?.code ?? 'agent_execution_run_failed');
         }
-        if (allowRecovery && normalizedEvent.kind === 'run-failed' && normalizedEvent.diagnostic && checkpointId
+        if (allowRecovery && normalizedEvent.kind === 'run-failed' && normalizedEvent.diagnostic
             // This typed ACP outcome is admission uncertainty, not an accepted
             // turn failure. Provider health facts cannot authorize continuation.
             && normalizedEvent.diagnostic.code !== 'acp_input_custody_unknown'
@@ -1696,14 +1715,18 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             && params.supportsResume && params.options.prepareRuntimeFailureRecovery
             && (!recovery || (!usesSharedConversation && admittedInputMeta?.localInputId === recovery.continuationInputId))
             && !refusedTurn) {
-            const previous = recovery;
-            const attempt = new NativeRuntimeRecoveryAttempt();
-            recovery = attempt;
-            previous?.endWaiting(publishRecoveryProgress);
-            previous?.abort(new Error('Native continuation failed'));
-            const recoveryCheckpointId = checkpointId;
-            recoverySettled = attempt.start(() => recoverNativeFailure(normalizedEvent, recoveryCheckpointId, attempt, failedTurn));
-            return;
+            const freshRequest = bounded && usesSharedConversation && failedTurn && openRequest?.kind === 'create'
+                && !providerWorkObserved && canReplayFirstInputWithoutIdentity(normalizedEvent.diagnostic) ? openRequest : null;
+            const source = checkpointId ?? freshRequest;
+            if (source !== null) {
+                const previous = recovery;
+                const attempt = new NativeRuntimeRecoveryAttempt();
+                recovery = attempt;
+                previous?.endWaiting(publishRecoveryProgress);
+                previous?.abort(new Error('Native continuation failed'));
+                recoverySettled = attempt.start(() => recoverNativeFailure(normalizedEvent, source, attempt, failedTurn));
+                return;
+            }
         }
         settleEvent(normalizedEvent, refusedTurn, failedTurn);
     }
@@ -1793,6 +1816,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             emitRunEvent({ kind: 'run-failed', diagnostic: event.kind === 'input-rejected' ? event.diagnostic : event.issue }, false);
             return;
         }
+        if (recordsNativeConversationWork(event)) providerWorkObserved = true;
         if (event.kind === 'message-delta' && event.sidechainId !== undefined) {
             if (event.turnId !== undefined) emit({ type: 'native-subagent-chunk',
                 launchToolCallId: event.sidechainId, channel: event.channel, text: event.text });
@@ -1807,7 +1831,6 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             case 'transcript-message-retracted': {
                 const message = sessionEventToHostMessage(event, params.options.controllerOccurrenceId ?? runId, sanitizeProviderDiagnosticText);
                 if (!message) return;
-                if (event.kind === 'message-delta' || event.kind === 'transcript-message-committed') providerWorkObserved = true;
                 emit(reportTurnId && (message.type === 'model-output' || message.type === 'model-output-retracted')
                     ? { ...message, autonomousReportTurnId: reportTurnId } : message);
                 return;
@@ -2014,7 +2037,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         ownedVendorSessionId ??= readNewRunTranscriptVendorId(request, id);
     };
 
-    async function openNative(request: AgentExecutionRunOpenRequest): Promise<NativeRun> {
+    async function openNative(request: AgentExecutionRunOpenRequest, inputSignal = signal): Promise<NativeRun> {
         assertUsable();
         if (nativeRuntimePromise) return await nativeRuntimePromise;
         nativeRuntimePromise = (async () => {
@@ -2155,7 +2178,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     });
                 }
                 if (opened.kind === 'conversation' && request.kind === 'create') {
-                    const result = await sendNative(opened, withRunSkillIndex(request.input, executionRunContextLease?.skillIndex), { ...admittedInputMeta, signal });
+                    inputSignal.throwIfAborted();
+                    const result = await sendNative(opened, withRunSkillIndex(request.input, executionRunContextLease?.skillIndex), { ...admittedInputMeta, signal: inputSignal });
                     // A rejected account keeps its typed refusal below: the pool then tries the next one.
                     if (result.status !== 'admitted' && !rejectedStart) {
                         throw createExecutionRunDiagnosticError(

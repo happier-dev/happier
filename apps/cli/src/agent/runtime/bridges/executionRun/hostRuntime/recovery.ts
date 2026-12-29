@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import type {
+    AgentExecutionRunConversationEventV1,
     AgentSessionOpenRequest,
     AgentSessionRuntime,
     AgentSessionRuntimeEvent,
@@ -19,6 +20,17 @@ type TerminalTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 
 type RecoveryPreparation = NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>;
 type RecoveryWaiting = Extract<ExecutionRunHostRuntimeEvent, { kind: 'recovery-waiting' }>;
 export type RecoveryProgress = RecoveryWaiting | Extract<ExecutionRunHostRuntimeEvent, { kind: 'recovery-wait-ended' | 'recovery-released' }>;
+
+export function canReplayFirstInputWithoutIdentity(diagnostic: FailedTurn['diagnostic']): boolean {
+    const failure = readConnectedServiceRuntimeFailureFromDiagnostic(diagnostic);
+    return failure?.kind === 'usage_limit' && failure.quotaScope === 'account' && failure.resetsAtMs !== null;
+}
+
+export function recordsNativeConversationWork(event: AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1): boolean {
+    return event.kind === 'message-delta' || event.kind === 'tool-call' || event.kind === 'tool-progress'
+        || event.kind === 'tool-result' || event.kind === 'file-edit' || event.kind === 'turn-complete'
+        || (event.kind === 'transcript-message-committed' && event.role !== 'user');
+}
 
 export function projectNativeRecoveryRefusal(error: unknown): FailedTurn['diagnostic'] | undefined {
     if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string') return undefined;
@@ -328,22 +340,15 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
             if (event.kind === 'input-accepted' && correlatedInput) activeInputReachedAgent = true;
             if (continuing && event.kind === 'turn-start' && event.turnId === nativeTurnId) return;
             if (event.kind === 'turn-failed' && !activeInput && event.turnId === nativeTurnId) return;
-            if (event.kind === 'message-delta' || event.kind === 'tool-call' || event.kind === 'tool-progress'
-                || event.kind === 'tool-result' || event.kind === 'file-edit' || event.kind === 'turn-complete'
-                || (event.kind === 'transcript-message-committed' && event.role !== 'user')) {
-                hasNativeWork = true;
-            }
+            if (recordsNativeConversationWork(event)) hasNativeWork = true;
             if (event.kind === 'turn-failed' && event.turnId === nativeTurnId && activeInput) {
                 if (recovery && !nativeInputIds.includes(recovery.continuationInputId)) return;
                 const nativeIdentity = providerSessionId;
-                if (nativeIdentity === null) {
-                    const failure = readConnectedServiceRuntimeFailureFromDiagnostic(event.diagnostic);
-                    // Admission of the prompt is separate from Claude doing work on it.
-                    if (request.kind !== 'create' || hasNativeWork || failure?.kind !== 'usage_limit'
-                        || failure.quotaScope !== 'account' || failure.resetsAtMs === null) {
-                        void settle(event);
-                        return;
-                    }
+                // Prompt admission is separate from the provider doing work on it.
+                if (nativeIdentity === null && (request.kind !== 'create' || hasNativeWork
+                    || !canReplayFirstInputWithoutIdentity(event.diagnostic))) {
+                    void settle(event);
+                    return;
                 }
                 const previous = recovery;
                 const attempt = new NativeRuntimeRecoveryAttempt();

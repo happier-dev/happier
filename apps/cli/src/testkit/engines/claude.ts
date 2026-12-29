@@ -37,6 +37,7 @@ export type ClaudeVendor = SimulatedVendor & {
   readLivePermissionModes(): readonly string[];
   readonly processes: ReturnType<typeof createSdkExecFixture>['processes'];
   readSdkLaunchArgs(): readonly string[];
+  withholdNextPromptIdentity(): void;
   reachToolBoundary(): Promise<void>;
   runWithNativePermissionMode(tool: Parameters<SimulatedVendor['askForTool']>[0], run: () => Promise<void>, decisionReason?: EditDecisionReason): Promise<void>;
 };
@@ -100,6 +101,7 @@ export const withClaudeEngine = (
   let startHook: Parameters<NativeAgentSessionHostServiceOwners['sessionHooks']['startServer']>[0]['onSessionHook'] | undefined;
   let followed: Parameters<NativeAgentSessionHostServiceOwners['transcripts']['fileFollow']['follow']>[0] | undefined;
   let rows = 0;
+  let withholdPromptIdentity = false;
   // Claude Code runs its start hook, writes the prompt to its own transcript and only then calls the model.
   const acceptPrompt = async (text: string) => {
     if (!startHook) return;
@@ -107,6 +109,7 @@ export const withClaudeEngine = (
     if (!started) await startHook(sessionId, { ...event, hook_event_name: 'SessionStart', source: flag(args, '--resume') ? 'resume' : 'startup' });
     started = true;
     await sdk.emitSessionHook(sessionId, { ...event, hook_event_name: 'UserPromptSubmit', prompt: text });
+    if (withholdPromptIdentity) return;
     await followed?.onLine({ sourcePath: event.transcript_path, sequence: ++rows, line: JSON.stringify({ type: 'user', uuid: randomUUID(),
       sessionId, timestamp: new Date().toISOString(), message: { role: 'user', content: text } }) });
   };
@@ -138,7 +141,10 @@ export const withClaudeEngine = (
       // The hooks answer over the same stdio, so the vendor does not hold its input for them.
       void (async () => {
         await acceptPrompt(text);
-        await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model'), ...sessionInit });
+        if (!withholdPromptIdentity) {
+          await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model'), ...sessionInit });
+        }
+        withholdPromptIdentity = false;
         prompts.push({ text, model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
         if (answerLost) { answerLost = false; await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' }); }
       })();
@@ -271,6 +277,7 @@ export const withClaudeEngine = (
     prompts, steers, processes: sdk.processes, get stops() { return stops; }, get running() { return running; },
     readPermissionMode: () => flag(args, '--permission-mode'),
     readSdkLaunchArgs: () => args,
+    withholdNextPromptIdentity() { withholdPromptIdentity = true; },
     readEffectivePermissionMode, reachToolBoundary,
     readLivePermissionModes: () => (sdk.written as WireRecord[]).flatMap(({ request }) =>
       request?.subtype === 'set_permission_mode' && typeof request.mode === 'string' ? [request.mode] : []),
