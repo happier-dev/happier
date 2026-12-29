@@ -218,7 +218,8 @@ computer of your own at all.
 3. Choose the preset as the Workflow's machine under **Defaults**, or under **Runs
    on** for its triggers only. If you change **Allow cloud runs** later, save the
    trigger again. In New Session, choose the preset and add the schedule there.
-   Scheduled runs always follow the preset's own rule for a machine nobody uses.
+   Scheduled runs follow the preset's own rule for a machine nobody uses, unless
+   [each Run makes its own computer](#a-new-computer-for-each-run).
 
 Without end-to-end encryption, a new preset for one of these providers starts with
 your Home under **Managed from**, also while one of your computers is online. For a
@@ -231,8 +232,8 @@ can't, because that computer doesn't act for you while you're away. The app says
 when you save. Choose your own preset, a preset your Home manages, or another
 computer.
 
-A run first looks for one of your machines from this preset that has nothing to do,
-and starts it again if it's stopped. It only makes a new one when all of them are
+Unless each Run makes its own computer, a run first looks for one of your machines
+from this preset that has nothing to do, and starts it again if it's stopped. It only makes a new one when all of them are
 busy. A machine where one of your Sessions is still working counts as busy.
 Machines made for a run come first, then ones your Pool started. A run never takes
 a machine you made yourself. With
@@ -282,6 +283,43 @@ its page and its row say why. Fix the cause and run the Workflow again.
 The machine stops by itself when it has nothing to do. For when it sleeps, what
 wakes it, who pays and how to delete it, see
 [Cloud machines](/apps/control-panel#cloud-machines).
+
+#### A new computer for each Run
+
+In unreleased 0.3 development, every Run of a Workflow can start on a new cloud
+computer that no other Run uses. You also decide what happens to it afterwards.
+
+1. In the Workflow, open **How and where it runs** and the list beside **Machine**.
+2. Choose **New cloud computer** if your Home provides them, or **One-off machine…**
+   for a provider account of your own. With an end-to-end encrypted Account, only
+   your own provider account works here.
+3. Under **When the Run ends**, choose what happens to the computer, then **Use**.
+   This saves a preset under the Workflow's name. No computer is made yet.
+
+| When the Run ends | What happens |
+| --- | --- |
+| **Delete the computer** | The usual choice. Files that weren't pushed are deleted with it, also when the Run fails. |
+| **Stop it** | It stops with its files. One your Home provides keeps them for 30 days. At your own provider, a stopped computer can still cost money. If the provider can't stop a computer, this choice isn't there. |
+| **Keep it on** | It stays on and goes on costing until you end it or it has been unused for its usual time. |
+
+Each Run makes one computer, so two Runs at the same time use two. Before you start
+a Run or test a step, and beside a trigger, the app says that each Run makes its own
+computer, how big it is and who pays. It shows the price per hour if your provider
+reports one, or the hours you have left if your Home provides the computer.
+
+Once the computer is gone, a step of that Run can't be retried, and the Run says so.
+**Run workflow again** makes a new computer. Push what you want to keep, or choose
+**Stop it** or **Keep it on**.
+
+If the computer doesn't start, the failed Run names it, because it may still be there
+and cost money. Choose **Delete the computer** right there, or **Open** to end it on
+its own page.
+
+A Session, or a Machine Pool that uses the same preset, doesn't follow this choice.
+With an end-to-end encrypted Account, your Workflow can't make computers from another
+member's preset this way. Choose a new computer of your own in the Workflow.
+
+To choose differently later, choose a new computer in the Workflow again.
 
 ### Unattended encrypted Workflows
 

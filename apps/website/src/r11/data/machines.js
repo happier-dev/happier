@@ -262,7 +262,7 @@ export default {
       html: `${bubble.html}${facts([
         ['Choose it again', 'Once vercel-1 exists, it is a machine in your picker. Pick it for the next session, and that agent joins the ones already there.'],
         ['Same folder, or one each', 'Choose Same folder to work on the same files. On cloud machines each session gets its own worktree by default, so nobody writes over anybody.'],
-        ['When the work is done', 'Keep it, Stop it or Delete it. Delete takes it away once unused, after you archive or delete its sessions.'],
+        ['When the work is done', 'Keep it, Stop it or Delete it. Delete takes it away once unused, after you archive or delete its sessions, or when the workflow run it was made for ends.'],
         ['You set how many', 'In a Machine Pool, Sessions per machine says how many one machine takes before the pool uses the next.'],
       ])}`,
       mount: bubble.mount,
@@ -433,7 +433,7 @@ export default {
           label: 'Workflows on sandboxes',
           icon: 'workflow',
           title: 'Pin recurring automations to isolated sandboxes',
-          text: 'Point any scheduled workflow at a local sandbox or a cloud preset, so overnight refactors, dependency checks and triage run in a clean environment, and every machine they create links back to the run.',
+          text: 'Point any scheduled workflow at a local sandbox or a cloud preset, so overnight refactors, dependency checks and triage run in a clean environment, and every machine they create links back to the run. Or let each run make its own cloud computer: see what that costs before you start, and choose whether it is deleted, stopped or kept on when the run ends.',
           pic: {
             ...WORKFLOW_CARD,
             alt: 'Scheduled Workflow card pinned to an isolated sandbox preset with Created attribution.',
