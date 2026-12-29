@@ -562,6 +562,12 @@ describe('optional runtime installation through capabilities', () => {
     expect(status).toHaveProperty('binPath');
     const entry = (status as { binPath: string }).binPath;
     expect(await readFile(entry, 'utf8')).toContain('export function pipeline');
+    const reused = await capability.invoke!({ method: 'install' });
+    if (!reused?.ok) throw new Error('Expected the installed runtime to be reusable offline');
+    const logPath = reused.result?.logPath;
+    if (typeof logPath !== 'string') throw new Error('Expected an install log');
+    expect(await readFile(logPath, 'utf8')).toContain('Already installed local-embeddings');
+    expect(boundary.requests).toHaveLength(1);
   });
 
   it('installs the exact voice runtime once and resolves the verified entrypoint offline', async () => {
