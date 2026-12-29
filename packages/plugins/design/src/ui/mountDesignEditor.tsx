@@ -3042,7 +3042,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               }),
             } : {}),
             ...(artifact ? { onDecideProposal: decideProposal,
-              ...((input.refinement || input.initialProposalRef) && input.hostApi ? { onAskForAnotherChange: askForAnotherChange, onRefineLatest: refineLatestForProposal } : {}),
+              ...((input.refinement || input.initialProposalRef) && input.hostApi ? { onAskForAnotherChange: askForAnotherChange, onRefineLatest: refineLatestForProposal }
+                : input.retainSavedRevision && input.reopen ? { onRefineLatest: refineLatestForProposal } : {}),
             } : {}),
           } : {})}
           {...(input.expressionHost ? { expressionHost: input.expressionHost } : {})}

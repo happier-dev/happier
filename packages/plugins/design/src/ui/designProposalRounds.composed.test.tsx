@@ -288,6 +288,35 @@ it('reads no replies for a comment thread people wrote', async () => {
     expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.read')).toHaveLength(0);
 });
 
+it('opens the drawing for a proposal made on the current Home version', async () => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
+    onTestFinished(home.dispose);
+    const drawing = home.rows.get(ref.artifactId)!;
+    const view = surface();
+    let changed!: (now: typeof revision) => void;
+    let listed!: () => void;
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+        executeAction: homeActions(home), retainSavedRevision: true, refinement: true, hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn() },
+        opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: drawing },
+        reopen: async now => ({ artifactId: ref.artifactId, revision: now!, title: 'Plans', work: home.rows.get(ref.artifactId)! }),
+        watchRevision: async (_id, listener) => { changed = listener; return { dispose() {} }; },
+        watchDiscussions: async (_id, listener) => { listed = listener; return { dispose() {} }; },
+    }); });
+    home.advance(ref.artifactId, work('New drawing', { ...pinned('destination'), frameRevision: frameRevision + 1 }));
+    const head = home.revisions.get(ref.artifactId)!;
+    await act(async () => changed(head));
+    await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Current proposal'), target: target(head, frameRevision + 1) } as Invocation);
+    await act(async () => listed());
+    await act(async () => view.chip()!.click());
+    expect(view.button('Accept')).toBeUndefined();
+    await view.press('Refine latest');
+    expect(view.element.querySelector('textarea[aria-label="Ask for another change"]')).toBeNull();
+    await view.press('Accept');
+    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Current proposal' });
+});
+
+
 it.each(['renamed', 'redrawn'] as const)('reviews a proposal that arrives after the design was %s against the version at the Home', async state => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);

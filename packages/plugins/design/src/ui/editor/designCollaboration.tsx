@@ -1236,7 +1236,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     const stale = proposal.target.baseRevision.bodyVersion !== proposal.currentRevision.bodyVersion;
     const drawingVersion = props.drawingVersion ?? proposal.currentRevision.bodyVersion;
     const matchingDrawing = drawingVersion === proposal.target.baseRevision.bodyVersion;
-    const needsLatestDrawing = stale && drawingVersion !== proposal.currentRevision.bodyVersion && props.onRefineLatest;
+    const needsLatestDrawing = drawingVersion !== proposal.currentRevision.bodyVersion && props.onRefineLatest;
     const { after, refusal } = useMemo(() => {
         if (stale || !matchingDrawing) return { after: null, refusal: undefined };
         try {
@@ -1452,9 +1452,9 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                     {props.canDecide ? (
                         <>
                             <button type="button" className="dce-btn ghost" onClick={() => props.onDecide('decline')}>{say('plugins.design.ui.decline', 'Decline')}</button>
-                            {onAskForAnotherChange && !lockedName ? needsLatestDrawing
-                                ? <button type="button" className="dce-btn primary" onClick={async () => { if (await needsLatestDrawing()) openAsk(); }}>{say('plugins.design.ui.refineLatest', 'Refine latest')}</button>
-                                : <button ref={askButton} type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={() => openAsk()}>{say('plugins.design.ui.askForAnotherChange', 'Ask for another change')}</button> : null}
+                            {needsLatestDrawing
+                                ? <button type="button" className="dce-btn primary" onClick={async () => { if (await needsLatestDrawing() && stale && onAskForAnotherChange) openAsk(); }}>{say('plugins.design.ui.refineLatest', 'Refine latest')}</button>
+                                : onAskForAnotherChange && !lockedName ? <button ref={askButton} type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={() => openAsk()}>{say('plugins.design.ui.askForAnotherChange', 'Ask for another change')}</button> : null}
                             {props.onRequestTweak ? <button type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={props.onRequestTweak}>{stale ? say('plugins.design.ui.askToUpdateIt', 'Ask {proposer} to update it', { proposer: proposal.proposer }) : say('plugins.design.ui.requestTweak', 'Request tweak')}</button> : null}
                             {after ? <button type="button" className="dce-btn primary" onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />{say('plugins.design.ui.accept', 'Accept')}</button> : null}
                         </>
