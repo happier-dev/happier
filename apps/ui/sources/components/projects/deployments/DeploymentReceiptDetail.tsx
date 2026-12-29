@@ -836,7 +836,8 @@ export const DeploymentReceiptDetail = React.memo(
                 testID="project-deployments.receipt.pruned"
                 tone="neutral"
                 title={t('projects.deployments.receipt.prunedTitle')}
-                description={prunedStoredDefinitionChanged ? undefined : t('projects.deployments.receipt.prunedBody', { sha: sourceLabel })}
+                description={prunedStoredDefinitionChanged ? t('projects.deployments.receipt.prunedChangedBody')
+                  : t('projects.deployments.receipt.prunedBody', { sha: sourceLabel })}
                 action={{
                   label: prunedStoredDefinitionChanged ? t('projects.deployments.deploy')
                     : t('projects.deployments.receipt.deployShaAgain', { sha: sourceLabel }),
