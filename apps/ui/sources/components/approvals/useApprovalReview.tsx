@@ -9,8 +9,6 @@ import { approvalArtifactBodyMatchesHeaderV1, readApprovalAskingSessionIdV1, typ
 import { actionAutomationTriggerKeyV1, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { ApprovalRequesterConfirmationV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { isRequesterAppSessionAccessV1 } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
-import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isSessionStartApprovalAfterPersonMessage } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { readDiscussionDraftApproval } from './discussionDraftApproval';
 import { readAccountSettingsHistoryRestoreApprovalConflict } from '@/components/settings/account/accountSettingsHistoryRestorePresentation';
@@ -36,7 +34,6 @@ import {
   storage,
   useServerScopedMachine,
   useServerScopedMachineLabel,
-  useServerScopedMachineName,
 } from '@/sync/domains/state/storage';
 import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
@@ -78,7 +75,7 @@ import { ResourceProposalBody } from './resourceProposal/ResourceProposalBody';
 import { resolveResourceProposalLabels } from './resourceProposal/resourceProposalLabels';
 import { useResourceProposalCheck } from './resourceProposal/useResourceProposalCheck';
 import { ConfidentialSecretApproval, type ConfidentialSecretTrayPresentation } from './ConfidentialSecretApproval';
-import { SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SECRET_REQUEST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isResetCreditNotUsed } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryOperationFailureAlert';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from './confidentialSecretApprovalModel';
 import { useActionApprovalReview, readApprovalCannotRunReason, readApprovalWithheldHint } from './actionApprovalReview';
@@ -106,7 +103,7 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { presentApprovalFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { presentApprovalResultDelivery, readApprovalResultDelivery } from '@/components/approvals/approvalResultDelivery';
 import { useRetargetNavigationFocusReturnIntent } from '@/keyboard/focusReturn';
-import { useApprovalSessionReading } from './useApprovalSessionReading';
+import { useApprovalResultDestination, useApprovalSessionReading } from './useApprovalSessionReading';
 import { WorkflowApprovalReason } from './WorkflowApprovalReason';
 import { useApprovalRequesterWorkflowRun } from './useApprovalWorkflowRunRow';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -504,15 +501,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   }) || readApprovalOriginMachineId(matchedBody, askingSessionId);
   // The machine is shown by name only; the name holds through a re-read instead of flashing empty.
   const machineLabel = useServerScopedMachineLabel(approvalServerId, approvalServerId ? machineId : '');
-  const guestSessionAsk = parsed?.kind === 'built_in' && parsed.request.v === 2
-    && parsed.request.status === 'open' && isRequesterAppSessionAccessV1(parsed.request) ? parsed.request : null;
-  const replyMode = guestSessionAsk?.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
-    ? readRecord(guestSessionAsk.actionArgs).reply : undefined;
-  const resultDestinationKey = guestSessionAsk?.actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1
-    ? 'approvals.readResultDestination'
-    : replyMode === 'wait' || replyMode === 'return' ? 'approvals.sendReplyDestination' : null;
-  const resultMachineName = useServerScopedMachineName(approvalServerId,
-    resultDestinationKey && approvalServerId ? machineId : null, { loadHistorical: false });
+  const openResultDestination = useApprovalResultDestination(approvalServerId,
+    parsed?.kind === 'built_in' ? parsed.request : null, { name: requesterName, machineId });
   const machineHomeDir = useServerScopedMachine(approvalServerId,
     approvalServerId && !ownerMetadata?.homeDir ? machineId : null, readMachineHomeDir);
   const requesterHomeDir = ownerMetadata?.homeDir || machineHomeDir;
@@ -819,8 +809,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const statusFollowsFacts = (deploymentDecision !== null || confidentialApproval !== null || confidentialInputs !== null)
     && parsed.request.status === 'open';
   const open = parsed.request.status === 'open' && !answeredWhileOpen;
-  const resultDestination = open && resultDestinationKey && requesterName && resultMachineName
-    ? t(resultDestinationKey, { sessionName: requesterName, machineName: resultMachineName }) : null;
+  const resultDestination = open ? openResultDestination : null;
   const settingsRestoreConflict = parsed.kind === 'built_in' ? readAccountSettingsHistoryRestoreApprovalConflict(parsed.request) : undefined;
   const requestNotice = Boolean(settledStatement || runningStatement || fillOutcome || deliveryFailure || executionFailure || settingsRestoreConflict
     || computerNotice || (cannotRun && parsed.request.status === 'open') || approvalRouteUnavailable || resultDestination);

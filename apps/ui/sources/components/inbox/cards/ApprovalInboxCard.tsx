@@ -200,7 +200,8 @@ export const ApprovalInboxCard = React.memo(
     // The card names the Machine; it subscribes to that name, not to the record its presence heartbeats replace.
     const originMachineLabel = useServerScopedMachineLabel(
       serverId || null,
-      readApprovalOriginMachineId(parsedApproval, sessionId),
+      // The row names an asking Session, never its computer in its place while the name is still being read.
+      sessionId ? '' : readApprovalOriginMachineId(parsedApproval, sessionId),
     );
 
     const workflowRun = useApprovalRequesterWorkflowRun(parsedApproval, serverId || null);

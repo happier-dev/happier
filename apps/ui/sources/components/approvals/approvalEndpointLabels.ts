@@ -17,9 +17,15 @@ export type ApprovalEndpointLabels = {
     pathLabel: string | null;
 };
 
-/** A sessionless request names its origin; an asking Session's Machine comes from the Session reading. */
+/**
+ * A sessionless request names its origin. An asking Session's Machine comes from the Session reading; when its details
+ * don't say (a Session on another person's computer), the request names the computer it asked from.
+ */
 export function readApprovalOriginMachineId(body: ParsedApprovalArtifactBodyV1 | null, requesterSessionId: string): string {
-    if (requesterSessionId) return '';
+    if (requesterSessionId) {
+        return body?.family === 'built_in' && body.request.v === 2
+            ? body.request.executionOriginV1.requesterSessionMachineId ?? '' : '';
+    }
     if (body?.family === 'built_in') {
         return body.request.v === 2 ? body.request.executionOriginV1.machineId ?? '' : '';
     }

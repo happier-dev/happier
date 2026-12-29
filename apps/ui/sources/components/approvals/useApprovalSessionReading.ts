@@ -1,6 +1,11 @@
 import * as React from 'react';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
-import { useSessionListRenderableWithServerScope } from '@/sync/domains/state/storage';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, SESSION_WAIT_IDLE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isRequesterAppSessionAccessV1 } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { useServerScopedMachineName, useSessionListRenderableWithServerScope } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -32,6 +37,24 @@ export function readApprovalSessionName(
     return encryption !== 'unknown' && isSessionAwarenessContentReadableV1(encryption)
         ? getSessionName(session, serverId)
         : null;
+}
+
+/** What an Agent on another person's computer gets back from a Session, or null when nothing comes back. */
+export function readApprovalResultDestinationKey(request: ApprovalRequest | null) {
+    if (request?.v !== 2 || request.status !== 'open' || !isRequesterAppSessionAccessV1(request)) return null;
+    if (request.actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1) return 'approvals.readResultDestination';
+    const reply = request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? readRecord(request.actionArgs).reply : undefined;
+    return request.actionId === SESSION_WAIT_IDLE_ACTION_ID_V1 || reply === 'wait' || reply === 'return'
+        ? 'approvals.sendReplyDestination' : null;
+}
+
+/** The one sentence, on the page and on the card, that says to which Session and computer an open request's result goes. */
+export function useApprovalResultDestination(serverId: string | null, request: ApprovalRequest | null,
+    asking: Readonly<{ name: string | null; machineId: string }>): string | null {
+    const key = readApprovalResultDestinationKey(request);
+    const machineName = useServerScopedMachineName(serverId, key && serverId ? asking.machineId : null, { loadHistorical: false })
+        ?? asking.machineId;
+    return key && asking.name && machineName ? t(key, { sessionName: asking.name, machineName }) : null;
 }
 
 const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);

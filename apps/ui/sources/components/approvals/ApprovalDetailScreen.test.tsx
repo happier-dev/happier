@@ -3408,8 +3408,16 @@ describe('ApprovalDetailScreen', () => {
     { actionId: 'session.message.send', reply: 'wait', line: 'The answer goes to' },
     { actionId: 'session.message.send', reply: 'return', line: 'The answer goes to' },
     { actionId: 'session.message.send', reply: undefined, line: null },
-    { actionId: 'session.wait.idle', reply: undefined, line: null },
-  ])('shows the result destination for $actionId with reply $reply', async ({ actionId, reply, line }) => {
+    { actionId: 'session.wait.idle', reply: undefined, line: 'The answer goes to' },
+    // A Session on another person's computer doesn't say in its own details which computer that is; its request does.
+    { actionId: 'session.transcript.get', reply: undefined, line: 'What it reads goes to', computerFrom: 'request' },
+    { actionId: 'session.message.send', reply: undefined, line: null, computerFrom: 'request' },
+  ])('shows the computer and the result destination for $actionId with reply $reply (computer from $computerFrom)', async ({ actionId, reply, line, computerFrom }) => {
+    if (computerFrom === 'request') {
+      const asking = sessionFixtures['session-1']!;
+      const { machineId: _machineId, ...metadata } = asking.metadata!;
+      sessionFixtures['session-1'] = { ...asking, metadata };
+    }
     const request = ApprovalRequestV2Schema.parse({
       ...defaultApprovalArtifactBody,
       v: 2,

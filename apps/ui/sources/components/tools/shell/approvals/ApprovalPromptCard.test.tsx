@@ -111,6 +111,9 @@ vi.mock('@/text', async () => {
             if (key === 'sessionRemotePermissionGrants.consent.onTarget' && typeof params?.target === 'string') {
                 return actualText.t(key, { target: params.target });
             }
+            if (key === 'approvals.readResultDestination' && params && 'sessionName' in params) {
+                return actualText.t(key, { sessionName: String(params.sessionName), machineName: String(params.machineName) });
+            }
             if (key === 'managedWake.starting') {
                 return actualText.t(key, params as Parameters<typeof actualText.t<'managedWake.starting'>>[1]);
             }
@@ -1217,6 +1220,29 @@ describe('ApprovalPromptCard', () => {
             const ids = collectRenderedTestIds(screen.tree.toJSON());
             expect(ids).toContain('transcript-board-item-visual-1');
             expect(ids).not.toContain('approval-prompt-card');
+        });
+
+        it('says on which computer what the Agent reads ends up', async () => {
+            const computer = createMachineFixture({ id: 'machine-friend', metadata: createMachineMetadataFixture({ displayName: 'Studio laptop' }) });
+            storage.setState({ sessions: {} });
+            storage.getState().applySessions([createSessionFixture({ id: 'session-1', serverId: homeId,
+                metadata: { name: 'Asking session', host: 'studio.local', path: '/work/repo', machineId: undefined } })]);
+            storage.getState().applyMachines([computer], true, { sourceServerId: homeId });
+            const actionArgs = { sessionId: 'session-2' };
+            const request = (status: 'open' | 'rejected') => ApprovalRequestV2Schema.parse({
+                v: 2, status, createdAtMs: 1, updatedAtMs: 1, ...(status === 'rejected' ? { decision: { kind: 'reject', decidedAtMs: 1 } } : {}),
+                createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+                approval: { flow: 'deferred', result: 'required' }, deciderRequirement: 'person',
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: homeId, serverIdentityId: 'srv_stable-home-a', accountId: 'account-1',
+                    caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 }, requesterSessionMachineId: computer.id,
+                    sessionId: 'session-2', target: { kind: 'session', sessionId: 'session-2' },
+                    actionId: 'session.transcript.get', requestId: 'read-1' },
+                actionId: 'session.transcript.get', actionArgs, summary: 'Read session', preview: { requesterAppSessionAccess: true },
+            });
+            const text = (screen: Awaited<ReturnType<typeof renderCard>>) => JSON.stringify(screen.tree.toJSON());
+            expect(text(await renderCard(request('open')))).toContain(
+                t('approvals.readResultDestination', { sessionName: 'Asking session', machineName: 'Studio laptop' }));
+            expect(text(await renderCard(request('rejected')))).not.toContain('Studio laptop');
         });
 
         it('keeps the request at its call while it waits, with its decision', async () => {

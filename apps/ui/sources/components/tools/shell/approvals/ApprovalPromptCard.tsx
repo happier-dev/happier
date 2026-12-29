@@ -85,6 +85,8 @@ import { useApprovalAutomaticChecksPresentation } from '@/components/approvals/u
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { presentApprovalResultDelivery, readApprovalResultDelivery } from '@/components/approvals/approvalResultDelivery';
 import { useApprovalReview } from '@/components/approvals/useApprovalReview';
+import { readApprovalResultDestinationKey, useApprovalResultDestination, useApprovalSessionReading } from '@/components/approvals/useApprovalSessionReading';
+import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndpointLabels';
 import { ConfidentialEntryNotice, useConfidentialHomeSignIn } from '@/components/approvals/ConfidentialEntryNotice';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import { useApprovalResultResend } from '@/components/approvals/useApprovalResultResend';
@@ -579,6 +581,10 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         askingSessionId,
         viewerOwnsSession: ownsAskingSession,
     });
+    const askingSession = useApprovalSessionReading(approvalHome.serverId ?? null,
+        readApprovalResultDestinationKey(props.approval) ? askingSessionId : '');
+    const resultDestination = useApprovalResultDestination(approvalHome.serverId ?? null, props.approval, { name: askingSession.name,
+        machineId: askingSession.machineId || readApprovalOriginMachineId({ family: 'built_in', request: props.approval }, askingSessionId) });
     // A refusal by a before check says its reason inside the checks block, once.
     const checksCarryRefusal = readApprovalAutomaticChecksCarryRefusal(automaticChecks);
     const { decision: checksDecision, answerConsent: onTriggerConsent, cancelChecks: onCancelChecks,
@@ -834,6 +840,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     <ApprovalPreviewSummary preview={props.approval.preview} request={props.approval} serverId={approvalHome.serverId} />
                 </ApprovalPreviewSummaryRenderScope>
             ) : null}
+            {resultDestination && !decisionRecorded ? <Text style={styles.previewText}>{resultDestination}</Text> : null}
             {props.approval.status === 'open' && !decisionRecorded && props.approval.v === 2 ? (
                 <WorkflowApprovalReason testID="approval-prompt-reason" origin={props.approval.executionOriginV1}
                     serverId={approvalHome.serverId}
