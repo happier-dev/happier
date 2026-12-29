@@ -27,35 +27,47 @@ export function CodeLinesView(props: CodeLinesViewProps) {
         && Platform.OS === 'web'
         && Boolean(effectiveSyntaxHighlighting.language);
 
-    const codeLinesForShiki = React.useMemo(() => {
+    const tokenInputs = React.useMemo(() => {
         if (!shikiEnabled) return null;
-        return syntaxLines.map((l) => (l.renderIsHeaderLine ? '' : (l.renderCodeText ?? '')));
+        const hasBothSides = syntaxLines.some((line) => line.kind === 'remove')
+            && syntaxLines.some((line) => line.kind === 'add' || line.kind === 'context');
+        const sides = hasBothSides ? [
+            syntaxLines.filter((line) => line.kind !== 'add'),
+            syntaxLines.filter((line) => line.kind !== 'remove'),
+        ] : [syntaxLines];
+        return sides.map((lines) => ({
+            lines,
+            code: lines.map((line) => line.renderIsHeaderLine ? '' : line.renderCodeText),
+        }));
     }, [syntaxLines, shikiEnabled]);
 
-    const indexTokensByLine = React.useCallback((tokensByLine: readonly (readonly ShikiInlineToken[])[]) => {
+    const indexTokensByLine = React.useCallback((groups: readonly (readonly (readonly ShikiInlineToken[])[] | undefined)[]) => {
+        if (!tokenInputs) return null;
         const out = new Map<CodeLine, readonly ShikiInlineToken[]>();
-        for (let i = 0; i < syntaxLines.length; i++) {
-            const line = syntaxLines[i];
-            if (!line || line.renderIsHeaderLine) {
-                continue;
+        for (const [groupIndex, { lines }] of tokenInputs.entries()) {
+            const tokens = groups[groupIndex];
+            if (!tokens) return null;
+            // Each side carries its own grammar state. For shared rows the new side takes precedence.
+            for (const [index, line] of lines.entries()) {
+                if (line.renderIsHeaderLine || line.renderCodeText.length > effectiveSyntaxHighlighting.maxLineLength) continue;
+                const row = tokens[index];
+                if (row) out.set(line, row);
             }
-            if ((line.renderCodeText ?? '').length > effectiveSyntaxHighlighting.maxLineLength) {
-                continue;
-            }
-            const row = tokensByLine[i];
-            if (row) out.set(line, row);
         }
         return out;
-    }, [effectiveSyntaxHighlighting.maxLineLength, syntaxLines]);
+    }, [effectiveSyntaxHighlighting.maxLineLength, tokenInputs]);
+
+    const readReadyTokens = React.useCallback(() => {
+        const language = effectiveSyntaxHighlighting.language;
+        if (!language || !tokenInputs) return null;
+        return indexTokensByLine(tokenInputs.map(({ code }) =>
+            readShikiTokenizedLines({ isDark, language, lines: code, colors: theme.colors })?.tokensByLine,
+        ));
+    }, [effectiveSyntaxHighlighting.language, indexTokensByLine, isDark, theme.colors, tokenInputs]);
 
     // With the highlighter and grammar already loaded, the lines mount with their colors instead of drawing plain
     // text first and redrawing every line when the tokens arrive.
-    const readyAdvancedTokensByLine = React.useMemo(() => {
-        const syntaxLanguage = effectiveSyntaxHighlighting.language;
-        if (!shikiEnabled || !syntaxLanguage || !codeLinesForShiki) return null;
-        const ready = readShikiTokenizedLines({ isDark, language: syntaxLanguage, lines: codeLinesForShiki, colors: theme.colors });
-        return ready ? indexTokensByLine(ready.tokensByLine) : null;
-    }, [codeLinesForShiki, effectiveSyntaxHighlighting.language, indexTokensByLine, isDark, shikiEnabled, theme.colors]);
+    const readyAdvancedTokensByLine = React.useMemo(readReadyTokens, [readReadyTokens]);
 
     const presentationSignal = useLayoutPresentationSignal();
     React.useEffect(() => {
@@ -73,16 +85,14 @@ export function CodeLinesView(props: CodeLinesViewProps) {
             setLoadedAdvancedTokens(null);
             return;
         }
-        const inputLines = codeLinesForShiki;
-        if (!inputLines) return;
+        if (!tokenInputs) return;
         if (readyAdvancedTokensByLine) return;
 
         return followSignal(presentationSignal, (presented) => {
             if (!presented) return undefined;
-            const cached = readShikiTokenizedLines({ isDark, language: syntaxLanguage, lines: inputLines, colors: theme.colors });
+            const cached = readReadyTokens();
             if (cached) {
-                const byLine = indexTokensByLine(cached.tokensByLine);
-                setLoadedAdvancedTokens(byLine);
+                setLoadedAdvancedTokens(cached);
                 setAdvancedTokensRevision((v) => v + 1);
                 return undefined;
             }
@@ -90,16 +100,15 @@ export function CodeLinesView(props: CodeLinesViewProps) {
 
             fireAndForget((async () => {
                 try {
-                    const { tokensByLine } = await shikiTokenizeLines({
+                    const groups = await Promise.all(tokenInputs.map(({ code }) => shikiTokenizeLines({
                         isDark,
                         language: syntaxLanguage,
-                        lines: inputLines,
+                        lines: code,
                         colors: theme.colors,
-                    });
+                    })));
 
-                    const byLine = indexTokensByLine(tokensByLine);
                     if (cancelled) return;
-                    setLoadedAdvancedTokens(byLine);
+                    setLoadedAdvancedTokens(indexTokensByLine(groups.map((group) => group.tokensByLine)));
                     setAdvancedTokensRevision((v) => v + 1);
                 } catch {
                     if (cancelled) return;
@@ -112,14 +121,15 @@ export function CodeLinesView(props: CodeLinesViewProps) {
             };
         });
     }, [
-        codeLinesForShiki,
         effectiveSyntaxHighlighting.language,
         indexTokensByLine,
         isDark,
         presentationSignal,
+        readReadyTokens,
         readyAdvancedTokensByLine,
         shikiEnabled,
         theme.colors,
+        tokenInputs,
     ]);
 
     // A ready set changes only with the lines, language or theme, which reach the core's rows by themselves.
