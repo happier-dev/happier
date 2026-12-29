@@ -285,7 +285,6 @@ export function readPiProviderFailureDiagnostic(
   const piRetryable = isRetryablePiProviderFailure({ code, message: fields.message, limitEvidence });
   const provider = normalizeProviderIdentifier(message?.provider ?? record.provider);
   const serviceId = provider ? nativeModelServices?.get(provider) : undefined;
-  // Request-auth providers report at the request leaf and are absent from this native login map.
   return Object.freeze({
     classification: 'pi_provider_failure',
     code,

@@ -9,6 +9,7 @@ import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-s
 
 import { activate, PLUGIN_MANIFEST } from '../../../../index.js';
 import { PI_PROVIDER_ID } from '../../../providerBinding.js';
+import { readPiProviderFailureDiagnostic } from '../../../runtime/rpc/providerFailureDiagnostic.js';
 
 import {
   createConnectedAccountRequestAuthService,
@@ -1034,7 +1035,7 @@ async function runScenario(
   version: PiVersion,
   modules: ExactPiModules,
   scenario: Scenario,
-): Promise<void> {
+): Promise<Readonly<Record<string, unknown>> | undefined> {
   const root = await createPiRequestAuthTestWorkspace('composed-');
   const extensionPath = join(root, 'request-auth.mjs');
   const generated = buildPiRequestAuthExtensionSource({
@@ -1346,13 +1347,13 @@ async function runScenario(
     expect(settingsMutationCount, `${version}/${scenario.id}: saved retry setting mutation`).toBe(0);
     expect(JSON.stringify(settings.getGlobalSettings()), `${version}/${scenario.id}: settings bytes`)
       .toBe(settingsBefore);
+    const finalAssistant = [...session.messages].reverse().find((message) => (
+      message && typeof message === 'object' && 'role' in message && message.role === 'assistant'
+    )) as Readonly<Record<string, unknown>> | undefined;
     if (
       scenario.expected.finalDiagnosticIncludes
       || scenario.expected.finalDiagnosticExcludes
     ) {
-      const finalAssistant = [...session.messages].reverse().find((message) => (
-        message && typeof message === 'object' && 'role' in message && message.role === 'assistant'
-      )) as Readonly<Record<string, unknown>> | undefined;
       const finalDiagnostic = String(
         finalAssistant?.happierRequestAuthProviderDiagnostic
           ?? finalAssistant?.errorMessage
@@ -1371,6 +1372,7 @@ async function runScenario(
         ).not.toContain(scenario.expected.finalDiagnosticExcludes);
       }
     }
+    return finalAssistant;
   } finally {
     disposeSubscription?.();
     await session?.dispose();
@@ -1429,6 +1431,55 @@ describe('Pi request-auth exact-version AgentSession composed matrix', () => {
 });
 
 describe('Pi request-auth quota timing', () => {
+  it('reports the spent Anthropic subscription window from the actual response', async () => {
+    const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60 * 60_000;
+    const finalAssistant = await runScenario('1.8.0', await loadExactPiModules('1.8.0'), {
+      id: 'vendor-subscription-window',
+      providerId: 'anthropic',
+      retryEnabled: true,
+      switchAccountOnReport: false,
+      responses: [() => {
+        const response = jsonError(429, 'rate_limit_error',
+          "This request would exceed your account's rate limit. Please try again later.");
+        response.headers.set('anthropic-ratelimit-unified-status', 'rejected');
+        response.headers.set('anthropic-ratelimit-unified-representative-claim', 'five_hour');
+        response.headers.set('anthropic-ratelimit-unified-reset', String(resetAtMs / 1000));
+        response.headers.set('anthropic-ratelimit-unified-5h-status', 'rejected');
+        response.headers.set('anthropic-ratelimit-unified-5h-reset', String(resetAtMs / 1000));
+        response.headers.set('anthropic-ratelimit-unified-5h-utilization', '1');
+        return response;
+      }],
+      expected: {
+        attempts: 1,
+        lookups: 1,
+        reports: 1,
+        agentSessionRetries: 0,
+        accounts: ['account-a'],
+        evidence: [{
+          httpStatus: 429,
+          limitCategory: 'usage_limit',
+          quotaScope: 'account',
+          evidenceSource: { kind: 'structured' },
+          resetAtMs,
+        }],
+      },
+    });
+    const serviceId = 'happier.agent.claude/claude-subscription';
+    const diagnostic = readPiProviderFailureDiagnostic(
+      { type: 'message_end', message: finalAssistant },
+      new Map([['anthropic', serviceId]]),
+    );
+    expect(diagnostic).toMatchObject({
+      piRetryable: false,
+      usageLimit: {
+        limitCategory: 'usage_limit',
+        quotaScope: 'account',
+        resetAtMs,
+        connectedService: { serviceId },
+      },
+    });
+  }, 60_000);
+
   it.each([false, true])('reports a vendor reset only when the vendor supplies one (%s)', async dated => {
     const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60 * 60_000;
     await runScenario('1.8.0', await loadExactPiModules('1.8.0'), {

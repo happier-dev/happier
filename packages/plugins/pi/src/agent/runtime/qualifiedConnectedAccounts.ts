@@ -420,6 +420,9 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
         nativeModels[outcome.providerId] = { ...nativeModels[outcome.providerId], baseUrl: outcome.baseUrl };
       }
     }
+    if (claudeSubscription && requestAuthPurposes.anthropic) {
+      nativeModelServices.set('anthropic', buildQualifiedPluginContributionKey(claudeSubscription.service));
+    }
     if (requiresExplicitModel && input.request) {
       const model = readNonBlank(selectedModel?.value);
       const selection = model ? parsePiModelId(model) : null;

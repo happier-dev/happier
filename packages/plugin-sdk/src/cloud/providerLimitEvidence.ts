@@ -45,6 +45,14 @@ export const CODEX_SUBSCRIPTION_HTTP_LIMIT_EVIDENCE = {
  * Generic structured response rules available to self-contained plugin transports.
  */
 export const PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1 = Object.freeze({
+  anthropicSubscriptionRefusal: Object.freeze({
+    status: 429,
+    header: 'anthropic-ratelimit-unified-status',
+    rejected: 'rejected',
+    resetHeader: 'anthropic-ratelimit-unified-reset',
+    category: 'usage_limit' as const,
+    quotaScope: 'account' as const,
+  }),
   structuredResponseStatuses: Object.freeze([
     Object.freeze({
       statuses: Object.freeze([400]),
@@ -248,8 +256,9 @@ type CollectedEvidence = {
 function readSpentAllowance(record: Readonly<Record<string, unknown>>): CollectedEvidence['spentAllowance'] {
   if (/PerDay|Daily/u.test(normalizeString(record.quotaId) ?? '')) return 'model';
   const headers = readRecord(record.responseHeaders) ?? readRecord(record.headers) ?? {};
+  const refusal = PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1.anthropicSubscriptionRefusal;
   return Object.entries(headers).some(([name, status]) =>
-    name.toLowerCase() === 'anthropic-ratelimit-unified-status' && status === 'rejected') ? 'account' : null;
+    name.toLowerCase() === refusal.header && status === refusal.rejected) ? refusal.quotaScope : null;
 }
 
 function collectEvidence(
