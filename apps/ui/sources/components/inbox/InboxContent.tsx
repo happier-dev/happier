@@ -467,10 +467,11 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
 
     // What this view itself shows. A partial or failed source is told against this, never against another
     // view's rows: an empty Mentions tab beside a full Needs you is still a tab with nothing retained.
+    const hasMachineRows = notices.machines.length > 0 || model.machineReachabilityEntries.length > 0;
     const viewHasRows = view === 'needs_you'
         ? needsYouSections.length > 0 || model.actionOperationEntries.length > 0
         : daySections.length > 0
-            || (view === 'updates' && (model.friendRequests.length > 0 || model.openUsageNotices.length > 0));
+            || (view === 'updates' && (hasMachineRows || model.friendRequests.length > 0 || notices.usage.length > 0));
     const needsYouEmpty = !hasInboxNeedsYouRows(model);
     const updatesCount = countInboxUpdates(model);
     const workflowUnavailable = model.workflowAttention.available
@@ -757,7 +758,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             ) : (
                 <>
 
-                    {view === 'updates' && (notices.machines.length > 0 || model.machineReachabilityEntries.length > 0) ? (
+                    {view === 'updates' && hasMachineRows ? (
                         <InboxSection testID="inbox.section.machines" title={t('settings.machines')}
                             surface={sectionSurface} spacingBefore={daySections.length > 0 ? 'separated' : undefined}>
                             {notices.machines.map(({ entry, notice }) => (
@@ -813,7 +814,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                         </InboxSection>
                     ) : null}
 
-                    {sourcesComplete && !loading && view === 'updates' && daySections.length === 0 && model.friendRequests.length === 0 && model.openUsageNotices.length === 0 && model.machineReachabilityEntries.length === 0
+                    {sourcesComplete && !loading && view === 'updates' && !viewHasRows
                         ? renderEmpty(t('inbox.work.updatesEmpty.title'), t('inbox.work.updatesEmpty.description'), 'agentFinished')
                         : null}
                     {sourcesComplete && !loading && view === 'mentions' && daySections.length === 0

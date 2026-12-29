@@ -416,9 +416,11 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
             reachability: 'reachable', lastSeenAt: null, expectedDuring: null,
             operation: { serverId: 'server-a', snapshot, observation: 'available', isUnavailableProjection: false } };
         const model = { ...createModel({ needsYou: false }), items: [], friendRequests: [], openUsageNotices: [],
-            machineReachabilityEntries: [entry] };
+            artifactSource: { scope: null, phase: 'partial' as const, retry: () => {} }, machineReachabilityEntries: [entry] };
         const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
         expect(screen.findByTestId('inbox.machine.build-box')).not.toBeNull();
+        expect(screen.findByTestId('inbox.artifacts_stale')).not.toBeNull();
+        expect(screen.findByTestId('inbox.artifacts_unavailable')).toBeNull();
         expect(screen.getTextContent()).toContain('Build box');
         expect(screen.getTextContent()).toContain('settingsOverview.machineOnline');
         expect(screen.findByTestId('inbox.empty')).toBeNull();
