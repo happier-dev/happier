@@ -13,7 +13,7 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
     ExternalActionRequestEnvelopeV1Schema, type ExternalActionExecutionAuthorizationV1,
     type ReviewedActionChildHttpProofV1, type ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
-    signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+    computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { buildDiscussionModelSessionCreationProofPayloadV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -53,6 +53,21 @@ import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { machinesRoutes } from '../machines/machinesRoutes';
 import type { Fastify as HomeTestApp } from '@/app/api/types';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
+import { createReadyMachineContentRootSlot, createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { createMachineDataEncryptionKeyV1, decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { encodeBase64 } from 'privacy-kit';
+import { sealSessionStoredContent } from '../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
+import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { taskRoutes } from '../todos/taskRoutes';
 
 export async function createSignedDiscussionHttpFixture(allowedActionId?: ActionId, allowedSessionIds: readonly string[] = [], candidateDirectories = false, machineCustodianAccountId?: string,
@@ -161,34 +176,104 @@ export async function createSignedDiscussionHttpFixture(allowedActionId?: Action
 }
 
 
-export async function createSignedDiscussionModelBirthFixture(f: Awaited<ReturnType<typeof createSignedDiscussionHttpFixture>>) {
+export async function createSignedDiscussionModelBirthFixture(
+    f: Awaited<ReturnType<typeof createSignedDiscussionHttpFixture>>,
+    fromSession = false,
+    encrypted = false,
+) {
     const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Independent resource' }] };
-    const targetKeys = tweetnacl.sign.keyPair();
-    const target = await db.machine.create({ data: { ...f.machine, id: randomUUID(),
+    const targetKeys = fromSession ? f.keyPair : tweetnacl.sign.keyPair();
+    const target = fromSession ? f.machine : await db.machine.create({ data: { ...f.machine, id: randomUUID(),
         installationId: randomUUID(), installationPublicKey: new Uint8Array(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey) } });
     if (target.accountId !== f.account.id) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
         actorAccountId: target.accountId, machineId: target.id, principal: { kind: 'account', accountId: f.account.id }, level: 'admin',
     }))).toMatchObject({ kind: 'saved' });
-    const launch = { executionTarget: { serverId: 'home-1', machineId: target.id },
+    const serverId = await getOrCreateServerIdentityId();
+    const enrolled = encrypted ? await createRotatedE2eeAccount({ existingAccountId: f.account.id }) : null;
+    const material = enrolled ? { type: 'dataKey' as const, publicKey: enrolled.retiredContent.publicKey,
+        machineKey: enrolled.retiredContent.secretKey, contentRoot: enrolled.rotatedRoot } : null;
+    const account = await db.account.findUniqueOrThrow({ where: { id: f.account.id } });
+    const writePolicy = admitAccountWritePolicy({ mode: enrolled ? 'e2ee' : 'plain',
+        accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null });
+    const machineKey = material ? createMachineDataEncryptionKeyV1({ material, dataKeyPublicKey: material.publicKey,
+        randomBytes: tweetnacl.randomBytes }) : null;
+    if (machineKey) {
+        const metadata = sealSessionStoredContent({ mode: 'e2ee',
+            ctx: { encryptionKey: machineKey.encryptionKey, encryptionVariant: 'dataKey' },
+            payload: decodePlainMachineStoredContent(f.machine.metadata) });
+        if (metadata.t !== 'encrypted') throw new Error('Expected encrypted Machine metadata');
+        await db.machine.update({ where: { id: f.machine.id }, data: {
+            metadata: metadata.c, dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
+            contentRootUpgradeV1: await createReadyMachineContentRootSlot({
+                accountId: f.account.id, machineId: f.machine.id, installationId: f.machine.installationId!,
+                installation: f.keyPair, currentRecipient: enrolled!.currentRecipient,
+                installationXWingPublicKey: f.machine.installationXWingPublicKey!,
+            }),
+        } });
+    }
+    const token = fromSession
+        ? await auth.createToken(f.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' })
+        : f.presentUserToken;
+    const sourceSession = fromSession ? await db.session.create({ data: {
+        accountId: f.account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+    } }) : null;
+    if (sourceSession) await db.accessKey.create({ data: { accountId: f.account.id, machineId: f.machine.id,
+        sessionId: sourceSession.id, data: 'source' } });
+    const launch = { executionTarget: { serverId, machineId: target.id },
         directory: { kind: 'path' as const, path: '/review' },
         agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
     // The asker named no permission, so the reviewer is invited and started read-only.
     const reviewerLaunch = readDiscussionSecondOpinionReviewerLaunchV1(launch);
     const retry = { creationLocalId: randomUUID(), quoteLocalId: randomUUID(), questionLocalId: randomUUID() };
     const source = { kind: 'session', message: { kind: 'session',
-        session: { serverId: 'home-1', sessionId: 'cmv3sourceopinion' }, messageId: 'answer-1' } };
+        session: { serverId, sessionId: sourceSession?.id ?? 'cmv3sourceopinion' }, messageId: 'answer-1' } };
     const reviewer = { selection: { kind: 'model', launch }, participantSlotId: 'model-reviewer' };
     const input = { intent: 'ask', source, title: 'Review', question: 'Check this', reviewers: [reviewer], retry,
         confirmedPreview: { source, sourceAudienceAccountIds: [f.account.id], sourceContentReady: true,
             discussionAudienceAccountIds: [f.account.id], missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true,
             reviewers: [{ ...reviewer, sourceAccess: 'read', runtimeAccountId: f.account.id, audienceAccountIds: [f.account.id], missingSourceAccountIds: [],
                 canGrantSource: true, disclosure: { ok: true } }] } };
-    const authorization = await f.mint('discussion.second_opinion.start', input, true);
-    const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: authorization.binding.requestId,
-        target: authorization.binding.target, input });
+    const actionId = 'discussion.second_opinion.start';
+    const requestId = randomUUID();
+    const operand = { kind: 'machine' as const, machineId: f.machine.id };
+    const envelope = material
+        ? sealExternalActionRequestV2({ writePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            binding: { serverIdentityId: serverId, accountId: f.account.id, actionId, requestId,
+                target: operand, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch } },
+            input, material, randomBytes: tweetnacl.randomBytes })
+        : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: operand, input });
+    const sessionActionSource = { machineId: f.machine.id, installationId: f.machine.installationId! };
+    const sessionActionOrigin = sourceSession ? SessionActionRpcOriginV1Schema.parse({
+        v: 1, caller: { kind: 'session', sessionId: sourceSession.id, starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'opinion-turn', callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' }, requestId,
+    }) : null;
+    const minted = await f.app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+        headers: { authorization: `Bearer ${token}` },
+        payload: { v: 1, machineId: f.machine.id, envelope,
+            ...(sessionActionOrigin ? { sessionActionOrigin, sessionActionSource,
+                installationProof: signMachineInstallationProof({ privateKey: f.keyPair.secretKey,
+                    payload: { version: 1, accountId: f.account.id, ...sessionActionSource,
+                        externalActionOrigin: { homeId: serverId, actionId, requestId,
+                            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: sessionActionOrigin } } }) } : {}),
+        },
+    });
+    expect(minted.statusCode, minted.body).toBe(200);
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
     const authentication = createPresentUserSessionAccessAuthentication();
+    const recipient = material ? await inTx(tx => readAccountSealRecipientInTx(tx, f.account.id)) : null;
+    const envelopeKey = recipient?.kind === 'other'
+        ? prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: recipient.recipient, purpose: 'discussion',
+            dataKey: tweetnacl.randomBytes(32), kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes }) : null;
     const created = await createDiscussion({ actorAccountId: f.account.id, authentication,
-        request: buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: retry.creationLocalId,
+        request: envelopeKey ? {
+            creationLocalId: retry.creationLocalId, titleContent: { t: 'encrypted', c: 'opaque-title' },
+            creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
+            dataEncryptionKey: envelopeKey.encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: envelopeKey.recipientContentPublicKeyFingerprint,
+            firstMessage: { localId: retry.quoteLocalId, content: { t: 'encrypted', c: 'opaque-quote' },
+                requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) }, mentionedAccountIds: [] },
+        } : buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: retry.creationLocalId,
             titleContent: { t: 'plain', v: { v: 1, title: 'Review' } },
             firstMessage: { localId: retry.quoteLocalId, content: { t: 'plain', v: content }, authoredContent: content, mentionedAccountIds: [] } }) });
     expect(created.ok).toBe(true);
@@ -199,24 +284,40 @@ export async function createSignedDiscussionModelBirthFixture(f: Awaited<ReturnT
         .toMatchObject({ ok: true });
     const publicInput = { ...reviewerLaunch, creationKey: ref.participantSlotId, discussionParticipant: ref, initialTriggers: [] };
     const method = `${target.id}:${RPC_METHODS.SESSION_SPAWN_NEW}`;
-    const requestId = randomUUID();
+    const rpcRequestId = randomUUID();
+    const encryptedInput = machineKey ? sealSessionStoredContent({ mode: 'e2ee',
+        ctx: { encryptionKey: machineKey.encryptionKey, encryptionVariant: 'dataKey' }, payload: publicInput }) : null;
+    const rpcParams = encryptedInput?.t === 'encrypted' ? encryptedInput.c : publicInput;
     const signed = { authorizationToken: authorization.token, effectActionId: 'session.spawn_new',
-        target: authorization.binding.target, installationId: f.machine.installationId!, method, requestId, params: publicInput };
-    const sourceExecution = { method, requestId, params: publicInput, originalActionEnvelope: envelope,
+        target: authorization.binding.target, installationId: f.machine.installationId!, method, requestId: rpcRequestId, params: rpcParams };
+    const sourceExecution = { method, requestId: rpcRequestId, params: rpcParams, originalActionEnvelope: envelope,
         externalActionExecution: { v: 1 as const, authorization, effectActionId: 'session.spawn_new',
             target: authorization.binding.target, installationId: f.machine.installationId!,
             machineSignature: signExternalActionMachineRpcRequestV1({ ...signed, privateKey: f.keyPair.secretKey }) } };
     const machineAdmission = { machineId: target.id, installationId: target.installationId!, actorAccountId: f.account.id,
-        custodianAccountId: target.accountId, role: 'manage' as const, encryptionMode: 'plain' as const };
+        custodianAccountId: target.accountId, role: 'manage' as const, encryptionMode: encrypted ? 'e2ee' as const : 'plain' as const };
+    const preparedFinalSessionId = material ? randomUUID() : undefined;
+    const metadata = { tag: 'review', path: '/review', host: 'controller', flavor: 'codex' };
+    const metadataFields = material && machineKey
+        ? buildSessionMetadataEnvelopeCreateFields({ credentials: { token, encryption: material },
+            accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', writePolicy, metadata, agentState: null,
+            preparedFinalSessionId, encryptionKey: machineKey.encryptionKey, encryptionVariant: 'dataKey' })
+        : buildSessionMetadataEnvelopeCreateFields({ credentials: { token, encryption: null },
+            accountEncryptionMode: 'plain', storedContentMode: 'plain', writePolicy, metadata, agentState: null });
     const body = { tag: deriveSessionCreationTagV1({ callerCreationNamespace: JSON.stringify(['discussion-participant', ref.discussionId]),
-        creationKey: ref.participantSlotId }), metadataLayoutVersion: 1, encryptionMode: 'plain',
-        sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1 } }, dataEncryptionKey: null,
+        creationKey: ref.participantSlotId }), ...metadataFields, encryptionMode: encrypted ? 'e2ee' : 'plain',
+        ...(preparedFinalSessionId ? { preparedFinalSessionId } : {}),
+        dataEncryptionKey: material && machineKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: 'self', purpose: 'session', contentRoot: material.contentRoot,
+            dataKey: machineKey.encryptionKey, randomBytes: tweetnacl.randomBytes,
+        }), 'base64') : null,
         originKind: 'discussion', discussionParticipant: ref, discussionParticipantLaunch: reviewerLaunch };
     const proof = { v: 1 as const, machineAdmission, sourceExecution, proof: signMachineInstallationProof({
         privateKey: targetKeys.secretKey, payload: buildDiscussionModelSessionCreationProofPayloadV1({ machineAdmission, sourceExecution, body }) }) };
     const send = (payload: unknown) => f.app.inject({ method: 'POST', url: '/v1/sessions',
-        headers: { authorization: `Bearer ${f.presentUserToken}`, [SESSION_CREATION_AUTHORIZATION_HEADER_V1]: authorization.token,
+        headers: { authorization: `Bearer ${token}`, [SESSION_CREATION_AUTHORIZATION_HEADER_V1]: authorization.token,
+            ...(material ? { [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId: target.id, installationId: target.installationId }) } : {}),
             'content-type': 'application/json', 'x-happier-account-stored-content-protocol': '2' }, payload: JSON.stringify(payload) });
-    return { target, body, proof, machineAdmission, sourceExecution, ref, send };
+    return { target, body, proof, machineAdmission, sourceExecution, ref, send, sourceSession };
 }
 

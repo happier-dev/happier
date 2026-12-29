@@ -64,15 +64,19 @@ export function readServerRefusalCode(responseBody: unknown): string | null {
 /**
  * The one CLI owner that turns a 401/403 response into an error. A 403 that
  * carries the server's typed refusal is a refusal, not a sign-in failure: it
- * keeps that code and names it. Everything else is `not_authenticated`. The
- * status is kept either way, so status-based stop conditions are unchanged.
+ * keeps that code and names it. Callers admitting a signed operation can
+ * also carry a typed 401 refusal into the operation's failure receipt.
+ * Other responses use `not_authenticated`. The HTTP status is preserved.
  */
 export function createAuthenticationHttpStatusError(
   status: 401 | 403,
   message: string,
   responseBody?: unknown,
+  options?: Readonly<{ preserveUnauthorizedRefusal: boolean }>,
 ): HttpStatusError & { code?: string } {
-  const refusalCode = status === 403 ? readServerRefusalCode(responseBody) : null;
+  const refusalCode = status === 403 || options?.preserveUnauthorizedRefusal
+    ? readServerRefusalCode(responseBody)
+    : null;
   if (refusalCode) return createHttpStatusError(status, `Happier server refused this request: ${refusalCode}`, refusalCode);
   return createHttpStatusError(status, message, 'not_authenticated');
 }

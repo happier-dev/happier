@@ -343,7 +343,9 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     : readSessionInitialAccessServerError(response.data, response.status);
   if (initialAccessServerError) throw initialAccessServerError;
   if (isAuthenticationStatus(response.status)) {
-    throw createAuthenticationHttpStatusError(response.status, `Unauthorized (${response.status})`, response.data);
+    throw createAuthenticationHttpStatusError(response.status, `Unauthorized (${response.status})`, response.data, {
+      preserveUnauthorizedRefusal: params.prepareCreationAuthorizationProof !== undefined,
+    });
   }
   if (response.status === 426) {
     const upgradeRequired = readCliClientUpgradeRequired(response.data);

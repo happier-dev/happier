@@ -29,8 +29,9 @@ afterEach(async () => {
 });
 
 it.each([
-  { choice: 'Code', offline: false }, { choice: 'Claude Preset', offline: false }, { choice: 'Code', offline: true },
-] as const)('replays an Agent approval into the installed $choice reviewer (offline: $offline)', async ({ choice, offline }) => {
+  { choice: 'Code', failure: null }, { choice: 'Claude Preset', failure: null },
+  { choice: 'Code', failure: 'offline' }, { choice: 'Code', failure: 'home_birth' },
+] as const)('replays an Agent approval into the installed $choice reviewer (failure: $failure)', async ({ choice, failure }) => {
   const { DiscussionMessageV1Schema } = await import('@happier-dev/protocol/discussions');
   const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
   const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
@@ -250,6 +251,7 @@ it.each([
       if (path === '/v2/sessions/query') return answer({ sessions: [], hasNext: false });
       if (path === '/v2/sessions/lookup-by-tags') return answer({ sessions: bornSession ? [bornSession] : [] });
       if (path === '/v1/sessions' && method === 'POST' && body && typeof body === 'object') {
+        if (failure === 'home_birth') return { status: 401, data: { error: 'invalid_token' } };
         const ownerMetadata = SessionOwnerMetadataEnvelopeV1Schema.parse(Reflect.get(body, 'ownerMetadata'));
         const shared = Reflect.get(body, 'sharedMetadata');
         bornSession = { ...createSessionNotificationContextFixture(reviewerSession), metadataLayoutVersion: 1,
@@ -347,7 +349,7 @@ it.each([
           ack({ ok: false, error: 'Unhandled fixture RPC' });
           return;
         }
-        if (offline) {
+        if (failure === 'offline') {
           ack({ ok: false, error: 'Machine offline', errorCode: 'target_unavailable', effectAttempted: false,
             machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
           return;
@@ -434,7 +436,7 @@ it.each([
         artifactId, callerAuthority: 'present_user', currentAccount: { accountId, serverId, serverIdentityId: home },
       });
       const result = await replay();
-      if (!offline && result.ok && Reflect.get(Object(result.result), 'status') === 'executed') {
+      if (!failure && result.ok && Reflect.get(Object(result.result), 'status') === 'executed') {
         expect(await replay()).toMatchObject({ ok: true, result: { status: 'executed' } });
       }
       return result;
@@ -445,7 +447,16 @@ it.each([
     expect(methods, JSON.stringify({ outcome, paths, receiverResults, warnings: warnings.mock.calls.map(([message, details]) => ({ message, details })),
       targetRefusals: diagnostic.mock.calls.filter(([message]) => message === '[MachineRPC] exact target refused').map(([, details]) => details) })).toContain(`${targetMachine}:${RPC_METHODS.SESSION_SPAWN_NEW}`);
     const failureContext = JSON.stringify({ outcome, paths, methods, localMethods, receiverResults, projections });
-    if (offline) {
+    if (failure === 'home_birth') {
+      expect(paths).toContain('POST /v1/sessions');
+      expect(launchRequests).toEqual([]);
+      expect(messages.map(message => message.localId)).toEqual(['opinion-quote']);
+      expect(outcome, failureContext).toMatchObject({ status: 'failed', execution: {
+        errorCode: 'permission_denied', failureCause: { phase: 'session.spawn_new', errorCode: 'invalid_token', httpStatus: 401 },
+      } });
+      return;
+    }
+    if (failure === 'offline') {
       expect(launchRequests).toEqual([]);
       expect(messages.map(message => message.localId)).toEqual(['opinion-quote']);
       expect(outcome, failureContext).toMatchObject({ status: 'failed', execution: { errorCode: 'machine_offline', failureCause: { errorCode: 'machine_offline' } } });

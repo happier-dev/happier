@@ -812,18 +812,19 @@ describe('signed Account Discussion HTTP admission', () => {
         } finally { await f.app.close(); }
     });
 
-    it('creates only the reserved model Session using the original root and selected receiver body proof', async () => {
-        const f = await fixture();
-        const { body, proof, machineAdmission, sourceExecution, ref, send } = await createSignedDiscussionModelBirthFixture(f);
+    it.each(['Person', 'Session', 'Encrypted Session'] as const)('creates only the reserved model Session using the original root and receiver proof (%s)', async caller => {
+        const f = await fixture(undefined, [], false, undefined, { sessionDetail: true });
         try {
+            const { body, proof, machineAdmission, sourceExecution, ref, send, sourceSession } =
+                await createSignedDiscussionModelBirthFixture(f, caller !== 'Person', caller === 'Encrypted Session');
             expect((await send(body)).statusCode).toBe(401);
             for (const tampered of [
                 { ...body, tag: 'unreviewed-session', creationAuthorizationProof: proof },
-                { ...body, creationAuthorizationProof: { ...proof, machineAdmission: { ...machineAdmission, machineId: f.machine.id } } },
+                { ...body, creationAuthorizationProof: { ...proof, machineAdmission: { ...machineAdmission, machineId: randomUUID() } } },
                 { ...body, creationAuthorizationProof: { ...proof, sourceExecution: { ...sourceExecution, requestId: randomUUID() } } },
                 { ...body, discussionParticipant: { ...ref, participantSlotId: 'other-slot' }, creationAuthorizationProof: proof },
             ]) expect([400, 401]).toContain((await send(tampered)).statusCode);
-            expect(await db.session.count({ where: { accountId: f.account.id } })).toBe(0);
+            expect(await db.session.count({ where: { accountId: f.account.id } })).toBe(sourceSession ? 1 : 0);
             const response = await send({ ...body, creationAuthorizationProof: proof });
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ created: true });
@@ -832,6 +833,10 @@ describe('signed Account Discussion HTTP admission', () => {
             expect(await db.session.findUniqueOrThrow({ where: { id: row.sessionId! } })).toMatchObject({
                 accountId: f.account.id, originKind: 'discussion', originDiscussionId: ref.discussionId,
                 originDiscussionParticipantSlotId: ref.participantSlotId });
+            const reopen = await f.app.inject({ method: 'GET', url: `/v2/sessions/${row.sessionId}`,
+                headers: { authorization: `Bearer ${f.presentUserToken}`, 'x-happier-account-stored-content-protocol': '2' } });
+            expect(reopen.statusCode, reopen.body).toBe(200);
+            expect(reopen.json()).toMatchObject({ session: { id: row.sessionId, origin: { kind: 'discussion', discussionParticipant: ref } } });
             await db.discussionParticipant.update({ where: { discussionId_participantSlotId: ref }, data: { removedAt: new Date() } });
             expect((await send({ ...body, creationAuthorizationProof: proof })).statusCode).toBe(401);
         } finally { await f.app.close(); }
