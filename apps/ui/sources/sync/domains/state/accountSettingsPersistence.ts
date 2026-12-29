@@ -342,8 +342,8 @@ function saveNewerAccountSettings(scope: AccountSettingsScope, record: unknown, 
     if (!isPlainRecord(record) || !isPlainRecord(record.settings)) return false;
     const stored = applyCoveredSettings(record.settings, (record.covered ?? []) as CoveredSettings);
     const changes = readCoveredSettings(stored as Settings, accepted);
-    if (changes.length === 0) return true;
-    if (version === null || (typeof record.version === 'number' && record.version >= version)) return false;
+    if (version === null || (typeof record.version === 'number' && record.version >= version)) return changes.length === 0;
+    // An empty newer delta supersedes any previous compact update.
     try {
         getPersistenceStorage().set(newerAccountSettingsKey(scope), JSON.stringify({ version, changes }));
         return true;

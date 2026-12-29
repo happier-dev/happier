@@ -20,6 +20,7 @@ type AccountSettingsPersistenceModule = Readonly<{
 }>;
 
 const store = vi.hoisted(() => new Map<string, string>());
+const refusedWrites = vi.hoisted(() => new Set<string>());
 
 function accountSettingsStorageKey(scope: AccountSettingsScope): string {
     return `account-settings:v2:${accountSettingsScopeKeySuffix(scope)}`;
@@ -53,6 +54,7 @@ vi.mock('react-native-mmkv', () => {
         }
 
         set(key: string, value: string) {
+            if (refusedWrites.has(key)) throw new Error('Storage write refused');
             store.set(key, value);
         }
 
@@ -94,6 +96,27 @@ describe('accountSettingsPersistence', () => {
 
     beforeEach(() => {
         store.clear();
+        refusedWrites.clear();
+    });
+
+    it('reloads the latest accepted settings when a compact update returns to the cached value', async () => {
+        const { loadAccountSettings, saveResolvedAccountSettings, saveAccountSettings } =
+            await import('./accountSettingsPersistence');
+        saveAccountSettings(scopeA, { ...settingsDefaults, analyticsOptOut: false }, 1);
+        const original = loadAccountSettings(scopeA, { accepted: true }).settings as Settings;
+        const changed = { ...original, analyticsOptOut: true };
+        refusedWrites.add(accountSettingsStorageKey(scopeA));
+
+        expect(saveResolvedAccountSettings(scopeA, { settings: changed, accepted: changed, version: 2 }, true)).toBe(true);
+        expect(loadAccountSettings(scopeA, { accepted: true })).toMatchObject({
+            settings: { analyticsOptOut: true }, version: 2,
+        });
+
+        expect(saveResolvedAccountSettings(scopeA, { settings: original, accepted: original, version: 3 }, true)).toBe(true);
+        expect(loadAccountSettings(scopeA, { accepted: true })).toMatchObject({
+            settings: { analyticsOptOut: false }, version: 3,
+        });
+        expect(JSON.parse(store.get(accountSettingsStorageKey(scopeA))!)).toMatchObject({ version: 1 });
     });
 
     it('imports retained favorites while removing their observed presentation from Account Settings', async () => {
