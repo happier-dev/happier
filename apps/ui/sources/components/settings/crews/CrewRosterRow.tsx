@@ -229,7 +229,8 @@ export function CrewRosterRow(props: Readonly<{
     return <View style={open ? styles.openCard : undefined}>
         <View ref={drag.setHostRef} onLayout={drag.onLayout} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
         <Item testID={id} subtitle={open ? undefined : row.job || undefined}
-            {...(editsTitle ? { detail: facts, title: <CrewRowTitleField testID={`${id}.label`} value={row.label ?? ''} qualifier={qualifier}
+            // On a phone the name being edited keeps the line; the Agent reads under it.
+            {...(editsTitle ? { ...(phone ? { subtitle: facts } : { detail: facts }), title: <CrewRowTitleField testID={`${id}.label`} value={row.label ?? ''} qualifier={qualifier}
                 placeholder={props.roleProblem === 'gone' ? t('crews.rowName') : role ? roleDisplayName(role.role) : title}
                 onCommit={(value, startedFrom) => {
                     if (value.trim()) setRoleNeedsLabel(false);

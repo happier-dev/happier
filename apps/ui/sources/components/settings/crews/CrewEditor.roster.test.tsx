@@ -22,9 +22,13 @@ import { CrewEditor } from './CrewEditor';
 import { CrewRosterRow } from './CrewRosterRow';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+const device = vi.hoisted(() => ({ type: 'tablet' as 'phone' | 'tablet' }));
+vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/utils/platform/responsive')>(), useDeviceType: () => device.type,
+}));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
-afterEach(standardCleanup);
+afterEach(() => { device.type = 'tablet'; standardCleanup(); });
 
 /** Happier's own Roles, as `roles.list` returns them and the catalog owner reads them. */
 const ROLE_ITEMS = parseRolesListOutput({ items: BUILT_IN_ROLE_IDS_V1.map(roleId => ({
@@ -210,6 +214,20 @@ it('edits an open row\u2019s name where it stands, once, and closes by its own c
     expect(update.mock.calls.at(-1)![2].members[0]?.label).toBeUndefined();
     await view.pressByTestIdAsync('crew.row.writer.close');
     expect(heading().title).toBe('Builder');
+});
+
+it.each(['phone', 'tablet'] as const)('gives an open row\u2019s name the line on a %s before its Agent', async (type) => {
+    device.type = type;
+    const view = await renderScreen(<CrewEditor api={{ create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() }} roleEntries={ROLES} rolesStatus="ready" depthLimit={4}
+        onCreated={() => {}} onClose={() => {}} engineLabelForRow={() => 'QA Scripted Stand-in'}
+        initial={{ saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' },
+            crew: { ...valid, lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: 'Plan the change' }, members: [] } }} />);
+    await view.pressByTestIdAsync('crew.row.lead');
+    const heading = view.findAllByType(Item).find(item => item.props.testID === 'crew.row.lead')!.props;
+    // On a phone the Agent reads under the name; a wide row keeps it at the line's end.
+    expect([heading.subtitle, heading.detail]).toEqual(type === 'phone' ? ['QA Scripted Stand-in', undefined] : [undefined, 'QA Scripted Stand-in']);
+    // Without a name of its own the Role's stands there as one line of text, not as a field that can scroll.
+    expect(view.findHostByTestId('crew.row.lead.label-resting')?.props).toMatchObject({ numberOfLines: 1, children: 'Orchestrator' });
 });
 
 it('says a refused save in plain words and tries it again', async () => {
