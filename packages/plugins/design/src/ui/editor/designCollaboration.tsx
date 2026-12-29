@@ -1319,11 +1319,11 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         });
         return [...byLayer].map(([nodeId, numbers]) => ({ nodeId, label: numbers.join(', ') }));
     }, [props.work, proposal.target.frameId, proposal.changes, selectedChange]);
-    const viewport = designPreviewViewport(props.work, proposal.target.frameId, phone);
+    const viewport = designPreviewViewport(props.work, proposal.target.frameId, phone, proposal.target.viewportId);
     const size = { '--w': viewport.width, '--h': viewport.height } as React.CSSProperties;
     const drawing = (work: DesignWorkV1, marked: boolean, markFloor?: number) => (
         <DesignFramePreview work={work} frameId={proposal.target.frameId} modeId={props.modeId} height="100%" reflow={phone}
-            resolveAsset={props.resolveAsset} fonts={props.fonts}
+            viewportId={proposal.target.viewportId} resolveAsset={props.resolveAsset} fonts={props.fonts}
             {...(marked ? { marks } : {})} {...(markFloor === undefined ? {} : { markFloor })} />
     );
     const before = <span><b>{say('plugins.design.ui.before', 'Before')}</b> · {say('plugins.design.ui.revision', 'version {revision}', { revision: drawingVersion })}</span>;

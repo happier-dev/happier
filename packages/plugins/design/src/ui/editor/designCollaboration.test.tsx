@@ -925,6 +925,31 @@ describe('Design collaboration', () => {
         await viewer.unmount();
     });
 
+    it.each(['named', 'chip'] as const)('draws the %s proposal in the addressed frame context', async entry => {
+        const work = createPricingWork();
+        const frame = work.frames.checkout!;
+        const text = Object.entries(frame.layerTree.nodes).find(([, node]) => node.kind === 'text')?.[0];
+        if (!text) throw new Error('Expected checkout text');
+        if (entry === 'named') frame.modeId = 'dark';
+        else delete frame.viewportId;
+        const proposal: DesignProposalReviewItem = {
+            id: 'context', ref: proposalRef, proposer: 'Agent', frameTitle: 'Checkout', source: 'Refinement', changes: [],
+            target: { ...proposalTarget(work), frameId: 'checkout', frameRevision: frame.frameRevision, nodeId: text, modeId: 'dark', viewportId: 'mobile' },
+            currentRevision: { headerVersion: 1, bodyVersion: 14 },
+            operations: [{ op: 'set_text', nodeId: text, text: 'Checkout with a card' }],
+        };
+        const editor = await mount({ work, proposals: [proposal], initialSelection: null,
+            ...(entry === 'named' ? { initialProposalId: proposal.id } : {}) });
+        onTestFinished(editor.unmount);
+        if (entry === 'chip') await act(async () => editor.button('proposed a change')!.click());
+        const drawings = [...editor.container.querySelectorAll('.dce-propfig .dpc-host')].map(host =>
+            host.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]'));
+        expect(drawings.map(root => root?.style.getPropertyValue('--sc-background'))).toEqual(['#141A17', '#141A17']);
+        expect(drawings.map(root => root?.style.width)).toEqual(['390px', '390px']);
+        expect(drawings[0]?.textContent).not.toContain('Checkout with a card');
+        expect(drawings[1]?.textContent).toContain('Checkout with a card');
+    });
+
     it('uses the editor’s opened image and font in both proposal drawings', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');

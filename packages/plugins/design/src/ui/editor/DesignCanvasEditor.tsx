@@ -1939,7 +1939,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       resolveAsset={props.resolveAsset}
       fonts={props.fonts}
       placement={chrome === 'touch' ? 'phone' : 'page'}
-      modeId={modeId}
+      modeId={modeForFrame(reviewing.target.modeId ?? work.frames[reviewing.target.frameId]?.modeId) ?? null}
       canDecide={Boolean(props.canEdit && props.onDecideProposal)}
       onDecide={(decision) => { props.onDecideProposal?.(reviewing, decision); setReviewId(null); }}
       onClose={() => setReviewId(null)}
