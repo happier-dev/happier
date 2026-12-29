@@ -975,6 +975,13 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
       requestId: 'draft-from-scheduled-post', surface: socialPlugin });
     expect(refusal).toBeNull();
   };
+  const openExistingFromPlugin = (target: SessionAddress, record: typeof lifecycleRecord) =>
+    createPluginOpenSideChatHostApiHandler({
+      pluginId: 'happier.design', contributionLocalId: 'studio', sideChat: context!,
+      accountLifetime: captureActiveServerAccountScopeLifetime()!, isCurrent: () => true, readRecordRef: () => record,
+    })({ version: 1, method: 'openSideChat', payload: { kind: 'existing', ...target, record }, requestId: 'reopen-design-chat',
+      surface: { pluginId: 'happier.design', contributionId: 'studio', surfaceId: 'design-studio',
+        placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] } });
   const existingAction = (target: SessionAddress, record?: typeof lifecycleRecord) => invokeSideChatAction(
     SIDE_CHAT_ACTION_IDS.open, { target, ...(record ? { record } : {}) },
     { surface: 'ui', serverId, expectedAccountId: accountId },
@@ -1016,7 +1023,7 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
   };
   try { await render(); } catch (error) { await dispose(); throw error; }
   return { open, editor, draftId, draft, draftTarget, edit, send, heldStart, submitted, waitForSession, reconnectRenderer,
-    scope: draftScope, registerSession, existingAction, openFromSession, pushSession, deleteSession, container, openSocialSideChat,
+    scope: draftScope, registerSession, existingAction, openFromSession, pushSession, deleteSession, container, openSocialSideChat, openExistingFromPlugin,
     editWithAgent, pressWorkflowEdit,
     async setWorkflowRoute(isWorkflow: boolean) { onWorkflowRoute = isWorkflow; await render(); },
     sideChats: () => context?.presentation?.read() ?? [],
@@ -1349,6 +1356,27 @@ it('preserves the occupied route for repeated pinned and unpinned Session Action
   });
 });
 
+it('tells a plugin page when its record was not pinned because another window keeps the chat on a different one', async () => {
+  await withSeedLifecycle('occupied-by-other-record', false, async h => {
+    const other = { ...lifecycleRecord, id: 'other-design' };
+    const target = h.registerSession(createSessionFixture({
+      id: 'existing-side-chat', serverId: h.scope.serverId, metadata: {
+        path: '/repo', host: 'runner', sideChatUiRouteV1: { rendererId: 'other-renderer', recordPin: other },
+      },
+    }));
+    for (const attempt of ['first', 'again']) {
+      await act(async () => {
+        expect.soft(await h.openExistingFromPlugin(target, lifecycleRecord), attempt)
+          .toMatchObject({ code: 'unavailable', diagnostics: ['route_claim_refused'] });
+      });
+      // The chat itself is on screen with its own pin and offers to take over.
+      await vi.waitFor(() => expect(h.container.querySelector(`[aria-label="${t('sideChat.reclaim')}"]`)).not.toBeNull());
+      expect(h.sideChats().map(chat => chat.recordRef)).toEqual([other]);
+    }
+    await act(async () => { expect(await h.openExistingFromPlugin(target, other), 'the pinned record').toBeNull(); });
+  });
+});
+
 it('uses the current renderer binding when activating an already open Side Chat', async () => {
   await withSeedLifecycle('side-chat-renderer-owner', false, async h => {
     const base = createSessionFixture({ id: 'existing-side-chat', serverId: h.scope.serverId });
@@ -1645,6 +1673,42 @@ it('refreshes the same Session’s outgoing record target from Recent, Active an
     }, differentRecord);
     await choose('record');
     expect(owner.read().document).toEqual(saved);
+  });
+});
+
+it('keeps a record attachment out of a listed Session that another window has pinned to a different record', async () => {
+  await withSeedLifecycle('switcher-other-pin', false, async h => {
+    await h.open();
+    await h.send();
+    h.heldStart.resolve(undefined);
+    const sessionId = await h.waitForSession(0);
+    const owner = createExistingSessionComposerDocumentOwner({ scope: h.scope, ref: { kind: 'session', sessionId } });
+    await act(async () => owner.replaceDocument({ text: 'Tighten this wording', structuredInputMentions: [], composerAttachments: [] }));
+    const before = owner.read().document;
+    const otherRecord = { ...lifecycleRecord, id: 'other-design' };
+    const release = registerSessionRealtimeTranscriptConsumer(sessionId, h.scope.serverId);
+    try {
+      const session = storage.getState().sessions[sessionId]!;
+      await h.pushSession(createSessionFixture({ ...session, metadataVersion: session.metadataVersion + 1,
+        metadata: { ...session.metadata!, sideChatUiRouteV1: { rendererId: 'incumbent-window', recordPin: otherRecord } },
+      }));
+      await h.closeSideChat(sessionId);
+      await act(async () => h.publishSocialRecord(lifecycleRecord));
+      await h.open();
+      const node = (id: string) => document.querySelector<HTMLElement>('[data-testid="' + id + '"]');
+      await act(async () => { node('side-chat-window-switcher')!.click(); await vi.dynamicImportSettled(); });
+      const row = await vi.waitFor(() => {
+        const item = node('side-chat-switcher-record-' + sessionId);
+        expect(item).not.toBeNull();
+        return item!;
+      });
+      await act(async () => { row.click(); await vi.dynamicImportSettled(); });
+      await vi.waitFor(() => expect(node('side-chat-switcher-record-' + sessionId)).toBeNull());
+      expect(h.container.querySelector(`[aria-label="${t('sideChat.reclaim')}"]`)).not.toBeNull();
+      expect(owner.read().document).toEqual(before);
+      expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)?.sideChatUiRouteV1)
+        .toEqual({ rendererId: 'incumbent-window', recordPin: otherRecord });
+    } finally { release(); }
   });
 });
 
