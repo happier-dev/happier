@@ -304,7 +304,7 @@ describe('TeamAuthEntrySurface', () => {
         } });
         home.answer(plainId, PREVIEW_PATH, { body: previewResult });
         const plainTarget = { kind: 'saved_profile', profileRef: plainId } as const;
-        for (const props of [{ teamId: 'team-1' }, { invitation: { token: 'I'.repeat(43) } }]) {
+        for (const props of [{ teamId: 'team-1' }, { invitation: { token: 'I'.repeat(43) }, onAdmissionComplete: vi.fn() }] as const) {
             entryScope = 'invitation' in props ? 'invitation' : 'team';
             const screen = await renderScreen(<TeamAuthEntrySurface {...props} target={plainTarget} onSelectAction={vi.fn()} onBack={() => {}} />);
             await waitForTestId(screen, 'team-auth-entry-ready');
