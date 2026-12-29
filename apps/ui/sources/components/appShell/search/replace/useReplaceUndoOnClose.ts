@@ -45,7 +45,7 @@ function publishClosedOutcome(outcome: WorkspaceReplaceCloseOutcome, machine: st
     sticky: true,
     message: outcome.error === 'outcome_unknown'
       ? t('universalSearch.replace.outcomeUnknown', { machine })
-      : outcome.error ? t('universalSearch.replace.applyFailed', { machine })
+      : outcome.error ? t(outcome.operation === 'restore' ? 'universalSearch.replace.undoFailed' : 'universalSearch.replace.applyFailed', { machine })
         : [title, details].filter(Boolean).join(' '),
     ...(undo ? { undo: {
       label: t('universalSearch.replace.undo'),

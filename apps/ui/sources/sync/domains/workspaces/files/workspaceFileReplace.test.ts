@@ -4,7 +4,7 @@ import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import { WorkspaceFilesReplaceActionInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 
-import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { subscribeAcknowledgedWorkspaceFileWrites } from './workspaceFileAcknowledgements';
 import type {
@@ -754,6 +754,44 @@ describe('useWorkspaceReplace', () => {
         await waitForHomeGovernance(() => expect(readPresentationNotice()?.message).toBe(t('universalSearch.replace.undoneTitle')));
         expect(rpc.call.mock.calls[2]![0]).toMatchObject({ payload: { rootPath: '/repo',
             operation: { kind: 'restore', files: [{ path: doc.path, expectedHash: hash('e'), edits }] } } });
+        retirePresentationNotice();
+    });
+
+    it.each(['restored', 'action_forbidden'] as const)('settles an Undo at the close boundary with %s', async (outcome) => {
+        retirePresentationNotice();
+        const deferred = createDeferred<unknown>();
+        const edits = [{ startUtf16: 4, deleteLength: 19, insertText: 'useSettingsModalKey', originalText: 'useSettingsRouteKey' }];
+        rpc.call.mockResolvedValueOnce(previewOk)
+            .mockResolvedValueOnce({ ok: true, results: [{ path: doc.path, status: 'replaced', hash: hash('e'), matchCount: 1, edits }] })
+            .mockImplementationOnce(() => deferred.promise);
+        const hook = await renderHook(() => {
+            const model = useWorkspaceReplace({ scope, accountLifetime: account, matcher, unsavedPaths: [] });
+            useReplaceUndoOnClose(model, new Map([['mac', 'Machine']]));
+            return model;
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
+        await act(async () => { await hook.getCurrent().apply(); });
+        let undo!: ReturnType<ReturnType<typeof useWorkspaceReplace>['undo']>;
+        await act(async () => { undo = hook.getCurrent().undo(); });
+        await waitForHomeGovernance(() => expect(rpc.call).toHaveBeenCalledTimes(3));
+        await hook.unmount();
+        const whileUndoing = readPresentationNotice();
+        await act(async () => {
+            deferred.resolve(outcome === 'restored'
+                ? { ok: true, results: [{ path: doc.path, status: outcome, hash: hash('b') }] }
+                : { ok: false, errorCode: outcome, error: 'Refused' });
+            await undo;
+        });
+        expect(whileUndoing).toBeNull();
+        if (outcome === 'restored') {
+            expect(readPresentationNotice()).toBeNull();
+        } else {
+            const { t } = await import('@/text');
+            await waitForHomeGovernance(() => expect(readPresentationNotice()).toMatchObject({
+                severity: 'error', message: t('universalSearch.replace.undoFailed', { machine: 'Machine' }), undo: expect.anything(),
+            }));
+        }
+        expect(rpc.call).toHaveBeenCalledTimes(3);
         retirePresentationNotice();
     });
 
