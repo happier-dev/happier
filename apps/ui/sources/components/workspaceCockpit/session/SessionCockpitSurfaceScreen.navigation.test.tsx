@@ -420,13 +420,19 @@ async function seedTranscript() {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { createReducer } = await import('@happier-dev/session-core/reducer');
     const { localSettingsParse } = await import('@/sync/domains/settings/localSettings');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const session = createSessionFixture({ id: 'session-1', serverId: 'server-1', seq: 3 });
     const messages = [userMessage('m3', 3, 'Run the tests')];
     const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
-    storage.setState({ localSettings: localSettingsParse({}), sessionMessages: { 'session-1': {
-        messageIdsOldestFirst: messages.map((message) => message.id), messagesById, messagesMap: messagesById,
-        reducerState: createReducer(), latestThinkingMessageId: null, latestThinkingMessageActivityAtMs: null,
-        messagesVersion: 1, isLoaded: true,
-    } } });
+    storage.setState({
+        localSettings: localSettingsParse({}),
+        sessions: { [session.id]: session },
+        sessionMessages: { [session.id]: {
+            messageIdsOldestFirst: messages.map((message) => message.id), messagesById, messagesMap: messagesById,
+            reducerState: createReducer(), latestThinkingMessageId: null, latestThinkingMessageActivityAtMs: null,
+            messagesVersion: 1, isLoaded: true,
+        } },
+    });
 }
 
 /**

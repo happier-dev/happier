@@ -918,6 +918,7 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
                                 onRequestClose={closeNavigationPane}
                                 onRevealTranscript={revealTranscriptForNavigationJump}
                                 sessionId={props.sessionId}
+                                serverId={pluginRuntime.serverId}
                                 testIDPrefix="session-transcript-navigation"
                             />
                         </SessionRetainedPane>

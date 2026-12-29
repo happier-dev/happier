@@ -115,10 +115,13 @@ describe('SessionTranscriptNavigationPane', () => {
     it('renders the session timeline with no transcript host mounted for the session', async () => {
         const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
         const screen = await renderScreen(
-            <SessionTranscriptNavigationPane sessionId="session-1" testIDPrefix="nav" />,
+            <runtime.Wrapper>
+                <SessionTranscriptNavigationPane sessionId="session-1" serverId={runtime.serverId} testIDPrefix="nav" />
+            </runtime.Wrapper>,
         );
 
         expect(screen.findByTestId('nav-pane')).toBeTruthy();
+        expect(screen.findByTestId('nav-session-start')).toBeTruthy();
         expect(screen.findByTestId(ENTRY_TEST_ID)).toBeTruthy();
         expect(screen.getTextContent()).toContain('Set up the project');
         expect(screen.getTextContent()).toContain('Run the tests');

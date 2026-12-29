@@ -837,6 +837,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                     onRequestClose={revealChatSurface}
                     onRevealTranscript={revealChatSurface}
                     sessionId={props.sessionId}
+                    serverId={sessionAddress?.serverId}
                 />
             </SessionCockpitFullscreenSurface>,
         );
