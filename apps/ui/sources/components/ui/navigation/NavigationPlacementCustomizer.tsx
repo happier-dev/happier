@@ -62,6 +62,7 @@ type CustomizerProps = Readonly<({
     testID?: string;
     /** The surface's own words for its placements (the composer says Shown / In + / Hidden). */
     placementLabels?: Readonly<Partial<Record<NavigationDefaultPlacement, string>>>;
+    groupTitles?: Readonly<Record<string, string>>;
     /** The surface's own one-sentence purpose; defaults to the shared navigation description. */
     description?: string;
     fixedItems?: readonly NavigationPlacementFixedItem[];
@@ -365,7 +366,7 @@ export function NavigationPlacementCustomizerView(props: CustomizerProps & Reado
     <ItemList testID={testID} {...(inBody ? IN_BODY_LIST_PROPS : { style: CONTENT_LIST_STYLE })}>
         {props.showHeader !== false ? <PageHeader title={customizerTitle(props)} description={props.description ?? t('navigationPlacement.description')} /> : null}
         <PlacementRows dragSurfaceId={props.surfaceId} address={customizerAddress(props)} items={props.items}
-            fixedItems={props.fixedItems} placementLabels={props.placementLabels} activeGroup={props.activeGroup}
+            fixedItems={props.fixedItems} placementLabels={props.placementLabels} groupTitles={props.groupTitles} activeGroup={props.activeGroup}
             preferences={props.preferences} onChange={props.onChange} scope={props.scope}
             scrollRef={inBody ? sheetScroll : undefined} testID={testID} />
     </ItemList>

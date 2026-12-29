@@ -249,15 +249,15 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
         }
         if (id === CUSTOMIZE_ITEM_ID) {
             const customizable = [...mainKeys.map((key) => ({ id: `${MAIN_TAB_PLACEMENT_PREFIX}${key}`,
-                title: resolveMainAppTabFacts(key).label, icon: resolveMainAppTabFacts(key).icon,
+                group: 'main', title: resolveMainAppTabFacts(key).label, icon: resolveMainAppTabFacts(key).icon,
                 defaultPlacement: 'pinned' as const, allowedPlacements: MAIN_TAB_PLACEMENTS })), ...entries.map((entry) => entry.kind === 'bot'
-                ? { id: entry.id, title: entry.name, defaultPlacement: entry.defaultPlacement,
+                ? { id: entry.id, group: 'destinations', title: entry.name, defaultPlacement: entry.defaultPlacement,
                     glyph: <SessionBotFace facts={entry.bot.face} size={ICON_SIZE.md} mood={entry.bot.activity} motion /> }
-                : { id: entry.id, title: entry.destination.title, icon: entry.destination.icon, defaultPlacement: entry.defaultPlacement })];
+                : { id: entry.id, group: 'destinations', title: entry.destination.title, icon: entry.destination.icon, defaultPlacement: entry.defaultPlacement })];
             fireAndForget(import('@/components/ui/navigation/NavigationPlacementCustomizer').then(({ NavigationPlacementCustomizer }) => {
                 Modal.show({ component: NavigationPlacementCustomizer,
                     props: { surfaceId: 'phoneLauncher', items: customizable, testID: 'phone-launcher-customizer',
-                        placementLabels: { pinned: t('navigationPlacement.bar') },
+                        groupTitles: {}, placementLabels: { pinned: t('navigationPlacement.bar') },
                         description: t('navigationPlacement.phoneBarDescription') } });
             }), { tag: 'PhoneDestinationsMenu.customize' });
             return;

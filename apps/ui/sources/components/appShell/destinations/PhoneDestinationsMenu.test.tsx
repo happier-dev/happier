@@ -59,6 +59,13 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
+    return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
+});
+// Set the platform before the runtime harness restores the Account into its credential backend.
+beforeEach(() => { surfaceState.platformOS = 'web'; });
 // The Home's real feature answer, through the transport boundary: Search and Bots are catalog destinations only when it enables them.
 const runtime = installSessionPaneRuntimeTestHarness({
     scopeId: 'app',
@@ -161,7 +168,6 @@ describe('PhoneDestinationsMenu', () => {
         routeState.pathname = '/';
         surfaceState.windowWidth = 390;
         openUniversalSearch.mockReset();
-        surfaceState.platformOS = 'web';
         surfaceState.isTablet = false;
         setCatalog({ pages: [page('notes', { requestedPlacement: { kind: 'column', column: 'sessions' } })] });
     });
@@ -185,6 +191,66 @@ describe('PhoneDestinationsMenu', () => {
         expect(nativeItems().find((item: { id: string }) => item.id === 'plugin:acme.notes:notes')).toMatchObject({ badge: 'Ready' });
         await act(async () => storage.setState({ sessionListBotRowsByServerId: {} }));
         expect(nativeItems().find((item: { id: string }) => item.id === 'bots').badge).toBeUndefined();
+    });
+
+    it('offers only moves that the phone bar can show when customizing its order', async () => {
+        const localStorage = typeof window === 'undefined' ? globalThis.localStorage : window.localStorage ?? globalThis.localStorage;
+        vi.stubGlobal('window', { localStorage, location: { pathname: '/', search: '', hash: '' },
+            addEventListener: () => {}, removeEventListener: () => {} });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        const first = 'plugin:acme.first:first';
+        const second = 'plugin:acme.second:second';
+        const preferences = { orderedIds: ['tab:sessions', 'tab:projects', first, second],
+            placements: { [first]: 'pinned' as const, [second]: 'pinned' as const } };
+        setCatalog({ pages: [page('first', RAIL), page('second', RAIL)],
+            navigationPlacements: { phoneLauncher: preferences } });
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('phone-placement-modal');
+        onTestFinished(() => { show.mockRestore(); });
+        const menu = await renderMenu();
+        await select(menu, 'phone-launcher-customize');
+        await vi.waitFor(() => expect(show).toHaveBeenCalled());
+        const { NavigationPlacementCustomizer } = await import('@/components/ui/navigation/NavigationPlacementCustomizer');
+        const { CockpitTabBar } = await import('@/components/navigation/mobile/chrome/bars/CockpitTabBar');
+        const shown = show.mock.calls.at(-1)?.[0];
+        expect(shown?.component).toBe(NavigationPlacementCustomizer);
+        const props = shown?.props as Omit<React.ComponentProps<typeof NavigationPlacementCustomizer>, 'onClose'>;
+        const { useSettingActionWriter } = await import('@/components/settings/catalog/useSettingActionWriter');
+        const { View } = await import('react-native');
+        function AccountReady() {
+            const writer = useSettingActionWriter();
+            return <View testID="phone-placement-account-ready" accessibilityState={{ busy: !writer.ready }} />;
+        }
+        const screen = await render(<><NavigationPlacementCustomizer {...props} onClose={() => {}} /><AccountReady /></>);
+        await vi.waitFor(() => expect(screen.findHostByTestId('phone-placement-account-ready')?.props.accessibilityState.busy).toBe(false));
+        const pinnedOrder = () => (menu.findByType(CockpitTabBar).props.tabs as readonly { id: string }[])
+            .map(tab => tab.id).filter(id => id === first || id === second);
+        expect(pinnedOrder()).toEqual([first, second]);
+        vi.useFakeTimers();
+        try {
+            await screen.pressByTestIdAsync(`phone-launcher-customizer.move:${second}`);
+            await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally {
+            vi.useRealTimers();
+        }
+        const move = screen.findAllByType(DropdownMenu).find(node => node.props.open === true);
+        if (!move) throw new Error('Expected the pinned destination Move menu');
+        const available = (move.props.items as readonly DropdownMenuItem[]).filter(item => !item.disabled);
+        const above = (id: string) => {
+            const item = props.items.find(item => item.id === id);
+            if (!item) throw new Error(`Missing placement for ${id}`);
+            return t('entityDragDrop.preview.moveAbove', { target: item.title });
+        };
+        expect.soft(available.map(item => item.title)).not.toContain(above('tab:sessions'));
+        const allowed = available.find(item => item.title === above(first));
+        if (!allowed) throw new Error('Expected the same-group move to be available');
+        const savedOrder = () => storage.getState().localSettings.navigationSurfacePlacementsV1.phoneLauncher?.orderedIds
+            .filter(id => id === first || id === second);
+        await act(async () => { move.props.onSelect(allowed.id); });
+        await vi.waitFor(() => {
+            expect(savedOrder()).toEqual([second, first]);
+            expect(pinnedOrder()).toEqual([second, first]);
+        }, { timeout: 15_000 });
     });
 
     // The trigger is the tab bar's last slot, named More, so the menu rises from it and ends at its edge.
