@@ -188,6 +188,12 @@ function MachineServicePresent(props: Readonly<{
   const { facts: detail, measuring, measure } = useMachineServiceDetail({ serverId: props.serverId, machineId: props.machineId,
     serviceId: service.serviceId, generation: service.generation, active: props.active });
   const usage = React.useMemo(() => usageFacts(detail), [detail]);
+  const historyReplicas = React.useMemo(() => {
+    const samples = detail?.accounting?.kind === 'sample' ? detail.accounting.samples : [];
+    if (samples.length < 2) return [];
+    const numbered = samples.flatMap(sample => sample.replica === undefined ? [] : [sample.replica]);
+    return numbered.filter(number => numbered.indexOf(number) === numbered.lastIndexOf(number)).sort((a, b) => a - b);
+  }, [detail]);
   // Configuration (pfc-redesign dCtr): what the Machine reports this service was started with; absent until it does.
   const configurationSource = detail?.runtimeFacts?.configuration ?? null;
   const configurationDetails = detail?.runtimeFacts?.configurationDetails;
@@ -388,7 +394,7 @@ function MachineServicePresent(props: Readonly<{
           history to read; the stale line above already says so. */}
       {props.offline ? null : (
         <MachineServiceUsageHistory serverId={props.serverId} machineId={props.machineId} serviceId={service.serviceId}
-          active={props.active} />
+          active={props.active} replicas={historyReplicas} />
       )}
       <ItemGroup
         title={t('machineServices.logs.title')}

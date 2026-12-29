@@ -697,8 +697,16 @@ export function createMachineServicesRuntime(input: Readonly<{
                 const samples = result.kind === 'sample' ? result.samples : [];
                 const sumKnown = (values: readonly (number | null)[]) => values.length && values.every(value => value !== null)
                     ? values.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null;
+                const byReplica = new Map<number, NonNullable<MachineServiceUsageV1['replicas']>[number] | null>();
+                for (const { replica, cpuPercent, memoryBytes } of samples) {
+                    if (replica === undefined) continue;
+                    byReplica.set(replica, byReplica.has(replica) ? null : [replica, cpuPercent, memoryBytes]);
+                }
+                const replicas = [...byReplica.values()].flatMap(sample =>
+                    sample !== null && (sample[1] !== null || sample[2] !== null) ? [sample] : []);
                 return { serviceId: handle.serviceId, cpuPercent: sumKnown(samples.map(sample => sample.cpuPercent)),
-                    memoryBytes: sumKnown(samples.map(sample => sample.memoryBytes)) };
+                    memoryBytes: sumKnown(samples.map(sample => sample.memoryBytes)),
+                    ...(samples.length > 1 && replicas.length ? { replicas } : {}) };
             }));
             if (!disposed) {
                 const previous = serviceUsage;

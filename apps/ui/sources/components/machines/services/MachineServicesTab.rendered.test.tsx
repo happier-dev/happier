@@ -1567,6 +1567,45 @@ describe('MachineServicesTab rendered production wiring', () => {
         }
     });
 
+    it('selects one Compose replica on the service history chart and returns to the aggregate', async () => {
+        const row = service('Replicated');
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const { machineVitalsRangeState, MACHINE_VITALS_RANGE_UI_KEY } = await import('@/sync/domains/state/navigationUiState');
+        machineVitalsRangeState.set(MACHINE_VITALS_RANGE_UI_KEY, '1h');
+        answerAction('machines.services.detail', () => ({ kind: 'service', service: row, accounting: {
+            kind: 'sample', samples: [
+                { nativeResourceId: 'old-replica-id', replica: 1, cpuPercent: 4, memoryBytes: 120 },
+                { nativeResourceId: 'new-replica-id', replica: 2, cpuPercent: 6, memoryBytes: 200 },
+            ],
+        } }));
+        const requested: (number | undefined)[] = [];
+        machineTransport.rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { replica?: number } }) => {
+            if (method !== RPC_METHODS.MACHINES_VITALS_HISTORY_GET) return { kind: 'service', service: row };
+            const replica = payload?.replica;
+            requested.push(replica);
+            const cpu = replica === 2 ? 6 : 10;
+            return { range: '1h', bucketMs: 60_000, points: [], today: { rxBytes: 0, txBytes: 0 }, service: {
+                serviceId: row.serviceId, points: [{
+                    t: Date.now() - 60_000, cpuPercent: cpu, cpuMaxPercent: cpu, memoryBytes: 200, memoryMaxBytes: 210,
+                }],
+            } };
+        });
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        const chooser = 'machine-service-history-replica';
+        const chart = 'machine-service-usage-history';
+        await vi.waitFor(() => expect(screen.findHostByTestId(chooser)).not.toBeNull());
+        expect(requested).toEqual([undefined]);
+        await screen.pressByTestIdAsync(chooser);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`${chooser}:2`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${chooser}:2`);
+        await vi.waitFor(() => expect(requested).toEqual([undefined, 2]));
+        await vi.waitFor(() => expect(screen.findHostByTestId(chart)).not.toBeNull());
+        await screen.pressByTestIdAsync(chooser);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`${chooser}:all`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${chooser}:all`);
+        await vi.waitFor(() => expect(screen.findHostByTestId(chart)).not.toBeNull());
+    });
+
     it('says when a Machine does not report per-service history', async () => {
         const row = service('Machine totals only');
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));

@@ -96,6 +96,7 @@ describe('Machine Services exact demand cost', () => {
             const release = await materializer.materialize({ environmentId: 'environment', deploymentId: 'deployment' });
             await release.commit();
             const nativeIds = services.map((_, index) => String(index + 1).repeat(64));
+            const secondWebReplica = '5'.repeat(64);
             const projectName = 'minute-accounting';
             const args = ['compose', '--project-name', projectName, '--file', join(release.rootPath, 'compose.yaml')];
             const io = {
@@ -106,18 +107,20 @@ describe('Machine Services exact demand cost', () => {
                         statsCommands.push([...ids]);
                         if (failedContainer && ids.includes(failedContainer)) return { exitCode: 1, stdout: '' };
                         return { exitCode: 0, stdout: ids.map(id =>
-                            JSON.stringify({ ID: id, CPUPerc: '25%', MemUsage: '256B / 1GiB' })).join('\n') };
+                            JSON.stringify({ ID: id, CPUPerc: id === secondWebReplica ? '35%' : '25%',
+                                MemUsage: id === secondWebReplica ? '512B / 1GiB' : '256B / 1GiB' })).join('\n') };
                     }
                     return { exitCode: 0, stdout: JSON.stringify(request.args.slice(3).map(id => ({
                         Id: id, Config: { Labels: { 'com.docker.compose.project': projectName,
-                            'com.docker.compose.service': services[nativeIds.indexOf(id)] } },
+                            'com.docker.compose.service': id === secondWebReplica ? 'web' : services[nativeIds.indexOf(id)],
+                            'com.docker.compose.container-number': id === secondWebReplica ? '2' : '1' } },
                         State: { Status: 'running' }, NetworkSettings: { Ports: {} },
                     }))) };
                 },
             };
             for (const [index, composeService] of services.entries()) {
                 const capture = createNativeComposeLifecycle({ args, engineId: 'minute-accounting', io,
-                    environment: { composeService, containerIds: [nativeIds[index]] } });
+                    environment: { composeService, containerIds: composeService === 'web' ? [nativeIds[index]!, secondWebReplica] : [nativeIds[index]!] } });
                 capture.bindLaunch({ command: '/docker', args, cwd: release.rootPath,
                     env: composeService === 'other-context' ? { DOCKER_CONTEXT: 'other' } : {}, release() {} });
                 handles.push(await fixture.registry.projectManagedServices.superviseProject({ kind: 'environment',
@@ -130,13 +133,14 @@ describe('Machine Services exact demand cost', () => {
                 }));
             }
             readSettings.mockClear();
-            expect(await runtime.sampleUsage()).toEqual(['web', 'worker', 'other-context'].map(service =>
-                ({ serviceId: `instance/${service}`, cpuPercent: 25, memoryBytes: 256 })));
-            expect(statsCommands).toEqual([nativeIds.slice(0, 2), [nativeIds[2]]]);
+            const webUsage = { serviceId: 'instance/web', cpuPercent: 60, memoryBytes: 768, replicas: [[1, 25, 256], [2, 35, 512]] };
+            expect(await runtime.sampleUsage()).toEqual([webUsage, ...['worker', 'other-context'].map(service =>
+                ({ serviceId: `instance/${service}`, cpuPercent: 25, memoryBytes: 256 }))]);
+            expect(statsCommands.map(ids => [...ids].sort())).toEqual([[nativeIds[0], nativeIds[1], secondWebReplica], [nativeIds[2]]]);
             expect(readSettings).toHaveBeenCalledTimes(1);
             failedContainer = nativeIds[1];
             expect(await runtime.sampleUsage()).toEqual([
-                { serviceId: 'instance/web', cpuPercent: 25, memoryBytes: 256 },
+                webUsage,
                 { serviceId: 'instance/worker', cpuPercent: null, memoryBytes: null },
                 { serviceId: 'instance/other-context', cpuPercent: 25, memoryBytes: 256 },
             ]);

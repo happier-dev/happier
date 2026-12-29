@@ -244,6 +244,7 @@ export type NativeComposeEnvironmentProject = Readonly<{
 }>;
 
 type Container = ProjectNativeContainerObservation & Readonly<{
+    replica?: number;
     state: string; health: string; ports: Readonly<Record<string, unknown>>; workingDirectory?: string;
     startedAtMs?: number; healthSince?: number; oneOff?: true;
     configurationDetails?: NonNullable<ProjectNativeRuntimeFacts['configurationDetails']>[number];
@@ -431,11 +432,13 @@ export function projectNativeComposeContainers(value: unknown, project?: string)
         const healthSince = record(item.State.Health) ? item.State.Health.Since : undefined;
         const configurationMatches = typeof item.configurationMatches === 'boolean' ? item.configurationMatches : undefined;
         const networkNames = record(item.NetworkSettings.Networks) ? Object.keys(item.NetworkSettings.Networks) : undefined;
+        const number = item.Config.Labels['com.docker.compose.container-number'];
+        const replica = typeof number === 'string' && /^[1-9]\d*$/u.test(number) ? Number(number) : NaN;
         const nativeImageId = typeof item.Image === 'string' && /^sha256:[a-f0-9]{64}$/u.test(item.Image) ? item.Image : undefined;
         result.push({ ...(configurationMatches === undefined ? {} : { configurationMatches }), id: item.Id,
             ...(item.configurationDetails ? { configurationDetails: item.configurationDetails as NonNullable<ProjectNativeRuntimeFacts['configurationDetails']>[number] } : {}),
             composeProject: item.Config.Labels['com.docker.compose.project'], service: item.Config.Labels['com.docker.compose.service'], state: item.State.Status,
-            ...(isNativeComposeOneOff(item.Config.Labels) ? { oneOff: true } : {}),
+            ...(isNativeComposeOneOff(item.Config.Labels) ? { oneOff: true } : Number.isSafeInteger(replica) ? { replica } : {}),
             ...(Number.isSafeInteger(startedAtMs) && startedAtMs > 0 && item.State.Status === 'running' ? { startedAtMs } : {}),
             ...(typeof healthSince === 'number' && Number.isSafeInteger(healthSince) && healthSince > 0 ? { healthSince } : {}),
             ...(typeof item.Name === 'string' && item.Name.startsWith('/') && item.Name.length > 1
@@ -578,12 +581,12 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         const { accounting: previousAccounting, ...facts } = runtimeFacts;
         const startedAtMs = previousAccounting?.startedAtMs;
         runtimeFacts = startedAtMs === undefined ? facts : { ...facts, accounting: { startedAtMs } };
-        const selected = nativeContainers?.filter(row => row.service === target).sort((a, b) => a.id.localeCompare(b.id));
+        const selected = engineRows?.filter(row => row.service === target).sort((a, b) => a.id.localeCompare(b.id));
         if (!selected?.length || !launch?.cwd || cleared) return null;
         const capturedLaunch = launch;
         const { command, cwd, env } = launch;
         return { engineId, launch: { command, cwd, env }, prefix, io: input.io, containers: selected, finish(samples) {
-            const current = nativeContainers?.filter(row => row.service === target).sort((a, b) => a.id.localeCompare(b.id));
+            const current = engineRows?.filter(row => row.service === target).sort((a, b) => a.id.localeCompare(b.id));
             if (cleared || launch !== capturedLaunch || !current || current.length !== selected.length
                 || current.some((row, index) => row.id !== selected[index]!.id)) {
                 return unavailableNativeAccounting;
@@ -594,6 +597,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
                 ...(samples.get(row.id) ?? { nativeResourceId: row.id, cpuPercent: null, memoryBytes: null,
                     networkReceivedBytes: null, networkSentBytes: null }),
                 restartCount: row.restartCount ?? null,
+                ...(current.length > 1 && row.replica !== undefined ? { replica: row.replica } : {}),
             })) };
             if (sampled.samples.length && sampled.samples.every(sample => sample.memoryBytes !== null)) {
                 runtimeFacts = { ...runtimeFacts, accounting: { ...runtimeFacts.accounting,

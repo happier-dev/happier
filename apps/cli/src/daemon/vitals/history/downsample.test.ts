@@ -24,6 +24,22 @@ describe('machine vitals downsampling', () => {
     expect(JSON.stringify(downsampleMachineVitalsHistory({ range, now, records }))).not.toContain('services');
     expect(downsampleMachineVitalsHistory({ range, now, records, serviceId: 'missing' }).service!.points.every(point => point === null)).toBe(true);
   });
+  it('uses the requested Compose copy and keeps older aggregate-only minutes as gaps', () => {
+    const now = Date.UTC(2026, 9, 10, 12);
+    const aggregate = { serviceId: 'web', cpuPercent: 70, memoryBytes: 1200 };
+    const records: MachineVitalsMinuteRecordV1[] = [
+      { ...minute(now - 60_000), services: [aggregate] },
+      { ...minute(now), services: [{ ...aggregate, replicas: [[1, 25, 800], [2, 45, 400]] }] },
+    ];
+    const input = { range: '1h' as const, now, records, serviceId: 'web' };
+    const total = downsampleMachineVitalsHistory(input).service!.points;
+    expect(total.slice(-2).map(point => point?.cpuPercent)).toEqual([70, 70]);
+    const replicaInput = { ...input, replica: 2 };
+    const copy = downsampleMachineVitalsHistory(replicaInput).service!.points;
+    expect(copy.slice(-2)).toEqual([null, { t: now - 60_000, cpuPercent: 45, cpuMaxPercent: 45,
+      memoryBytes: 400, memoryMaxBytes: 400 }]);
+  });
+
   it.each(['24h', '7d'] as const)('preserves measured network coverage in partial, interrupted and complete %s buckets', (range) => {
     const bucketMs = range === '24h' ? 300_000 : 1_800_000;
     const start = Date.UTC(2026, 9, 10, 12);

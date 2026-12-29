@@ -142,6 +142,7 @@ export const MachineServiceAccountingV1Schema = lazyZodSchema(() => z.discrimina
     networkReceivedBytes: z.optional(z.nullable(z.number())),
     networkSentBytes: z.optional(z.nullable(z.number())),
     restartCount: z.optional(z.nullable(z.number())),
+    replica: z.optional(z.number().check(z.int(), z.positive())),
   })) }), unavailable,
 ]));
 export type MachineServiceAccountingV1 = z.infer<typeof MachineServiceAccountingV1Schema>;

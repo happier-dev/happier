@@ -3573,7 +3573,9 @@ route-grant contract at the corresponding paths.
 ## Machine-service usage history (unreleased 0.3)
 
 The existing `machines.vitals.history.get` accepts optional `serviceId` from a
-Machine Services row. A selected read includes `service: { serviceId, points }`;
+Machine Services row. With a service selected, optional `replica` selects its
+positive Docker Compose copy number. That number survives container replacement
+for the same service. A selected read includes `service: { serviceId, points }`;
 each point carries `t`, `cpuPercent`, `cpuMaxPercent`, `memoryBytes`, and
 `memoryMaxBytes`. Missing buckets and unavailable counters remain null. CPU uses
 the native accounting scale and may exceed 100% across cores. The series uses
@@ -3581,9 +3583,11 @@ the existing 1h/24h/7d minute, five-minute, and thirty-minute buckets.
 
 The daemon samples already-admitted service handles at the vitals owner's
 existing minute boundary and persists optional service samples in the same
-seven-day local journal. History reads never sample or discover services; visibility joins the existing
-Services projection, including its first-use restoration.
-Older minutes without samples remain readable as gaps. Ordinary Machine history
+seven-day local journal. Multi-container services can add copy numbers and
+their CPU and memory values to the same minute record. Single-container services
+keep the aggregate record. History reads reuse the existing Services disclosure
+and restoration. Older aggregate-only minutes still feed the all-replicas chart
+and appear as gaps for a selected copy. Ordinary Machine history
 never includes the journal's service samples. A filtered read requires a current
 service visible through the Machine Services disclosure owner; removed services
 are unavailable through this read, even while their samples remain retained.
@@ -3595,6 +3599,11 @@ filter. All request, response, point and service envelopes remain closed.
 There is no new wire epoch, database table, migration, sampler or polling path.
 The inspected scoped-clean `../0.2` frontier
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has no scoped Machine vitals contract.
+
+Visible Machine Services lists can request `includeUsage: true` to receive the
+same minute's aggregate CPU and memory on admitted running rows. In on-demand
+monitoring an open list enables the existing minute cadence. Unavailable or
+expired samples are empty.
 
 ## Machine-service advisory selection (unreleased 0.3)
 

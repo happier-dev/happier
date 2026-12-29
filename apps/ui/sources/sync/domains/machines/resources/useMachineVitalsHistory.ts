@@ -15,7 +15,7 @@ type MachineDaemonReadTarget = ReturnType<typeof useMachineDaemonReadTarget>;
  */
 export function useMachineVitalsHistory(
   target: MachineDaemonReadTarget,
-  input: Readonly<{ range: MachineVitalsRange; serviceId?: string }>,
+  input: Readonly<{ range: MachineVitalsRange; serviceId?: string; replica?: number }>,
   enabled: boolean,
 ) {
   const historyKey = React.useMemo(
@@ -23,8 +23,9 @@ export function useMachineVitalsHistory(
       ...target.key,
       range: input.range,
       ...(input.serviceId === undefined ? {} : { serviceId: input.serviceId }),
+      ...(input.replica === undefined ? {} : { replica: input.replica }),
     }),
-    [input.range, input.serviceId, target.key],
+    [input.range, input.serviceId, input.replica, target.key],
   );
   const subscribe = React.useCallback(
     (listener: () => void) =>
@@ -63,6 +64,7 @@ export function useMachineServiceUsageHistory(
     serverId: string;
     machineId: string;
     serviceId: string;
+    replica?: number;
     range: MachineVitalsRange;
     enabled: boolean;
   }>,
@@ -74,7 +76,7 @@ export function useMachineServiceUsageHistory(
   });
   const { state, retry } = useMachineVitalsHistory(
     target,
-    { range: input.range, serviceId: input.serviceId },
+    { range: input.range, serviceId: input.serviceId, replica: input.replica },
     target.enabled,
   );
   return React.useMemo(

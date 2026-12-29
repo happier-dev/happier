@@ -70,7 +70,7 @@ export interface MachineVitalsSampler {
     /** How often a viewer is sent a point; minute reads for history go on in between. */
     deliveryIntervalMs(): number;
     samplesSince(cursor: number, view?: MachineVitalsWatchView): readonly MachineVitalsSampleV1[];
-    history(range: MachineVitalsHistoryV1['range'], serviceId?: string): MachineVitalsHistoryV1;
+    history(range: MachineVitalsHistoryV1['range'], serviceId?: string, replica?: number): MachineVitalsHistoryV1;
 }
 
 export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): MachineVitalsSampler {
@@ -429,7 +429,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 return true;
             }).map(point => point.sample);
         },
-        history: (range: MachineVitalsHistoryV1['range'], serviceId?: string) => {
+        history: (range: MachineVitalsHistoryV1['range'], serviceId?: string, replica?: number) => {
             const now = nowMs();
             const livePoints: MachineVitalsHistoryPointV1[] = range === '1h' ? ring.map(({ sample: point }) => ({
                 t: point.sampledAt, cpu: point.cpu.reported ? point.cpu.busyPct : null,
@@ -446,7 +446,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             const { start } = machineVitalsHistoryWindow(range, now);
             // Today totals can need records preceding the selected range.
             const todayStart = Math.floor(now / (24 * HOUR_MS)) * 24 * HOUR_MS;
-            return downsampleMachineVitalsHistory({ records: input.historyStore.minutes(Math.min(start, todayStart)), range, now, livePoints, serviceId });
+            return downsampleMachineVitalsHistory({ records: input.historyStore.minutes(Math.min(start, todayStart)), range, now, livePoints, serviceId, replica });
         },
     };
 }

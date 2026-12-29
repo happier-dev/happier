@@ -54,7 +54,7 @@ type ResourceUpdate =
 type HistoryInput = Omit<MachineVitalsHistoryReadInput, 'signal'>;
 
 function machineKey(input: MachineResourceKey): string { return JSON.stringify([input.serverId ?? null, input.expectedAccountId ?? null, input.machineId]); }
-function historyKey(input: HistoryInput): string { return JSON.stringify([machineKey(input), input.serviceId ?? null, input.range]); }
+function historyKey(input: HistoryInput): string { return JSON.stringify([machineKey(input), input.serviceId ?? null, input.replica ?? null, input.range]); }
 /** Children have already been reconciled; a changed live tail must never be deep-walked here. */
 function retainState<T extends object>(previous: T, next: T): T {
     const keys = Object.keys(next) as (keyof T)[];

@@ -264,6 +264,8 @@ function createEngine(retired: () => void) {
                             Config: { Labels: {
                             'com.docker.compose.project': labels['com.docker.compose.project'],
                             'com.docker.compose.service': labels['com.docker.compose.service'],
+                            'com.docker.compose.container-number': labels['com.docker.compose.container-number'],
+                            'com.docker.compose.oneoff': labels['com.docker.compose.oneoff'],
                         } }, State: { Status: state.Status, Pid: state.Pid, StartedAt: state.StartedAt,
                             ...(record(state.Health) ? { Health: { Status: state.Health.Status,
                                 ...(transition && transition.status === state.Health.Status ? { Since: transition.since } : {}) } } : {}) },

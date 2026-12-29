@@ -8,6 +8,12 @@ export const MachineServiceUsageV1Schema = lazyZodSchema(() => z.strictObject({
   serviceId: z.string().check(z.minLength(1)),
   cpuPercent: z.nullable(z.number().check(z.nonnegative())),
   memoryBytes: z.nullable(z.number().check(z.nonnegative())),
+  // [Compose replica number, CPU %, memory bytes]. Omitted for single-container services.
+  replicas: z.optional(z.array(z.tuple([
+    z.number().check(z.int(), z.positive()),
+    z.nullable(z.number().check(z.nonnegative())),
+    z.nullable(z.number().check(z.nonnegative())),
+  ]))),
 }));
 export type MachineServiceUsageV1 = z.infer<typeof MachineServiceUsageV1Schema>;
 const servicePoint = lazyZodSchema(() => z.strictObject({

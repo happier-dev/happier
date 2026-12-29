@@ -19,6 +19,7 @@ export function downsampleMachineVitalsHistory(input: Readonly<{
   range: MachineVitalsHistoryV1['range'];
   now: number;
   serviceId?: string;
+  replica?: number;
   livePoints?: readonly MachineVitalsHistoryPointV1[];
 }>): MachineVitalsHistoryV1 {
   const minuteMs = 60_000;
@@ -85,7 +86,13 @@ export function downsampleMachineVitalsHistory(input: Readonly<{
   const service = input.serviceId === undefined ? undefined : {
     serviceId: input.serviceId,
     points: buckets.map((records, index) => {
-        const samples = records.flatMap(record => record.services?.filter(sample => sample.serviceId === input.serviceId) ?? []);
+        const samples = records.flatMap(record => {
+          const serviceSample = record.services?.find(sample => sample.serviceId === input.serviceId);
+          if (!serviceSample) return [];
+          if (input.replica === undefined) return [serviceSample];
+          const replica = serviceSample.replicas?.find(sample => sample[0] === input.replica);
+          return replica ? [{ cpuPercent: replica[1], memoryBytes: replica[2] }] : [];
+        });
         if (!samples.length) return null;
         return { t: start + index * bucketMs,
           cpuPercent: mean(samples.map(sample => sample.cpuPercent)), cpuMaxPercent: max(samples.map(sample => sample.cpuPercent)),
