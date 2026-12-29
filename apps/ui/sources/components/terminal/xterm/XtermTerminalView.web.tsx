@@ -70,6 +70,7 @@ export type XtermTerminalViewProps = Readonly<{
     onCopySelection?: (text: string) => void;
     onSelectionChange?: () => void;
     onLink?: (url: string) => void;
+    onBell?: (label: string) => void;
     onResize: (cols: number, rows: number) => void;
     onReady: (cols: number, rows: number) => void;
     onWriteComplete?: (event: XtermWriteCompleteEvent) => void;
@@ -182,6 +183,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
     const onSelectionChangeRef = React.useRef(props.onSelectionChange);
     onSelectionChangeRef.current = props.onSelectionChange;
     const onLinkRef = React.useRef(props.onLink);
+    const onBellRef = React.useRef(props.onBell);
     const onResizeRef = React.useRef(props.onResize);
     const onReadyRef = React.useRef(props.onReady);
     const onWriteCompleteRef = React.useRef(props.onWriteComplete);
@@ -195,6 +197,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
     onPasteRef.current = props.onPaste;
     onCopySelectionRef.current = props.onCopySelection;
     onLinkRef.current = props.onLink;
+    onBellRef.current = props.onBell;
     onResizeRef.current = props.onResize;
     onReadyRef.current = props.onReady;
     onWriteCompleteRef.current = props.onWriteComplete;
@@ -695,6 +698,9 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         };
         const writeParsedDisposable = term.onWriteParsed(reportContentHeight);
         const cursorDisposable = term.onCursorMove(reportCursorRow);
+        const bellDisposable = term.onBell(() => {
+            if (replayWritesInFlightRef.current === 0) onBellRef.current?.('');
+        });
         const selectionDisposable = term.onSelectionChange(() => onSelectionChangeRef.current?.());
         const scrollDisposable = term.onScroll(reportCursorRow);
         const sizeDisposable = term.onResize(() => {
@@ -847,6 +853,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
             findRef.current = null;
             dataDisposable.dispose();
             cursorDisposable.dispose();
+            bellDisposable.dispose();
             writeParsedDisposable.dispose();
             selectionDisposable.dispose();
             scrollDisposable.dispose();
@@ -910,6 +917,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                 onCopySelectionRef.current = next.onCopySelection;
                 onSelectionChangeRef.current = next.onSelectionChange;
                 onLinkRef.current = next.onLink;
+                onBellRef.current = next.onBell;
                 onResizeRef.current = next.onResize;
                 onReadyRef.current = next.onReady;
                 onWriteCompleteRef.current = next.onWriteComplete;
@@ -965,6 +973,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
                 onPasteRef.current = undefined;
                 onCopySelectionRef.current = undefined;
                 onLinkRef.current = undefined;
+                onBellRef.current = undefined;
                 onSelectionChangeRef.current = undefined;
                 onResizeRef.current = () => {};
                 onReadyRef.current = () => {};

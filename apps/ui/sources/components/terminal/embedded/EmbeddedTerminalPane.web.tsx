@@ -105,6 +105,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneWeb(
                             onCopySelection: (text: string) => props.controller.copySelection?.({ source: 'user-selection', text }),
                             onSelectionChange: props.askSelection ? notifySelection : undefined,
                             onLink: props.controller.onLink,
+                            onBell: props.controller.onBell,
                             onResize: props.controller.onResize,
                             onReady: props.controller.onReady,
                             onWriteComplete: props.controller.onWriteComplete,

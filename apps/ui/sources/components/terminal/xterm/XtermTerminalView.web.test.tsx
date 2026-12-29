@@ -75,11 +75,13 @@ class MockTerminal {
         },
         onBufferChange: (_callback: () => void) => ({ dispose: vi.fn() }),
     };
+    bell: (() => void) | null = null;
     cursorMoved: (() => void) | null = null;
     scrolled: (() => void) | null = null;
     writeParsed: (() => void) | null = null;
     dataHandler: ((data: string) => void) | null = null;
     printedRows: Record<number, string> = {};
+    onBell(callback: () => void) { this.bell = callback; return { dispose: () => { this.bell = null; } }; }
     onCursorMove(callback: () => void) { this.cursorMoved = callback; return { dispose: () => { this.cursorMoved = null; } }; }
     onScroll(callback: () => void) { this.scrolled = callback; return { dispose: () => { this.scrolled = null; } }; }
     onResize(_callback: () => void) { return { dispose: vi.fn() }; }
@@ -392,6 +394,53 @@ describe('XtermTerminalView.web', () => {
         onDataSpy('continued input');
         expect(nextInput).toHaveBeenCalledWith('continued input');
         expect(onInput).not.toHaveBeenCalled();
+    });
+
+    it('reports an untitled bell from live PTY bytes to the embedded terminal controller', async () => {
+        const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+        const { Terminal } = await vi.importActual<typeof import('@xterm/xterm')>('@xterm/xterm');
+        getContext.mockRestore();
+        const parser = new Terminal();
+        const ref = React.createRef<XtermTerminalHandle>();
+        const onBell = vi.fn();
+        const controller: EmbeddedTerminalPaneController = {
+            status: 'connected', error: null, detectedUrl: null,
+            onInput: () => {}, onPaste: () => {}, onResize: () => {}, onReady: () => {},
+            onWriteComplete: () => {}, clearTerminal: () => {}, requestRestart: () => {},
+            retryConnect: () => {}, dismissDetectedUrl: () => {}, onBell,
+        };
+        try {
+            await act(async () => {
+                root.render(<EmbeddedTerminalPane title="Shell" controller={controller} terminalRef={ref}
+                    chrome="none" focused={false} />);
+                await vi.dynamicImportSettled();
+            });
+            const renderer = terminalInstances[0];
+            renderer.write.mockImplementation((data, callback) => parser.write(data, callback));
+            const parsedBell = vi.fn();
+            parser.onBell(() => {
+                parsedBell();
+                renderer.bell?.();
+            });
+            await act(async () => {
+                const bytes = new TextEncoder().encode('background output\u0007');
+                requireTerminalHandle(ref).writeBytes({
+                    terminalId: 'live-shell', seq: 1, byteOffset: 0, writeGeneration: 0, bytes,
+                });
+                await new Promise<void>((resolve) => parser.write('', resolve));
+            });
+            expect(parsedBell).toHaveBeenCalledOnce();
+            expect(onBell).toHaveBeenCalledExactlyOnceWith('');
+
+            await act(async () => {
+                requireTerminalHandle(ref).write('retained output\u0007', { intent: 'replay' });
+                await new Promise<void>((resolve) => parser.write('', resolve));
+            });
+            expect(parsedBell).toHaveBeenCalledTimes(2);
+            expect(onBell).toHaveBeenCalledExactlyOnceWith('');
+        } finally {
+            parser.dispose();
+        }
     });
 
     it.each([
