@@ -7,7 +7,7 @@ import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationReq
   type ReviewCommentPreparedRecordV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { changeTextTestInstance, standardCleanup } from '@/dev/testkit';
+import { changeTextTestInstance, createDeferred, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -31,13 +31,20 @@ const finding = { id: 'f1', title: 'Owner check is inverted', summary: 'Stranger
 const runRef = { runId, callId: 'call', backendId: 'claude', retentionPolicy: 'resumable' as const };
 
 /** A finished Review its Workflow started from a pull request: its reviewer ran on a computer, in no Session. */
-async function openBackgroundReview(name: string, input: Readonly<{ access?: 'owner' | 'view'; unavailable?: boolean; reviewerSessionId?: string }> = {}, answering = { ended: false }) {
+async function openBackgroundReview(name: string, input: Readonly<{
+  access?: 'owner' | 'view'; unavailable?: boolean; reviewerSessionId?: string;
+  previousQuestion?: string; beforeSavingQuestion?: Promise<void>;
+}> = {}, answering = { ended: false }) {
   const reviewId = `ask-${name}`;
   const root = buildReviewCommentFixture({ id: `${name}-root`, threadId: `${name}-root`, accountId: 'alice', reviewId, runId, findingId: finding.id,
     finding, findingIdentity: 'a'.repeat(64), roundOrdinal: 1, author: { kind: 'workflow', runId: 'workflow-run' },
     appearances: [{ roundOrdinal: 1, reviewerId: 'first', machineId: 'm1',
       ...(input.reviewerSessionId ? { runId: 'workflow-run', sessionId: input.reviewerSessionId } : { runId }) }] });
   const stored = [storePlainReviewCommentFixture(root)];
+  if (input.previousQuestion) stored.push(storePlainReviewCommentFixture(buildReviewCommentFixture({
+    id: 'previous-question', parentCommentId: root.id, threadId: root.threadId, accountId: 'alice',
+    reviewId, body: input.previousQuestion, createdAt: 8, author: { kind: 'user', userId: 'alice' },
+  })));
   let prepared: ReviewCommentPreparedRecordV1[] = [];
   const serverUrl = `https://${reviewId}.test`;
   // A background reviewer is asked through the Home's own authorization for this Account and computer.
@@ -68,6 +75,7 @@ async function openBackgroundReview(name: string, input: Readonly<{ access?: 'ow
       if (path.startsWith('/v1/actions/execution.run.action')) return await home.handle(new URL(String(url)), init) ?? null;
       if (path === '/v1/reviews/comments') return Response.json({ items: stored, cursor: null });
       if (path.endsWith('/mutations/prepare')) {
+        await input.beforeSavingQuestion;
         const request = ReviewCommentPrepareMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
         prepared = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'alice', actor: { kind: 'user', userId: 'alice' },
           current: [stored[0]!.structural], runtime: { now: () => 10, createId: kind => `${name}-${kind}` } }).records
@@ -101,7 +109,9 @@ async function openBackgroundReview(name: string, input: Readonly<{ access?: 'ow
 }
 
 it('asks a finished background reviewer about a finding and keeps the question and its answer', async () => {
-  const review = await openBackgroundReview('background');
+  const save = createDeferred<void>();
+  const olderQuestion = 'Did you check the Linux path?';
+  const review = await openBackgroundReview('background', { previousQuestion: olderQuestion, beforeSavingQuestion: save.promise });
   const screen = await review.open();
   const question = 'Which line proves it?';
   try {
@@ -115,11 +125,17 @@ it('asks a finished background reviewer about a finding and keeps the question a
     const send = composer.findAll(node => node.props.testID === 'new-session-composer-send' && typeof node.props.onPress === 'function')[0]!;
     await act(async () => { await send.props.onPress(); });
     await vi.waitFor(() => expect(review.asked).toEqual([{ machineId: 'm1', payload: expect.objectContaining({ runId, actionId: 'review.follow_up',
-        input: { findingIds: ['f1'], messageMarkdown: question } }) }]));
+        input: expect.objectContaining({ findingIds: ['f1'], messageMarkdown: question }) }) }]));
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain(t('runPage.review.waitingForAnswer', { reviewer: 'Claude Opus' }));
+      expect(screen.getTextContent()).toContain(olderQuestion);
+      expect(screen.getTextContent()).toContain(question);
+    });
+    await act(async () => { save.resolve(); });
     // The saved question replaces its echo; the page keeps waiting for the reviewer.
     const { readReviewRunComments, recordReviewCommentWrites } = await import('@/sync/domains/reviews/comments/reviewRunComments');
     const scope = { serverId: fixture!.scope.serverId, accountId: 'alice' };
-    await vi.waitFor(() => expect(readReviewRunComments({ scope, reviewId: review.root.reviewId! }).comments).toHaveLength(2));
+    await vi.waitFor(() => expect(readReviewRunComments({ scope, reviewId: review.root.reviewId! }).comments).toHaveLength(3));
     await vi.waitFor(() => {
       expect(screen.getTextContent().split(question)).toHaveLength(2);
       expect(screen.getTextContent()).toContain(t('runPage.review.waitingForAnswer', { reviewer: 'Claude Opus' }));
@@ -133,7 +149,10 @@ it('asks a finished background reviewer about a finding and keeps the question a
       expect(page.indexOf('Line 3 proves it.')).toBeGreaterThan(page.indexOf(question));
       expect(page.slice(page.indexOf(question), page.indexOf('Line 3 proves it.'))).toContain('Claude Opus');
     });
-  } finally { await screen.unmount(); }
+  } finally {
+    await act(async () => { save.resolve(); });
+    await screen.unmount();
+  }
 });
 
 it('stops waiting when the answering Run ended and nothing was saved, and leads to that Run', async () => {

@@ -17,12 +17,13 @@ import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, re
     type ReviewFindingRoundContextV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 
 import { selectSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
+import { createReviewCommentReplyMutationId } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { useStorage } from '@/sync/domains/state/storage';
 import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import { readReviewFindingDecision } from '@/components/sessions/reviews/findings/reviewFindingComment';
-import type { ReviewFindingAskContext, ReviewFindingThreadEntryView } from '@/components/sessions/reviews/findings/ReviewFindingThread';
+import type { ReviewFindingAskContext, ReviewFindingPendingQuestion, ReviewFindingThreadEntryView } from '@/components/sessions/reviews/findings/ReviewFindingThread';
 import type { ReviewFollowUpRecipient } from '@/components/sessions/reviews/findings/ReviewFollowUpComposer';
 import {
     formatReviewerSet, mergeReviewFindings, sortReviewFindingRows,
@@ -169,7 +170,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     selectedRowIds?: readonly string[];
     onDecideComment: (target: ReviewFindingDecisionTarget, decision: ReviewFindingDecision) => Promise<boolean>;
     /** Keeps a question with its finding, as the person's own reply. */
-    onReplyComment?: (target: ReviewFindingDecisionTarget, body: string) => Promise<void>;
+    onReplyComment?: (target: ReviewFindingDecisionTarget, body: string, clientMutationId?: string) => Promise<void>;
     /** Reads the finding's replies again, so an answer that was saved shows before its Run counts as ended without one. */
     onRefreshComments?: () => Promise<void>;
     /** Opens a finding marked fixed again. */
@@ -250,7 +251,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const acceptedCount = acceptedRows.length;
     const hasPendingDecisions = Object.keys(pending).length > 0;
 
-    const [pendingQuestionByRowId, setPendingQuestionByRowId] = React.useState<Readonly<Record<string, string>>>({});
+    const [pendingQuestionByRowId, setPendingQuestionByRowId] = React.useState<Readonly<Record<string, ReviewFindingPendingQuestion>>>({});
     /** The Runs answering each finding's last question; `ended` once all of them are over and nothing arrived. */
     const [answeringByRowId, setAnsweringByRowId] = React.useState<Readonly<Record<string, Readonly<{ runs: readonly AnsweringRun[]; ended: boolean }>>>>({});
     const [replyToQuestion, setReplyToQuestion] = React.useState<Readonly<{ member: Member; question: ReviewQuestion }> | null>(null);
@@ -455,13 +456,14 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             return { sessionId: source.member.sessionId, machineId: source.member.machineId, runId: source.member.runId, findingIds: [source.finding.id], messageMarkdown, ...(threadId ? { threadId } : {}) };
         }));
         if (!sent) return false;
-        setPendingQuestionByRowId((current) => ({ ...current, [rowId]: messageMarkdown }));
-        setAnsweringByRowId(({ [rowId]: _previous, ...current }) => sent.length > 0 ? { ...current, [rowId]: { runs: sent, ended: false } } : current);
         const root = rootById.get(rowId);
+        const reply = root && onReplyComment ? { parentCommentId: root.id, clientMutationId: createReviewCommentReplyMutationId() } : null;
+        setPendingQuestionByRowId((current) => ({ ...current, [rowId]: { body: messageMarkdown, reply } }));
+        setAnsweringByRowId(({ [rowId]: _previous, ...current }) => sent.length > 0 ? { ...current, [rowId]: { runs: sent, ended: false } } : current);
         const targets = root ? [{ comment: root }]
             : [...new Map(row?.sources.flatMap(source => source.comment?.reviewId
                 ? [[source.comment.id, { comment: source.comment, runId: source.member.runId }] as const] : [])).values()];
-        if (onReplyComment) fireAndForget(Promise.all(targets.map(target => onReplyComment(target, messageMarkdown)))
+        if (onReplyComment) fireAndForget(Promise.all(targets.map(target => onReplyComment(target, messageMarkdown, reply?.clientMutationId)))
             .catch(error => {
                 const message = t('runPage.review.questionNotKept');
                 const failure = recordFailure(error, message);

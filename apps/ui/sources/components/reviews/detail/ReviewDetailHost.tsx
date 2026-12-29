@@ -356,7 +356,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   titleForComment: (commentId: string) => string | undefined;
   onOpenFinding: (commentId: string) => void;
   suggestionReviewers: Parameters<typeof reviewFindingSuggestions>[1];
-  pendingQuestion: string | null;
+  pendingQuestion: FindingRowProps['pendingQuestion'];
   selection: ReviewFindingsRowSelection | undefined;
   onDecide: FindingRowProps['onDecide'];
   onReopen: FindingRowProps['onReopen'];
@@ -704,8 +704,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const newRound = useReviewNewRound({ scope, record: presentedRecord, canEdit, people: newRoundPeople, observedHead: props.observedHead });
   const decide = React.useCallback((target: ReviewFindingDecisionTarget, decision: 'accept' | 'reject' | 'defer') =>
     comments.decide(target.comment.id, decision), [comments.decide]);
-  const keepQuestion = React.useCallback((target: ReviewFindingDecisionTarget, body: string) =>
-    comments.reply(target.comment.id, body), [comments.reply]);
+  const keepQuestion = React.useCallback((target: ReviewFindingDecisionTarget, body: string, clientMutationId?: string) =>
+    comments.reply(target.comment.id, body, clientMutationId), [comments.reply]);
   const reopen = React.useCallback((target: ReviewFindingDecisionTarget) => comments.reopen(target.comment.id), [comments.reopen]);
   const openedFinding = React.useMemo(() => openFinding === null ? undefined
     : comments.comments.find(comment => comment.id === openFinding), [comments.comments, openFinding]);

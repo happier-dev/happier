@@ -27,6 +27,7 @@ import {
     ReviewFindingThreadEntries,
     ReviewFindingCommentReply,
     type ReviewFindingAskContext,
+    type ReviewFindingPendingQuestion,
     type ReviewFindingThreadEntryView,
 } from '@/components/sessions/reviews/findings/ReviewFindingThread';
 import type { ReviewFollowUpAvailability } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
@@ -125,7 +126,7 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     /** `null` hides Ask about this (a read-only transcript). */
     followUp: ReviewFollowUpAvailability | null;
     threadEntries: readonly ReviewFindingThreadEntryView[];
-    pendingQuestion: string | null;
+    pendingQuestion: ReviewFindingPendingQuestion | null;
     /** `page`: the finding is opened (merged B). `card`: its thread is open under it. */
     expanded: boolean;
     onToggleExpanded: (rowId: string) => void;

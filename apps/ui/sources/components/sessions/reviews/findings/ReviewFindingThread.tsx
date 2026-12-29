@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewQuestionRunReference } from '@/components/reviews/detail/useReviewQuestionRuns';
+import { isReviewCommentReplyForMutation, type ReviewCommentReplyIdentity } from '@/sync/domains/reviews/comments/reviewRunComments';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -61,6 +62,8 @@ export function ReviewFindingCommentReply(props: Readonly<{ entry: ReviewFinding
     );
 }
 
+export type ReviewFindingPendingQuestion = Readonly<{ body: string; reply: ReviewCommentReplyIdentity | null }>;
+
 /** Where a finding's questions are composed and who they go to. */
 export type ReviewFindingAskContext = Readonly<{
     /** The reviewer's Session; none for a background reviewer. */
@@ -84,7 +87,7 @@ export function ReviewFindingThread(props: Readonly<{
     finding: ReviewFinding;
     entries: readonly ReviewFindingThreadEntryView[];
     /** A question sent whose answer has not arrived yet. */
-    pendingQuestion: string | null;
+    pendingQuestion: ReviewFindingPendingQuestion | null;
     askContext: ReviewFindingAskContext;
     onAsk: (messageMarkdown: string) => Promise<boolean>;
     findBlockPrefix?: string;
@@ -135,7 +138,7 @@ function MissingAnswer(props: Readonly<{ rowId: string; run: NonNullable<ReviewF
 export function ReviewFindingThreadEntries(props: Readonly<{
     rowId: string;
     entries: readonly ReviewFindingThreadEntryView[];
-    pendingQuestion: string | null;
+    pendingQuestion: ReviewFindingPendingQuestion | null;
     askContext: ReviewFindingAskContext;
     onAsk: (messageMarkdown: string) => Promise<boolean>;
     findBlockPrefix?: string;
@@ -143,8 +146,9 @@ export function ReviewFindingThreadEntries(props: Readonly<{
     const { theme } = useUnistyles();
     const find = useStructuredFindState();
     // The saved question takes the place of its echo while its answer is on the way.
-    const last = props.entries.at(-1);
-    const questionShown = last?.kind === 'comment' && last.comment.author.kind === 'user';
+    const reply = props.pendingQuestion?.reply;
+    const questionShown = reply && props.entries.some(entry => entry.kind === 'comment'
+        && isReviewCommentReplyForMutation(entry.comment, reply));
     return (
         <>
             {props.entries.map((entry, index) => entry.kind === 'comment' ? (
@@ -169,7 +173,7 @@ export function ReviewFindingThreadEntries(props: Readonly<{
             {props.pendingQuestion ? (
                 <View style={styles.entry}>
                     {questionShown ? null : <View style={styles.question}>
-                        <Text style={styles.questionText}>{props.pendingQuestion}</Text>
+                        <Text style={styles.questionText}>{props.pendingQuestion.body}</Text>
                     </View>}
                     {props.askContext.endedRun && props.askContext.serverId
                         ? <MissingAnswer rowId={props.rowId} run={props.askContext.endedRun} serverId={props.askContext.serverId} />

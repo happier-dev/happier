@@ -474,14 +474,21 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
     return write.then(() => true);
 }
 
+export type ReviewCommentReplyIdentity = Readonly<{ parentCommentId: string; clientMutationId: string }>;
+
+export function createReviewCommentReplyMutationId(): string {
+    return `review-reply:${randomUUID()}`;
+}
+
+export function isReviewCommentReplyForMutation(comment: ReviewCommentV1, reply: ReviewCommentReplyIdentity): boolean {
+    return comment.parentCommentId === reply.parentCommentId
+        && comment.transitions.some(transition => transition.clientMutationId === reply.clientMutationId);
+}
+
 /** Reconcile the exact reply against the same comment history shown in the window. */
-export async function refreshReviewCommentReply(params: LoadParams & Readonly<{
-    parentCommentId: string;
-    clientMutationId: string;
-}>): Promise<'saved' | 'absent' | 'unknown'> {
+export async function refreshReviewCommentReply(params: LoadParams & ReviewCommentReplyIdentity): Promise<'saved' | 'absent' | 'unknown'> {
     const entry = entryFor(params);
-    const hasReply = () => entry.snapshot.comments.some(comment => comment.parentCommentId === params.parentCommentId
-        && comment.transitions.some(transition => transition.clientMutationId === params.clientMutationId));
+    const hasReply = () => entry.snapshot.comments.some(comment => isReviewCommentReplyForMutation(comment, params));
     // A read already in flight may have started before the attempted write.
     await entry.inFlight?.catch(() => undefined);
     await loadReviewRunComments(params);
@@ -509,7 +516,7 @@ export async function replyToReviewComment(params: ReviewRunCommentsTarget & Rea
         ...(comment.workspace ? { workspace: comment.workspace } : {}),
         expectedParentServerRevision: comment.serverRevision,
         body: params.body,
-        clientMutationId: params.clientMutationId ?? `review-reply:${randomUUID()}`,
+        clientMutationId: params.clientMutationId ?? createReviewCommentReplyMutationId(),
     }) as ReviewCommentReplyResponseV1;
     recordReviewCommentWrites([response.parent, response.comment], params.scope);
 }
