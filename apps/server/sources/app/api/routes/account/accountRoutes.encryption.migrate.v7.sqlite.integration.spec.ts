@@ -1270,13 +1270,13 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const beforeOldest = retainFinished ? await readRun(oldestId) : null;
                 const beforeNewest = retainFinished ? await readRun(newestId) : null;
                 if (retainFinished && toMode === "plain") {
-                    const { retainedFinishedRuns: _optIn, ...legacyAutomations } = payload.automations;
-                    const sendWithDirective = (automations: typeof payload.automations) =>
+                    const { retainedFinishedRuns: _optIn, ...legacyAutomations } = unsigned.automations;
+                    const sendWithDirective = (automations: typeof unsigned.automations) =>
                         app.inject({ ...request, payload: { ...payload, automations } });
                     for (const directive of [
                         legacyAutomations,
-                        { ...payload.automations, runs: [] },
-                        { ...payload.automations, retainedFinishedRuns: { afterRunId: null, count: 0 } },
+                        { ...unsigned.automations, runs: [] },
+                        { ...unsigned.automations, retainedFinishedRuns: { afterRunId: null, count: 0 } },
                     ]) {
                         const refused = await sendWithDirective(directive);
                         expect(refused.statusCode, refused.body).toBe(400);

@@ -367,7 +367,7 @@ it('announces that an offline Machine needs pairing again in the fleet row', asy
   await act(async () => {
     storage.getState().applyMachines([{ ...box, active: false }], false, { sourceServerId: 'srv_a' });
   });
-  expect(row().props.accessibilityLabel).toContain(t('settingsOverview.machineOffline'));
+  expect(row().props.accessibilityLabel).toContain('settingsOverview.machineOffline');
   expect(row().props.accessibilityLabel).not.toContain(t('machineDetailPage.pairAgain.signedOut'));
 });
 
