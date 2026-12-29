@@ -33,7 +33,7 @@ const revision = { headerVersion: 1, bodyVersion: 4 };
 /** The Studio on the launch kit, with `template/apply` and the page's open-created-Work hook as the host boundary. */
 async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work: ReturnType<typeof createFillTemplate>) => void,
   actions?: { dispatch(id: string, input: JsonValue): Promise<JsonValue>; social?: boolean; templateApply?: boolean;
-    initialSelection?: { frameId: string; layerId: string } }) {
+    initialSelection?: { frameId: string; layerId: string }; artifactId?: string }) {
   const work = createFillTemplate();
   configure?.(work);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -82,7 +82,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
       canEdit: true,
       hostApi: { openSideChat, ...(actions?.social ? { openSurface } : {}), publishCurrentUiContext() {} },
       opened: {
-        artifactId: 'kit',
+        artifactId: actions?.artifactId ?? 'kit',
         revision,
         title: 'Launch kit',
         projectKey: 'launch',
@@ -329,6 +329,69 @@ describe('Design Fill', () => {
     expect(create?.disabled).toBe(false);
     await switchFormat('Open Graph', 'Story / Reel');
     expect(rowProblem()).toContain('Row 1 · Story caption');
+  });
+
+  it.each(['studio', 'touch'] as const)('Bulk (%s): creates and reopens one format for the next Fill', async chrome => {
+    const source = createFillTemplate();
+    source.assets = [];
+    source.frames.og!.layerTree = importDesignHtml('<h1 data-design-param="headline">Before</h1>');
+    source.frames.story!.layerTree = importDesignHtml('<p data-design-param="storyCaption" data-design-lock="full">Legal</p>');
+    delete source.frames.portrait;
+    delete source.nodes.portrait;
+    source.nodes.kit!.children = ['og', 'story'];
+    source.viewports = source.viewports.filter(viewport => viewport.id !== 'portrait');
+    source.parameters = [
+      { key: 'headline', kind: 'text', label: 'Headline', required: true },
+      { key: 'storyCaption', kind: 'text', label: 'Story caption', required: true },
+      { key: 'campaign', kind: 'text', label: 'Campaign', required: true },
+    ];
+    const bodies = new Map([['kit', JSON.stringify(source)]]);
+    const created: string[] = [];
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') {
+          const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+          return { artifact: { artifactId, revision, body: bodies.get(artifactId), header: { kind: source.kind, title: 'Launch kit' } } };
+        }
+        if (id === 'artifact.create') {
+          const input = ArtifactActionInputSchemasV1[id].parse(value);
+          if (!('body' in input) || typeof input.body !== 'string') throw new Error('Expected a saved Design Work');
+          const artifactId = `saved-${created.length + 1}`;
+          bodies.set(artifactId, input.body);
+          created.push(artifactId);
+          return { artifactId, revision };
+        }
+        throw new Error(id);
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const dispatch = (id: string, input: JsonValue) => {
+      if (id !== DESIGN_ACTION_IDS.templateApply) throw new Error(id);
+      return designActions[id].run(input, context) as Promise<JsonValue>;
+    };
+    const sourceKit = await mountKit(chrome, draft => Object.assign(draft, source), { templateApply: true, dispatch });
+    await sourceKit.press('Fill');
+    await sourceKit.press('Bulk');
+    await sourceKit.press('Paste rows');
+    await sourceKit.type(sourceKit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!,
+      'headline,campaign\nToday,Spring');
+    await sourceKit.press('Use rows');
+    await sourceKit.press('Create 1 slide');
+    expect(created).toHaveLength(1);
+    const open = async (artifactId: string) => (await openDesignWorkRevision(context, { serverId: 'home', artifactId }, revision)).work;
+    const saved = await open(created[0]!);
+    const reopened = await mountKit(chrome, draft => Object.assign(draft, saved),
+      { artifactId: created[0], templateApply: true, dispatch });
+    await reopened.press('Fill');
+    await reopened.type(reopened.host.querySelector<HTMLInputElement>('[aria-label="Headline"]')!, 'Tomorrow');
+    await reopened.press('Create design');
+    expect(created).toHaveLength(2);
+    expect(reopened.host.querySelector('[aria-label="Campaign"]')).not.toBeNull();
+    expect(reopened.host.querySelector('[aria-label="Story caption"]')).toBeNull();
+    const reused = await open(created[1]!);
+    expect(Object.values(Object.values(reused.frames)[0]!.layerTree.nodes))
+      .toContainEqual({ kind: 'text', text: 'Tomorrow' });
   });
 
   it('Bulk: 500 rows mount a bounded window, a missing value names its row, an edit reapplies one row, and Create sends every row', async () => {

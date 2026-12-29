@@ -1069,6 +1069,44 @@ it('names an edited color or number whose layer a library update removes', async
         .resolves.toMatchObject({ droppedSlots: ['Accent', 'Rounding'] });
 });
 
+
+it.each([
+    { output: 'single-work', grouped: false }, { output: 'per-row', grouped: false }, { output: 'single-work', grouped: true },
+] as const)('reopens a single-format Fill without discarded declarations ($output, grouped $grouped)', async ({ output, grouped }) => {
+    const { rows, seed, readWork, context } = setup();
+    const source = makeWork('<h1 data-design-param="title">Before</h1><p data-design-param="locked" data-design-lock="full">Kept</p>');
+    source.viewports = [{ id: 'og', name: 'OG', width: 1200, height: 630 }];
+    source.frames.frame!.viewportId = 'og';
+    source.roots.push('story');
+    source.nodes.story = { kind: 'frame', title: 'Story', children: [] };
+    source.frames.story = { frameId: 'story', frameRevision: 1, styles: {}, stylesheet: '',
+        layerTree: importDesignHtml('<p data-design-param="legal" data-design-lock="full">Legal</p><p data-design-param="show">Show</p>') };
+    source.parameters = [
+        { key: 'title', label: 'Title', kind: 'text', required: true, showWhen: 'show' },
+        { key: 'legal', label: 'Legal', kind: 'text', required: true },
+        { key: 'show', label: 'Show', kind: 'boolean', defaultValue: false },
+        { key: 'campaign', label: 'Campaign', kind: 'text', required: true },
+        { key: 'locked', label: 'Locked OG', kind: 'text', required: true },
+    ];
+    seed('target', source);
+    const values = { title: 'Today', show: true, campaign: 'Campaign' };
+    const created = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+        ref: ref('target'), revision, title: 'OG', frameIds: ['frame'], viewportId: 'og', output,
+        rows: grouped ? [{ values }, { values: { ...values, title: 'Later' } }] : [{ values }],
+    }, context) as { works: { ref: { artifactId: string } }[] };
+    const reopened = readWork(created.works[0]!.ref.artifactId);
+    expect(Object.keys(reopened.frames)).toHaveLength(grouped ? 2 : 1);
+    expect(serializeDesignMarkup(Object.values(reopened.frames)[0]!.layerTree)).toContain('>Today</h1>');
+    seed('og', reopened);
+    const applied = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+        ref: ref('og'), revision: rows.get('og')!.revision, title: 'OG again',
+        rows: [{ values: grouped ? { ...values, title: 'Tomorrow' } : { title: 'Tomorrow' } }],
+    }, context) as { works: { ref: { artifactId: string } }[] };
+    const again = readWork(applied.works[0]!.ref.artifactId);
+    expect(serializeDesignMarkup(Object.values(again.frames)[0]!.layerTree)).toContain('>Tomorrow</h1>');
+    expect(reopened.parameters!.map(field => field.key)).toEqual(['title', 'show', 'campaign', 'locked']);
+});
+
 it('inserts a template by copying its frames, images, tokens, size and fields into the open Work', async () => {
     const { rows, seed, readWork, context } = setup();
     const source = makeWork('<h1 data-design-param="headline" style="color:var(--sc-brand)">Before</h1><button>Open</button><img alt="Hero">', image.assetId);
