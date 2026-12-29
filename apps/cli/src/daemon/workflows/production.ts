@@ -65,7 +65,8 @@ import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapa
 import { projectWorkflowActionTriggerEventOccurrenceV1, projectWorkflowSessionAttentionEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
-import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
+import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
+import type { WorkflowRepositoryDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { bindReviewWorkflowTurnScopeV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -75,9 +76,9 @@ import { resolveWorkflowRunTestSelectionV1 } from '@happier-dev/protocol/workflo
 import type { WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import { matchesWorkflowChangedPaths } from './deploymentPushFilter';
 import type { ArmedWorkflowCopyV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
-import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { readTriggerTargetV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, usesExistingRepositoryWorkflowCheckoutV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { TeamSessionCreationPolicyV1Schema, type TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
@@ -2191,6 +2192,7 @@ export function createWorkflowRunPushNotificationClient(credentials: Pick<Stored
 
 export type WorkflowTriggerClaimSource =
   | Readonly<{ kind: 'inline'; definition: WorkflowDefinitionV1 }>
+  | WorkflowResolvedRepositoryDefinitionV1
   | Readonly<{ kind: 'catalog'; definition: WorkflowDefinitionV1; ref: string; version: number | string;
     metadata?: WorkflowDefinitionMetadataV1 }>
   | Readonly<{ kind: 'saved' } & Pick<Awaited<ReturnType<ReturnType<typeof createWorkflowDefinitionActions>['get']>>,
@@ -2315,6 +2317,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
    */
   workspaceScm?: Parameters<typeof createCoordinatorWorkspaceResolver>[0]['scm'];
   resolveCurrentWorkspaceRefs?: (signal?: AbortSignal) => Promise<readonly import('@happier-dev/protocol').WorkspaceRefV1[]>;
+  readRepositoryWorkflow?: (input: Readonly<{ workflow: string;
+    project: import('@happier-dev/protocol/workflows/workflowWorkspaceV1').WorkflowProjectTargetV1; signal?: AbortSignal }>) =>
+      Promise<WorkflowRepositoryDefinitionGetResultV1>;
   readGithubPullRequestForAdmission?: typeof import('@/scm/hostingProviders/readGithubPullRequestForAdmission').readGithubPullRequestForAdmission;
   readGithubPullRequestChangedFilesForAdmission?: typeof import('@/scm/hostingProviders/readGithubPullRequestForAdmission').readGithubPullRequestChangedFilesForAdmission;
   /** The preview owner derives this occurrence's Workflow from current private template intent. */
@@ -2573,6 +2578,17 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const actionEvidence = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'action'
         ? claim.automationCause.evidence : undefined;
       const storedWorkspace = storedDefinition.data.workspace;
+      const workflowRef = target.target.kind === 'workflow' ? target.target.ref : null;
+      if (claim.automationCause.kind === 'trigger') {
+        const refusal = readRepositoryWorkflowTriggerKindRefusalV1(workflowRef, claim.automationCause.triggerKind);
+        if (refusal) return refuse('source', refusal);
+      }
+      const repositoryWorkflow = parseWorkflowDefinitionRefV1(workflowRef)?.kind === 'repo' ? workflowRef : null;
+      const repositoryProject = repositoryWorkflow && storedWorkspace ? { ...storedWorkspace, machineId: params.machineId } : undefined;
+      if (repositoryWorkflow && restricted) return refuse('source', WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1);
+      if (repositoryWorkflow && !usesExistingRepositoryWorkflowCheckoutV1(repositoryProject)) {
+        return refuse('source', WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1);
+      }
       const claimWorkspace: typeof storedDefinition.data.workspace = storedWorkspace ?? (
         target.target.kind === 'workflow' && !scopeSessionId && actionEvidence?.machineId === params.machineId
           ? { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } : undefined
@@ -2802,9 +2818,28 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       // Enrollments saved while only the Home kept the Environment still name it in their stored source.
       const savedPreview: typeof storedDefinition.data.deploymentPreview = storedDefinition.data.deploymentPreview
         ?? (target.target.kind === 'inline' ? readPreviewEnrollmentSourceV1(target.target.definition) : undefined);
+      const readRepositoryWorkflow = params.readRepositoryWorkflow;
+      const project = repositoryProject && { machineId: repositoryProject.machineId, directory: repositoryProject.directory,
+        workspaceRefId: repositoryProject.workspaceRefId };
+      const repositorySources = new Map<string, Promise<WorkflowResolvedRepositoryDefinitionV1>>();
+      const readRepository = (workflow: string) => {
+        let opened = repositorySources.get(workflow);
+        if (!opened) {
+          opened = (async () => {
+            if (!readRepositoryWorkflow || !project) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+            const file = await readRepositoryWorkflow({ workflow, project, signal: claim.signal });
+            if (file.consent !== 'trusted') throw Object.assign(new Error('approval_required'), { code: 'approval_required' });
+            return projectWorkflowRepositoryDefinitionV1(file);
+          })();
+          repositorySources.set(workflow, opened);
+        }
+        return opened;
+      };
       let source: WorkflowTriggerClaimSource | null;
       try {
-        if (restricted) {
+        if (repositoryWorkflow) {
+          source = await readRepository(repositoryWorkflow);
+        } else if (restricted) {
           if (savedPreview) return refuse('source', 'source_unavailable');
           source = readArmedWorkflowClaimSource(target.target, restricted.workflowCopy);
           if (!source) return refuse('source', WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1);
@@ -2845,7 +2880,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...refuse('preview_source', previewFailure.errorCode, undefined, previewFailure.details),
           ...(previewFailure.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? { message: previewFailure.error } : {}),
         };
-        return refuseSourceRead('source', error);
+        return repositoryWorkflow
+          ? refuse('source', readActionErrorCodeV1(error) ?? 'source_unavailable', undefined,
+            error instanceof Error && 'details' in error ? error.details : parseActionExecuteFailure(error)?.details)
+          : refuseSourceRead('source', error);
       }
       if (!source || claim.causeWorkDepth === undefined
         || !Number.isSafeInteger(claim.causeWorkDepth) || claim.causeWorkDepth < 0) {
@@ -3075,6 +3113,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           },
           // A Run that only ends with its setup's failure starts nothing on this computer.
           ...(claim.creationSetupFailure === undefined ? {} : { resolveTargetAvailability: async () => true }),
+        } : repositoryWorkflow ? { ...host.effects,
+          readWorkflowDefinition: (ref, signal, requireAccountAuthorship) => ref.kind === 'repo'
+            ? readRepository(formatWorkflowDefinitionRefV1(ref))
+            : host.effects?.readWorkflowDefinition?.(ref, signal, requireAccountAuthorship) ?? Promise.resolve(null),
         } : host.effects;
         const testSelection = testSelectionRequest ? await resolveWorkflowRunTestSelectionV1({
           definition, request: testSelectionRequest,
@@ -3099,7 +3141,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               ? { ...workspace.workspaceTarget, expectedHeadSha }
               : workspace.workspaceTarget,
             authorization: { principal: { kind: 'host' } },
-            source: source.kind === 'catalog' ? { kind: 'catalog', ref: source.ref, version: source.version }
+            source: source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow, digest: source.digest }
+              : source.kind === 'catalog' ? { kind: 'catalog', ref: source.ref, version: source.version }
               : { kind: 'automation', automationId: claim.automationId,
                 ...(source.kind === 'saved' ? { definitionId: source.definitionId, revision: source.revision,
                   savedBy: source.savedBy ?? null }
@@ -3129,6 +3172,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         });
       } catch (error) {
         // Nested definitions are still required source reads before acceptance.
+        if (repositoryWorkflow) {
+          claim.signal?.throwIfAborted();
+          const code = readActionErrorCodeV1(error);
+          if (code) return refuse('materialization', code);
+        }
         return refuseSourceRead('materialization', error);
       }
       if (!created.ok) {

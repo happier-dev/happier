@@ -1083,7 +1083,12 @@ verified recovery history for that claim and clears it before creating Run state
 or calling an Action. Accepted snapshots and invocation content use the Run key.
 The owner's copy of that key is a SELF envelope, made on the owner's device with
 the Account content root. An encrypted Account's computer claims, continues or
-recovers a Run only with such a copy. A copy sealed to the Account's public key,
+recovers a Run only with such a copy.
+
+Saving a repository Workflow schedule requires a Full computer and, for encrypted
+Accounts, the requester’s own computer.
+
+A copy sealed to the Account's public key,
 or a Run stored as Plain, stays readable and ends the claim with
 `waiting_for_keys`. The same rule applies where a computer passes on Run content
 by itself: to the Session that started the Run, as an automatic reply, or to

@@ -58,6 +58,8 @@ import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionCreateRe
 import { SessionInitialTriggerAdmissionV1Schema } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { projectMachineActionRpcFailure, readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { requireMachineRequesterCustodyAccessV1 } from '../../sessions/creation/requesterCustodyAccessV1.js';
+import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { createAccountHealthCheckSourceReaderV1, createAccountWorkflowTriggerActions, readAccountStoredPluginEventTriggerV1 } from './workflowTriggerAccountHost.js';
 import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
@@ -1312,6 +1314,71 @@ it.each([
   } else {
     await expect(save).resolves.toMatchObject({ set: { context: { armedWorkflow: { holder: { machineId: project.machineId } } } } });
   }
+});
+
+it.each(['plain', 'e2ee'] as const)('saves and finds a guest repository schedule with %s Account storage', async mode => {
+  const f = fixture();
+  const checkout = { ...project, workspaceRefId: 'guest-checkout' };
+  let accessClass: 'full' | 'restricted' = 'restricted';
+  let custodianAccountId = 'friend';
+  const nightly = 'repo:.happier/workflows/private-nightly.yaml';
+  const weekly = 'repo:.happier/workflows/private-weekly.yaml';
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
+    ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
+    : { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: 'current' },
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) } }),
+      writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 2 }) };
+  const automations = { ...f.deps.automations,
+    listDetails: async (request: Parameters<typeof f.deps.automations.listDetails>[0]) => {
+      if (mode === 'e2ee') expect(JSON.stringify(request)).not.toContain('.happier/workflows');
+      const { automations } = await f.deps.automations.listDetails(request);
+      return { nextCursor: null, automations: automations.filter(row =>
+        (!request.workflowDefinitionId || row.workflowDefinitionId === request.workflowDefinitionId)
+        && (!request.workflowDefinitionIds || request.workflowDefinitionIds.includes(row.workflowDefinitionId!))) };
+    },
+  };
+  const host = createAccountWorkflowTriggerActions({
+    automations, resolveWorkflow: async (ref, selection) => {
+      expect(selection?.project?.workspaceRefId).toBe(checkout.workspaceRefId);
+      return { kind: 'repo', definition, workflow: ref, sourceKey: ref, digest: 'c'.repeat(64), metadata: { title: 'Review' } };
+    },
+    newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
+    resolveEncryption: async () => encryption,
+    workflowRequesterCustody: { retire: async () => {}, retain: async (scope, options) => {
+      expect(scope.machineId).toBe(checkout.machineId);
+      const access = await requireMachineRequesterCustodyAccessV1({
+        requesterAccountId: 'owner', accountEncryptionMode: mode,
+        scopedStart: options?.readKeptWorkflow !== undefined, keptStartRefusal: options?.keptStartRefusal,
+        machine: { accessClass, access: { custodian: { accountId: custodianAccountId, displayName: 'Friend' },
+          role: 'use', accessState: 'ready', resourceMode: mode, sessionStart: 'scoped' } },
+      });
+      expect(access).toBe(mode === 'e2ee' ? 'local' : 'deliver');
+    } },
+  });
+  await expect(host.add({ target: { kind: 'workflow', ref: nightly }, project: checkout, trigger }, caller))
+    .rejects.toMatchObject({ code: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 });
+  expect(f.rows.size).toBe(0);
+  accessClass = 'full';
+  if (mode === 'e2ee') {
+    await expect(host.add({ target: { kind: 'workflow', ref: nightly }, project: checkout, trigger }, caller))
+      .rejects.toMatchObject({ code: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 });
+    expect(f.rows.size).toBe(0);
+    custodianAccountId = 'owner';
+  }
+  const first = await host.add({ target: { kind: 'workflow', ref: nightly }, project: checkout, trigger }, caller);
+  const second = await host.add({ target: { kind: 'workflow', ref: weekly }, project: checkout, trigger }, caller);
+  const row = f.rows.get(first.set.automationId)!;
+  if (mode === 'e2ee') {
+    expect(row.workflowDefinitionId).toBe(PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1);
+    expect(f.rows.get(second.set.automationId)!.workflowDefinitionId).toBe(PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1);
+    expect(JSON.stringify(row)).not.toMatch(/\.happier\/workflows|private-nightly/);
+  } else expect(row.workflowDefinitionId).toBe(nightly);
+  expect((await host.list({ workflow: nightly })).sets.map(set => set.target)).toEqual([{ kind: 'workflow', ref: nightly }]);
+  expect((await host.readWorkflowSummaries([nightly])).get(nightly)?.triggers).toHaveLength(1);
+  await host.removeForWorkflow(nightly, caller);
+  expect([...f.rows.keys()]).toEqual([second.set.automationId]);
 });
 
 it('hands an encrypted person’s schedule on another person’s computer the Workflow it runs, and says when that copy is old', async () => {
@@ -6548,6 +6615,42 @@ describe('workflow trigger Automation composition', () => {
     expect(reopened.sets).toMatchObject([{ automationId: saved.set.automationId, health: 'available' }]);
     expect(reopened.sets[0]).not.toHaveProperty('sourceUnavailableCode');
   });
+  it.each(['machine_offline', 'target_unavailable', 'source_unavailable'] as const)(
+    'lists and manages a repository schedule whose source reports %s', async code => {
+      const { deps, rows } = fixture();
+      const repository = 'repo:.happier/workflows/nightly.yaml';
+      const checkout = { ...project, workspaceRefId: 'repository-checkout' };
+      const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+      let available = true;
+      const actions = createWorkflowTriggerActions({ ...deps, readAccountMode: async () => 'plain', resolveWorkflow: async ref => {
+        if (ref !== repository) return deps.resolveWorkflow(ref);
+        if (!available) throw Object.assign(new Error(code), { code });
+        return { kind: 'repo', definition, workflow: ref, sourceKey: ref, digest: 'c'.repeat(64), metadata: { title: 'Nightly' } };
+      } });
+      const ordinary = await actions.add({ workflow, project, trigger }, caller);
+      const saved = await actions.add({ workflow: repository, project: checkout, trigger }, caller);
+      available = false;
+
+      const unavailable = { automationId: saved.set.automationId, health: 'source_unavailable',
+        target: { kind: 'workflow', ref: repository },
+        ...(code === 'source_unavailable' ? {} : { sourceUnavailableCode: code }) };
+      await expect(actions.list({ scope: 'account_all' }, caller)).resolves.toMatchObject({ sets: expect.arrayContaining([
+        expect.objectContaining({ automationId: ordinary.set.automationId, health: 'available' }),
+        expect.objectContaining(unavailable),
+      ]) });
+      await expect(actions.list({ scope: 'account_source_unavailable' }, caller))
+        .resolves.toMatchObject({ sets: [unavailable] });
+      const renamed = await actions.update({ automationId: saved.set.automationId, expectedRevision: saved.set.revision,
+        patch: { display: { name: 'Renamed nightly', description: null } } }, caller);
+      expect(rows.get(saved.set.automationId)?.name).toBe('Renamed nightly');
+      const paused = await actions.update({ automationId: saved.set.automationId, expectedRevision: renamed.set.revision,
+        patch: { enabled: false } }, caller);
+      expect(paused.set.enabled).toBe(false);
+      await actions.remove({ automationId: saved.set.automationId, triggerId: saved.triggerId! }, caller);
+      expect(rows.get(saved.set.automationId)?.triggers ?? []).toEqual([]);
+      expect(rows.get(ordinary.set.automationId)?.enabled).toBe(true);
+    },
+  );
   it('uses the Automation owner filters for workflow, inline and scoped reads and deletion', async () => {
     const { deps } = fixture();
     const inputs: unknown[] = [];

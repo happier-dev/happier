@@ -84,7 +84,7 @@ import {
 import { AutomationSessionLifecycleConfigurationSchema } from './automationSessionLifecycle.js';
 export * from './automationRunLifecycle.js';
 import type { AutomationTriggerDetail, AutomationTriggerListItem } from './automationTriggerProjectionV1.js';
-import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflows/workflowDefinitionRefV1.js';
+import { WorkflowAutomationDefinitionBindingV1StringSchema } from '../workflows/workflowDefinitionRefV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../artifacts/artifactListPageV1.js';
 import { WorkflowTriggerSummaryV1Schema, WorkflowIntendedPluginEventV1Schema, WorkflowAttachedTriggerPageV1Schema } from '../workflows/triggers/workflowTriggerActionsV1.js';
 import { AutomationSessionSubjectV1Schema, AutomationSubjectV1Schema } from './automationSubjectV1.js';
@@ -507,7 +507,7 @@ const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strict
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   description: z.optional(z.nullable(z.string().check(z.maxLength(2_000)))),
   enabled: z.boolean(),
-  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
+  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
   cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
   cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
@@ -567,7 +567,7 @@ export const AutomationDefinitionPatchRequestSchema = lazyZodSchema(() => z.stri
   name: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
   description: z.optional(z.nullable(z.string().check(z.maxLength(2_000)))),
   enabled: z.optional(z.boolean()),
-  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
+  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
   executionRecipe: zMini.optional(AutomationDefinitionExecutionRecipeSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
@@ -658,7 +658,7 @@ export const AutomationDefinitionReconcileRequestSchema = lazyZodSchema(() => z.
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   description: z.nullable(z.string().check(z.maxLength(2_000))),
   enabled: z.boolean(),
-  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
+  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
   cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
   cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
@@ -749,7 +749,7 @@ const AutomationDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   name: z.string(),
   description: z.nullable(z.string()),
   enabled: z.boolean(),
-  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
+  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
   /** Omitted for unknown legacy indexing; null is an admitted unrelated definition. */
   managedTarget: z.optional(z.nullable(AutomationManagedTargetV1Schema)),
@@ -974,12 +974,12 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
   phase: z.optional(AutomationActionPhaseV1Schema),
   subject: z.optional(AutomationSubjectV1Schema),
   contextSubjects: z.optional(z.array(AutomationSubjectV1Schema)),
-  workflowDefinitionId: zMini.optional(WorkflowAutomationDefinitionRefV1StringSchema),
+  workflowDefinitionId: zMini.optional(WorkflowAutomationDefinitionBindingV1StringSchema),
   hostedDataViewArtifactId: z.optional(IDENTIFIER_SCHEMA),
   /** Exact selected Automations, sized by the existing definition page contract. */
   automationIds: z.optional(z.array(IDENTIFIER_SCHEMA).check(z.maxLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS))),
   /** Body-bearing list selection for the definitions in one demanded library page. */
-  workflowDefinitionIds: z.optional(z.array(WorkflowAutomationDefinitionRefV1StringSchema).check(z.maxLength(ARTIFACT_LIST_PAGE_MAX_ITEMS_V1))),
+  workflowDefinitionIds: z.optional(z.array(WorkflowAutomationDefinitionBindingV1StringSchema).check(z.maxLength(ARTIFACT_LIST_PAGE_MAX_ITEMS_V1))),
   /** Compact owned + shared Workflow trigger-summary projection for demanded definitions in 1 round-trip. */
   workflowSummaries: z.optional(z.literal(true)),
   scopeSessionId: z.optional(IDENTIFIER_SCHEMA),
@@ -1512,7 +1512,7 @@ export const AutomationV3WorkerClaimedAutomationSchema = lazyZodSchema(() => z.s
   id: IDENTIFIER_SCHEMA,
   name: z.string(),
   enabled: z.boolean(),
-  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
+  workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionBindingV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
 }));
 export type AutomationV3WorkerClaimedAutomation = z.infer<

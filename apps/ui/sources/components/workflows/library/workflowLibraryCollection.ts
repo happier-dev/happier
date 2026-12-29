@@ -1,4 +1,4 @@
-import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { isWorkflowTriggerUnavailableAccountSourceV1, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { WORKFLOW_TRIGGER_SET_STORAGE_NAME, workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -168,13 +168,14 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
     const triggers = input.accountTriggers.flatMap((set): WorkflowLibraryRecordRow[] => {
         if (set.scopeSessionId) return [];
         const definitionRef = set.target?.kind === 'workflow' ? set.target.ref : null;
+        const unavailable = isWorkflowTriggerUnavailableAccountSourceV1(set);
         if (definitionRef !== null && (representedDefinitions.has(definitionRef)
-            || (input.savedLibraryIncomplete && !isWorkflowTriggerSourceGone(set)))) return [];
+            || (input.savedLibraryIncomplete && !unavailable))) return [];
         const lastRunSummary = input.automationSummaries?.get(set.automationId);
         const { name, sourceGone, triggerSummary, triggerSetOff } = describeAccountWorkflowLibraryRecord(set, input.hostedViewTitles);
         const lastRun = lastRunSummary?.lastRun ?? null;
         const reviewRequired = set.legacy?.lockedReason === 'review_required';
-        const state = sourceGone ? 'unavailable'
+        const state = unavailable ? 'unavailable'
             : reviewRequired || lastRun?.invocationAttentionRequired === true || startsOlderWorkflowVersion(set, triggerSetOff)
                 ? 'needsYou'
                 : readWorkflowLibraryActiveRunState(lastRun === null ? undefined : { recent: [{ ...lastRun, runId: lastRun.id }] })

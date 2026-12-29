@@ -78,7 +78,13 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     return parsed.ok ? { ...identity, digest, document: parsed.document, yaml } : { ...identity, digest, yaml, failure: parsed };
   };
   const get = async (workflow: string): Promise<WorkflowRepositoryDefinitionGetResultV1> => {
-    const file = await read(workflow);
+    const file = await read(workflow).catch((error: unknown) => {
+      const code = readActionErrorCodeV1(error);
+      if (code && ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EISDIR', 'EIO', 'storage_unavailable'].includes(code)) {
+        return refuse('source_unavailable');
+      }
+      throw error;
+    });
     if ('failure' in file) return refuse('invalid_input', {
       ...workflowDocumentRefusalDetails(file.failure), workflow: file.workflow, path: file.path, digest: file.digest,
       ...('yaml' in file ? { yaml: file.yaml } : {}),

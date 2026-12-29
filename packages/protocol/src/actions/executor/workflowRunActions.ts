@@ -77,7 +77,8 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } f
 import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
-import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
+import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1,
+  type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
 import { confirmWorkflowRunTeamV1, isRetainedWorkflowRunCensusV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
@@ -798,6 +799,7 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   workflowRequesterCustody?: Readonly<{
     retain: (input: Readonly<{ scopeId: string; machineId: string; automationId?: string; machineInstallationId?: string }>,
       options?: Readonly<{ signal?: AbortSignal;
+        keptStartRefusal?: string;
         /** Present when this computer already holds the schedule: retain prepares the private start, and it is published after the Home accepts the edit. */
         publishKeptWorkflowAfterCommit?: (publish: (templateVersion: number) => Promise<void>) => void;
         /** Present for a schedule. Read only for a computer that can't open the person's Library: it keeps this start. */
@@ -2234,10 +2236,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             return await checkout.get(workflow);
           })());
         }
-        const file = await repositoryFiles.get(workflow)!;
-        const { title, description, definition: fileDefinition } = file.document;
-        return { kind: 'repo', workflow, sourceKey: workflow, digest: file.digest, definition: fileDefinition,
-          metadata: { title: title ?? file.path.slice(file.path.lastIndexOf('/') + 1), ...(description === undefined ? {} : { description }) } };
+        return projectWorkflowRepositoryDefinitionV1(await repositoryFiles.get(workflow)!);
       };
       const resolvedDefinitionPromise = readStartDefinition(args, inputSource, ingressContext, replaySource, checkedInline, projectExisting, readRepository);
       // Attach rejection handlers so parallel failures never surface as unhandledRejection before ordered awaits.
@@ -2270,6 +2269,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(args.context.signal ? { signal: args.context.signal } : {}),
         });
       const childDefinitions = requestSelection?.kind === 'changed_files' ? new Map<string, ReturnType<typeof readChild>>() : undefined;
+      const readMaterializedChild = childDefinitions ? (ref: Parameters<typeof readChild>[0]) => {
+        const key = formatWorkflowDefinitionRefV1(ref);
+        let pending = childDefinitions.get(key);
+        if (!pending) {
+          pending = readChild(ref);
+          childDefinitions.set(key, pending);
+        }
+        return pending;
+      } : readChild;
       materialization = { ...materialization, effects: { ...materialization.effects,
         ...(testStepSource && resolveSessionTarget ? {
           resolveSessionTarget: async (value: JsonValue) => {
@@ -2281,15 +2289,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             return target;
           },
         } : {}),
-        readWorkflowDefinition: childDefinitions ? ref => {
-          const key = formatWorkflowDefinitionRefV1(ref);
-          let pending = childDefinitions.get(key);
-          if (!pending) {
-            pending = readChild(ref);
-            childDefinitions.set(key, pending);
-          }
-          return pending;
-        } : readChild,
+        readWorkflowDefinition: readMaterializedChild,
       } };
       if (requestSelection && replaySource) throw workflowError('invalid_input');
       const testSelection = reviewedSources?.accepted.testSelection ?? replaySource?.accepted.testSelection ?? (requestSelection
@@ -2308,7 +2308,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (reviewCloudPlacement && !noMatchingTests) {
         const approval = await prepareCloudApproval(definition, admittedTarget, testSelection, async ref => {
           const parsed = parseWorkflowDefinitionRefV1(ref);
-          const child = parsed && await materialization.effects.readWorkflowDefinition?.(parsed);
+          const child = parsed && await readMaterializedChild(parsed);
           if (!child) throw workflowError('source_unavailable');
           const checked = validateWorkflowDefinition(child.definition, ingressContext ? { context: ingressContext } : {});
           if (!checked.valid || !checked.normalizedDefinition) throw workflowError('invalid_input', { issues: checked.issues });

@@ -51,9 +51,20 @@ export function formatWorkflowDefinitionRefV1(ref: WorkflowDefinitionRefV1): str
 }
 
 export const WorkflowDefinitionRefV1StringSchema = lazyZodSchema(() => z.string().check(z.refine((value) => parseWorkflowDefinitionRefV1(value) !== null, 'Invalid canonical Workflow reference')));
-/** Only these references may cross the server-readable Automation binding boundary. */
-export const WorkflowAutomationDefinitionRefV1StringSchema = lazyZodSchema(() => z.string().check(z.refine((value) => {
-  const ref = parseWorkflowDefinitionRefV1(value);
-  return ref !== null && ref.kind !== 'repo';
-}, 'Invalid Workflow reference for an Automation binding')));
+export const WorkflowAutomationDefinitionRefV1StringSchema = WorkflowDefinitionRefV1StringSchema;
+export const PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 = 'repository';
+export const WorkflowAutomationDefinitionBindingV1StringSchema = lazyZodSchema(() =>
+  z.union([z.literal(PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1), WorkflowAutomationDefinitionRefV1StringSchema]));
+
+export function isRepositoryWorkflowBindingV1(value: unknown): boolean {
+  return value === PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 || parseWorkflowDefinitionRefV1(value)?.kind === 'repo';
+}
+
+export function projectWorkflowAutomationDefinitionBindingV1(ref: string | null, mode: 'plain' | 'e2ee'): string | null {
+  return mode === 'e2ee' && parseWorkflowDefinitionRefV1(ref)?.kind === 'repo' ? PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 : ref;
+}
+
+export const WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1 = 'workflow_repository_schedule_required';
+export const WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 = 'workflow_repository_checkout_required';
+export const WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 = 'workflow_repository_sign_in_required';
 export type WorkflowDefinitionRefV1String = z.infer<typeof WorkflowDefinitionRefV1StringSchema>;

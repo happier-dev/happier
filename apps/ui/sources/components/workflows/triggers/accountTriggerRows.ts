@@ -1,4 +1,5 @@
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { AttachedTriggerPage } from './useWorkflowTriggerSets';
 import type { WorkflowAttachedTriggerV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
@@ -36,6 +37,7 @@ export type AccountTriggerRow = Readonly<{
     legacy?: NonNullable<ReturnType<typeof describeLegacyTriggerSet>>;
     /** Admitted selected-row facts, including relation, author, access, source and last Run. */
     attachment?: WorkflowAttachedTriggerV1;
+    openedWorkflowRef?: string;
     /** The trigger kind/phase, distinct from the selected owner's direct/context membership. */
     relation?: Extract<WorkflowAttachedTriggerV1['summary'], { kind: 'action' }>['phase'] | 'event' | 'schedule';
     setUpBy?: WorkflowAttachedTriggerV1['setUpBy'];
@@ -84,8 +86,9 @@ export function projectAccountTriggerRows(params: Readonly<{
             // The editable Session trigger carries its turn policy, which the list-safe summary omits.
             const summary = trigger?.kind === 'sessionLifecycle' ? trigger : attachment.summary;
             const legacy = set ? describeLegacyTriggerSet(trigger ? { ...set, triggers: [trigger] } : set, params.resolveMachineTitle) : null;
+            const clearRef = readPublicWorkflowRef(attachment.workflowDefinitionId);
             const target = set ? set.health === 'available' ? set.target : undefined
-                : attachment.workflowDefinitionId ? { kind: 'workflow' as const, ref: attachment.workflowDefinitionId } : undefined;
+                : clearRef ? { kind: 'workflow' as const, ref: clearRef } : undefined;
             // The page only lists an automation that holds its own steps: unread steps never make it a deleted workflow.
             const ownStepsUnread = !set && !target;
             const sourceWarning = attachment.summary.kind === 'pluginEvent'
@@ -108,6 +111,7 @@ export function projectAccountTriggerRows(params: Readonly<{
                 ...(legacy ? { legacy } : {}),
                 ...(sourceWarning ? { sourceWarning } : {}),
                 attachment,
+                ...(target?.kind === 'workflow' ? { openedWorkflowRef: target.ref } : {}),
                 relation: attachment.summary.kind === 'action' ? attachment.summary.phase
                     : attachment.summary.kind === 'schedule' ? 'schedule' : 'event',
                 setUpBy: attachment.setUpBy,
@@ -149,6 +153,14 @@ export function projectAccountTriggerRows(params: Readonly<{
     });
 }
 
+function readPublicWorkflowRef(binding: string | null | undefined): string | undefined {
+    return binding === PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 ? undefined : binding ?? undefined;
+}
+
+export function readAccountTriggerWorkflowRef(row: AccountTriggerRow): string | undefined {
+    return row.openedWorkflowRef ?? readPublicWorkflowRef(row.attachment?.workflowDefinitionId);
+}
+
 /**
  * "Also runs here" names what runs and opens its workflow, so one workflow is one row however many of its triggers
  * match here (U8-R2 SH1): each distinct "when" joins its line, it reads on while any trigger is on, and different
@@ -157,7 +169,7 @@ export function projectAccountTriggerRows(params: Readonly<{
 export function projectAlsoRunsHereRows(rows: readonly AccountTriggerRow[]): readonly AccountTriggerRow[] {
     const groups = new Map<string, AccountTriggerRow[]>();
     for (const row of rows) {
-        const key = `${row.attachment?.workflowDefinitionId ?? `set:${row.automationId}`}\u0000${row.setUpBy?.accountId ?? ''}`;
+        const key = `${readAccountTriggerWorkflowRef(row) ?? `set:${row.automationId}`}\u0000${row.setUpBy?.accountId ?? ''}`;
         const group = groups.get(key);
         if (group) group.push(row);
         else groups.set(key, [row]);

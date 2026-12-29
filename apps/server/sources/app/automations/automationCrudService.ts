@@ -11,6 +11,8 @@ import { hasPreSnapshotWorkflowTriggerAdmissionInTx } from '@/app/workflows/work
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { WorkflowAttachedTriggerPageV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, usesExistingRepositoryWorkflowCheckoutV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { isRepositoryWorkflowBindingV1, PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { listAutomationAttachedTriggers } from './automationAttachedTriggerQuery';
 import { legacyAutomationSessionSelectionWhere, legacyAutomationSessionSelectionSelect,
     readLegacyAutomationSessionSelection, migrateLegacyAutomationSessionSelectionsTx } from './automationSessionLifecycleMigration';
@@ -2918,6 +2920,7 @@ type AutomationMigrationTemplateClassification =
     | Readonly<{
         kind: "workflow";
         recipe: AutomationStoredWorkflowDefinitionRecipeV2;
+        repositoryBinding?: string;
     }>
     | Readonly<{
         kind: "legacy";
@@ -3000,7 +3003,19 @@ function classifyAutomationMigrationTemplate(params: Readonly<{
         if (outer.kind !== "available") {
             throw new AutomationValidationError("Workflow migration recipe does not match the Account mode");
         }
-        return { kind: "workflow", recipe: workflow.recipe };
+        if (!isRepositoryWorkflowBindingV1(params.row.workflowDefinitionId)) {
+            return { kind: "workflow", recipe: workflow.recipe };
+        }
+        if (workflow.recipe.workflow.t === "encrypted") {
+            return { kind: "workflow", recipe: workflow.recipe, repositoryBinding: PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 };
+        }
+        const target = readTriggerTargetV1({
+            ...params.row, workflowDefinitionId: PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1,
+        }, workflow.recipe.workflow.v);
+        if (target.kind !== "available" || target.target.kind !== "workflow") {
+            throw new AutomationValidationError("Workflow migration recipe does not contain a repository target");
+        }
+        return { kind: "workflow", recipe: workflow.recipe, repositoryBinding: target.target.ref };
     }
     const strict = parseAutomationStoredDefinitionExecutionRecipeV1(params.templateCiphertext);
     if (strict.kind === "available") {
@@ -3429,6 +3444,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
     const requiresSourceMode = rows.some((row) =>
         row.triggers.some(automationTriggerHasAccountDefinition))
         || runRows.length > 0;
+    const repositoryBindingsById = new Map<string, string>();
     const targetTriggerDefinitionsById = new Map<string, ReturnType<
         typeof validateAutomationTriggerDefinitionMigrationCandidate
     >>();
@@ -3521,6 +3537,9 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 row, item, sourceMode: sourceMode!, toMode: params.toMode,
             });
             targetTriggerDefinitionsById.set(row.id, targetTriggerDefinitions);
+            if (template.kind === "workflow" && template.repositoryBinding !== undefined) {
+                repositoryBindingsById.set(row.id, template.repositoryBinding);
+            }
             collectAutomationMigrationDefinitionWrites(writes, template, targetTriggerDefinitions);
         }
         if (runRows.length > 0) {
@@ -3581,6 +3600,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
     }
     for (const row of rows) {
         const item = templatesById.get(row.id)!;
+        const repositoryBinding = repositoryBindingsById.get(row.id);
         const updated = await params.tx.automation.updateMany({
             where: {
                 id: row.id,
@@ -3590,6 +3610,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             data: {
                 templateCiphertext: item.templateCiphertext,
                 templateVersion: { increment: 1 },
+                ...(repositoryBinding !== undefined ? { workflowDefinitionId: repositoryBinding } : {}),
                 // Same scheduling semantics as the staged transition path: the
                 // re-seal changes bytes, never the next-run projection.
                 updatedAt: new Date(),
@@ -3870,6 +3891,8 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
                 expectedTemplateVersion: item.expectedTemplateVersion,
                 toMode: params.toMode,
             });
+            if (template.kind === "workflow" && template.repositoryBinding !== undefined
+                && template.repositoryBinding !== row.workflowDefinitionId) return { status: "mismatch" };
             await validateConvertedExistingSessionAutomationTargetTx({
                 tx: params.tx,
                 accountId: params.accountId,
@@ -4304,9 +4327,13 @@ async function validateRetainedSessionLifecycleTriggerTargetTx(
 }
 
 function assertAutomationTriggerKindsForDefinition(
-    definition: Pick<AutomationListItem, "templateCiphertext" | "cloudDataViewId">,
+    definition: Pick<AutomationListItem, "templateCiphertext" | "cloudDataViewId" | "workflowDefinitionId">,
     triggerKinds: readonly (AutomationTriggerKind | undefined)[],
 ): void {
+    for (const kind of triggerKinds) {
+        const refusal = readRepositoryWorkflowTriggerKindRefusalV1(definition.workflowDefinitionId, kind);
+        if (refusal) throw new AutomationValidationError(refusal);
+    }
     if (definition.cloudDataViewId === null && parseAutomationObservationOnlyDefinitionV1(definition.templateCiphertext) !== null
         && triggerKinds.some(kind => kind !== "pluginEvent")) {
         throw new AutomationValidationError("Observation-only definitions support plugin Event sources only");
@@ -4953,6 +4980,30 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
     consentOnly?: boolean;
     cloudTarget?: boolean;
 }>): Promise<void> {
+    const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(params.templateCiphertext);
+    if (isRepositoryWorkflowBindingV1(params.workflowDefinitionId)) {
+        const encrypted = params.accountFence.account.currentness.encryptionMode === 'e2ee';
+        if (encrypted !== (params.workflowDefinitionId === PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1)) {
+            throw new AutomationValidationError('source_unavailable');
+        }
+        const [assignment] = params.assignments;
+        if (params.cloudTarget || params.targetType !== null || params.assignments.length > 1
+            || (params.enabled && !assignment) || recipe.kind !== 'available' || choosesComputerAtAdmission(recipe.recipe)
+            || recipe.recipe.placement === 'action_invocation') {
+            throw new AutomationValidationError(WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1);
+        }
+        if (recipe.recipe.workflow.t === 'plain') {
+            if (readTriggerTargetV1(params, recipe.recipe.workflow.v).kind !== 'available') {
+                throw new AutomationValidationError('source_unavailable');
+            }
+            const workspace = AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.recipe.workflow.v).workspace;
+            const machineId = assignment?.machineId
+                ?? (workspace?.sessionPlacement?.kind === 'machine' ? workspace.sessionPlacement.target.machineId : undefined);
+            if (!workspace || !usesExistingRepositoryWorkflowCheckoutV1({ ...workspace, machineId })) {
+                throw new AutomationValidationError(WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1);
+            }
+        }
+    }
     if (params.cloudTarget) {
         if (params.targetType !== null || params.scopeSessionId !== null || params.assignments.length !== 0 || params.consentOnly) {
             throw new AutomationValidationError('Cloud execution requires an unassigned Account workflow');
@@ -4960,7 +5011,6 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
         return;
     }
     const observationOnly = parseAutomationObservationOnlyDefinitionV1(params.templateCiphertext) !== null;
-    const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(params.templateCiphertext);
     if (recipe.kind === "available" && recipe.recipe.placement === "action_invocation") {
         if (params.targetType !== null || params.workflowDefinitionId === null || params.scopeSessionId !== null
             || params.assignments.length !== 0) {
@@ -5786,7 +5836,8 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
         const effectiveTemplateCiphertext = currentDefinition?.templateCiphertext
             ?? legacyInput?.templateCiphertext
             ?? existing.templateCiphertext;
-        assertAutomationTriggerKindsForDefinition({ cloudDataViewId: existing.cloudDataViewId, templateCiphertext: effectiveTemplateCiphertext },
+        assertAutomationTriggerKindsForDefinition({ cloudDataViewId: existing.cloudDataViewId, templateCiphertext: effectiveTemplateCiphertext,
+            workflowDefinitionId: params.input.workflowDefinitionId === undefined ? existing.workflowDefinitionId : params.input.workflowDefinitionId },
             existing.triggers.map(trigger => trigger.kind));
         // A retained predecessor template is a read compatibility shape, not
         // a new writer input. Derive its admission only from the exact loaded

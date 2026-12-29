@@ -1,10 +1,12 @@
 import { WORKSPACE_FILE_UNSUPPORTED } from '../../workspaces/manifestSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { parseWorkflowDefinitionRefV1, WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
+import { isRepositoryWorkflowBindingV1, parseWorkflowDefinitionRefV1, PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1,
+  WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1,
+  WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '../workflowDefinitionRefV1.js';
 import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '../workflowOperationErrorCodeV1.js';
 import type { TriggerTargetV1 } from './triggerTargetSchemaV1.js';
-import { WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1 } from '../workflowWorkspaceV1.js';
+import { WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1, type WorkflowRunsOnTargetV1 } from '../workflowWorkspaceV1.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 
@@ -21,9 +23,28 @@ export const WORKFLOW_START_FILTERED_V1 = 'filtered';
 export const WorkflowStartRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   ...WORKFLOW_OPERATION_ERROR_CODES_V1,
   WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1,
+  WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1,
+  WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1,
+  WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1,
   WORKSPACE_FILE_UNSUPPORTED,
   ...WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1,
 ]));
+
+export function readRepositoryWorkflowTriggerKindRefusalV1(workflow: string | null, kind: string | undefined) {
+  return isRepositoryWorkflowBindingV1(workflow) && kind !== 'schedule'
+    ? WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1 : null;
+}
+
+/** A file trigger runs in an existing checkout, with no different source of Project files. */
+export function usesExistingRepositoryWorkflowCheckoutV1(project: Readonly<{
+  machineId?: string; workspaceRefId?: string; sessionPlacement?: WorkflowRunsOnTargetV1['sessionPlacement'];
+}> | undefined): boolean {
+  if (!project?.workspaceRefId) return false;
+  const placement = project.sessionPlacement;
+  return placement === undefined || (placement.kind === 'machine' && placement.target.machineId === project.machineId
+    && placement.configuredSandbox === undefined && placement.projectFilesSource === undefined
+    && (placement.projectFiles === undefined || placement.projectFiles.kind === 'none'));
+}
 /** Failure phase of a Trigger saved by an Environment's Previews settings; it is saved again from there. */
 export const WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1 = 'workflow.trigger_admission.preview_source';
 
@@ -66,14 +87,21 @@ export function readTriggerTargetV1(
   const inlineDefinition = payload.data.inlineDefinition;
   const binding = payload.data.workflowTarget;
   const selection = payload.data.testSelection === undefined ? {} : { testSelection: payload.data.testSelection };
+  if (ref === PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1) {
+    return inlineDefinition === undefined && binding?.owner === null
+      && parseWorkflowDefinitionRefV1(binding.workflowDefinitionId)?.kind === 'repo'
+      ? { kind: 'available', target: { kind: 'workflow', ref: binding.workflowDefinitionId, ...selection } }
+      : { kind: 'unavailable', code: 'source_unavailable' };
+  }
   if (ref !== null && ref !== undefined) {
-    if (inlineDefinition !== undefined || !WorkflowAutomationDefinitionRefV1StringSchema.safeParse(ref).success) {
+    const parsedRef = parseWorkflowDefinitionRefV1(ref);
+    if (inlineDefinition !== undefined || !parsedRef) {
       return { kind: 'unavailable', code: 'source_unavailable' };
     }
     if (!binding) return options?.forEditing
       ? { kind: 'available', target: { kind: 'workflow', ref, ...selection } }
       : { kind: 'unavailable', code: WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 };
-    if (binding.workflowDefinitionId !== ref || (binding.owner !== null) !== (parseWorkflowDefinitionRefV1(ref)?.kind === 'artifact')) {
+    if (binding.workflowDefinitionId !== ref || (binding.owner !== null) !== (parsedRef.kind === 'artifact')) {
       return { kind: 'unavailable', code: 'source_unavailable' };
     }
     return { kind: 'available', target: { kind: 'workflow', ref, ...selection },

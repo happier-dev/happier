@@ -27,7 +27,8 @@ import { ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actio
 import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
@@ -625,6 +626,22 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               })).current,
               contributes: lease.registry.contributes, ...(signal ? { signal } : {}) });
           } finally { await lease.release(); }
+        },
+        readRepositoryWorkflow: async ({ workflow, project, signal }) => {
+          const result = await actionExecutor.execute(WORKFLOW_DEFINITION_GET_ACTION_ID_V1, { workflow }, {
+            surface: 'cli', authority: 'account_automation', serverId, serverIdentityId: input.serverIdentityId,
+            runtimeAccountId: params.accountId, signal,
+            externalActionTarget: { kind: 'machine', machineId: project.machineId, project },
+          });
+          if (!result.ok) {
+            const error = createActionExecuteFailureError(result);
+            // Workflow Action failures carry native filesystem causes alongside their public error.
+            if (result.errorCode === 'storage_unavailable' && result.failureCause?.errorCode) {
+              throw Object.assign(error, { code: result.failureCause.errorCode });
+            }
+            throw error;
+          }
+          return WorkflowRepositoryDefinitionGetResultV1Schema.parse(result.result);
         },
         resolveCurrentWorkspaceRefs: async (signal) => {
           const snapshot = await readProjectAccountRows({

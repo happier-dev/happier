@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { createUiSessionRead } from './sessionReadAction';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
+import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import type { AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import { seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -13,7 +13,7 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowActionOutputSchemasV1, WorkflowRepositoryDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionExecutorDeps, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { ensureHostedTermsOptIn, hostedTermsDeclined } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { isPresentUserHostInvocation, resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -43,7 +43,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SessionGoalGetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { isWorkflowHostAdmittedChildActionIdV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ExternalActionTargetV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAccountEncryptionIdentity, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -362,7 +362,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine,
             // For a schedule the person's own device seals the Workflow it runs beside their sign-in, never an Account key.
             scopedStart: readKeptWorkflow !== undefined,
-            accountEncryptionMode: () => account.resolveAccountMode(account.invocationSignal) });
+            accountEncryptionMode: () => account.resolveAccountMode(account.invocationSignal), keptStartRefusal: options?.keptStartRefusal });
         if (custodyAccess === 'local') return;
         if (custodyAccess === 'unavailable' || !machine) targetUnavailable();
         const recipient = await loadMachineRowRecipientV1(machine);
@@ -990,6 +990,18 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const machineId = selection?.project?.machineId;
             const resolved = await resolveWorkflowDefinitionRefV1(ref, {
                 signal: selection?.caller?.signal,
+                readRepository: async workflow => {
+                    const project = selection?.project;
+                    if (!project) return null;
+                    const result = await executeRelay({
+                        actionId: WORKFLOW_DEFINITION_GET_ACTION_ID_V1, input: { workflow },
+                        context: { surface: 'ui', ...selection?.caller, serverId: account.serverId, runtimeAccountId: account.accountId,
+                            externalActionTarget: { kind: 'machine', machineId: project.machineId, project } },
+                    });
+                    const failure = ActionExecuteFailureSchema.safeParse(result);
+                    if (failure.success) throw createActionExecuteFailureError(failure.data);
+                    return projectWorkflowRepositoryDefinitionV1(WorkflowRepositoryDefinitionGetResultV1Schema.parse(result));
+                },
                 readPluginWorkflows: machineId === undefined ? definitions.readPluginWorkflows
                     : (workflow, signal) => workflow === undefined ? Promise.resolve([]) : readPluginWorkflowOnMachine(machineId, workflow, signal),
                 readArtifact: (definitionId, signal) => definitions.read({ definitionId, ...(signal ? { signal } : {}) }),

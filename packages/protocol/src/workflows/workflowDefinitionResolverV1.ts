@@ -3,6 +3,7 @@ import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
 import type { WorkflowPluginSourceReaderV1, WorkflowPluginSourceV1 } from './workflowPluginSourceContractV1.js';
+import type { WorkflowRepositoryDefinitionGetResultV1 } from './actionsV1.js';
 
 type DefinitionSourceV1 = Readonly<{ definition: unknown }>;
 
@@ -14,6 +15,12 @@ export type WorkflowResolvedRepositoryDefinitionV1 = Readonly<{
   kind: 'repo'; workflow: string; sourceKey: string; digest: string; definition: WorkflowDefinitionV1;
   metadata: Readonly<{ title: string; description?: string }>;
 }>;
+
+export function projectWorkflowRepositoryDefinitionV1(file: WorkflowRepositoryDefinitionGetResultV1): WorkflowResolvedRepositoryDefinitionV1 {
+  const { workflow, path, digest, document: { title, description, definition } } = file;
+  return { kind: 'repo', workflow, sourceKey: workflow, digest, definition,
+    metadata: { title: title ?? path.slice(path.lastIndexOf('/') + 1), ...(description === undefined ? {} : { description }) } };
+}
 
 /** Exact lookup over the serving host's already-admitted plugin sources. */
 export async function resolveWorkflowPluginSourceV1(workflow: string, options: Readonly<{

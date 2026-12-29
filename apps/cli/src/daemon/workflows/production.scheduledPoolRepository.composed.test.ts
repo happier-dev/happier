@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AccountSettingsSchema, admitAgentStartV1, AutomationRunCauseSchema, AutomationTriggerIdSchema, createActionExecutor,
-  DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, deriveAutomationOccurrenceKeyV1, FeaturesResponseSchema } from '@happier-dev/protocol';
+  DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, deriveAutomationOccurrenceKeyV1, FeaturesResponseSchema,
+  WorkspaceRefV1Schema } from '@happier-dev/protocol';
+import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import axios from 'axios';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -14,13 +18,16 @@ import { configuration } from '@/configuration';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { registerProjectOpenRpcHandlers } from '@/rpc/handlers/projects/registerProjectOpenRpcHandlers';
+import { executeConfiguredFilesystemEffect } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
 import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
+import { createRepositoryWorkflowDefinitions } from '@/session/actions/repositoryWorkflowDefinitions';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { createProductionWorkflowRunCoordinator } from './production';
 import { createRunRepositoryAccounts, requesterToken, RUN_REPOSITORY, startRunRepositoryForge, startRunRepositoryHome } from './runRepository.testkit';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
@@ -40,10 +47,13 @@ vi.mock('@/persistence', async original => ({ ...await original<typeof import('@
 
 const { machineId, homeId, installationId, branch, service, app, appToken } = RUN_REPOSITORY;
 const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+const workflowPath = '.happier/workflows/nightly.yaml';
+const workflow = `repo:${workflowPath}`;
 let releaseHome = () => {};
 
 /** One enrolled computer of a Machine Pool, claiming the Runs that a guest's schedule or event trigger starts. */
-async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'event' | 'preset'; choice?: object; guestAccounts?: readonly string[]; forgeAccepts?: string; refuse?: string }>) {
+async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'event' | 'preset'; choice?: object; guestAccounts?: readonly string[];
+  forgeAccepts?: string; refuse?: string; checkoutWorkflow?: true }>) {
   const root = await realpath(await createTempDir('scheduled-pool-repository-'));
   onTestFinished(() => removeTempDir(root));
   const homeFolder = join(root, 'home');
@@ -90,6 +100,44 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
   const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId };
   const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] } });
   const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+  const checkout = WorkspaceRefV1Schema.parse({ v: 1, id: 'guest-checkout', serverId: homeId, machineId,
+    rootPath: forge.sourceRepositoryPath, createdAtMs: 1 });
+  const { projectKey } = projectWorkspaceRefV1(checkout);
+  const trustProject = { serverId: homeId, projectId: projectKey };
+  const trust = createProjectSetupTrustClient({ credentials, serverHttpBaseUrl: home.url });
+  if (input.checkoutWorkflow) {
+    let record: { revision: number; content: unknown } | undefined;
+    const networkPost = axios.post.bind(axios);
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+      if (!String(url).startsWith(`${home.url}${PROJECT_TRUST_ROUTE_V1}/`)) return networkPost(url, body, options);
+      expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      if (String(url).endsWith('/read')) return { status: 200, data: record
+        ? { status: 'present', ...record } : { status: 'absent' } };
+      record = { revision: (record?.revision ?? 0) + 1, content: body.content };
+      return { status: 200, data: { status: 'updated', revision: record.revision, cursor: record.revision } };
+    });
+    await mkdir(join(checkout.rootPath, '.happier/workflows'), { recursive: true });
+  }
+  const openRepository = (author: 'present_user' | 'agent' | 'schedule') =>
+    createRepositoryWorkflowDefinitions({
+      context: { surface: author === 'agent' ? 'agent' : 'cli',
+        authority: author === 'present_user' ? 'present_user' : 'account_automation' },
+      project: trustProject, rootPath: checkout.rootPath, trust,
+      executeFilesystem: ({ actionId, input, context }) => executeConfiguredFilesystemEffect({
+        workingDirectory: checkout.rootPath, accessPolicy: { kind: 'restrictedRoots', roots: [checkout.rootPath] },
+      }, { actionId, input }, context.signal),
+    });
+  const edit = (author: 'present_user' | 'agent', expectedHash: string | null, marker: string) => {
+    // JSON is a YAML subset. The normal Repository Workflow save still parses and writes the document.
+    const yaml = JSON.stringify({ kind: 'happier.workflow', version: 1, definition: { version: 1, inputs: [], blocks: [{
+      kind: 'code', id: 'marker', input: [], code: `
+        const { writeFile } = await import('node:fs/promises');
+        await writeFile('nightly-marker.txt', ${JSON.stringify(marker)});
+        return { outcome: 'continue' };
+      `,
+    }] } });
+    return openRepository(author).update({ workflow, expectedHash, yaml });
+  };
 
   const directPreset = input.startedBy === 'preset';
   const childId = randomUUID();
@@ -99,7 +147,10 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
     return { outcome: 'continue' };
   ` };
 
-  return { forge, usedByOwner, usedByGuest, home, homeFolder, tick: async (occurredAt: number) => {
+  return { forge, usedByOwner, usedByGuest, home, homeFolder, checkout, edit, approve: async (digest: string) =>
+    trust.approveReviewedEffect({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
+      snapshot: await trust.readWorkflowTrust(trustProject), reviewedDigestsByPath: { [workflowPath]: digest }, authority: 'present_user' }),
+  tick: async (occurredAt: number, checkoutRefusal?: "workspace_conflict") => {
     const runId = randomUUID();
     const event = { v: 1, kind: 'pluginEvent', eventRef: { pluginId: 'com.acme.github', localId: 'issue-opened-v1' },
       sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurrenceId: `issue-${occurredAt}`, occurredAt,
@@ -133,6 +184,14 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
             ledSubtreeSessionIds: [], roles: {}, workDepthLimit: 4, callerPermissionCeiling: facts.permissionCeiling }),
         }),
         openTriggeredRepository: requester.invokeProjectFilesSource,
+        ...(input.checkoutWorkflow ? { resolveCurrentWorkspaceRefs: async () => [checkout],
+          readRepositoryWorkflow: async ({ workflow, project }) => {
+            expect(project).toMatchObject({ machineId, directory: checkout.rootPath, workspaceRefId: checkout.id });
+            if (checkoutRefusal) throw Object.assign(new Error(checkoutRefusal), {
+              code: 'target_unavailable', details: { reason: checkoutRefusal },
+            });
+            return await openRepository('schedule').get(workflow);
+          } } : {}),
         execution: {
           credentials, serverId: configuration.activeServerId, serverIdentityId: homeId,
           machineAdmissionTransport: async () => { throw new Error('unexpected Machine input RPC'); },
@@ -147,7 +206,12 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
         onCommittedTransition: () => {},
       })({ runId, attempt: 1, expectedRevision: 0, accountCurrentness, automationId: 'nightly', automationCause: cause, causeWorkDepth: 0,
         ...(byEvent ? { automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: event }) } : {}),
-        definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        ...(input.checkoutWorkflow ? { workflowDefinitionId: workflow } : {}),
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: input.checkoutWorkflow ? {
+          executionTarget: { kind: 'session' },
+          workspace: { directory: checkout.rootPath, workspaceRefId: checkout.id },
+          workflowTarget: { workflowDefinitionId: workflow, owner: null },
+        } : {
           executionTarget: { kind: 'session' },
           workspace: { directory: '~', sessionPlacement: {
             ...(directPreset ? { kind: 'preset', homeId, presetId: 'repository-preset' }
@@ -174,6 +238,47 @@ afterEach(() => {
   releaseHome(); custody.installation = null;
   vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals();
   resetInMemoryAccountSettingsContextForTests(); withdrawActiveProjectAccountRowsSnapshot();
+});
+
+describe.skipIf(process.platform === 'win32')('a schedule that reads the Workflow in a chosen checkout', { timeout: 120_000 }, () => {
+  it('runs the requester’s saved file and refuses later bytes until the requester approves them', async () => {
+    const computer = await createPoolComputer({ startedBy: 'schedule', checkoutWorkflow: true });
+    const marker = join(computer.checkout.rootPath, 'nightly-marker.txt');
+    const authored = await computer.edit('present_user', null, 'person');
+    expect(authored.consent).toBe('trusted');
+    const first = await computer.tick(1_000);
+    expect(first.outcome).toMatchObject({ state: 'succeeded' });
+    expect(first.target?.project.directory).toBe(computer.checkout.rootPath);
+    await expect(readFile(marker, 'utf8')).resolves.toBe('person');
+
+    const changed = await computer.edit('agent', authored.digest, 'agent');
+    expect(changed.consent).toBe('changed_since_approved');
+    const second = await computer.tick(2_000);
+    expect(second.outcome).toMatchObject({ state: 'failed', reason: 'approval_required', admission: 'refused' });
+    expect(second.target).toBeUndefined();
+    expect(second.rows).toHaveLength(0);
+    await expect(readFile(marker, 'utf8')).resolves.toBe('person');
+
+    await expect(computer.approve(changed.digest)).resolves.toMatchObject({ status: 'updated' });
+    expect((await computer.tick(3_000)).outcome).toMatchObject({ state: 'succeeded' });
+    await expect(readFile(marker, 'utf8')).resolves.toBe('agent');
+
+    await rm(join(computer.checkout.rootPath, workflowPath));
+    const missing = await computer.tick(4_000);
+    expect(missing.outcome).toMatchObject({ state: 'failed', reason: 'source_unavailable', admission: 'refused' });
+    expect(missing.rows).toHaveLength(0);
+
+    await mkdir(join(computer.checkout.rootPath, workflowPath));
+    const unreadable = await computer.tick(5_000);
+    expect(unreadable.outcome).toMatchObject({ state: 'failed', reason: 'source_unavailable', admission: 'refused' });
+    expect(unreadable.rows).toHaveLength(0);
+
+    const conflicted = await computer.tick(6_000, 'workspace_conflict');
+    expect(conflicted.outcome).toMatchObject({ state: 'failed', reason: 'target_unavailable', admission: 'refused',
+      targetUnavailableReason: 'workspace_conflict' });
+    expect(conflicted.rows).toHaveLength(0);
+    await expect(readFile(marker, 'utf8')).resolves.toBe('agent');
+  });
 });
 
 describe.skipIf(process.platform === 'win32').each(['schedule', 'event'] as const)('a Run that a trigger starts on a computer of a Machine Pool (%s)', { timeout: 120_000 }, startedBy => {

@@ -82,6 +82,13 @@ describe('repository Workflow save', () => {
     ]) });
   });
 
+  it('reports a missing checkout Workflow as source unavailable', async () => {
+    const { action, rootPath } = await fixture();
+    await rm(join(rootPath, path));
+    await expect(action('author', person)({ actionId: 'workflow.definition.get', input: { workflow }, context: person }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'source_unavailable' });
+  });
+
   it('creates a checkout Workflow without an Account copy, trusts the author and reopens the same definition', async () => {
     const { action, rootPath } = await fixture();
     const execute = action('author', person);

@@ -66,7 +66,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
     failureCause: projectActionFailureCauseV1({ code: cause }, 'workflow.trigger.add', { allowUnknownErrorCode: true }) }); };
   return {
     retain: async ({ scopeId, machineId, automationId, machineInstallationId },
-      { signal, readKeptWorkflow, publishKeptWorkflowAfterCommit }: NonNullable<Parameters<WorkflowRequesterCustody['retain']>[1]> = {}) => {
+      { signal, readKeptWorkflow, keptStartRefusal, publishKeptWorkflowAfterCommit }: NonNullable<Parameters<WorkflowRequesterCustody['retain']>[1]> = {}) => {
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const observed = await runWithServerHttpBaseUrl(serverUrl,
         () => readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal, includeAccessClass: true }));
@@ -77,7 +77,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
       let encrypted = false;
       const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId, machine: observed.row,
         // For a schedule this computer seals the Workflow it runs beside the sign-in, never an Account key.
-        scopedStart: readKeptWorkflow !== undefined,
+        scopedStart: readKeptWorkflow !== undefined, keptStartRefusal,
         accountEncryptionMode: async () => {
           const mode = await runWithServerHttpBaseUrl(serverUrl, () =>
             new ConnectedServiceCredentialHttpClient(credentials).getAccountEncryptionMode({ signal, throwOnTransportError: true }));

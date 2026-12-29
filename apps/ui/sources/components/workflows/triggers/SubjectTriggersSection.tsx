@@ -38,7 +38,7 @@ import { areExactTurnAutomationPrefillsEqual, type ExactTurnAutomationPrefill } 
 import type { SessionWorkflowSentenceOptions } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 
 import { formatAutomationSourceStatusWarning, formatAutomationWebhookTerminationReason } from '@/components/automations/list/automationListFormatting';
-import type { AccountTriggerRow, TriggerSubject } from './accountTriggerRows';
+import { readAccountTriggerWorkflowRef, type AccountTriggerRow, type TriggerSubject } from './accountTriggerRows';
 import { DeploymentPushTriggerSetup } from './DeploymentPushTriggerSetup';
 import type { DeploymentPushSetupConfig } from './deploymentPushSetup';
 import { ScheduledServiceJobSetup } from './ScheduledServiceJobSetup';
@@ -289,7 +289,7 @@ export const SubjectTriggersSectionContent = React.memo(
       router.push({ pathname: '/workflows/[id]', params: { id: workflowId, ...(serverId ? { serverId } : {}) } } as never);
     }, [router, serverId]);
     const openReadOnly = React.useCallback((row: AccountTriggerRow, anchor: React.RefObject<View | null>) => {
-      const workflowId = row.attachment?.workflowDefinitionId;
+      const workflowId = readAccountTriggerWorkflowRef(row);
       const { triggerId } = row;
       if (workflowId && subjectKind === 'session' && accountLifetime && row.yours && row.attachment?.relation === 'context'
           && triggerId && findReviewHabitRow([row])) {
@@ -539,7 +539,7 @@ const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: R
   const anchorRef = React.useRef<View>(null);
   const { onOpen, onWithdraw, pending, row } = props;
   const handlePress = React.useCallback(() => onOpen(row, anchorRef), [onOpen, row]);
-  const canOpen = row.yours || Boolean(row.attachment?.workflowDefinitionId);
+  const canOpen = row.yours || Boolean(readAccountTriggerWorkflowRef(row));
   const author = row.yours ? null : t('workflows.triggers.section.setUpBy', {
     name: row.setUpBy?.displayName ?? resolveUnknownAccountActorName('sentence') });
   const attachment = row.attachment;
@@ -598,7 +598,7 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
   const handlePress = React.useCallback(() => { void openRef.current(row, anchorRef); }, [row]);
   // 05 S5: Open workflow, Edit trigger, then the destructive one. A saved workflow's trigger here is a link (Unlink keeps
   // the workflow); an inline one is the trigger itself.
-  const workflowId = row.attachment?.workflowDefinitionId ?? null;
+  const workflowId = readAccountTriggerWorkflowRef(row) ?? null;
   const menuActions = React.useMemo(() => [
     ...(workflowId ? [{ id: 'open', title: t('workflows.triggers.row.openWorkflow'), icon: 'arrow-square-out' as const,
       onPress: () => onOpenWorkflow(workflowId) }] : []),

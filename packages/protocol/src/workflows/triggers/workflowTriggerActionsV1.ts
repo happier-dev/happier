@@ -39,7 +39,7 @@ import { AutomationRunLifecycleTriggerSchema } from '../../automations/automatio
 import { asProtocolZod, type ProtocolZodSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema, AutomationWorkflowTriggerContextV1Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WorkflowProjectTargetV1Schema, WorkflowRunsOnTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
-import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
+import { isRepositoryWorkflowBindingV1, WorkflowAutomationDefinitionBindingV1StringSchema, WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { TriggerTargetV1Schema } from './triggerTargetSchemaV1.js';
 import { SessionContextFields, SessionPullRequestTriggerSchema } from './sessionInitialTriggerV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
@@ -90,7 +90,7 @@ export type WorkflowTriggerSummaryInputV1 = z.infer<typeof WorkflowTriggerSummar
 export const WorkflowAttachedTriggerV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),
   triggerId: AutomationTriggerIdSchema,
-  workflowDefinitionId: z.nullable(WorkflowAutomationDefinitionRefV1StringSchema),
+  workflowDefinitionId: z.nullable(WorkflowAutomationDefinitionBindingV1StringSchema),
   workflowAccess: z.optional(z.strictObject({
     /** Null when a Team owns the Workflow. */
     ownerAccountId: z.nullable(ArtifactSavedByPersonV1Schema.shape.accountId),
@@ -131,7 +131,7 @@ export const WorkflowIntendedTriggerV1Schema: z.ZodMiniUnion<readonly [typeof Wo
 ]));
 export type WorkflowIntendedTriggerV1 = z.infer<typeof WorkflowIntendedTriggerV1Schema>;
 export const WorkflowTriggerSummaryV1Schema = lazyZodSchema(() => z.strictObject({
-  workflowDefinitionId: WorkflowAutomationDefinitionRefV1StringSchema,
+  workflowDefinitionId: WorkflowAutomationDefinitionBindingV1StringSchema,
   triggers: z.array(WorkflowTriggerSummaryInputV1Schema),
   nextRunAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
 }));
@@ -790,9 +790,21 @@ export type WorkflowTriggerRemoveRequestV1 = z.infer<typeof WorkflowTriggerRemov
 export type WorkflowTriggerRunNowRequestV1 = z.infer<typeof WorkflowTriggerRunNowRequestV1Schema>;
 export type WorkflowTriggerSetV1 = z.infer<typeof WorkflowTriggerSetV1Schema>;
 
+type WorkflowTriggerSourceState = Pick<WorkflowTriggerSetV1, 'health' | 'legacy' | 'sourceUnavailableCode' | 'target'>;
+
+function hasOpenedRepositoryTriggerTarget(set: WorkflowTriggerSourceState): boolean {
+  return set.target?.kind === 'workflow' && isRepositoryWorkflowBindingV1(set.target.ref);
+}
+
 /** Unavailable saved sources retain their Account cleanup path; legacy copies keep their own review flow. */
-export function isWorkflowTriggerSourceGoneV1(set: Pick<WorkflowTriggerSetV1, 'health' | 'legacy' | 'sourceUnavailableCode'>): boolean {
-  return set.health === 'source_unavailable' && set.legacy === undefined && set.sourceUnavailableCode === undefined;
+export function isWorkflowTriggerSourceGoneV1(set: WorkflowTriggerSourceState): boolean {
+  return set.health === 'source_unavailable' && set.legacy === undefined && set.sourceUnavailableCode === undefined
+    && !hasOpenedRepositoryTriggerTarget(set);
+}
+
+/** An opened repository schedule remains manageable while its checkout is unavailable. */
+export function isWorkflowTriggerUnavailableAccountSourceV1(set: WorkflowTriggerSourceState): boolean {
+  return isWorkflowTriggerSourceGoneV1(set) || set.health === 'source_unavailable' && hasOpenedRepositoryTriggerTarget(set);
 }
 
 const SessionId = asProtocolZod(SessionIdSchema);

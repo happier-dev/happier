@@ -1,5 +1,5 @@
 import type { WorkflowTriggerListRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { isWorkflowTriggerSourceGoneV1, WorkflowTriggerListRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { isWorkflowTriggerUnavailableAccountSourceV1, WorkflowTriggerListRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 
@@ -33,7 +33,7 @@ export function workflowTriggerRequestForQueryKey(queryKey: string): WorkflowTri
 export function matchesWorkflowTriggerQuery(queryKey: string, set: WorkflowTriggerSetV1 | undefined): boolean | undefined {
     // Only the selected query producer admits membership; a local write supplies no such decision.
     if (queryKey.startsWith('selected:') || queryKey.startsWith('health:') || queryKey.startsWith('preview-enrollment:')) return undefined;
-    if (queryKey === 'account_source_unavailable') return set !== undefined && !set.scopeSessionId && isWorkflowTriggerSourceGoneV1(set);
+    if (queryKey === 'account_source_unavailable') return set !== undefined && !set.scopeSessionId && isWorkflowTriggerUnavailableAccountSourceV1(set);
     if (queryKey.startsWith('managed:')) {
         if (!set?.target) return undefined;
         const managed = readManagedMachineTriggerAction(set.target);

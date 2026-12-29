@@ -10,6 +10,7 @@ import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccess
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { WorkflowDefinitionV1Schema, computeAccountEncryptionMigrateKeyFingerprintV1, openAccountScopedBlobCiphertext, createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   type AutomationDefinitionDetail, type AutomationDefinitionCreateRequest, type AutomationDefinitionReconcileRequest } from '@happier-dev/protocol';
@@ -524,10 +525,13 @@ describe('CLI workflow trigger Account codec', () => {
       machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'machine-owner', machineId: row.id,
         installationId: 'installation', role: 'use', encryptionMode: 'plain' } } }));
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+    const repository = 'repo:.happier/workflows/nightly.yaml';
     const signedInWith = (encryption: NonNullable<Parameters<typeof createCliWorkflowTriggerActions>[0]['credentials']['encryption']>) => createCliWorkflowTriggerActions({
       credentials: { token, encryption, credentialProvenance: 'stored_session' }, resolveSession: async () => ({ project: { machineId: row.id, directory: '/work' }, nativeGoalOwner: false }),
-      serverHttpBaseUrl: origin, resolveWorkflow: async () => ({ definition }), requesterCustody: { serverId: 'home', serverIdentityId: 'srv_home',
-        readRunKeyCensus } });
+      serverHttpBaseUrl: origin, resolveWorkflow: async ref => ref === repository
+        ? { kind: 'repo', workflow: ref, sourceKey: ref, definition, digest: 'c'.repeat(64), metadata: { title: 'Nightly' } }
+        : { definition },
+      requesterCustody: { serverId: 'home', serverIdentityId: 'srv_home', readRunKeyCensus } });
     const actions = signedInWith({ type: 'legacy', secret });
     const written = await actions.add({ target: { kind: 'inline', definition }, project: { machineId: row.id, directory: '/work' }, trigger },
       { surface: 'cli', authority: 'present_user' });
@@ -543,6 +547,27 @@ describe('CLI workflow trigger Account codec', () => {
     // The computer keeps the selected API key at its current revision.
     expect(kept!.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { token: 'sk-ant-fixture' } } } }]);
     expect(kept!.signIns?.startContentOmissions).toContain('git_identity');
+    const repositoryTarget = { kind: 'workflow', ref: repository } as const;
+    const checkout = { machineId: row.id, directory: '/work', workspaceRefId: 'repository-checkout' };
+    const caller = { surface: 'cli', authority: 'present_user' } as const;
+    const deliveries = network.machineRpc.mock.calls.length;
+    const saves = network.create.mock.calls.length;
+    await expect(actions.add({ target: repositoryTarget, project: checkout, trigger }, caller))
+      .rejects.toMatchObject({ code: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 });
+    expect(network.create.mock.calls).toHaveLength(saves);
+
+    // Reconcile sees the same scheduled trigger as the receiver that opened its real kept copy.
+    const triggerRow = { ...trigger, id: written.triggerId, revision: 0, createdAt: 1, updatedAt: 1,
+      nextRunAt: null, triggerDefinitionEnvelope: null };
+    stored = { ...firstSaved, triggers: [triggerRow] };
+    const beforeEdit = stored;
+    await expect(actions.update({ automationId: written.set.automationId, expectedRevision: written.set.revision,
+      patch: { target: repositoryTarget, project: checkout } }, caller))
+      .rejects.toMatchObject({ code: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 });
+    expect(network.reconcile).not.toHaveBeenCalled();
+    expect(network.machineRpc.mock.calls).toHaveLength(deliveries);
+    expect(stored).toBe(beforeEdit);
+    stored = firstSaved;
     expect(JSON.stringify(kept)).not.toMatch(/Requester commit name|unreadable email/);
     accountSettings = { content: null, version: 2 };
     const { sets: [saved] } = await actions.list({ scope: 'account_inline' });

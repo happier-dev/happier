@@ -111,7 +111,7 @@ import { actionAutomationTriggerKeyV1 } from '../../approvals/approvalAutomaticC
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
 import type { AutomationStoredContentEnvelopeV1 } from '../../automations/automationStoredContentEnvelopeV1.js';
-import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
+import { isRepositoryWorkflowBindingV1, parseWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { readHeldScheduleWorkflowPlacementRefusalV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { listStepsFailingWithoutAccountKeysV1, readWorkflowSessionContentPlacementRefusalV1 } from '../../workflows/workflowSessionContentPlacementV1.js';
 import { readRunProviderRefusalV1 } from '../../workflows/workflowRunProvidersV1.js';
@@ -1180,10 +1180,12 @@ if (trigger.kind === 'sessionLifecycle') {
     return async (computer: Parameters<NonNullable<ReadKeptWorkflow>>[0], readSignIns: ReadKeptWorkflowSignInsV1,
       readSessionKey: Parameters<NonNullable<ReadKeptWorkflow>>[2]): Promise<KeptWorkflowStartV1> => {
       const { context } = sealedWorkflowRecipes.get(recipe) ?? await openWorkflowDefinition(recipe);
+      if (isRepositoryWorkflowBindingV1(kept.workflowDefinitionId)
+        && readTriggerTargetV1(kept, context).kind !== 'available') unavailable('source_unavailable');
       const { display: _display, armedWorkflow: held, ...content } = context;
       const { workspace, inlineDefinition } = content;
       const resolveWorkflow = (ref: string) => params.resolveWorkflow(ref,
-        workspace ? { project: { machineId: scope.machineId, directory: workspace.directory } } : undefined);
+        workspace ? { project: { machineId: scope.machineId, directory: workspace.directory, workspaceRefId: workspace.workspaceRefId } } : undefined);
       const ref = content.workflowTarget?.workflowDefinitionId ?? kept.workflowDefinitionId;
       const read = inlineDefinition ? { target: { kind: 'inline' as const, definition: inlineDefinition }, source: { definition: inlineDefinition } }
         : ref ? { target: { kind: 'workflow' as const, ref }, source: await resolveWorkflow(ref) } : unavailable('source_unavailable');
@@ -1238,7 +1240,7 @@ if (trigger.kind === 'sessionLifecycle') {
   const commitRequesterScopes = async (
     previous: ReturnType<typeof requesterScopes>, next: ReturnType<typeof requesterScopes>,
     write: (armedWorkflow?: ArmedWorkflowVersionsV1) => Promise<AutomationDefinitionDetail>, beforeWrite?: () => Promise<void>, signal?: AbortSignal,
-    kept?: KeptDefinition,
+    kept?: KeptDefinition, preserveExistingCustody = false,
   ) => {
     let armedWorkflow: ArmedWorkflowVersionsV1 | undefined;
     // A scope with an earlier kept version gets the new one after the commit; a new scope still refuses before it.
@@ -1247,9 +1249,14 @@ if (trigger.kind === 'sessionLifecycle') {
     const rollback = new Map<string, () => Promise<void>>();
     try {
       for (const scope of next) {
+        const existing = keptBefore.has(requesterScopeKey(scope));
+        if (existing && preserveExistingCustody) continue;
         const readKeptWorkflow = keptWorkflowReader(kept, scope, versions => { armedWorkflow = versions; }, signal);
-        const undo = await params.workflowRequesterCustody?.retain(scope, { signal, ...(readKeptWorkflow ? { readKeptWorkflow,
-          ...(keptBefore.has(requesterScopeKey(scope)) ? { publishKeptWorkflowAfterCommit: publish => { publications.push(publish); } } : {}) } : {}) });
+        const undo = await params.workflowRequesterCustody?.retain(scope, { signal,
+          ...(isRepositoryWorkflowBindingV1(kept?.workflowDefinitionId)
+            ? { keptStartRefusal: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } : {}),
+          ...(readKeptWorkflow ? { readKeptWorkflow,
+            ...(existing ? { publishKeptWorkflowAfterCommit: publish => { publications.push(publish); } } : {}) } : {}) });
         if (undo) rollback.set(requesterScopeKey(scope), undo);
       }
       await beforeWrite?.();
@@ -1268,6 +1275,11 @@ if (trigger.kind === 'sessionLifecycle') {
   };
   const pause = params.automations.pause;
   return createWorkflowTriggerActions({
+    readAccountMode: async () => {
+      const current = await resolveReadEncryption();
+      if (current.kind !== 'available') unavailable('content_unavailable');
+      return current.witness.mode;
+    },
     automations: {
       ...(params.automations.readTriggerEventDeclarations ? { readTriggerEventDeclarations: params.automations.readTriggerEventDeclarations } : {}),
       // List consumers read structural facts. Private display is opened on detail reads.
@@ -1380,7 +1392,7 @@ if (trigger.kind === 'sessionLifecycle') {
         }, beforeWrite, signal, { recipe: input.executionRecipe, triggers: nextTriggers, templateVersion: input.executionRecipe?.templateVersion ?? 1,
           workflowDefinitionId: input.workflowDefinitionId ?? null, scopeSessionId: input.scopeSessionId ?? null });
       },
-      reconcile: async (automationId, request, row, beforeWrite, signal, caller) => {
+      reconcile: async (automationId, request, row, beforeWrite, signal, caller, preserveExistingCustody) => {
         if (!row || row.id !== automationId || row.templateVersion !== request.expectedTemplateVersion) unavailable('currentness_conflict');
         const input: AutomationDefinitionReconcileRequest = { ...request, triggers: request.triggers.map(item => {
           if (item.kind === 'new') return { ...item, trigger: bindSavedHealthTransitionHome(item.trigger) };
@@ -1522,7 +1534,7 @@ if (trigger.kind === 'sessionLifecycle') {
         ), beforeWrite, signal, { recipe: input.executionRecipe ?? row.executionRecipe, triggers: nextTriggers,
           templateVersion: input.executionRecipe?.templateVersion ?? row.templateVersion + 1,
           workflowDefinitionId: input.workflowDefinitionId === undefined ? row.workflowDefinitionId : input.workflowDefinitionId,
-          scopeSessionId: input.scopeSessionId === undefined ? row.scopeSessionId : input.scopeSessionId });
+          scopeSessionId: input.scopeSessionId === undefined ? row.scopeSessionId : input.scopeSessionId }, preserveExistingCustody);
       },
       delete: async (automationId, current, signal) => {
         if (!params.workflowRequesterCustody) return params.automations.delete(automationId);
@@ -1758,10 +1770,10 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     prepareMutation: input => withOperationHistory(owner => owner.prepareMutation(input)),
     readActorConsent: (input, caller) => withOperationHistory(owner => owner.readActorConsent(input, caller)),
     saveActorConsent: (input, caller) => withOperationHistory(owner => owner.saveActorConsent(input, caller)),
-    readWorkflowTriggerEvents: input => withOperationHistory(owner => owner.readWorkflowTriggerEvents(input)),
+    readWorkflowTriggerEvents: input => readWithAccountWitness(owner => owner.readWorkflowTriggerEvents(input)),
     runNow: (input, caller) => withOperationHistory(owner => owner.runNow(input, caller)),
-    readWorkflowSummaries: ids => withOperationHistory(owner => owner.readWorkflowSummaries(ids)),
-    removeForWorkflow: (workflow, caller) => withOperationHistory(owner => owner.removeForWorkflow(workflow, caller)),
+    readWorkflowSummaries: ids => readWithAccountWitness(owner => owner.readWorkflowSummaries(ids)),
+    removeForWorkflow: (workflow, caller) => writeWithAccountWitness(owner => owner.removeForWorkflow(workflow, caller)),
     turnOffPrivateProvisionWorkflows: caller => withOperationHistory(owner => owner.turnOffPrivateProvisionWorkflows(caller)),
     prepareSessionInitialTriggers: input => writeWithAccountWitness(owner => owner.prepareSessionInitialTriggers(input)),
     sessionList: (input, caller) => withOperationHistory(owner => owner.sessionList(input, caller)),

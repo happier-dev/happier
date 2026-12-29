@@ -1,14 +1,20 @@
 import { AccountArmedWorkflowGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { admitAccountWritePolicy } from "@happier-dev/protocol";
+import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 
 import {
     AutomationTriggerIdSchema,
+    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
 } from "@happier-dev/protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
+import { ensureOtherComputerSignInInTx } from "@/app/auth/accountSignIns";
 import { setHomeSettings } from "@/app/home/settings/homeSettings";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { inTx } from "@/storage/inTx";
@@ -26,6 +32,8 @@ import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkf
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
 import { claimAutomationRun } from "./automationClaimService";
+import { AUTOMATION_WORKER_CLAIM_HTTP_PATH } from "@/app/api/routes/automations/automationWorkerPublisher";
+import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from "@/testkit/pluginInstallationPublisherTestkit";
 import { listDaemonAssignments } from "./automationAssignmentService";
 import { createAutomation, runAutomationNow, setAutomationEnabled, updateAutomationTrigger } from "./automationCrudService";
 import { runAutomationScheduleWorkerPass, startAutomationScheduleWorker } from "./automationScheduleWorker";
@@ -268,6 +276,170 @@ describe("Automation schedule trigger firing (integration)", () => {
         });
         return created.triggers[0]!;
     }
+
+    it("saves and fires a checkout Workflow schedule only for someone who can use its computer", async () => {
+        const scheduledAt = new Date(Date.now() + 120_000);
+        const { id: custodianId } = await db.account.create({ data: { encryptionMode: "plain" } });
+        const { id: requesterId } = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.machine.create({ data: { id: MACHINE_ID, accountId: custodianId, active: true,
+            accessClass: "full", installationId: randomUUID(), metadata: encodePlainMachineStoredContent({
+                host: "test-host", platform: "linux", happyCliVersion: "0.3.0", homeDir: "/home/test", happyHomeDir: "/home/test/.happier",
+            }), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64") } });
+        await makeShareEligibleForTest(custodianId, requesterId);
+        await expect(inTx(tx => setMachineAccessGrantInTx(tx, {
+            machineId: MACHINE_ID, actorAccountId: custodianId, principal: { kind: "account", accountId: requesterId },
+            level: "view", accessClass: "full",
+        }))).resolves.toMatchObject({ kind: "saved" });
+        await inTx(tx => ensureOtherComputerSignInInTx(tx, requesterId, MACHINE_ID));
+        const otherFull = await db.machine.create({ data: { id: randomUUID(), accountId: requesterId, active: true,
+            accessClass: "full", installationId: randomUUID(), metadata: "{}" } });
+        const outsideComputer = await db.machine.create({ data: { id: randomUUID(), accountId: custodianId, active: true,
+            accessClass: "full", installationId: randomUUID(), metadata: "{}" } });
+        const outsider = await db.account.create({ data: { id: randomUUID(), encryptionMode: "plain" } });
+        const workflowDefinitionId = "repo:.happier/workflows/nightly.yaml";
+        const executionRecipe = { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: "plain", v: {
+            executionTarget: { kind: "session" },
+            workspace: { directory: "/tmp/schedule-firing", workspaceRefId: "nightly-checkout" },
+            workflowTarget: { workflowDefinitionId, owner: null },
+        } } };
+        const savedId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const save = (userId: string, id: string, trigger: object, idOfTrigger = randomUUID()) => app.inject({
+                method: "POST", url: "/v3/automations", headers: { "x-test-user-id": userId },
+                payload: { automationId: id, workflowDefinitionId, executionRecipe, name: "Repository nightly",
+                    enabled: true, assignments: [{ machineId: MACHINE_ID }],
+                    triggers: [{ triggerId: idOfTrigger, trigger }] },
+            });
+            const schedule = { kind: "schedule", enabled: true, schedule: { kind: "once", scheduledAt: scheduledAt.getTime() + 60_000 } };
+            const allowed = await save(requesterId, savedId, schedule, triggerId);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            const { revision } = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { revision: true } });
+            const updated = await app.inject({ method: "PATCH", url: `/v3/automations/${savedId}/triggers`,
+                headers: { "x-test-user-id": requesterId }, payload: { triggerId, expectedRevision: revision,
+                    trigger: { kind: "schedule", schedule: { kind: "once", scheduledAt: scheduledAt.getTime() } } } });
+            expect(updated.statusCode, updated.body).toBe(200);
+            const retarget = async (machineId: string, tokenKind?: string) => {
+                const { templateVersion } = await db.automation.findUniqueOrThrow({ where: { id: savedId } });
+                return app.inject({
+                    method: "PATCH", url: `/v3/automations/${savedId}`,
+                    headers: { "x-test-user-id": requesterId, ...(tokenKind ? { "x-test-auth-token-kind": tokenKind } : {}) },
+                    payload: { expectedTemplateVersion: templateVersion, assignments: [{ machineId }] },
+                });
+            };
+            const allowedRetarget = await retarget(otherFull.id);
+            expect(allowedRetarget.statusCode, allowedRetarget.body).toBe(200);
+            const outsiderRetarget = await retarget(outsideComputer.id);
+            expect(outsiderRetarget.statusCode, outsiderRetarget.body).toBe(400);
+            const limited = await retarget(MACHINE_ID, "account_directory");
+            expect(limited.statusCode, limited.body).toBe(403);
+            const returned = await retarget(MACHINE_ID);
+            expect(returned.statusCode, returned.body).toBe(200);
+            const refused = await save(outsider.id, randomUUID(), schedule);
+            expect(refused.statusCode, refused.body).toBe(400);
+            const pullRequest = { kind: "prComment", enabled: true, pullRequest: { repository: "owner/repository", number: 2 } };
+            const event = await save(requesterId, randomUUID(), pullRequest);
+            expect(event.statusCode, event.body).toBe(400);
+            expect(event.json()).toMatchObject({ error: WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1 });
+            const appendedEvent = await app.inject({ method: "POST", url: `/v3/automations/${savedId}/triggers`,
+                headers: { "x-test-user-id": requesterId }, payload: { triggerId: randomUUID(), trigger: pullRequest } });
+            expect(appendedEvent.statusCode, appendedEvent.body).toBe(400);
+            expect(appendedEvent.json()).toMatchObject({ error: WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1 });
+        });
+        await expect(db.automation.count({ where: { accountId: outsider.id } })).resolves.toBe(0);
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } }))
+            .resolves.toMatchObject({ nextRunAt: scheduledAt });
+        await expect(runAutomationScheduleWorkerPass({ now: scheduledAt }))
+            .resolves.toMatchObject({ progressed: true, failed: false });
+        await expect(db.automationRun.findFirstOrThrow({ where: { automationId: savedId } }))
+            .resolves.toMatchObject({ accountId: requesterId, triggerId, state: "queued", causeTriggerKind: "schedule", causeScheduledFor: scheduledAt });
+        await expect(db.automation.findUniqueOrThrow({ where: { id: savedId } })).resolves.toMatchObject({ workflowDefinitionId });
+        // A removed computer leaves a disabled set to clean up without a replacement.
+        await db.automationAssignment.deleteMany({ where: { automationId: savedId } });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const { templateVersion } = await db.automation.findUniqueOrThrow({ where: { id: savedId } });
+            const { revision } = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+            const response = await app.inject({ method: "PUT", url: `/v3/automations/${savedId}`,
+                headers: { "x-test-user-id": requesterId },
+                payload: { expectedTemplateVersion: templateVersion, name: "Retired checkout", description: null, enabled: false,
+                    assignments: [], triggers: [], removedTriggers: [{ triggerId, expectedRevision: revision }] } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ id: savedId, name: "Retired checkout", enabled: false, assignments: [], triggers: [] });
+        });
+    });
+
+    it("keeps an encrypted checkout binding opaque through Save, query and claim", async () => {
+        const { id: requesterId } = await db.account.create({ data: {
+            encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
+        } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keyPair = tweetnacl.sign.keyPair();
+        await createTrustedMachineInstallation({ accountId: requesterId, machineId, installationId, keyPair });
+        const path = ".happier/workflows/private-checkout.yaml";
+        const scheduledAt = new Date(Date.now() + 120_000);
+        const savedId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const ciphertext = sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+            kind: "automation_template_payload",
+            material: { type: "legacy", secret: randomBytes(32) },
+            payload: { executionTarget: { kind: "session" }, workspace: { directory: "/checkout", workspaceRefId: "checkout" },
+                workflowTarget: { workflowDefinitionId: `repo:${path}`, owner: null } },
+            randomBytes,
+        });
+        const executionRecipe = { v: 2, templateVersion: 1, triggerEvidence: null,
+            workflow: { t: "encrypted", c: ciphertext } };
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const headers = { "x-test-user-id": requesterId };
+            const save = (workflowDefinitionId: string) => app.inject({
+                method: "POST", url: "/v3/automations", headers,
+                payload: { automationId: savedId, workflowDefinitionId, executionRecipe, name: "Repository schedule", enabled: true,
+                    assignments: [{ machineId }], triggers: [{ triggerId, trigger: {
+                        kind: "schedule", enabled: true, schedule: { kind: "once", scheduledAt: scheduledAt.getTime() },
+                    } }] },
+            });
+            const clear = await save(`repo:${path}`);
+            expect(clear.statusCode, clear.body).toBe(400);
+            expect(clear.body).not.toContain(path);
+            const saved = await save(PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1);
+            expect(saved.statusCode, saved.body).toBe(200);
+            const listed = await app.inject({ method: "GET", url: "/v3/automations",
+                query: { workflowDefinitionId: PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 }, headers });
+            expect(listed.statusCode, listed.body).toBe(200);
+            expect(listed.json()).toMatchObject({ automations: [{ id: savedId,
+                workflowDefinitionId: PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 }] });
+            expect(saved.body + listed.body).not.toContain(path);
+        });
+        const row = await db.automation.findUniqueOrThrow({ where: { id: savedId } });
+        expect(row.workflowDefinitionId).toBe(PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1);
+        expect(JSON.stringify(row)).not.toContain(path);
+        await expect(runAutomationScheduleWorkerPass({ now: scheduledAt })).resolves.toMatchObject({ progressed: true, failed: false });
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(scheduledAt);
+        try {
+            await withAuthenticatedTestApp(automationRoutes, async app => {
+                const payload = { machineId, leaseDurationMs: 30_000, scope: "workflow" };
+                const publisherProof = createSignedPluginInstallationPublisherHeader({ keyPair, machineId, installationId,
+                    path: AUTOMATION_WORKER_CLAIM_HTTP_PATH, body: payload, nonce: randomUUID() });
+                const claim = () => app.inject({ method: "POST", url: AUTOMATION_WORKER_CLAIM_HTTP_PATH, payload,
+                    headers: { "x-test-user-id": requesterId, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherProof } });
+                // Losing the first reply retries the same signed claim after the Home commits it.
+                const first = await claim();
+                expect(first.statusCode, first.body).toBe(200);
+                expect(first.json()).toMatchObject({ run: { automationId: savedId },
+                    automation: { workflowDefinitionId: PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 } });
+                expect(first.body).not.toContain(path);
+                const replay = await claim();
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toMatchObject({ run: first.json().run, automation: first.json().automation });
+                expect(replay.body).not.toContain(path);
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+        await expect(db.automationRun.count({ where: { automationId: savedId } })).resolves.toBe(1);
+    });
 
     it("admits one absolute occurrence once and never rearms a spent schedule", async () => {
         const trigger = await seedOnce();
