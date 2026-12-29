@@ -133,6 +133,17 @@ describe('/restore/manual', () => {
         expect(screen.findByTestId('restore-manual-secret-input')).toBeNull();
     });
 
+    it.each([{ focused: true }, { focused: false }])('offers the way on without a key only for the Home it leads to (focused $focused)', async ({ focused }) => {
+        const home = await adoptHomeProfile({ descriptor: createDirectoryHttpFixture().home.connectionDescriptor,
+            source: 'qr', descriptorAuthority: 'current_connection_observation' });
+        await upsertAndActivateServer({ serverUrl: focused ? home.serverUrl : 'https://other-home.example.test', scope: 'device' });
+        expect(getActiveServerSnapshot().serverUrl === home.serverUrl).toBe(focused);
+        navigation.params = { targetServerId: home.id, targetServerUrl: home.serverUrl };
+        const screen = await renderManualRestoreScreen();
+        expect(screen.findByTestId('restore-manual-secret-input')).not.toBeNull();
+        expect(screen.findByTestId('restore-open-lost-access') !== null).toBe(focused);
+    });
+
     it('uses character capitalization for the printed recovery-key cells', async () => {
         const screen = await renderManualRestoreScreen();
         expect(screen.findByTestId('restore-manual-wizard')).toBeTruthy();
