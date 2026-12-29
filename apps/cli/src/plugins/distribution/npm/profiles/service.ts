@@ -517,7 +517,8 @@ export function createNpmRegistryProfileService(params: Readonly<{
     } catch (error) {
       if (active?.controller.signal.aborted) return { status: 'cancelled' };
       const response = credential.kind === 'browser' && error instanceof NpmRegistryHttpError
-          && (error.statusCode >= 400 && error.statusCode < 500 || error.statusCode === 500)
+          && (error.statusCode >= 400 && error.statusCode < 500
+            || credential.step === 'start' && error.statusCode === 500)
         ? rpcError('web_login_unsupported')
         : rpcError('unavailable', { retryable: true });
       // Only a failed completion still owns an unfinished browser attempt.

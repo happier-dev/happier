@@ -90,15 +90,17 @@ describe('npm registry sign-in methods', () => {
   });
 
   it.each([
-    { action: 'retry', failure: 'registry 503' },
-    { action: 'cancel', failure: 'registry 503' },
-    { action: 'retry', failure: 'dropped connection' },
-    { action: 'cancel', failure: 'dropped connection' },
-  ] as const)('can $action browser completion after a $failure', async ({ action, failure }) => {
+    { action: 'retry', failure: 'registry 500', statusCode: 500 },
+    { action: 'cancel', failure: 'registry 500', statusCode: 500 },
+    { action: 'retry', failure: 'registry 503', statusCode: 503 },
+    { action: 'cancel', failure: 'registry 503', statusCode: 503 },
+    { action: 'retry', failure: 'dropped connection', statusCode: undefined },
+    { action: 'cancel', failure: 'dropped connection', statusCode: undefined },
+  ] as const)('can $action browser completion after a $failure', async ({ action, statusCode }) => {
     const responses = [
       npmHttpResponse({ loginUrl: 'https://www.npmjs.com/login', doneUrl: 'https://registry.example.test/-/v1/done/session' }),
-      failure === 'registry 503'
-        ? npmHttpResponse({}, { statusCode: 503 })
+      statusCode !== undefined
+        ? npmHttpResponse({}, { statusCode })
         : Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
     ];
     if (action === 'retry') responses.push(npmHttpResponse({ token: 'browser-private-token' }), npmHttpResponse({}));
