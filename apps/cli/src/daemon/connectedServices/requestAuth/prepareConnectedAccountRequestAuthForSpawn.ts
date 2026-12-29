@@ -131,7 +131,7 @@ function projectQualifiedPurposeBindingSnapshot(
             const binding = input.teamCredentialBindings?.find(binding => binding.slot.kind === 'connected_service_purpose'
                 && qualifiedPurposeKey(binding.slot.purpose) === qualifiedPurposeKey(origin.purpose)
                 && binding.resourceId === origin.resourceId && binding.deliveryMode === 'direct');
-            return binding ? { ...origin, teamId: binding.teamId } : origin;
+            return binding && 'teamId' in binding ? { ...origin, teamId: binding.teamId } : origin;
         }) } : {}),
         authorizedPurposes: launch.authorizedPurposes,
         fileMaterializationPurposes: launch.fileMaterializationPurposes,
