@@ -196,7 +196,7 @@ function addEngineRegistration(engineId: string | symbol, registration: Registra
 function createEngine(retired: () => void) {
     const registrations = new Map<Registration, { ready(): void; value?: string; waiting: Set<() => void> }>();
     const byContainer = new Map<string, Set<Registration>>();
-    const pending = new Set<string>();
+    const pending = new Set<Registration>();
     // Docker emits transition time on health_status events, not in Health.Log probes.
     const healthTransitions = new Map<string, { status: string; since: number }>();
     let stream: Subscription | undefined;
@@ -260,14 +260,15 @@ function createEngine(retired: () => void) {
         queueMicrotask(() => {
             scheduled = false;
             if (!stream || closed || !pending.size) return;
-            const ids = [...pending];
+            // A narrow readiness watch must not replace another watch's full snapshot.
+            const affected = [...pending];
             pending.clear();
+            const ids = [...new Set(affected.flatMap(registration => registration.ids))];
             const current = connection;
             const source = registrations.keys().next().value;
             if (!source || !current) return;
             inspectingSource = source;
-            const affected = new Set(ids.flatMap(id => [...(byContainer.get(id) ?? [])]));
-            const requested = [...affected].flatMap(registration => {
+            const requested = affected.flatMap(registration => {
                 const retained = registrations.get(registration);
                 const waiting = [...(retained?.waiting ?? [])];
                 retained?.waiting.clear();
@@ -347,7 +348,7 @@ function createEngine(retired: () => void) {
             if ((value.Action === 'die' && !registration.inspectOnExit) || value.Action === 'restart' || value.Action === 'destroy') {
                 publish(registration, null);
             }
-            for (const id of registration.ids) pending.add(id);
+            pending.add(registration);
         }
         schedule();
     };
@@ -371,7 +372,7 @@ function createEngine(retired: () => void) {
                 recoveryAttempt = 0;
                 for (const registration of registrations.keys()) {
                     registration.connected?.();
-                    for (const id of registration.ids) pending.add(id);
+                    if (registration.ids.length) pending.add(registration);
                 }
                 schedule();
             } catch (error) {
@@ -389,8 +390,8 @@ function createEngine(retired: () => void) {
             const initial = new Promise<void>(resolve => { ready = resolve; });
             const retained = { ready, waiting: new Set<() => void>() };
             registrations.set(registration, retained);
+            if (registration.ids.length) pending.add(registration);
             for (const id of registration.ids) {
-                pending.add(id);
                 const readers = byContainer.get(id) ?? new Set<Registration>();
                 readers.add(registration);
                 byContainer.set(id, readers);
@@ -402,20 +403,21 @@ function createEngine(retired: () => void) {
             let disposed = false;
             let disposal: Promise<void> | undefined;
             return { ready: initial, async refresh() {
-                if (disposed || !stream) return;
+                if (disposed || !stream || !registration.ids.length) return;
                 const refreshed = new Promise<void>(resolve => { retained.waiting.add(resolve); });
-                for (const id of registration.ids) pending.add(id);
+                pending.add(registration);
                 schedule();
                 await refreshed;
             }, dispose() { return disposal ??= (async () => {
                 disposed = true;
                 registrations.delete(registration);
+                pending.delete(registration);
                 for (const resolve of retained.waiting) resolve();
                 retained.waiting.clear();
                 for (const id of registration.ids) {
                     const readers = byContainer.get(id);
                     readers?.delete(registration);
-                    if (!readers?.size) { byContainer.delete(id); pending.delete(id); healthTransitions.delete(id); }
+                    if (!readers?.size) { byContainer.delete(id); healthTransitions.delete(id); }
                 }
                 ready();
                 if (registrations.size) {

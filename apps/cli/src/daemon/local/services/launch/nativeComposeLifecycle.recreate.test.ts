@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentSavedServiceCopiesV1, type DeploymentCopiesPerComputerV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
@@ -63,9 +63,11 @@ describe('Environment changed-service recreation', () => {
                     },
                 });
                 let initExited = false;
-                const nativeIo = !initDependency ? io : { ...io, async run(request: Parameters<typeof io.run>[0]) {
+                let afterStart: (() => Promise<void>) | undefined;
+                const nativeIo = { ...io, async run(request: Parameters<typeof io.run>[0]) {
                     const result = await io.run(request);
-                    if (!initExited && request.args.length === 4 && request.args[0] === 'inspect'
+                    if (request.args[0] === 'container' && request.args[1] === 'start') await afterStart?.();
+                    if (initDependency && !initExited && request.args.length === 4 && request.args[0] === 'inspect'
                         && request.args[2] === 'container') {
                         const [row] = JSON.parse(result.stdout);
                         if (row?.Config.Labels['com.docker.compose.service'] === 'db' && row.State.Status === 'running') {
@@ -166,8 +168,9 @@ describe('Environment changed-service recreation', () => {
                             project: rendered.projectName, engineId: rendered.engineId });
                         const [rule] = await facts.read();
                         expect(rule?.preference).toEqual(copiesPerComputer);
+                        await docker.changeNativeHealth('web', 'not_reported');
                         const launch = activated.authorizeServiceObserver();
-                        const observer = createNativeComposeLifecycle({ args: activated.composeArgs, io, engineId: rendered.engineId,
+                        const observer = createNativeComposeLifecycle({ args: activated.composeArgs, io: nativeIo, engineId: rendered.engineId,
                             environment: { composeService: 'web', containerIds: reserved, facts: activated.nativeFactsForService('web'),
                                 automaticCopies: { facts, rule: rule!, key: rendered.keys[0]! } } });
                         observer.bindLaunch(launch);
@@ -181,14 +184,35 @@ describe('Environment changed-service recreation', () => {
                                 await readNativeComposeAccountingBatches([capture!], signal, now).get(capture!);
                             };
                             const now = Date.now();
+                            expect(observer.lifecycle.runtimeFacts!()).toMatchObject({ runningCopies: 3, freshness: 'current' });
+                            const logs = await observer.lifecycle.logs!({ kind: 'read', maxBytes: 8192 });
+                            if (!('kind' in logs) || logs.kind !== 'page') throw new Error('Expected the original log page');
                             await docker.setCpuPercent(100);
                             await machineNativeEffectAdmission.run({
                                 operation: { operationId: 'concurrent-deploy', kind: 'deployments.deploy' }, keys: rendered.keys,
                             }, async () => { await sample(now); });
                             expect((await facts.read())[0]?.lastChange.to).toBe(3);
+                            // Let the start event reach the long-lived observer before the
+                            // command returns and the exact-ID readiness wait subscribes.
+                            let readinessFrom = 0;
+                            afterStart = async () => {
+                                afterStart = undefined;
+                                await vi.waitFor(() => expect(observer.lifecycle.runtimeFacts!().runningCopies).toBe(4));
+                                readinessFrom = (await docker.readInvocations()).length;
+                            };
                             await sample(now + 1_000);
                             await expect.poll(async () => (await facts.read())[0]?.lastChange).toMatchObject({
                                 from: 3, to: 4, reason: 'cpu', cpuPercent: 100,
+                            });
+                            const readinessInspects = (await docker.readInvocations()).slice(readinessFrom)
+                                .filter(call => call.args.slice(0, 3).join(' ') === 'inspect --type container');
+                            expect(readinessInspects.map(call => call.args.slice(3))).toEqual([[reserved[3]]]);
+                            expect.soft(observer.lifecycle.runtimeFacts!()).toMatchObject({ runningCopies: 4, freshness: 'current' });
+                            await expect.soft(observer.lifecycle.inspect()).resolves.toMatchObject({ phase: 'running', readiness: 'not_reported' });
+                            expect.soft(observer.lifecycle.captureAccounting!()?.containers).toHaveLength(4);
+                            await expect.soft(observer.lifecycle.logs!({ kind: 'read', maxBytes: 8192,
+                                cursor: { sourceRevision: logs.page.sourceRevision, token: '' } })).resolves.toMatchObject({
+                                kind: 'page', page: { sourceRevision: logs.page.sourceRevision },
                             });
                             await docker.setCpuPercent(20);
                             for (const minute of [1, 2, 3, 4, 5]) {
