@@ -178,17 +178,21 @@ afterEach(async () => { await standardCleanup(); await mountedConnection?.dispos
     rpc.mockReset(); storage.setState(initialState, true); authoringRoute.directory = '/repo'; authoringRoute.machineId = 'credential-devbox'; authoringRoute.agentType = 'claude'; authoringRoute.dataId = undefined; authoringRoute.prompt = 'hello'; });
 
 describe('New Session selected credential launch gate', () => {
-    it.each(['connected', 'native', 'docked'] as const)('admits model projection at the right time for the %s composer', async (source) => {
+    it.each(['connected', 'native', 'docked', 'chatgpt'] as const)('admits model projection at the right time for the %s composer', async (source) => {
         await prepareSessionDraftPersistenceStorage();
         mountedBridge = await loadSyncSingletonForTests();
         const accountId = `credential-model-source-${source}`;
-        const museService = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+        const accountService = source === 'chatgpt'
+            ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' }
+            : { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+        const serviceKey = `${accountService.pluginId}/${accountService.localId}`;
+        const accountTitle = source === 'chatgpt' ? 'ChatGPT' : 'Muse';
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const modelId = 'meta/muse-spark-1.3-contributor';
         const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [{
-            ref: { service: museService, accountId: 'work' }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+            ref: { service: accountService, accountId: 'work' }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
             status: 'connected', kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
-            displayName: 'Muse', providerIdentity: {}, expiresAt: null,
+            displayName: accountTitle, providerIdentity: {}, expiresAt: null,
         }] });
         const http = createHomeHubArtifactHttpBoundary(accountId, profile, {
             machines: [createPlainMachineRowFixture({ id: 'credential-devbox', accountId })],
@@ -198,11 +202,13 @@ describe('New Session selected credential launch gate', () => {
         const purposeValue = { v: 1 as const, bindings: [] };
         const acpRecord = { v: 1 as const, definitions: [] };
         let secretMaterialReads = 0;
+        let spawnRequests = 0;
         const presets: Array<ReturnType<typeof createEmptyCustomProfile>> = [];
         mountedConnection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
             request: (input, init) => {
                 const path = new URL(String(input)).pathname;
                 if (path === '/v1/account/saved-secrets/resources/materials') secretMaterialReads++;
+                if (path === '/v1/actions/session.spawn_new') spawnRequests++;
                 const presetRows = createProfileCatalogHttpResponse(path, { profiles: presets, profileEnabledById: {} });
                 if (presetRows) return Promise.resolve(presetRows);
                 if (path === '/v1/features') return Promise.resolve(Response.json(features));
@@ -227,12 +233,12 @@ describe('New Session selected credential launch gate', () => {
         const codex = BUNDLED_CANONICAL_AGENT_DECLARATIONS.codex;
         if (!codex) throw new Error("Expected the bundled Codex agent");
         const descriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({ ...connectedDescriptor,
-            id: 'muse-account', serviceId: 'muse-account', pluginId: museService.pluginId, title: 'Muse' });
+            id: accountService.localId, serviceId: accountService.localId, pluginId: accountService.pluginId, title: accountTitle });
         installConnectedAccountDescriptorProjection({ scopeKey: accountId, status: 'ready', conflicts: [], errorReason: null,
             descriptors: [descriptor] });
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
             familiesById: { connectedAccounts: { family: 'connectedAccounts', entriesById: {
-                'happier.agent.muse/muse-account': descriptor,
+                [serviceKey]: descriptor,
             } } }, agentsById: { codex: { id: 'codex', identity: codex.identity, title: 'Codex', isBuiltIn: true,
                 providerRequirements: codex.providerRequirements,
                 capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
@@ -261,8 +267,8 @@ describe('New Session selected credential launch gate', () => {
             agentType: 'codex', selectedProfileId: null, selectedSecretId: null,
             backendTarget: { kind: 'backend', backendId: 'codex' }, permissionMode: 'default', modelMode: 'default',
             acpSessionModeId: null, updatedAt: 1,
-            backendNewSessionOptionStateByTargetKey: source === 'connected' ? { [agentTargetKey]: { connectedServices: {
-                v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': {
+            backendNewSessionOptionStateByTargetKey: source === 'connected' || source === 'chatgpt' ? { [agentTargetKey]: { connectedServices: {
+                v: 2, bindingsByServiceId: { [serviceKey]: {
                     source: 'connected', selection: 'profile', profileId: 'work',
                 } },
             } } } : {},
@@ -317,6 +323,42 @@ describe('New Session selected credential launch gate', () => {
                     expect(secretMaterialReads - materialReadsBeforePreset).toBe(0);
                 } finally { await hook.unmount(); }
             } finally { vi.unstubAllGlobals(); }
+            return;
+        }
+
+        if (source === 'chatgpt') {
+            const { NewSessionWizard } = await import('../components/NewSessionWizard');
+            function Composer() {
+                const boundaryRef = React.useRef(null);
+                const model = useNewSessionScreenModel({ draftId });
+                return model.variant === 'wizard'
+                    ? <NewSessionWizard {...model.wizardProps} popoverBoundaryRef={boundaryRef} />
+                    : null;
+            }
+            const screen = await renderScreen(<InjectedAuthProvider credentials={mountedConnection.credentials}>
+                <Composer />
+            </InjectedAuthProvider>);
+            onTestFinished(() => screen.unmount());
+            const send = 'new-session-composer-send';
+            await vi.waitFor(() => {
+                expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false);
+                expect(screen.getTextContent()).toContain(t('session.startFailure.modelSelectionRequired'));
+            });
+            await screen.pressByTestIdAsync(send);
+            const option = await vi.waitFor(() => {
+                const model = screen.findAll(node => typeof node.props.testID === 'string'
+                    && node.props.testID.startsWith('model-picker-overlay-option:')
+                    && node.props.testID.includes('gpt-6-luna'))[0];
+                expect(model).toBeTruthy();
+                return model!.props.testID;
+            });
+            expect(spawnRequests).toBe(0);
+            expect(screen.getTextContent()).not.toContain(t('agentInput.model.useCliSettings'));
+            await screen.pressByTestIdAsync(option);
+            await vi.waitFor(() => {
+                expect(screen.getTextContent()).not.toContain(t('session.startFailure.modelSelectionRequired'));
+                expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false);
+            });
             return;
         }
         const materialReadsBeforeComposer = secretMaterialReads;

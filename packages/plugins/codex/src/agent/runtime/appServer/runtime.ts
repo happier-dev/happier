@@ -1,5 +1,6 @@
 import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
+import { requiresExplicitCodexChatGptModel } from '../../../connectedAccounts/service.js';
 import { createCodexManagedHooks } from './managedHooks.js';
 import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type SessionCapabilityNoticeV1 } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -1197,10 +1198,11 @@ export function createCodexAppServerRuntime(
     explicit: boolean,
     phase: 'client_start' | 'turn_start',
   ): void => {
-    if (explicit || (!params.connectedAccountService && !activeChatGptAuthTokensRefreshSelection
-      && !clientHasExternalAuthTokens && !latestConnectedServiceRuntimeIdentity)) return;
-    // App-server model/list can return the startup provider's cached models.
-    // This route has no exact account catalog observation for a CLI default.
+    if (!requiresExplicitCodexChatGptModel({
+      usesChatGptAccount: Boolean(params.connectedAccountService || activeChatGptAuthTokensRefreshSelection
+        || clientHasExternalAuthTokens || latestConnectedServiceRuntimeIdentity),
+      hasExplicitModel: explicit,
+    })) return;
     const code = phase === 'client_start' ? 'agent_startup_model_reconciliation_failed' : 'model_selection_required';
     throw new PluginError({
       code,

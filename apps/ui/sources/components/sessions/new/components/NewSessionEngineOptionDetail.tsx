@@ -96,6 +96,7 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
      */
     providerProjection?: ReturnType<typeof useProviderModelProjection>;
     /** The composer owns discovery for the selected Home catalog. */
+    allowAutomaticModel?: boolean;
     modelDiscovery?: Pick<ReturnType<typeof useNewSessionPreflightModelsState>,
         'usesNativeCatalog' | 'connectedAccountSelected' | 'modelOptions' | 'preflightModels' | 'probe'>;
     /** No computer is chosen or known: list the models the Account knows, as a choice to save. */
@@ -568,6 +569,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             connectedServices={combinedPickerConnectedServices}
             includeProviderConnectedAccounts={readsAccountCatalog ? undefined : props.includeProviderConnectedAccounts}
             nativeModels={modelOptions}
+            allowAutomatic={props.allowAutomaticModel}
             nativeSourceLabel={props.nativeSourceLabel}
             providerGroups={providerGroups}
             {...props.teamModels}

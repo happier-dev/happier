@@ -9,6 +9,7 @@ export type NewSessionCreateRequirement = Readonly<{
     reason: string | null;
     /** The Home has no machine to run on: Send asks which one should join, rather than being off without a reason. */
     asksForMachine?: true;
+    asksForModel?: true;
     /** Nobody chose an Agent and the default one is still being read: Send keeps the message until it is known. */
     awaitsAgent?: true;
 }>;
@@ -18,11 +19,13 @@ export function resolveNewSessionCreateAdmission(requirements: ReadonlyArray<New
     canCreate: boolean;
     disabledReason: string | null;
     asksForMachine?: true;
+    asksForModel?: true;
     awaitsAgent?: true;
 }> {
     const blocker = requirements.find(requirement => !requirement.ready);
     return blocker
         ? { canCreate: false, disabledReason: blocker.reason, ...(blocker.asksForMachine ? { asksForMachine: true as const } : {}),
+            ...(blocker.asksForModel ? { asksForModel: true as const } : {}),
             ...(blocker.awaitsAgent ? { awaitsAgent: true as const } : {}) }
         : { canCreate: true, disabledReason: null };
 }

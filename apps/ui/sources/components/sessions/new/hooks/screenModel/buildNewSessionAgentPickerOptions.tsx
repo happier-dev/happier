@@ -56,6 +56,7 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     selectedPath: string | null;
     selectedBackendTargetKey: string;
     selectedRuntimeDescriptor?: RuntimeDescriptorV1 | null;
+    allowSelectedAutomaticModel?: boolean;
     selectedModelDiscovery?: NewSessionEngineOptionDetailProps['modelDiscovery'];
     selectedModelId: string;
     selectedModelSelection?: NewSessionEngineOptionDetailProps['selectedModelSelection'];
@@ -332,6 +333,7 @@ export function buildNewSessionAgentPickerOptions(
                 includeConfiguredDefaultModel: entry.backendTargetKey === params.selectedBackendTargetKey
                     && params.includeSelectedConfiguredDefaultModel,
                 runtimeDescriptorV1: entry.backendTargetKey === params.selectedBackendTargetKey ? params.selectedRuntimeDescriptor : null,
+                allowAutomaticModel: entry.backendTargetKey === params.selectedBackendTargetKey ? params.allowSelectedAutomaticModel : undefined,
                 modelDiscovery: entry.backendTargetKey === params.selectedBackendTargetKey ? params.selectedModelDiscovery : undefined,
                 ...(entry.backendTargetKey === params.selectedBackendTargetKey && 'selectedConnectedServices' in params
                     ? { connectedServices: params.selectedConnectedServices } : {}),
