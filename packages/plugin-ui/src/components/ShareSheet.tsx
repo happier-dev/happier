@@ -88,7 +88,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const { model, actions, adapter, presentation, onRequestClose, testID } = props;
     const levels: ShareSheetAdapter['levels'] = adapter.levels;
     const host = useShareSheetHost(props.host);
-    const { writeClipboard, phone, host: presentationHost } = host.usePresentation();
+    const { writeClipboard, phone, host: presentationHost, onFooterLayout } = host.usePresentation();
     const [expanded, setExpanded] = React.useState<string | null>(props.openRowRequest?.key ?? null);
     React.useEffect(() => {
         if (props.openRowRequest) setExpanded(props.openRowRequest.key);
@@ -278,7 +278,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         note={presentation === 'full' ? adapter.footnote ?? (peopleComposition && tab === 'people' ? host.text('shareSheet.footnote') : undefined) : undefined}
         // The Link pane owns its create action; finishing stays quiet beside it.
         primary={props.primaryAction ?? (peopleComposition && tab === 'people' ? done : undefined)}
-        done={done}>
+        done={done} onFooterLayout={onFooterLayout}>
         {linkTab ? <host.Tabs accessibilityLabel={adapter.title} value={tab}
             tabs={[{ key: 'people', label: host.text('shareSheet.tabs.people'), testID: `${idPrefix}${adapter.namespace}-tab:people` },
                 // The Link tab keeps the link row's id, so every entry that opened the link still opens it.

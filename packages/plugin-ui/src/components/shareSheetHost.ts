@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import type { LayoutChangeEvent } from 'react-native';
 import type { ShareGrantRowPresentation } from './ShareGrantRow.js';
 import type { HappierShareHost } from '../presentation/sharing/ShareGrantRow.js';
 import type { HappierShareSheetButtonProps } from '../presentation/sharing/ShareSheet.js';
@@ -21,7 +22,9 @@ export type ShareSheetListRequest = Readonly<{
 export type ShareSheetIconName = 'link' | 'copy' | 'info' | 'users' | 'plus' | 'lock' | 'live';
 /** App SDK/native bindings; directory acquisition, grants and sharing policy stay with callers. */
 export type ShareSheetHost = Readonly<{
-    usePresentation(): Readonly<{ host: HappierShareHost; phone: boolean; writeClipboard(value: string): Promise<boolean> }>;
+    /** `onFooterLayout`: the host hears where the sheet's action bar stands, so what floats at the window's foot stays off it. */
+    usePresentation(): Readonly<{ host: HappierShareHost; phone: boolean; writeClipboard(value: string): Promise<boolean>;
+        onFooterLayout?: (event: LayoutChangeEvent) => void }>;
     useSharePresentation(): HappierShareHost;
     useGrantRowPresentation(): ShareGrantRowPresentation;
     text(key: ShareSheetTextKey): string;

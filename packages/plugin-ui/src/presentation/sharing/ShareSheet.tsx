@@ -1,5 +1,5 @@
 import type { ComponentType, ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { HappierPressable } from '../interaction/Pressable.js';
@@ -29,6 +29,8 @@ export type HappierShareSheetProps = Readonly<{
   /** The footer's one consequence line ("Their agents use it through your machine"): words, or words with a link. */
   note?: ReactNode;
   Button?: ComponentType<HappierShareSheetButtonProps>;
+  /** The action bar's size, for a host that keeps its own floating notices off it. */
+  onFooterLayout?: (event: LayoutChangeEvent) => void;
   host?: HappierShareHost;
   testID?: string;
 }>;
@@ -61,7 +63,7 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
   const actionStyle = stackPhoneFooter ? styles.phoneAction : styles.action;
   return <View testID={props.testID} style={props.presentation === 'full' ? styles.full : styles.compact}>
     {props.children}
-    {props.presentation === 'full' && (hasLead || props.done || props.primary) ? <View style={[
+    {props.presentation === 'full' && (hasLead || props.done || props.primary) ? <View onLayout={props.onFooterLayout} testID={props.testID ? `${props.testID}:footer` : undefined} style={[
       styles.footer, { borderTopColor: host.borderColor }, stackPhoneFooter ? styles.phoneStack : null,
     ]}>
       {hasLead || !stackPhoneFooter ? <View style={[styles.handoffs, stackPhoneFooter ? styles.phoneStack : null]}>
