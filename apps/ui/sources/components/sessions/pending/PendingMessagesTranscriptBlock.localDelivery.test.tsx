@@ -234,6 +234,32 @@ describe('pending transcript local delivery custody', () => {
         expect(host.text).toBe(onboardingText);
         expect(actionRequests).toEqual([]);
     });
+    it('offers drag and drop only after a saving row joins the durable queue', async () => {
+        const queued: PendingMessage = {
+            id: 'durable', localId: 'durable', createdAt: 1, updatedAt: 1, source: 'server_pending',
+            pendingDeliveryStatus: 'server_queued', text: 'first', rawRecord: null,
+        };
+        const saving: PendingMessage = {
+            ...queued, id: 'saving', localId: 'saving', text: 'second', source: 'local_outbound', deliveryStatus: 'saving',
+        };
+        const serverId = getActiveServerSnapshot().serverId;
+        const render = (second: PendingMessage) => <AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
+            <PendingMessagesTranscriptBlock sessionId={sessionId} serverId={serverId}
+                pendingMessages={[queued, second]} discardedMessages={[]} />
+        </AppSessionTranscriptSourceProvider>;
+        const screen = await renderScreen(render(saving));
+        const getBinding = () => screen.findByType(EntityFlatReorderList).props.binding as React.ComponentProps<typeof EntityFlatReorderList>['binding'];
+        expect(getBinding().getItem('durable')).not.toBeNull();
+        expect(screen.findHostByTestId('pendingMessages.reorder:saving')).toBeNull();
+        expect(getBinding().getItem('saving')).toBeNull();
+        expect(getBinding().resolve('durable', { anchorId: 'saving', placement: 'after' }).status).toBe('refused');
+
+        await screen.update(render({ ...saving, source: 'server_pending', deliveryStatus: 'accepted' }));
+        expect(screen.findHostByTestId('pendingMessages.reorder:saving')).not.toBeNull();
+        expect(getBinding().getItem('saving')).toMatchObject({ localId: 'saving' });
+        expect(getBinding().resolve('durable', { anchorId: 'saving', placement: 'after' }).status).toBe('allowed');
+    });
+
     it('makes counted Follow notices read-only through the real body reorder binding and presenter', async () => {
         const message = (id: string, sourceSessionId: string): PendingMessage => ({
             id, localId: id, createdAt: 1, updatedAt: 1, source: 'server_pending', pendingDeliveryStatus: 'server_queued',

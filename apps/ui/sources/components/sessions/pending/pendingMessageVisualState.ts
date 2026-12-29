@@ -1,4 +1,5 @@
 import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { isPendingReorderQueueMember } from '@/sync/domains/pending/pendingReorder';
 import type { DiscardedPendingMessage, PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { formatBlockedPromptDeliveryFailure } from '@happier-dev/session-core/transcript';
 import type { UserTextMessage } from '@happier-dev/session-core/messages';
@@ -260,7 +261,7 @@ export function resolvePendingMessagesPresentation(
             statesBlockedReason: !row.hostOnboarding && pendingMessageStatesBlockedReason(row.visualState),
             canMutate: !folded && !aggregate && !isPendingNativeAnswer(row.message),
             canReorder: !folded && !aggregate && row.visualState.deliveryMutationPolicy !== 'effect_possible'
-                && !isLaunchOwnedPendingMessage(row.message) && !isPendingNativeAnswer(row.message) };
+                && !isLaunchOwnedPendingMessage(row.message) && isPendingReorderQueueMember(row.message) };
         hasEarlierRow ||= !isUnacknowledgedLocalPendingMessage(row.message) && isQueuePredecessor(row);
         return presentation;
     });
