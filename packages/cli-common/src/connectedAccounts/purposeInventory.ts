@@ -109,13 +109,14 @@ export function projectConnectedAccountActionFormOptions(input: Readonly<{
   const options: Array<Readonly<{ value: ConnectedAccountActionFormSelectionV1; label: string }>> = input.inventory
     .filter(entry => entry.state === 'connected').map(entry => Object.freeze({ value: entry.account, label: entry.displayName }));
   for (const resource of input.teamResources ?? []) {
-    const source = resource.sourcePresentation;
-    if (source?.kind !== 'connected_service'
+    const { teamId, sourcePresentation: source } = resource;
+    // An Action form's choice names a Team; a share between two people has none.
+    if (teamId === null || source?.kind !== 'connected_service'
       || !input.serviceRefs.some(service => service.pluginId === source.service.pluginId && service.localId === source.service.localId)) continue;
     for (const selection of resource.connectedServiceSelections) {
       if (readTeamCredentialDeliveryReadinessV1(resource.readiness, selection.deliveryMode).kind !== 'available') continue;
       options.push(Object.freeze({
-        value: Object.freeze({ teamId: resource.teamId, selection }),
+        value: Object.freeze({ teamId, selection }),
         label: boundedDisplayName(resource.displayName, resource.id),
       }));
     }
