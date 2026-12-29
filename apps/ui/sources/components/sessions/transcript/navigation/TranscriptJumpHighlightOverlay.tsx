@@ -3,9 +3,11 @@ import { isHappierTextEntryTarget } from '@happier-dev/plugin-ui/presentation';
 import { Animated, Platform, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { resolveTranscriptMotionConfig } from '@/components/sessions/transcript/motion/resolveTranscriptMotionConfig';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useSetting } from '@/sync/domains/state/storage';
 import { useVoiceReadAloudMessagePhase } from '@/components/voice/presence/useVoiceReadAloudMessagePhase';
 import { t } from '@/text';
 import { clearTranscriptMessageCursor } from '../messageCursor/transcriptMessageCursorStore';
@@ -32,7 +34,7 @@ const TRANSCRIPT_JUMP_HIGHLIGHT_POP_SCALE = 1.012;
  * and any layout change would corrupt it. Keeping the animation inside the ring
  * also keeps every non-highlighted row free of animation state and preference
  * subscriptions. The ring inherits the element's own radius and paints behind its
- * content. Reduced motion keeps a static ring for the full duration: no pop, no fade.
+ * content. An effective Off preset keeps the ring static for the full duration.
  *
  * Jump timing stays owned by `transcriptJumpHighlightStore`. Read-aloud uses
  * the same treatment without animation, for the speech owner's active row.
@@ -66,15 +68,17 @@ export function TranscriptJumpAttention(props: Readonly<{
         [props.frameless, props.radius]);
     return (
         <View {...(props.viewProps ?? null)} ref={ref} style={props.style}>
+            {token !== null ? (
+                <TranscriptJumpCue key={token} token={token} style={ringStyle} covered={readAloud !== 'idle'} />
+            ) : null}
             {readAloud !== 'idle' ? (
                 <View pointerEvents="none" accessible
                     accessibilityLabel={readAloud === 'preparing' ? t('voicePresence.readAloud.preparing') : t('voicePresence.readAloud.speaking')}
                     style={ringStyle}
                     testID="transcript-read-aloud-highlight" />
-            ) : token != null ? <JumpAttentionRing key={token} token={token} style={ringStyle}
-                testID={TRANSCRIPT_JUMP_HIGHLIGHT_TEST_ID} onPainted={markTranscriptJumpHighlightPainted} />
-                : cursorFocused ? <View pointerEvents="none" style={ringStyle}
-                    testID={TRANSCRIPT_MESSAGE_CURSOR_TEST_ID} /> : null}
+            ) : cursorFocused && token === null ? (
+                <View pointerEvents="none" style={ringStyle} testID={TRANSCRIPT_MESSAGE_CURSOR_TEST_ID} />
+            ) : null}
             {props.children}
         </View>
     );
@@ -118,20 +122,41 @@ function useMessageCursorFocus(focused: boolean, forwardedRef: React.Ref<View> |
     return ref;
 }
 
-/** The ring that marks where a jump landed. Its host places it and ends it; `onPainted` starts that time. */
+function useJumpAttentionPaint(token: number, onPainted: (token: number) => void): void {
+    // The cue's duration starts after the landing row commits.
+    React.useEffect(() => {
+        const frame = requestAnimationFrame(() => onPainted(token));
+        return () => cancelAnimationFrame(frame);
+    }, [onPainted, token]);
+}
+
+function TranscriptJumpCue(props: Readonly<{ token: number; style: StyleProp<ViewStyle>; covered: boolean }>) {
+    // When speech supplies the visible feedback, it still consumes this landing.
+    useJumpAttentionPaint(props.token, markTranscriptJumpHighlightPainted);
+    const transcriptMotionPreset = useSetting('transcriptMotionPreset');
+    const reducedMotionPreferred = useReducedMotionPreference();
+    const motionDisabled = resolveTranscriptMotionConfig({ transcriptMotionPreset, reducedMotionPreferred }).preset === 'off';
+
+    return props.covered ? null : (
+        <AttentionRing style={props.style} testID={TRANSCRIPT_JUMP_HIGHLIGHT_TEST_ID} motionDisabled={motionDisabled} />
+    );
+}
+
+/** The ring that marks a session-list landing, subject to system reduced motion. */
 export const JumpAttentionRing = React.memo(function JumpAttentionRing(props: Readonly<{
     token: number;
     style: StyleProp<ViewStyle>;
     testID: string;
     onPainted: (token: number) => void;
 }>) {
-    const { onPainted } = props;
-    const reducedMotion = useReducedMotionPreference();
-    // The cue's duration starts once this row has painted it, never at the jump's report.
-    React.useEffect(() => {
-        const frame = requestAnimationFrame(() => onPainted(props.token));
-        return () => cancelAnimationFrame(frame);
-    }, [onPainted, props.token]);
+    useJumpAttentionPaint(props.token, props.onPainted);
+    const motionDisabled = useReducedMotionPreference();
+
+    return <AttentionRing style={props.style} testID={props.testID} motionDisabled={motionDisabled} />;
+});
+
+function AttentionRing(props: Readonly<{ style: StyleProp<ViewStyle>; testID: string; motionDisabled: boolean }>) {
+    const { motionDisabled } = props;
     const opacityRef = React.useRef<Animated.Value | null>(null);
     const scaleRef = React.useRef<Animated.Value | null>(null);
     if (opacityRef.current == null) {
@@ -144,7 +169,7 @@ export const JumpAttentionRing = React.memo(function JumpAttentionRing(props: Re
     const scale = scaleRef.current;
 
     React.useEffect(() => {
-        if (reducedMotion) {
+        if (motionDisabled) {
             opacity.setValue(1);
             scale.setValue(1);
             return;
@@ -178,7 +203,7 @@ export const JumpAttentionRing = React.memo(function JumpAttentionRing(props: Re
             pop.stop();
             settle.stop();
         };
-    }, [opacity, reducedMotion, scale]);
+    }, [opacity, motionDisabled, scale]);
 
     return (
         <Animated.View
@@ -187,7 +212,7 @@ export const JumpAttentionRing = React.memo(function JumpAttentionRing(props: Re
             testID={props.testID}
         />
     );
-});
+}
 
 const styles = StyleSheet.create((theme) => ({
     ring: {
