@@ -14,6 +14,7 @@ import { DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACT
 import { ACTION_OPERATION_RPC_METHODS_V2, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionExecuteFailureSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
@@ -97,7 +98,7 @@ type Answer = (
 
 /** Database → Restore of an Environment whose serving deploy kept a pre-migration backup. */
 async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' | 'sqlite' = 'postgres',
-  openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void, copyLatestBackup?: () => void, keptByRestore?: true, inventoryErrorCode?: string) {
+  openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void, copyLatestBackup?: () => void, keptByRestore?: true, movedFromVault?: true, inventoryErrorCode?: string) {
   const homeId = `srv_${'a'.repeat(32)}`;
   const serverId = await homes.addHome({
     name: 'Restore',
@@ -164,7 +165,9 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' | 'sql
           database: 'shop',
         },
         repository: { repository: 's3:https://backup.test/bucket' },
-        configuration: backupConfiguration,
+        configuration: movedFromVault
+          ? { ...backupConfiguration, destinationRef: BACKUP_VAULT_DESTINATION_REF_V1 }
+          : backupConfiguration,
         source: manifest(environmentId, snapshotId, '2026-11-01T12:00:00Z'),
       } } : {}),
     },
@@ -207,7 +210,7 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' | 'sql
     transport: createDeploymentReadTransport(account.accountLifetime),
   });
   const observed: RestoreInput[] = [];
-  if (engine === 'mysql' || keptByRestore || inventoryErrorCode) {
+  if (engine === 'mysql' || keptByRestore || movedFromVault || inventoryErrorCode) {
     await answerExternalActionAccountForHome(homes, serverId, {
       actionId: DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1,
       machineId: targetLink.members[0]!.machineId,
@@ -215,7 +218,9 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' | 'sql
       tokenEpoch: 0,
       failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
       execute: inventoryErrorCode ? () => ({ ok: false, errorCode: inventoryErrorCode, error: inventoryErrorCode })
-        : keptByRestore ? () => ({ kind: 'inventory', environmentId, configRevision: 1, repositoryId: 'a'.repeat(64), snapshots: [{
+        : movedFromVault ? () => ({
+        kind: 'inventory', environmentId, configRevision: 1, repositoryId: 'b'.repeat(64), snapshots: [],
+      }) : keptByRestore ? () => ({ kind: 'inventory', environmentId, configRevision: 1, repositoryId: 'a'.repeat(64), snapshots: [{
         snapshot: manifest(environmentId, '9'.repeat(64), '2026-11-02T12:00:00Z').snapshot, source: { sourceId: 'database', kind: 'dump' },
         verification: { kind: 'verified', backupOperationId: 'earlier-restore', configRevision: 1, fromRestore: true } }] })
         : createDeploymentMysqlRestoreFixture(environmentId, snapshotId, snapshotTime).inventory,
@@ -410,6 +415,20 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     }
   });
 
+  it('keeps the original Vault restore point after selecting a writable safety destination', async () => {
+    const view = await renderRestore(() => { throw new Error('No snapshot was selected'); },
+      'postgres', undefined, undefined, undefined, true);
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      const choice = 'project-deployments.restore.choice.' + snapshotId;
+      await view.until(choice);
+      expect(view.screen.findByTestId(choice)).not.toBeNull();
+    } finally {
+      view.dispose();
+    }
+  });
+
   it('names the folder and its service before a kept folder backup is checked', async () => {
     const { ModalProvider } = await import('@/modal');
     const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
@@ -473,7 +492,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
   it.each(['vault_entitlement_required', 'vault_read_entitlement_required'])('explains that Backup Vault cannot be read when browsing restore points is refused (%s)', async (errorCode) => {
     const openRecovery = vi.fn();
     const view = await renderRestore(() => { throw new Error('No snapshot was selected'); },
-      'postgres', openRecovery, undefined, undefined, errorCode);
+      'postgres', openRecovery, undefined, undefined, undefined, errorCode);
     try {
       await view.until(restoreOpener);
       await view.screen.pressByTestIdAsync(restoreOpener);
