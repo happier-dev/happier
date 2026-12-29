@@ -5098,13 +5098,19 @@ async function commitResolvedPendingDelivery(
         const originalKey = receipt?.followDeliveryV1
             ? deriveSessionFollowOriginalOccurrenceKeyV1(receipt.followDeliveryV1.original) : null;
         if (originalKey && receipt && (params.acceptedDelivery || params.acceptedTurn)) {
-            if (committed.message) await tx.sessionMessage.update({ where: { id: committed.message.id }, data: { acceptedFollowOriginalKey: originalKey } });
+            if (committed.message) await tx.sessionMessage.update({ where: { id: committed.message.id },
+                data: { acceptedFollowOriginalKey: originalKey, updatedAt: committed.message.updatedAt } });
             await settleSessionFollowInputFromReceiptInTx(tx, { destinationSessionId: params.sessionId, receipt });
         }
         if (acceptedTurn && committed.message) {
             const stamped = await tx.sessionMessage.updateMany({
                 where: { sessionId: params.sessionId, localId: params.localId, acceptedTurnId: null },
-                data: { acceptedTurnKind: acceptedTurn.kind, acceptedTurnId: acceptedTurn.turnId },
+                data: {
+                    acceptedTurnKind: acceptedTurn.kind,
+                    acceptedTurnId: acceptedTurn.turnId,
+                    // Preserve the transcript revision already captured for the live update.
+                    updatedAt: committed.message.updatedAt,
+                },
             });
             if (stamped.count !== 1) {
                 const existingTurn = await tx.sessionMessage.findUnique({

@@ -2,7 +2,11 @@ import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messag
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerSessionMessageRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { eventRouter } from '@/app/events/eventRouter';
+import { publishAcceptedPendingSettlement } from './publishPendingSettlement';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams';
 import { createPlannedSessionTeamCredentialFixture } from '@/app/teams/credentials/sessionBinding.testkit';
@@ -59,6 +63,56 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         } } });
         return { owner, machine, session };
     }
+
+    it('resolves the live Message Action reference after provider acceptance', async () => {
+        const { owner, machine, session } = await placedSession();
+        const socket = createFakeSocket() as unknown as Socket;
+        const presence = createSessionPublisherPresence();
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await presence.registerPublisher({ socket, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const localId = randomUUID();
+        const turnId = randomUUID();
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Follow-up prompt' } } } as const;
+
+        expect(await enqueuePendingMessage({ ...context, authentication, localId, messageRole: 'user',
+            requestedAction: { v: 1, kind: 'send_now' }, content })).toMatchObject({ ok: true, didWrite: true });
+        expect(await materializeNextPendingMessage({ ...context, publisherAuthority, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true });
+        expect(await settlePendingInputAdmission({ ...context, publisherAuthority, localId,
+            decision: { kind: 'admit', finalContent: content } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(await applySessionTurnMutation({ ...context, authentication, mutation: {
+            v: 1, sessionId: session.id, mutationId: randomUUID(), action: 'begin', turnId, observedAt: Date.now(),
+        } })).toMatchObject({ ok: true, didApply: true });
+
+        const delivery = { kind: 'newTurn', turnId } as const;
+        const result = await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId, acceptedTurn: delivery,
+            acceptedDelivery: { t: 'plain', v: { v: 1, acceptedAtMs: Date.now(), delivery } } });
+        if (!result.ok || !result.didResolve || !result.message) throw new Error('Expected the input to reach the transcript');
+        const emit = vi.spyOn(eventRouter, 'emitUpdate');
+        try {
+            await publishAcceptedPendingSettlement({ ...context, result });
+            const messageId = result.message.id;
+            const update = emit.mock.calls.map(([event]) => event.payload.body).find(body =>
+                (body.t === 'new-message' || body.t === 'message-updated') && body.delivery === 'full' && body.message.id === messageId);
+            if (!update || !('message' in update) || !update.message?.messageActionReference) {
+                throw new Error('Expected the live transcript update to carry the Message Action reference');
+            }
+            const reference = update.message.messageActionReference;
+            await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+                const response = await app.inject({ method: 'POST',
+                    url: `/v1/sessions/${session.id}/messages/action-reference/resolve`,
+                    headers: { 'x-test-user-id': owner.id }, payload: reference });
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ status: 'available', message: { messageId, messageRole: 'user' } });
+            });
+        } finally {
+            emit.mockRestore();
+        }
+    });
 
     /** Operations caused by `run`, attributed by async context (as the live per-context counter does), so a prior event's after-commit work is excluded. */
     async function operations<T>(run: () => Promise<T>): Promise<{ result: T; operations: string[] }> {
