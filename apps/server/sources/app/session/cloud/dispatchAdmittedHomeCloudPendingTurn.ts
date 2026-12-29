@@ -87,7 +87,7 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
             await persistHomeCloudProviderInputOutcome({
                 publisher, reportPublicationFailure, awaitTurnBegin: async () => {},
                 outcome: {
-                    kind: 'rejected_before_effect', localId, userMessageSeq, sessionId: publisher.sessionId,
+                    kind: 'rejected_before_effect', localId, userMessageSeq,
                     reason: 'runtime_config_blocked', retryable: true,
                     diagnostic: configuration.diagnostic ?? {
                         code: configuration.reason ?? 'native_agent_configuration_unsupported', severity: 'error',
