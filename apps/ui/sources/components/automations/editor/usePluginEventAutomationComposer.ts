@@ -1344,8 +1344,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     else if (observationOnly && params.newSourceSetup) {
                         const refusal = await params.newSourceSetup.onSettled({ kind: 'configured', trigger, observationOnly });
                         if (refusal && accountLifetime.isCurrent() && !resumeRefusedDraft(refusal)) {
-                            const { errorCode, ...failure } = refusal.failure;
-                            setSourceFailure({ ...failure, code: errorCode, reason: errorCode, message: refusal.reason });
+                            const { errorCode, requestId, failureCause, effectAttempted, retryable, remediation } = refusal.failure;
+                            setSourceFailure({ code: errorCode, reason: errorCode, message: refusal.reason,
+                                requestId, failureCause, effectAttempted, retryable, remediation });
                             setSourceStatus('unavailable');
                         }
                     } else setSourceStatus('unavailable');

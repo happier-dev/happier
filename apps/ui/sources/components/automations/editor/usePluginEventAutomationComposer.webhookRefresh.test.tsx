@@ -1413,7 +1413,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 inputHints: { fields: [{ path: 'repositoryId', title: 'Repository', widget: 'text', required: true }] },
             },
         });
-        const eventB = {
+        const eventB = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
             ...eventA,
             observationBinding: bindingFor(secondMaterialization),
             event: {
@@ -1424,7 +1424,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                     source: { ...eventA.event.automation.source, sourceContractVersion: compatible ? 3 : 4 } },
             },
             setupAction: { ...eventA.setupAction, occurrenceId: 'github-generation-b' },
-        };
+        });
         watcherEvents.set(WATCHER_MACHINE_ID, eventA);
         if (predecessorOffline) offlineEditorWatchers.add(WATCHER_MACHINE_ID);
         watcherEvents.set(secondMachineId, eventB);

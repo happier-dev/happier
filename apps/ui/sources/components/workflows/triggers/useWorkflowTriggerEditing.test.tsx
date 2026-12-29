@@ -734,7 +734,7 @@ describe('workflow trigger editing lifetime', () => {
             const { WorkflowTriggerSection } = await import('./WorkflowTriggerSection');
             const editor = reopened.getCurrent();
             const section = <WorkflowTriggerSection {...editor} testIDPrefix="reopened" accountLifetime={lifetime}
-                onChangeDraft={editor.setDraft} whereTarget={projectTarget} whereSummary="/repo" inputs={[]} />;
+                onChangeDraft={editor.setDraft} onRetry={editor.retry} whereTarget={projectTarget} whereSummary="/repo" inputs={[]} />;
             const screen = await renderScreen(section);
             try {
                 const row = `reopened-session-trigger:${rows[0]!.id}:${retained.id}`;
