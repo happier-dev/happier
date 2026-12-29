@@ -1,4 +1,5 @@
 import { executeScmRemoteOperation, type ScmRemoteOperationKind } from '@/scm/operations/executeScmRemoteOperation';
+import { refreshWorkspaceScmAfterMutation } from '@/scm/operations/runSessionScmMutation';
 import { withWorkspaceScmOperationLock } from '@/scm/operations/withOperationLock';
 import { reportWorkspaceScmOperation, type ScmOperationTracker } from '@/scm/operations/reporting';
 import type { ScmCommitStrategy } from '@/scm/settings/commitStrategy';
@@ -88,9 +89,7 @@ export async function executeWorkspaceScmRemoteOperation(input: Readonly<{
                 tracking: input.tracking,
             });
         },
-        refreshAfterSuccess: async () => {
-            await input.refreshScmData();
-        },
+        refreshAfterSuccess: () => refreshWorkspaceScmAfterMutation(input.scope, input.refreshScmData),
         shouldContinue: input.shouldContinue ?? null,
         skipConfirmation: input.skipConfirmation,
         retrySkipConfirmation: input.skipConfirmation,

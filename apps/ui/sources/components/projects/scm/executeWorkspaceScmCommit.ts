@@ -15,7 +15,7 @@ import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScop
 import type { ScmCommitSelectionPatch } from '@/sync/domains/state/storageTypes';
 import { machineScmCommitCreate, machineScmCommitUndoLast, machineScmRepositoryRemoveIndexLock } from '@/sync/ops/scm/machineScm';
 import { isScmActionNotRun, readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
-import { runWorkspaceScmMutation } from '@/scm/operations/runSessionScmMutation';
+import { refreshWorkspaceScmAfterMutation, runWorkspaceScmMutation } from '@/scm/operations/runSessionScmMutation';
 import { SCM_OPERATION_ERROR_CODES, createScmOperationUnknownOutcome, normalizeScmOperationOutcome } from '@happier-dev/protocol/scm';
 
 export async function executeWorkspaceScmCommitUndoLast(input: Readonly<{
@@ -33,12 +33,7 @@ export async function executeWorkspaceScmCommitUndoLast(input: Readonly<{
             cwd: input.scope.rootPath,
             expectedHeadOid: input.expectedHeadOid,
         }, { serverId: input.scope.serverId, workspace: input.scope.workspace, ...call }),
-        refreshAfterMutation: async () => {
-            await input.refreshScmData();
-            // Snapshot controllers retain failure state and resolve their refresh promise.
-            const refreshError = storage.getState().getWorkspaceScmSnapshotError(input.scope);
-            if (refreshError) throw new Error(refreshError.message);
-        },
+        refreshAfterMutation: input.refreshScmData,
     });
 }
 
@@ -134,7 +129,7 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
 
                 input.setScmOperationStatus(t('files.refreshingRepository'));
                 try {
-                    await input.refreshScmData();
+                    await refreshWorkspaceScmAfterMutation(input.scope, input.refreshScmData);
                 } catch (refreshError) {
                     const refreshMessage = getScmUserFacingError({
                         error: refreshError instanceof Error ? refreshError.message : String(refreshError ?? ''),
