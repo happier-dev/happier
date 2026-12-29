@@ -618,7 +618,7 @@ function readQueuedMutationObservedAt(mutation: QueuedSessionClientDurableMutati
     if (mutation.kind === 'transcript_message_append') {
         return Number.isFinite(mutation.payload.updatedAt) ? mutation.payload.updatedAt : mutation.createdAt;
     }
-    if (mutation.kind === 'agent_state_request_settlement') return mutation.createdAt;
+    if (mutation.kind === 'agent_state_request_settlement' || mutation.kind === 'daemon_session_stop_hold') return mutation.createdAt;
     const observedAt = mutation.payload.observedAt;
     return Number.isFinite(observedAt) ? observedAt : mutation.createdAt;
 }
