@@ -53,7 +53,7 @@ export function resolvePaneTabParentDestination(address: PaneTabAddress): Destin
     const session = parseSessionPaneScopeId(address.scopeId);
     if (session) return { kind: 'session', params: { id: session.sessionId, serverId: address.serverId, accountId: address.accountId } };
     const project = parseProjectPaneScopeId(address.scopeId);
-    return project ? { kind: 'project', params: { id: project.workspaceRefId, serverId: address.serverId } } : null;
+    return project ? { kind: 'project', params: { workspaceRefId: project.workspaceRefId, serverId: address.serverId } } : null;
 }
 
 function paneWindowTabAddress(

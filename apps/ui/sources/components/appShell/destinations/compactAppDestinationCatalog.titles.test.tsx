@@ -27,9 +27,12 @@ import { applyMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests }
 import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
+import { resolvePaneTabParentDestination } from '../panes/paneTabWindowTransfer';
 import * as workspaceRoutes from '@/components/appShell/workspace/workspaceRoutes';
 import * as workspaceRefs from '@/sync/domains/workspaces/workspaceRefs';
 import {
+    hrefForDestinationRef,
     readDestinationInstanceTitle,
     resolveCompactAppDestinations,
     resolveDestinationRefFromHref,
@@ -75,6 +78,14 @@ afterEach(() => {
 });
 
 describe('Project destination instance titles', () => {
+    it('uses the parent Project title for a detached file tab', () => {
+        const parent = resolvePaneTabParentDestination({ kind: 'paneTab', ...scope, layoutId: 'work',
+            scopeId: buildProjectPaneScopeId(lumen.id, lumen.serverId), tabKey: 'file:src/main.ts' });
+        if (!parent) throw new Error('Expected the detached file’s Project');
+        expect(readDestinationInstanceTitle(catalog, parent, { fallbackTitle: 'Previously shown Project' })).toBe(lumen.label);
+        expect(hrefForDestinationRef(catalog, parent)).toBe(`/projects/${lumen.id}?serverId=${lumen.serverId}`);
+    });
+
     it('does not notify tab title readers for Account preference changes', async () => {
         const entries = [{ key: 'tab', ref: destination('/settings/appearance') }];
         const hook = await renderHook(() => useDestinationInstanceTitleSources(catalog, entries));
