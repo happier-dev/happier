@@ -577,7 +577,7 @@ describe('AE.P02.F8-shared-consent', () => {
     expect(invoked.ok, JSON.stringify(invoked)).toBe(true);
     if (!invoked.ok) throw new Error(invoked.errorCode);
     const approval = ActionApprovalRequestCreatedResultSchema.parse(invoked.result);
-    const triggerConsent = { automationId: shared.set.automationId, triggerId: shared.triggerId, decision: 'allow' };
+    const triggerConsent = { automationId: shared.set.automationId, triggerId: shared.triggerId, decision: 'allow' as const };
     expect(await actor.execute('approval.request.get', { artifactId: approval.artifactId }))
       .toMatchObject({ ok: true, result: { request: { status: 'open', automaticChecks: {
         phase: 'consent', consents: [expect.objectContaining({ automationId: shared.set.automationId, triggerId: shared.triggerId })],
