@@ -34,6 +34,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.de';
 import { approvalProfileConnections } from './features/approvalProfileConnections.de';
 import { sideQuestion } from './features/sideQuestion.de';
+import { answerTogether } from './features/answerTogether.de';
 import { workflowSuites } from './features/workflowSuites.de';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.de';
 import { reviewTests } from './features/reviewTests.de';
@@ -23613,6 +23614,7 @@ settingsSession: {
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...answerTogether,
    ...workflowSuites,
    ...workflowLocatorRepair,
    ...reviewTests,

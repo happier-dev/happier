@@ -11,6 +11,8 @@ import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity
 import { happierPageTextMetrics, joinHappierFacts, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import { Platform, View } from 'react-native';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { AnswerQuestionsAction } from './questions/AnswerQuestionsAction';
+import { filterInboxQuestionsToFirstHome, useInboxQuestions } from './questions/inboxQuestions';
 import { InboxRowSelectionScope, InboxSelectionBar, InboxSplitDetailFocusReturn, useInboxSelection } from './InboxSelection';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { InboxDismissRowMenu } from './InboxRowMenu';
@@ -456,6 +458,13 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     const needsYouSections = React.useMemo(() => inboxNeedsYouSections(viewItems, model.order)
         .map(({ key: type, items }) => ({ type, items, icon: type === 'oldest' ? undefined : GROUP_MARKS[type],
             attention: type === 'approval' || type === 'decision' })), [viewItems, model.order]);
+    // The first section with questions in it offers to answer them all in one go.
+    const questions = useInboxQuestions(model.items, model);
+    const headQuestions = React.useMemo(() => filterInboxQuestionsToFirstHome(questions), [questions]);
+    const questionSection = React.useMemo(() => {
+        const keys = new Set(questions.map(({ itemKey }) => itemKey));
+        return needsYouSections.findIndex(section => section.items.some(item => keys.has(item.key)));
+    }, [needsYouSections, questions]);
     // Updates and Mentions read newest first under the day they arrived (lab P4 "Today").
     const presented = useLayoutPresentationActive();
     const dayNowMs = useSessionListRuntimeDeadlineNowMs(startOfNextLocalDayMs, presented && view !== 'needs_you' && viewItems.length > 0);
@@ -596,6 +605,8 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                             color={section.attention ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />
                     ) : undefined}
                     meta={page && segment.first ? <Text style={styles.count}>{section.items.length}</Text> : undefined}
+                    rightAccessory={segment.first && sectionIndex === questionSection
+                        ? <AnswerQuestionsAction questions={headQuestions} itemKeys={section.items.map(item => item.key)} selection={selection} /> : undefined}
                     virtualizedSegment={virtualizedSegment}
                 >
                     {rows}
@@ -624,6 +635,8 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         needsYouSections,
         page,
         pluginGroupHeads,
+        headQuestions,
+        questionSection,
         renderRow,
         sectionSurface,
         selection,
@@ -841,7 +854,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     );
     // The page pins its bar over the list's bottom (nothing moves when a row is picked); a host that owns the scroll
     // (the popover) keeps it above the rows.
-    const selectionBar = (placement: 'inline' | 'pinned') => <InboxSelectionBar store={selection} model={model} placement={placement} />;
+    const selectionBar = (placement: 'inline' | 'pinned') => <InboxSelectionBar store={selection} model={model} questions={questions} placement={placement} />;
     return { before, after, segments, renderSegment, focusedRouteKey, selection, selectionBar, viewItems };
 }
 

@@ -34,6 +34,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ja';
 import { approvalProfileConnections } from './features/approvalProfileConnections.ja';
 import { sideQuestion } from './features/sideQuestion.ja';
+import { answerTogether } from './features/answerTogether.ja';
 import { workflowSuites } from './features/workflowSuites.ja';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ja';
 import { reviewTests } from './features/reviewTests.ja';
@@ -23411,6 +23412,7 @@ settingsSession: {
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...answerTogether,
    ...workflowSuites,
    ...workflowLocatorRepair,
    ...reviewTests,

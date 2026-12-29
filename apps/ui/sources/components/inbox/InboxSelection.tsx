@@ -9,6 +9,10 @@ import { t } from '@/text';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
+import { showLaterChoices } from '@/components/reminders/laterMenu/showLaterChoices';
+import { writeLaterResult } from '@/components/reminders/laterMenu/useLaterMenu';
+import { answerQuestions } from './questions/AnswerQuestionsAction';
+import type { InboxQuestion } from './questions/inboxQuestions';
 import type { InboxItemFocus } from './inboxItemFocus';
 import { findInboxItemForFocus } from './inboxItemNavigation';
 import type { InboxItem } from './inboxItems';
@@ -64,12 +68,12 @@ export function useInboxRowSelection() {
     return useCollectionRowSelection(binding?.store, binding?.key ?? '');
 }
 
-export function InboxSelectionBar({ store, model, placement }: { store: HappierListMultiSelectionStore; model: InboxModel; placement?: 'inline' | 'pinned' }) {
+export function InboxSelectionBar({ store, model, questions, placement }: { store: HappierListMultiSelectionStore; model: InboxModel; questions: readonly InboxQuestion[]; placement?: 'inline' | 'pinned' }) {
     const selectedKeys = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys, () => store.getSnapshot().selectedKeys);
     const count = selectedKeys.size;
     const [busy, setBusy] = React.useState(false);
-    const targets = React.useMemo(() => projectInboxBulkTargets(model.items, selectedKeys, model.targetBySessionAddress, model.accountNotices),
-        [model.items, selectedKeys, model.targetBySessionAddress, model.accountNotices]);
+    const targets = React.useMemo(() => projectInboxBulkTargets(model.items, selectedKeys, model.targetBySessionAddress, model.accountNotices, questions, model.sessionCandidates),
+        [model.items, selectedKeys, model.targetBySessionAddress, model.accountNotices, questions, model.sessionCandidates]);
     const { selectedActionTargets } = targets;
     usePublishCurrentUiContext(React.useMemo(() => ({ selectedActionTargets }), [selectedActionTargets]));
     const label = t('inbox.bulk.selected', { count });
@@ -91,19 +95,37 @@ export function InboxSelectionBar({ store, model, placement }: { store: HappierL
             store.setSelectedKeys([...store.getSnapshot().selectedKeys].filter(key => !succeeded.has(key)));
         } finally { setBusy(false); }
     };
+    // A verb says for how many of the picked rows it does something, unless that is all of them.
+    const labelFor = (label: string, fits: number) => fits === count ? label : t('answerTogether.someOf', { label, fits, total: count });
+    const later = async () => {
+        const write = (remindAt: number | null, signal?: AbortSignal) => writeLaterResult(async () => {
+            const results = await Promise.allSettled(targets.later.map(target => target.kind === 'notice'
+                ? model.setAccountNoticeReminder(target.entry, remindAt, signal) : model.setReminder(target.session, remindAt, signal)));
+            const done = new Set(targets.later.filter((_, i) => results[i]?.status === 'fulfilled').map(target => target.key));
+            store.setSelectedKeys([...store.getSnapshot().selectedKeys].filter(key => !done.has(key)));
+            for (const result of results) if (result.status === 'rejected') throw result.reason;
+        });
+        await showLaterChoices({ wording: 'later', current: null, canSchedule: true, canClear: false, bind: () => ({ schedule: write, clear: signal => write(null, signal) }) });
+    };
     const readReason = targets.sessions.length === 0 ? t('inbox.bulk.readUnavailable')
         : targets.sessions.every(({ target }) => model.readUnavailableReasonBySessionAddress.has(target.key))
             ? model.readUnavailableReasonBySessionAddress.get(targets.sessions[0]!.target.key) : undefined;
     // A verb that applies to some rows runs on those. Keep a disabled read verb when none applies, so the
     // selection still explains what it can do rather than leaving an empty action bar.
     return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.inbox} testID="inbox.selection" placement={placement} visible={count > 0} label={label} count={count}
-        status={targets.sessions.length === 0 && targets.notices.length === 0 ? readReason : undefined} statusTestID="inbox.selection.reason"
+        status={targets.sessions.length === 0 && targets.notices.length === 0 && targets.questions.length === 0 ? readReason : undefined} statusTestID="inbox.selection.reason"
         dismiss={{ label: t('common.cancel'), onPress: store.exit }} actions={[
-            ...(targets.sessions.length > 0 || targets.notices.length === 0 ? [{ id: 'read', testID: 'inbox.selection.read', label: t('inbox.bulk.read'),
+            ...(targets.questions.length > 0 ? [{ id: 'answer', testID: 'inbox.selection.answer', label: labelFor(t('answerTogether.together'), targets.counts.questions),
+                renderIcon: (color: string, size: number) => <Icon name="check-circle" size={size} color={color} />,
+                disabled: busy, emphasis: 'primary' as const, onPress: () => answerQuestions(targets.questions) }] : []),
+            ...(targets.later.length > 0 ? [{ id: 'later', testID: 'inbox.selection.later', label: labelFor(t('sessionsList.reminders.later'), targets.counts.later),
+                renderIcon: (color: string, size: number) => <Icon name="clock" size={size} color={color} />,
+                disabled: busy, onPress: later }] : []),
+            ...(targets.sessions.length > 0 || targets.notices.length === 0 && targets.questions.length === 0 ? [{ id: 'read', testID: 'inbox.selection.read', label: labelFor(t('inbox.bulk.read'), targets.counts.sessions || count),
                 renderIcon: (color: string, size: number) => <Icon name="envelope-open" size={size} color={color} />,
                 disabled: busy || Boolean(readReason), accessibilityLabel: readReason,
                 onPress: read }] : []),
-            ...(targets.notices.length > 0 ? [{ id: 'dismiss', testID: 'inbox.selection.dismiss', label: t('inbox.bulk.dismiss'),
+            ...(targets.notices.length > 0 ? [{ id: 'dismiss', testID: 'inbox.selection.dismiss', label: labelFor(t('inbox.bulk.dismiss'), targets.counts.notices),
                 renderIcon: (color: string, size: number) => <Icon name="bell-slash" size={size} color={color} />,
                 disabled: busy, emphasis: 'destructive' as const, onPress: dismiss }] : []),
         ]} />;

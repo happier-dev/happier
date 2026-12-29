@@ -706,6 +706,31 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         expect(withPermission.findByType(InboxRelativeTime).props.timestamp).toBe(approval.createdAt);
     });
 
+    it('lets no press reach a row’s answers while a set is being chosen', async () => {
+        const { InboxRowSelectionScope } = await import('./InboxSelection');
+        const { createHappierListMultiSelectionStore } = await import('@happier-dev/plugin-ui/presentation');
+        const { StyleSheet } = await import('react-native');
+        const model = createModel();
+        const work = model.workGroups.flatMap(group => group.items)
+            .find(item => item.kind === 'session' && item.entry.candidate.session.id === 'worker');
+        if (work?.kind !== 'session') throw new Error('Missing Session in Inbox test fixture');
+        const question = { id: 'question', tool: 'AskUserQuestion', createdAt: NOW - 300_000,
+            kind: 'user_action' as const, arguments: {}, questionV1: { mode: 'wait' as const, lasting: false } };
+        const item = { key: 'row' };
+        const store = createHappierListMultiSelectionStore({ scopeKey: 'home', visibleOrderedKeys: [item.key] });
+        const screen = await renderScreen(<InboxRowSelectionScope item={item} store={store}>
+            <InboxWorkItemRow item={{ ...work, entry: { ...work.entry, pendingPermissions: [], pendingUserActions: [question] } }}
+                identityDisplay="auto" spansHomes={false} workflowServerId={null} settle={model.settle} setReminder={model.setReminder}
+                presentation="screen" navigate={() => {}} />
+        </InboxRowSelectionScope>, { wrapper: PagePresentation });
+        const pointerEvents = () => StyleSheet.flatten(screen.findByTestId('inbox.session_attention.requests')!.props.style)?.pointerEvents;
+        expect(pointerEvents()).toBeUndefined();
+        await act(async () => { store.toggle(item.key); });
+        expect(pointerEvents()).toBe('none');
+        await act(async () => { store.exit(); });
+        expect(pointerEvents()).toBeUndefined();
+    });
+
     it('shows a snoozed session quietly in Updates with its time and the row menu', async () => {
         const { InboxContent } = await import('./InboxContent');
         const { tree } = await renderScreen(<InboxContent model={createModel()} view="updates" />);
@@ -1305,7 +1330,7 @@ it('offers only the verbs that apply to the selection, as plain words', async ()
     await startSelection(screen, readyRow('ready-a'));
     const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
     expect(screen.findByType(SelectionActionBar).props.actions.map((action: { id: string; label: string }) => [action.id, action.label]))
-        .toEqual([['read', 'inbox.bulk.read']]);
+        .toEqual([['later', 'sessionsList.reminders.later'], ['read', 'inbox.bulk.read']]);
 });
 
 it('keeps Mark read visible with a disabled reason when selected Updates are already read', async () => {

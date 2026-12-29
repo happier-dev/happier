@@ -1,0 +1,75 @@
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { questionSet, useQuestionSet, type QuestionSetMember } from '@/components/tools/renderers/workflow/questionSet';
+import { retainQuestionForm } from '@/components/tools/renderers/workflow/useQuestionForm';
+import { renderScreen } from '@/dev/testkit';
+import type { CustomModalChromeConfig } from '@/modal/types';
+import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { AnswerTogetherSheet } from './AnswerTogetherSheet';
+
+const execute = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
+    createFrontDoorActionExecute: () => execute,
+}));
+
+const scope = { serverId: 'answer-together-sheet', accountId: 'answer-together-person' };
+function member(key: string): QuestionSetMember {
+    return { key, address: { serverId: scope.serverId, sessionId: 'asking-session' }, sessionTitle: 'Asking Session',
+        request: { kind: 'user_action', tool: 'AskUserQuestion', id: key, createdAt: 123,
+            arguments: { questions: [{ question: 'Where?' }] } } };
+}
+
+function Sheet() {
+    const set = useQuestionSet();
+    const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
+    const onClose = React.useCallback(() => {}, []);
+    return <>
+        <AnswerTogetherSheet set={set} setChrome={setChrome} initialView="one" onClose={onClose}
+            renderQuestion={() => null} onOpenAsker={() => {}} />
+        {chrome?.kind === 'card' ? chrome.footer : null}
+    </>;
+}
+
+afterEach(async () => {
+    await React.act(async () => { questionSet.close(); });
+    execute.mockReset();
+});
+
+it('skips before Check, sends the ready rows, retries only the refusal, and adds arrivals only on request', async () => {
+    captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+    const skipped = member('skipped');
+    const sent = member('sent');
+    const refused = member('refused');
+    const arrival = member('arrival');
+    questionSet.start([skipped, sent, refused]);
+    questionSet.syncOpen([skipped, sent, refused]);
+    for (const row of [sent, refused]) {
+        const form = retainQuestionForm(scope, row.address.sessionId, row.request);
+        form.update(state => ({ ...state, freeformAnswers: new Map([[0, row.key]]) }));
+        form.dispose();
+    }
+    execute.mockImplementation(async (_actionId, input) => input.requestId === refused.key
+        ? { ok: false, errorCode: 'permission_response_rejected', error: 'The answer was refused' }
+        : { ok: true, result: { ok: true } });
+    const screen = await renderScreen(<Sheet />);
+    await screen.pressByTestIdAsync('answer-together.skip');
+    expect(questionSet.readState().entries[0]?.skipped).toBe(true);
+    await screen.pressByTestIdAsync('answer-together.next');
+    await screen.pressByTestIdAsync('answer-together.next');
+    expect(screen.findByTestId('answer-together.check')).toBeTruthy();
+
+    await screen.pressByTestIdAsync('answer-together.send');
+    expect(execute.mock.calls.map(([, input]) => input.requestId)).toEqual([sent.key, refused.key]);
+    expect(screen.findByTestId('answer-together.try-again:sent')).toBeFalsy();
+    execute.mockResolvedValue({ ok: true, result: { ok: true } });
+    await screen.pressByTestIdAsync('answer-together.try-again:refused');
+    expect(execute.mock.calls.map(([, input]) => input.requestId)).toEqual([sent.key, refused.key, refused.key]);
+
+    await React.act(async () => { questionSet.syncOpen([skipped, sent, refused, arrival]); });
+    expect(screen.findByTestId('answer-together.row:arrival')).toBeFalsy();
+    await screen.pressByTestIdAsync('one-by-one.add-arrived');
+    expect(screen.findByTestId('answer-together.row:arrival')).toBeTruthy();
+    expect(execute).toHaveBeenCalledTimes(3);
+});

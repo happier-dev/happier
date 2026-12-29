@@ -242,7 +242,7 @@ export function isPublicRouteForUnauthenticated(segments: string[]): boolean {
     first === 'dev' &&
     (normalized[1] === 'cloud-compute' || normalized[1] === 'soft-surfaces' || normalized[1] === 'bots-sidebars' || normalized[1] === 'glyphs' || normalized[1] === 'first-open'
       || normalized[1] === 'personal-home-setup' || normalized[1] === 'account-devices'
-      || normalized[1] === 'pet-faces' || normalized[1] === 'action-confirmations' || normalized[1] === 'inbox-states' || normalized[1] === 'home'
+      || normalized[1] === 'pet-faces' || normalized[1] === 'action-confirmations' || normalized[1] === 'inbox-states' || normalized[1] === 'answer-together' || normalized[1] === 'home'
       || normalized[1] === 'workflow-run') &&
     normalized.length === 2
   )

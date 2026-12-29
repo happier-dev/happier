@@ -23,6 +23,7 @@ import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySu
 import { InboxSessionAttentionHeader } from './InboxSessionAttentionHeader';
 import { readQuickQuestion } from '@/activity/presentation/questionSummary';
 import { InboxQuickQuestion } from '@/components/inbox/questions/InboxQuickQuestion';
+import { useInboxRowSelection } from '@/components/inbox/InboxSelection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
@@ -68,6 +69,8 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     const isRecordingVisible = useSessionRecordingVisibility();
     const recordingVisible = isRecordingVisible({ sessionId: session.id, serverId: props.serverId });
     const statusOnly = !recordingVisible || isInboxSessionStatusOnly(session, props.serverId);
+    // While a set is being chosen, a press on an answer would send it: the answers rest until then.
+    const selecting = useInboxRowSelection().isSelectionMode;
     const pendingPrompt = React.useMemo(() => !statusOnly && props.requestSession ? {
         session: props.requestSession,
         requests: { permissionRequests: props.permissionRequests, userActionRequests: props.userActionRequests },
@@ -149,7 +152,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
 
             {/* A card whose requests cannot be shown yet is its header row alone, with no empty band under it. */}
             {stoppedWithPendingRequests || (!statusOnly && (props.permissionRequests.length > 0 || props.userActionRequests.length > 0)) ? (
-            <View style={[styles.items, pageSection ? styles.pageSheetItems : null]}>
+            <View testID="inbox.session_attention.requests" style={[styles.items, pageSection ? styles.pageSheetItems : null, selecting ? styles.resting : null]}>
                 {stoppedWithPendingRequests ? (
                     <View testID="inbox.session_attention.stopped" style={styles.stoppedRow}>
                         <Text style={styles.stoppedText}>{t('inbox.stoppedResumeToAnswer')}</Text>
@@ -214,6 +217,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
 });
 
 const styles = StyleSheet.create((theme) => ({
+    resting: { opacity: 0.5, pointerEvents: 'none' },
     items: {
         gap: theme.space.s12,
         paddingHorizontal: theme.space.s16,
