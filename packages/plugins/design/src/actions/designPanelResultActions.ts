@@ -358,7 +358,12 @@ export const designPanelResultActions = {
                 reviews.push({ variant, variantIndex, basis: rendered.has(key) ? 'rendered' : 'structure',
                     notes: projectNotePublications(variant, frames, notes).map(note => ({ note, variantIndex })) });
             }
-            if (unreviewed.length) return { variants, critique: { status: 'failed', reason: 'design_content_unavailable', reviews, unreviewed } };
+            if (unreviewed.length) {
+                const missing = new Set(unreviewed);
+                const missed = variants.flatMap(row => row.status === 'completed'
+                    && (missing.has(row.index) || remaining.has(designPanelVariantRevisionKey(row.results.variant.variant))) ? [row.index] : []);
+                return { variants, critique: { status: 'failed', reason: 'design_content_unavailable', reviews, unreviewed: missed } };
+            }
             return { variants, critique: remaining.size === 0
                 ? { status: 'completed', reviews }
                 : { status: 'failed', reason: 'invalid_output', reviews } };

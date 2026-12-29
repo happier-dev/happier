@@ -120,6 +120,7 @@ it.each([
     { judge: 'large_mixed_candidates', allFailed: false },
     { judge: 'large_captured_candidates', allFailed: false },
     { judge: 'one_unreadable', allFailed: false },
+    { judge: 'omitted_with_unreadable', allFailed: false },
     { judge: 'invalid_with_unreadable', allFailed: false },
     { judge: 'failed', allFailed: false },
     { judge: 'rendered', allFailed: false },
@@ -223,7 +224,8 @@ it.each([
     const refOnly = judge === 'hallucinated_reference' || judge === 'seed_reference';
     const saveFails = judge === 'save_failed';
     const largeSeed = judge === 'large_seed';
-    const oneUnreadable = judge === 'one_unreadable' || judge === 'invalid_with_unreadable';
+    const omittedWithUnreadable = judge === 'omitted_with_unreadable';
+    const oneUnreadable = judge === 'one_unreadable' || judge === 'invalid_with_unreadable' || omittedWithUnreadable;
     const mixedCandidates = judge === 'large_mixed_candidates';
     const twoStructuralCandidates = judge === 'large_candidates' || mixedCandidates || oneUnreadable;
     const savedRevision = { headerVersion: signedHome || largeSeed ? 1 : 2, bodyVersion: 1 };
@@ -624,7 +626,7 @@ it.each([
     const muse = { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } } as const;
     const judgeAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
     const engines = ['meta/muse-spark-1.3-contributor', 'meta/muse-spark-1.2-contributor',
-        ...(arriving || largeCapturedCandidates ? ['meta/muse-spark-1.3-contributor'] : [])]
+        ...(arriving || largeCapturedCandidates || omittedWithUnreadable ? ['meta/muse-spark-1.3-contributor'] : [])]
         .map(modelId => ({ agentTarget: muse, modelSelection: {
             v: 2, updatedAt: 1, ref: { source: 'team_resource', agentTargetKey: 'agent:happier.agent.muse/muse',
                 modelId, teamId: 'design-team', resourceId: 'muse-share', expectedResourceRevision: 7, deliveryMode: 'brokered' },
@@ -928,9 +930,10 @@ it.each([
                         expect(params.input.imageInputs).toHaveLength(1);
                     }
                     expect(visible).toEqual(oneUnreadable ? [...saved.keys()].slice(1) : [...saved.keys()]);
-                    judgeResult = { reviews: visible.map(artifactId => {
+                    judgeResult = { reviews: (omittedWithUnreadable ? visible.slice(1) : visible).map(artifactId => {
                         const { variant } = candidate(artifactId);
-                        return { variant: judge === 'invalid_with_unreadable' ? { ...variant, artifactId: 'unadmitted' } : variant, notes: [] };
+                        return { variant: judge === 'invalid_with_unreadable' ? { ...variant, artifactId: 'unadmitted' } : variant,
+                            notes: omittedWithUnreadable ? [{ text: 'Keep the hierarchy.' }] : [] };
                     }) };
                     return detachedJudge(params);
                 }
@@ -1798,6 +1801,18 @@ it.each([
     if (shouldCritique) {
         if (judge === 'invalid_with_unreadable') {
             expect(summary.critique).toEqual({ status: 'failed', reason: 'invalid_candidate_reference' });
+        } else if (omittedWithUnreadable) {
+            const [unreadable, omitted, reviewed] = [...saved.keys()];
+            const [first, second, third] = [unreadable, omitted, reviewed].map(id =>
+                summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === id)!.index);
+            const card = await openFinishedPanel(summary);
+            const names = [{ index: first, id: unreadable }, { index: second, id: omitted }].sort((a, b) => a.index - b.index)
+                .map(({ id }) => String(saved.get(id!)!.header.title));
+            await vi.waitFor(() => expect(card.element.textContent).toContain(`Not reviewed: ${names.join(', ')}.`));
+            await act(async () => card.tabs()[third]!.click());
+            await vi.waitFor(() => expect(card.notes().map(note => note.textContent)).toEqual([expect.stringContaining('Keep the hierarchy.')]));
+            expect(summary.critique).toMatchObject({ status: 'failed', reason: 'design_content_unavailable',
+                unreviewed: [first, second].sort((a, b) => a - b), reviews: [{ variantIndex: third }] });
         } else if (twoStructuralCandidates) {
             const reviews = candidates.flatMap(({ variant }) => {
                 if (judge === 'one_unreadable' && variant.artifactId === [...saved.keys()][0]) return [];
