@@ -709,6 +709,31 @@ describe('HomeAdministrationAccountScreen', () => {
         await waitForHomeGovernance(() => expect(routerBack).toHaveBeenCalled());
     });
 
+    it('shows the changed Team item count before retrying deletion with those IDs', async () => {
+        const team = { teamId: 'team-1', name: 'Studio', role: 'member' as const, status: 'active' as const, archived: false };
+        const items = ['private-first', 'private-next'].map(artifactId => ({ artifactId, teamId: team.teamId, kind: null }));
+        const home = await addAdministeredHome({ detail: { ...homeAccountDetailFixture('ada'), teams: [team] } });
+        let attempts = 0;
+        harness.answer(home, DELETE_PATH, { select: () => ++attempts < 3
+            ? { status: 409, body: { error: 'artifact_key_handoff_required', items: items.slice(0, attempts) } }
+            : { body: { status: 'deleted', unconfirmedExternalSteps: [] } } });
+        const screen = await renderAccount(home);
+        await screen.pressByTestIdAsync('home-account-delete');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(DELETE_PATH)).toHaveLength(3));
+
+        expect(harness.requestsFor(DELETE_PATH).map(request => request.input)).toEqual([
+            { accountId: 'ada' },
+            { accountId: 'ada', reviewedTeamArtifactIds: ['private-first'] },
+            { accountId: 'ada', reviewedTeamArtifactIds: ['private-first', 'private-next'] },
+        ]);
+        expect(modalState.confirms.slice(1).map(confirmation => confirmation.body)).toEqual([
+            expect.stringContaining('erasureTeamItemsRemoval(team=Studio,count=1,names='),
+            expect.stringContaining('erasureTeamItemsRemoval(team=Studio,count=2,names='),
+        ]);
+        expect(modalState.confirms[2]?.options?.confirmText).toBe('homeGovernance.erasureDeleteAnyway');
+        expect(routerBack).toHaveBeenCalled();
+    });
+
     it('requires renewed resource consent and deletes only the same person on the originally captured Home', async () => {
         const home = await addAdministeredHome();
         const resources = [createManagedResourceDependencyFixture(7), createManagedResourceDependencyFixture(8)];

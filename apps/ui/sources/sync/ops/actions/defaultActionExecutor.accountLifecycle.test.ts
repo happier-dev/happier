@@ -132,11 +132,12 @@ describe('Account leaving Action admission', () => {
                         ...(query.get('teamContentLoss') === 'v1' ? { teamEnvironmentsLosingContent: [
                             { environmentId: 'docs-live', projectName: 'Docs', environmentContent: ref('open-content') },
                             { environmentId: 'store-live', projectName: 'Store', environmentContent: ref('stale-content'), environmentRemoved: true },
+                            ...(query.get('teamContentItems') === 'v1' ? [{ artifactId: 'runbook-id', teamName: 'On-call' }] : []),
                         ] } : {}),
                     });
                 },
                 readArtifactHeaders: async ids => ids.map(id => {
-                    const title = id === 'open-content' ? 'Production' : 'Stale title';
+                    const title = id === 'open-content' ? 'Production' : id === 'runbook-id' ? 'Runbook' : 'Stale title';
                     return { status: 'fulfilled', value: { id, rawHeader: { kind: 'deployment-environment.v1', title }, title,
                         isDecrypted: true, headerVersion: id === 'open-content' ? 3 : 2, bodyVersion: 2, seq: 1, createdAt: 0, updatedAt: 0 } };
                 }),
@@ -148,13 +149,18 @@ describe('Account leaving Action admission', () => {
                 expect(shown.summary).toContain('Store will be removed from the Team, because nobody else can open its settings. What it runs stays on its computer or platform.');
                 expect(shown.summary).not.toContain('Store will lose some deployment content');
                 expect(shown.summary).toContain('go back and share access with a member who can manage the Project Source');
+                expect(shown.summary).toContain('On-call · Runbook will be deleted from the Team because nobody else can open it.');
+                expect(shown.summary).toContain('To keep an item, go back and share it with someone in the Team.');
                 expect(shown.summary).toContain('Store will lose its connection to your computer.');
                 expect(shown.summary).toContain('A Team Environment will lose its connection to your computer.');
                 expect(shown.summary).not.toContain('Stale title');
                 expect(shown.summary).not.toContain('private-environment');
                 return true;
             },
-            accountLifecycleAction: async () => ({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } }),
+            accountLifecycleAction: async ({ context }) => {
+                expect(context.accountErasureConsent?.reviewedTeamArtifactIds).toEqual(['runbook-id']);
+                return { ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } };
+            },
         }));
         await expect(executor.execute(actionId, actionArgs, { surface: 'ui', authority: 'present_user',
             actionCaller: { kind: 'host' }, serverId: actionArgs.serverId, expectedAccountId: actionArgs.accountId }))

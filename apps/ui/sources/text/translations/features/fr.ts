@@ -8981,6 +8981,12 @@ const fr: typeof en = {
     erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
         `${name || "Un environnement de l’équipe"} sera retiré de l’équipe, car personne d’autre ne peut ouvrir ses paramètres. Ce qui y tourne reste sur son ordinateur ou sa plateforme.`,
     erasureTeamEnvironmentContentLossHelp: "Pour conserver ce contenu, revenez en arrière et partagez-le avec une personne qui peut gérer la source du projet. Si vous continuez, le contenu que l’équipe ne peut toujours pas ouvrir sera supprimé.",
+    erasureTeamItemRemoval: ({ name }: { name: string }) => `${name} sera supprimé de l’équipe, car personne d’autre ne peut l’ouvrir.`,
+    erasureTeamItemRemovalHelp: "Pour conserver un élément, revenez en arrière et partagez-le avec une personne de l’équipe.",
+    erasureSuspendedTeamMembers: "Les membres suspendus de l’équipe ne comptent pas parmi les personnes qui peuvent ouvrir ces éléments.",
+    erasureDeleteAnyway: "Supprimer quand même",
+    erasureTeamItemsRemoval: ({ team, count, names }: { team: string; count: number; names: string }) =>
+        `${count} éléments chiffrés de l’équipe ${team} seront supprimés parce que personne d’autre ne peut les ouvrir.${names ? ` (${names})` : ''}`,
     erasureReviewUnavailableTitle: "Impossible de vérifier ce qui sera supprimé",
     erasureReviewUnavailable: "Impossible de vérifier quels environnements partagés seraient supprimés. Réessaie.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} tourne sur ${platform}.`,

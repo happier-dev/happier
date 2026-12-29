@@ -8980,6 +8980,12 @@ const ru: typeof en = {
     erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
         `${name || "Окружение команды"} будет удалено из команды, потому что никто другой не может открыть его настройки. То, что в нём запущено, останется на компьютере или платформе.`,
     erasureTeamEnvironmentContentLossHelp: "Чтобы сохранить содержимое, вернитесь назад и предоставьте доступ участнику, который может управлять источником проекта. Если продолжить, содержимое, которое команда всё ещё не может открыть, будет удалено.",
+    erasureTeamItemRemoval: ({ name }: { name: string }) => `Элемент «${name}» будет удалён из команды, потому что никто другой не может его открыть.`,
+    erasureTeamItemRemovalHelp: "Чтобы сохранить элемент, вернитесь назад и поделитесь им с кем-нибудь из команды.",
+    erasureSuspendedTeamMembers: "Участники команды с приостановленным доступом не учитываются.",
+    erasureDeleteAnyway: "Всё равно удалить",
+    erasureTeamItemsRemoval: ({ team, count, names }: { team: string; count: number; names: string }) =>
+        `Из команды «${team}» будут удалены зашифрованные элементы (${count}), которые больше никто не может открыть.${names ? ` (${names})` : ''}`,
     erasureReviewUnavailableTitle: "Не удалось проверить, что будет удалено",
     erasureReviewUnavailable: "Не удалось проверить, какие общие окружения будут удалены. Попробуйте ещё раз.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} работает на ${platform}.`,

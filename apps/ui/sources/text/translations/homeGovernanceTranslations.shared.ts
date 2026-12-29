@@ -221,6 +221,12 @@ export const en = {
     erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
         `${name || "A Team Environment"} will be removed from the Team, because nobody else can open its settings. What it runs stays on its computer or platform.`,
     erasureTeamEnvironmentContentLossHelp: 'To keep content the Team can use, go back and share access with a member who can manage the Project Source. Content the Team still cannot open is deleted if you continue.',
+    erasureTeamItemRemoval: ({ name }: { name: string }) => `${name} will be deleted from the Team because nobody else can open it.`,
+    erasureTeamItemRemovalHelp: "To keep an item, go back and share it with someone in the Team.",
+    erasureSuspendedTeamMembers: "Suspended Team members don’t count as able to open these items.",
+    erasureDeleteAnyway: "Delete anyway",
+    erasureTeamItemsRemoval: ({ team, count, names }: { team: string; count: number; names: string }) =>
+        `${count} encrypted ${count === 1 ? 'item' : 'items'} in ${team} will be deleted because nobody else can open ${count === 1 ? 'it' : 'them'}.${names ? ` (${names})` : ''}`,
     erasureReviewUnavailableTitle: 'Could not check what will be deleted',
     erasureReviewUnavailable: 'Could not check which shared Environments would be deleted. Try again.',
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} runs on ${platform}.`,

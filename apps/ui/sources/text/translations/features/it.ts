@@ -8956,6 +8956,12 @@ const it: typeof en = {
     erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
         `${name || "Un ambiente del team"} verrà rimosso dal team perché nessun altro può aprirne le impostazioni. Ciò che esegue resta sul suo computer o sulla sua piattaforma.`,
     erasureTeamEnvironmentContentLossHelp: "Per conservare i contenuti, torna indietro e condividili con un membro che può gestire la fonte del progetto. Se continui, i contenuti che il team non riesce ancora ad aprire verranno eliminati.",
+    erasureTeamItemRemoval: ({ name }: { name: string }) => `${name} verrà eliminato dal team perché nessun’altra persona può aprirlo.`,
+    erasureTeamItemRemovalHelp: "Per conservare un elemento, torna indietro e condividilo con qualcuno del team.",
+    erasureSuspendedTeamMembers: "I membri sospesi del team non contano tra chi può aprire questi elementi.",
+    erasureDeleteAnyway: "Elimina comunque",
+    erasureTeamItemsRemoval: ({ team, count, names }: { team: string; count: number; names: string }) =>
+        `${count} elementi cifrati del team ${team} verranno eliminati perché nessun altro può aprirli.${names ? ` (${names})` : ''}`,
     erasureReviewUnavailableTitle: "Impossibile verificare cosa verrà eliminato",
     erasureReviewUnavailable: "Impossibile verificare quali ambienti condivisi verrebbero eliminati. Riprova.",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} gira su ${platform}.`,

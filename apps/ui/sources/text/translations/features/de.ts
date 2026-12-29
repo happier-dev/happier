@@ -8957,6 +8957,12 @@ const de: typeof en = {
     erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
         `${name || "Eine Team-Umgebung"} wird aus dem Team entfernt, weil sonst niemand seine Einstellungen öffnen kann. Was dort läuft, bleibt auf dem Computer oder der Plattform.`,
     erasureTeamEnvironmentContentLossHelp: "Wenn das Team Inhalte behalten soll, gehe zurück und teile den Zugriff mit einer Person, die die Projektquelle verwalten kann. Wenn du fortfährst, werden Inhalte gelöscht, die das Team weiterhin nicht öffnen kann.",
+    erasureTeamItemRemoval: ({ name }: { name: string }) => `${name} wird aus dem Team gelöscht, weil niemand sonst es öffnen kann.`,
+    erasureTeamItemRemovalHelp: "Wenn du ein Element behalten möchtest, gehe zurück und teile es mit jemandem im Team.",
+    erasureSuspendedTeamMembers: "Gesperrte Teammitglieder zählen nicht als Personen, die diese Elemente öffnen können.",
+    erasureDeleteAnyway: "Trotzdem löschen",
+    erasureTeamItemsRemoval: ({ team, count, names }: { team: string; count: number; names: string }) =>
+        `${count} verschlüsselte Elemente im Team ${team} werden gelöscht, weil sie niemand sonst öffnen kann.${names ? ` (${names})` : ''}`,
     erasureReviewUnavailableTitle: "Es ließ sich nicht prüfen, was gelöscht wird",
     erasureReviewUnavailable: "Es ließ sich nicht prüfen, welche geteilten Umgebungen gelöscht würden. Versuche es erneut.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} läuft auf ${platform}.`,

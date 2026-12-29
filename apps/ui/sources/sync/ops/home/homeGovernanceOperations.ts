@@ -193,13 +193,16 @@ export async function deleteHomeAccount(params: Readonly<{
     scope: ServerAccountScope;
     accountId: string;
     managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
+    reviewedTeamArtifactIds?: readonly string[];
     signal?: AbortSignal;
     onApprovalPending?: (approval: ActionApprovalRegistration) => void;
 }>): Promise<HomeGovernanceMutationOutcome> {
     const input = { accountId: params.accountId,
+        ...(params.reviewedTeamArtifactIds?.length ? { reviewedTeamArtifactIds: params.reviewedTeamArtifactIds } : {}),
         ...(params.managedResourceDispositions ? { managedResourceDispositions: params.managedResourceDispositions } : {}),
     };
     const execute = () => executeHomeAction({ scope: params.scope, actionId: 'home.accounts.delete', input,
+        ...(params.reviewedTeamArtifactIds?.length ? { approval: 'surface_confirmed' } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     });
     const outcome = params.onApprovalPending

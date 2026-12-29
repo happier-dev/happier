@@ -3,6 +3,7 @@ import { DeploymentArtifactContentReferenceV1Schema, hasDeploymentArtifactConten
   RetainedDeploymentArtifactContentReferenceV1Schema, type RetainedDeploymentArtifactContentReferenceV1, type OpenedDeploymentArtifactV1 } from '../deployments/deploymentArtifactContentReferenceV1.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
 import { ManagedResourceDependencyV1Schema } from '../machines/managed/managedResourceDependencyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AccountErasureStoreCancellationV1Schema, accountErasureRemainingDeploymentFieldsV1, accountErasureReviewUnavailable,
@@ -16,10 +17,12 @@ export const ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 = '/v1/auth/account/delete/pre
 export const ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1 = 'shared-environments-v1' as const;
 export const ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1 = 'v1' as const;
 export const ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1 = 'v1' as const;
+export const ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1 = 'v1' as const;
 export const AccountErasurePreviewQueryV1Schema = lazyZodSchema(() => z.object({
   detail: z.optional(z.string()),
   teamComputerLoss: z.optional(z.string()),
   teamContentLoss: z.optional(z.string()),
+  teamContentItems: z.optional(z.string()),
 }));
 
 /** The Home provides scope and counts. The owner opens Environment names via their Artifact keys. */
@@ -39,12 +42,15 @@ export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.stric
     projectName: z.string(),
     environmentContent: z.nullable(RetainedDeploymentArtifactContentReferenceV1Schema),
   }))),
-  teamEnvironmentsLosingContent: z.optional(z.array(z.strictObject({
-    environmentId: DeploymentIdentifierV1Schema,
-    projectName: z.string(),
-    environmentRemoved: z.optional(z.literal(true)),
-    environmentContent: z.nullable(RetainedDeploymentArtifactContentReferenceV1Schema),
-  }))),
+  teamEnvironmentsLosingContent: z.optional(z.array(z.union([
+    z.strictObject({
+      environmentId: DeploymentIdentifierV1Schema,
+      projectName: z.string(),
+      environmentRemoved: z.optional(z.literal(true)),
+      environmentContent: z.nullable(RetainedDeploymentArtifactContentReferenceV1Schema),
+    }),
+    z.strictObject({ artifactId: z.string().check(z.minLength(1)), teamName: z.string() }),
+  ]))),
 }));
 export type AccountErasurePreviewResponseV1 = z.infer<typeof AccountErasurePreviewResponseV1Schema>;
 
@@ -54,9 +60,12 @@ export async function openAccountErasureReviewV1(preview: AccountErasurePreviewR
   const remaining = preview.remainingDeployments ?? [];
   const teamComputerLoss = preview.teamEnvironmentsLosingOwnComputer ?? [];
   const teamContentLoss = preview.teamEnvironmentsLosingContent ?? [];
+  const environmentLoss = teamContentLoss.filter(row => 'environmentId' in row);
+  const itemsEnding = teamContentLoss.filter(row => 'artifactId' in row);
   const contents = [...preview.sharedEnvironments, ...remaining.flatMap(row => [row.environmentContent, row.targetContent]),
-    ...[...teamComputerLoss, ...teamContentLoss].flatMap(({ environmentContent }) => environmentContent ? [environmentContent] : [])];
-  const ids = [...new Set(contents.filter(hasDeploymentArtifactContentV1).map(content => content.contentArtifactId))];
+    ...[...teamComputerLoss, ...environmentLoss].flatMap(({ environmentContent }) => environmentContent ? [environmentContent] : [])];
+  const ids = [...new Set([...contents.filter(hasDeploymentArtifactContentV1).map(content => content.contentArtifactId),
+    ...itemsEnding.map(({ artifactId }) => artifactId)])];
   const headers = new Map((ids.length ? await readHeaders(ids) : []).map(artifact => [artifact.artifactId, artifact]));
   const readTitle = (content: RetainedDeploymentArtifactContentReferenceV1 | null, kind: string) => {
     if (!content || !hasDeploymentArtifactContentV1(content)) return '';
@@ -86,7 +95,11 @@ export async function openAccountErasureReviewV1(preview: AccountErasurePreviewR
     displayName(projectName.trim(), readTitle(environmentContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1)));
   const teamEnvironmentsLosingContent: string[] = [];
   const teamEnvironmentsEnding: string[] = [];
-  for (const { projectName, environmentContent, environmentRemoved } of teamContentLoss) {
+  const teamItemsEnding = itemsEnding.map(({ artifactId, teamName }) => {
+    const header = readRecord(headers.get(artifactId)?.header);
+    return { artifactId, name: displayName(teamName.trim(), readNonEmptyString(header.title) ?? readNonEmptyString(header.name) ?? artifactId) };
+  });
+  for (const { projectName, environmentContent, environmentRemoved } of environmentLoss) {
     const names = environmentRemoved ? teamEnvironmentsEnding : teamEnvironmentsLosingContent;
     names.push(displayName(projectName.trim(), readTitle(environmentContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1)));
   }
@@ -98,6 +111,7 @@ export async function openAccountErasureReviewV1(preview: AccountErasurePreviewR
       ...(teamEnvironmentsLosingContent.length ? { teamEnvironmentsLosingContent } : {}),
       ...(teamEnvironmentsLosingOwnComputer.length ? { teamEnvironmentsLosingOwnComputer } : {}),
     } } : {}),
+    ...(teamItemsEnding.length ? { teamItemsEnding } : {}),
     ...(preview.storeCancellations ? { storeCancellations: preview.storeCancellations } : {}),
     ...(remainingDeployments.length ? { remainingDeployments } : {}) };
 }

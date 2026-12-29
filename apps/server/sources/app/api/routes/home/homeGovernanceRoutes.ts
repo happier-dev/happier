@@ -368,6 +368,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
             const result = await deleteAccountForErasure({
                 accountId: request.body.accountId,
                 managedResourceDispositions: request.body.managedResourceDispositions,
+                reviewedTeamArtifactIds: request.body.reviewedTeamArtifactIds,
                 actor: { kind: "home_administration", actorAccountId: request.userId },
             });
             if (result.status === "disabled_pending_completion") return await reply.send(result);

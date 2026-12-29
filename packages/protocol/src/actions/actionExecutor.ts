@@ -125,7 +125,7 @@ import { resolveBoundSessionSecretRequestTarget } from './executor/sessionSecret
 import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestStatus.js';
 import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInput.js';
 export { buildActionExecuteResultFromRecordedApprovalExecution, classifyApprovalExecutionOriginCurrentness } from './executor/approvalResults.js';
-import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema } from '../auth/accountErasureReviewBindingV1.js';
+import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema, readConfirmedAccountErasureConsentV1 } from '../auth/accountErasureReviewBindingV1.js';
 import { listPendingScmDiscard, prepareScmApproval } from './specs/scmApproval.js';
 import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest, prepareSessionHookInstallReview } from './executor/approvalPreparation.js';
 export { buildApprovalPreviewSummary, projectPreparedActionOperation } from './executor/approvalPreparation.js';
@@ -3237,7 +3237,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(request.v === 2 && request.launchProfile ? { approvedLaunchProfile: request.launchProfile } : {}),
       ...(origin?.success && originIsCurrent && request.v === 2
         && request.status === 'approved' && isApprovalRequestExecutionApproved(request)
-        ? { approvedActionReplay: { artifactId: args.artifactId,
+        ? {
+          ...(actionId === ACCOUNT_DELETE_ACTION_ID_V1 ? { accountErasureConsent: readConfirmedAccountErasureConsentV1(request.preview) } : {}),
+          approvedActionReplay: { artifactId: args.artifactId,
           ...(scopedRequesterSessionStart ? { scopedRequesterSessionStart: true as const } : {}),
           ...(actionId && sessionFieldBasis?.success ? { sessionStateFieldBasis: { actionId, basis: sessionFieldBasis.data } } : {}),
           ...(actionId && request.environmentApprovalScope !== undefined ? {
@@ -3644,7 +3646,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const { [verifiedDaemonReplayHome]: _parentReplayHome, [admittedUsageReadChild]: _parentUsageChild,
       bypassApprovals: _parentBypass, presentUserConfirmation: _parentConfirmation,
       projectSetupSetRootInput: _parentSetupRoot,
-      presentUserApproval: _parentApproval, approvedActionReplay: _parentReplay,
+      presentUserApproval: _parentApproval, approvedActionReplay: _parentReplay, accountErasureConsent: _parentErasureConsent,
       hostReviewedChild: _parentReviewedChild, admittedHostReviewedChildren: _parentReviewedChildren,
       actionAutomationAdmission: _parentAutomationAdmission,
       prepareAdmittedExecutionOrigin: _parentExecutionOrigin,
@@ -6265,14 +6267,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             // the admitted invocation, just as blocking approvals do.
             const executionInput = spec.approvalInputCustody === 'live_only' ? admittedInput
               : policyReview.confirmedSetupInput ?? confirmationInput;
-            const erasureReview = actionId === ACCOUNT_DELETE_ACTION_ID_V1
-              ? AccountErasureReviewV1Schema.safeParse(readRecord(policyReview.preview).accountErasure) : null;
+            const erasureConsent = actionId === ACCOUNT_DELETE_ACTION_ID_V1
+              ? readConfirmedAccountErasureConsentV1(policyReview.preview) : undefined;
             const requesterDisclosure = readConfirmedRequesterDisclosureV1(policyReview.preview);
             const executionContext = { ...confirmedContext,
-              ...(requesterDisclosure ? { presentUserConfirmation: { actionId, requesterDisclosure } } : {}),
-              ...(erasureReview?.success && erasureReview.data.storeCancellations?.length ? {
-                presentUserConfirmation: { actionId, accountErasureStoreCancellationReviewed: true as const },
-              } : {}),
+              presentUserConfirmation: {
+                actionId,
+                ...(erasureConsent?.accountErasureStoreCancellationReviewed ? { accountErasureStoreCancellationReviewed: true as const } : {}),
+                ...(requesterDisclosure ? { requesterDisclosure } : {}),
+              },
+              ...(erasureConsent ? { accountErasureConsent: erasureConsent } : {}),
               ...(serviceStartReview?.ok ? { nativeServiceStartApproval: serviceStartReview.review } : {}),
               ...(pluginInstallReview ? { approvedActionReplay: { pluginInstallReview } } : {}),
               ...(requiredHandoffTargetApproval ? { handoffTargetReplacementApproval: requiredHandoffTargetApproval } : {}),

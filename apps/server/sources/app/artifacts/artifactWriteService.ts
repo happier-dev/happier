@@ -2419,6 +2419,20 @@ export async function deleteExpiredReviewArtifact(params: { artifactId: string; 
     });
 }
 
+/** Publish an admitted Artifact retirement to the people and views that could see it. */
+export async function publishArtifactRetirementInTx(tx: Tx, input: Readonly<{
+    artifactId: string; bodyVersion: number; recipients: Awaited<ReturnType<typeof markAccountsChanged>>;
+    workflowShareCreatorId?: string;
+}>): Promise<void> {
+    await tx.publicSessionShare.deleteMany({ where: {
+        workflowSourceArtifactId: input.artifactId,
+        ...(input.workflowShareCreatorId ? { createdByUserId: input.workflowShareCreatorId } : {}),
+    } });
+    afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId: input.artifactId }));
+    await publishWorkflowActionIndexChangedInTx(tx, { workflowId: input.artifactId,
+        recipients: input.recipients, admittedAccountIds: [], workflowRevision: input.bodyVersion, removed: true });
+}
+
 async function retireArtifact(params: {
     actorUserId?: string;
     artifactId: string;
@@ -2500,19 +2514,14 @@ async function retireArtifact(params: {
                     ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
                 }, data: { deletedAt } });
                 if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
-                await tx.publicSessionShare.deleteMany({ where: {
-                    workflowSourceArtifactId: artifactId,
-                    ...(actorUserId ? { createdByUserId: actorUserId } : {}),
-                } });
                 if (owner.kind === 'account') {
                     if (decodeArtifactKindV1(artifact.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
                         await withdrawBoundApiTokenGrantsInTx(tx, { accountId: owner.accountId, profileId: artifactId, cause: 'deleted', now: deletedAt });
                     }
                     await removeHostedDataViewsForArtifactInTx(tx, { viewArtifactId: artifactId, accountId: owner.accountId });
                 }
-                afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId }));
-                await publishWorkflowActionIndexChangedInTx(tx, { workflowId: artifactId,
-                    recipients: recipientCursors, admittedAccountIds: [], workflowRevision: artifact.bodyVersion, removed: true });
+                await publishArtifactRetirementInTx(tx, { artifactId, bodyVersion: artifact.bodyVersion,
+                    recipients: recipientCursors, workflowShareCreatorId: actorUserId });
                 if (owner.kind === 'account') await markApprovalSessionsChangedInTx(tx, owner.accountId, [artifact.approvalSessionId]);
             }
             return { ok: true as const, cursor, deletedAt, artifact, owner };

@@ -1,3 +1,5 @@
+import { AccountErasureConsentV1Schema } from '../auth/accountErasureReviewBindingV1.js';
+import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, isCurrentUiContextActionId, isSupporterHomeActionIdV1, SESSION_PENDING_EDIT_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
@@ -178,6 +180,7 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     })),
     externalActionTarget: z.optional(ExternalActionTargetV1Schema),
     admittedHostReviewedChildren: z.optional(AdmittedHostReviewedChildrenV1Schema),
+    accountErasureConsent: z.optional(AccountErasureConsentV1Schema),
   }),
 }).check(z.superRefine((request, ctx) => {
   const spec = getActionSpec(request.actionId);
@@ -188,6 +191,9 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     || (!legacySupporter && resolveActionExecutionPlacementForInput(spec, input.data, request.context.actionCaller, request.context.surface) !== 'client'
       && !requiresRequesterAppReview(spec, input.data, request.context.actionCaller, request.context.surface))) {
     ctx.addIssue({ code: 'custom', message: 'Invalid client Action', path: ['input'] });
+  }
+  if (request.context.accountErasureConsent && request.actionId !== ACCOUNT_DELETE_ACTION_ID_V1) {
+    ctx.addIssue({ code: 'custom', message: 'Account erasure consent belongs to Account deletion', path: ['context', 'accountErasureConsent'] });
   }
   const children = request.context.admittedHostReviewedChildren;
   if (request.context.sideChatUiRouteV1 && !isCurrentUiContextActionId(request.actionId)) {

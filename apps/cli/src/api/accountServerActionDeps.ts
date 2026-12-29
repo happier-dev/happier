@@ -13,7 +13,7 @@ import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/m
 import { openManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { externalActionHeaderRefusalFailure, refuseExternalActionHeaders, requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import axios from '@/api/client/credentialAxios';
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema, accountErasureReviewUnavailable,
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1, AccountErasurePreviewResponseV1Schema, accountErasureReviewUnavailable,
   openAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { QualifiedProviderAccountUsageOwnershipError } from '@/api/client/qualifiedConnectedAccountApi';
 import { type AxiosResponse } from 'axios';
@@ -2008,17 +2008,21 @@ export function createAccountServerActionDeps(input: Readonly<{
         return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       }
       try {
-        const response = await axios.get<unknown>(`${serverHttpBaseUrl}${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}`,
-          { headers: { Authorization: `Bearer ${input.token}` }, timeout: 15_000, signal: context.signal });
+        const response = await axios.get<unknown>(`${serverHttpBaseUrl}${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}`, {
+          params: { teamContentItems: ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1 },
+          headers: { Authorization: `Bearer ${input.token}` }, timeout: 15_000, signal: context.signal,
+        });
         const preview = AccountErasurePreviewResponseV1Schema.safeParse(response.data);
         if (!preview.success) return accountErasureReviewUnavailable();
+        const retiringTeamItems = new Set((preview.data.teamEnvironmentsLosingContent ?? []).flatMap(row => 'artifactId' in row ? [row.artifactId] : []));
         const review = await openAccountErasureReviewV1(preview.data, ids => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
           const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
           const store = createCredentialedAccountArtifactStore(credentials);
           const headers = await store.readHeaders(ids, { signal: context.signal, prepareRecipients: false });
           return headers.flatMap(result => {
             const artifact = result.status === 'fulfilled' ? result.value : null;
-            return artifact?.ownerAccountId === actor && typeof artifact.bodyVersion === 'number'
+            return artifact && !artifact.availability && typeof artifact.bodyVersion === 'number'
+              && (artifact.ownerAccountId === actor || retiringTeamItems.has(artifact.artifactId))
               ? [{ artifactId: artifact.artifactId, header: artifact.header,
                 revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }] : [];
           });

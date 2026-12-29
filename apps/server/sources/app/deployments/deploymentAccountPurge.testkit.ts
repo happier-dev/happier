@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
-import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
@@ -8,16 +8,23 @@ import { expect, it, vi } from 'vitest';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
-import { sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import * as privacyKit from 'privacy-kit';
 import { db } from '@/storage/db';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
+import { homeGovernanceRoutes } from '@/app/api/routes/home/homeGovernanceRoutes';
+import { HomeGovernanceErrorV1Schema } from '@happier-dev/protocol/home/governance';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { inTx } from '@/storage/inTx';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
-import { readArtifactRecipientCensusInTx, commitArtifactRecipientKeyEnvelopesInTx, readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { readArtifactRecipientCensusInTx, commitArtifactRecipientKeyEnvelopesInTx, readArtifactForCallerInTx, setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { deleteDeploymentEnvironmentInTx, removeAdmittedDeploymentEnvironmentInTx, unlinkDeploymentTargetInTx } from './deploymentDispositionService';
 import { deleteAutomation } from '@/app/automations/automationCrudService';
@@ -170,6 +177,137 @@ async function liveTeamDeploymentFixture(otherRole: 'owner' | 'member', contentO
 }
 
 export function deploymentAccountPurgeCases() {
+    it.each(['admin', 'member'] as const)('erases a Team %s, keeping items another member can open and retiring the rest', async departingRole => {
+        const f = await liveTeamDeploymentFixture('owner');
+        const { accountId } = await createRotatedE2eeAccount();
+        const { accountId: continuingMemberId } = await createRotatedE2eeAccount();
+        const { accountId: externalGuestId } = await createRotatedE2eeAccount();
+        await makeShareEligibleForTest(accountId, externalGuestId);
+        const departingMembership = await db.teamMembership.create({ data: {
+            teamId: f.team.id, accountId, role: 'admin',
+        } });
+        await db.teamMembership.create({ data: {
+            teamId: f.team.id, accountId: continuingMemberId, role: 'member',
+        } });
+        const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId, continuingMemberId, externalGuestId]));
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const seal = (id: string, key: Uint8Array) => sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient: recipients.get(id)!.recipient },
+            purpose: 'artifact', dataKey: key, randomBytes: nacl.randomBytes,
+        });
+        async function createTeamItem(kind?: string, share?: 'member' | 'guest') {
+            const id = randomUUID();
+            const key = nacl.randomBytes(32);
+            const provenanceKey = nacl.randomBytes(32);
+            const wrap = await seal(accountId, key);
+            const provenanceWrap = await seal(accountId, provenanceKey);
+            expect(await createArtifact({ actorUserId: accountId, artifactId: id, kind,
+                owner: { kind: 'team', teamId: f.team.id },
+                header: new Uint8Array([1]), body: new Uint8Array([2]),
+                dataEncryptionKey: privacyKit.decodeBase64(wrap.encryptedDataKey),
+                provenanceDataEncryptionKey: privacyKit.decodeBase64(provenanceWrap.encryptedDataKey),
+                expectedOwnerContentPublicKeyFingerprint: wrap.recipientContentPublicKeyFingerprint,
+                recipientKeyEnvelopes: share === 'member' ? [await seal(continuingMemberId, key)] : [],
+                authentication,
+            })).toMatchObject({ ok: true });
+            if (share === 'guest') {
+                const access = { artifactId: id, actorAccountId: accountId, authentication };
+                await expect(inTx(tx => setArtifactAccessGrantInTx(tx, { ...access, accessLevel: 'view',
+                    principal: { kind: 'account', accountId: externalGuestId },
+                }))).resolves.toMatchObject({ ok: true });
+                const guestEnvelope = await seal(externalGuestId, key);
+                await expect(inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { ...access,
+                    expectedDataEncryptionKey: wrap.encryptedDataKey, recipientKeyEnvelopes: [guestEnvelope],
+                }))).resolves.toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [externalGuestId] } });
+            }
+            return id;
+        }
+        const settingsId = await createTeamItem(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
+        const itemId = await createTeamItem();
+        const sharedItemId = await createTeamItem(undefined, 'member');
+        const guestItemId = await createTeamItem(undefined, 'guest');
+        const settings = { contentArtifactId: settingsId, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const before = await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: settings });
+        const readItem = (actorAccountId: string, artifactId: string) =>
+            inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId, artifactId, authentication }));
+        // Only managers can create Team Artifacts. Use the requested role for erasure.
+        await db.teamMembership.update({ where: { id: departingMembership.id }, data: { role: departingRole } });
+        await expect(readItem(accountId, itemId)).resolves.toMatchObject({ ok: true });
+        await expect(readItem(continuingMemberId, sharedItemId)).resolves.toMatchObject({ ok: true });
+        await expect(readItem(externalGuestId, guestItemId)).resolves.toMatchObject({ ok: true });
+        const homeOwner = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+        let newItemId: string | undefined;
+        await withAuthenticatedTestApp(app => {
+            registerAccountErasureRoute(app);
+            homeGovernanceRoutes(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': accountId };
+            const adminDelete = (reviewedTeamArtifactIds?: string[]) => app.inject({
+                method: 'POST', url: '/v1/home/accounts/delete', headers: { 'x-test-user-id': homeOwner.id },
+                payload: { accountId, ...(reviewedTeamArtifactIds ? { reviewedTeamArtifactIds } : {}) },
+            });
+            const selfDelete = (reviewedTeamArtifactIds: string[]) => app.inject({
+                method: 'POST', url: ACCOUNT_ERASURE_HTTP_PATH_V1, headers,
+                payload: { confirmation: 'DELETE', reviewedTeamArtifactIds },
+            });
+            const expectReviewRequired = (response: Awaited<ReturnType<typeof adminDelete>>, ids: string[]) => {
+                expect(response.statusCode, response.body).toBe(409);
+                expect(HomeGovernanceErrorV1Schema.parse(response.json())).toMatchObject({
+                    error: 'artifact_key_handoff_required',
+                    items: expect.arrayContaining(ids.map(artifactId => ({ artifactId, teamId: f.team.id, kind: expect.anything() }))),
+                });
+            };
+            expectReviewRequired(await adminDelete(), [settingsId]);
+            await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toMatchObject({ status: 'active' });
+            await expect(db.artifact.findUnique({ where: { id: itemId } })).resolves.toMatchObject({ deletedAt: null });
+            const preview = await app.inject({ method: 'GET', url: `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?teamContentLoss=v1&teamContentItems=v1`, headers });
+            expect(preview.statusCode, preview.body).toBe(200);
+            const review = AccountErasurePreviewResponseV1Schema.parse(preview.json());
+            expect.soft(review.erasureBlocked).toBe(false);
+            expect.soft(review.teamEnvironmentsLosingContent).toEqual(expect.arrayContaining([
+                { environmentId: f.environmentId, environmentRemoved: true, projectName: f.source.name, environmentContent: settings },
+                { artifactId: itemId, teamName: f.team.name },
+                { artifactId: settingsId, teamName: f.team.name },
+            ]));
+            const warned = review.teamEnvironmentsLosingContent ?? [];
+            expect.soft(warned).not.toContainEqual({ artifactId: sharedItemId, teamName: f.team.name });
+            expect.soft(warned).not.toContainEqual({ artifactId: guestItemId, teamName: f.team.name });
+            const legacy = await app.inject({ method: 'GET', url: `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?teamContentLoss=v1`, headers });
+            expect(legacy.statusCode, legacy.body).toBe(200);
+            expect.soft(legacy.json().teamEnvironmentsLosingContent).toEqual([
+                { environmentId: f.environmentId, environmentRemoved: true, projectName: f.source.name, environmentContent: settings },
+            ]);
+            // The account can still create an item between preview and confirmation. A Team
+            // admin is used to write it, then the original departure role is restored.
+            await db.teamMembership.update({ where: { id: departingMembership.id }, data: { role: 'admin' } });
+            newItemId = await createTeamItem(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
+            await db.teamMembership.update({ where: { id: departingMembership.id }, data: { role: departingRole } });
+            const reviewed = warned.flatMap(item => 'artifactId' in item ? [item.artifactId] : []);
+            expectReviewRequired(await selfDelete(reviewed), [newItemId]);
+            await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toMatchObject({ status: 'active' });
+            const accepted = [...reviewed, newItemId];
+            const deleted = departingRole === 'admin' ? await adminDelete(accepted) : await selfDelete(accepted);
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            expect(deleted.json()).toMatchObject({ status: 'deleted' });
+        });
+        await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toBeNull();
+        await expect.soft(db.artifact.count({ where: { id: { in: [settingsId, itemId, newItemId!] } } })).resolves.toBe(0);
+        await expect(db.deploymentEnvironment.findUnique({ where: { id: f.environmentId } })).resolves.toMatchObject({
+            deletedAt: expect.any(Date), revision: before.revision + 1, contentArtifactId: null,
+        });
+        await expect(db.deploymentTargetLink.findUnique({ where: { id: f.targetLinkId } })).resolves.toMatchObject({
+            deletedAt: expect.any(Date), ...f.targetContent,
+        });
+        await expect(db.artifact.findUnique({ where: { id: sharedItemId } })).resolves.toMatchObject({
+            accountId: null, ownerTeamId: f.team.id, deletedAt: null, bodyVersion: 1,
+        });
+        await expect(readItem(continuingMemberId, sharedItemId)).resolves.toMatchObject({ ok: true });
+        await expect(readItem(externalGuestId, guestItemId)).resolves.toMatchObject({ ok: true });
+        await expect(db.artifactGrant.findUnique({ where: { artifactId_accountId: {
+            artifactId: guestItemId, accountId: externalGuestId,
+        } } })).resolves.toMatchObject({ createdByAccountId: null, accessLevel: 'view' });
+    });
+
     it('erases a Team Environment author and preserves Team-owned content for its other manager', async () => {
         const f = await liveTeamDeploymentFixture('owner');
         const receipt = await f.createReceipt('succeeded');
@@ -740,6 +878,16 @@ export function deploymentAccountPurgeCases() {
             }));
             await expect(readAsMember(original.artifactId)).resolves.toMatchObject({
                 ok: true, artifact: { body: new Uint8Array([2]), bodyVersion: 1 },
+            });
+            const updated = await updateArtifact({ actorUserId: readerId, artifactId: original.artifactId,
+                body: { expectedVersion: 1, bytes: new Uint8Array([7, 8]) },
+                authentication: createPresentUserSessionAccessAuthentication() });
+            expect(updated).toMatchObject({ ok: true, body: { version: 2 } });
+            await expect(inTx(tx => readArtifactForCallerInTx(tx, {
+                actorAccountId: readerId, artifactId: original.artifactId,
+            }))).resolves.toMatchObject({
+                ok: true, artifact: { id: original.artifactId, body: new Uint8Array([7, 8]), bodyVersion: 2,
+                    dataEncryptionKey: Uint8Array.from(heldEnvelope.encryptedDataKey) },
             });
             const publisher = await db.account.findUniqueOrThrow({ where: { id: readerId } });
             const latestSource = await db.projectSource.findUniqueOrThrow({ where: { id: source.id } });
@@ -1844,6 +1992,52 @@ export function deploymentAccountPurgeCases() {
         await db.automation.create({ data: { accountId: f.account.id, name: 'Retired deployment', enabled: false,
             deploymentEnvironmentId: f.environment.id, templateCiphertext: '{}' } });
         expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+    });
+
+    it('publishes the erased Environment change to Source and target Link guests', async () => {
+        const f = await fixture(false);
+        const sourceGuest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const linkGuest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const unrelated = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.projectSource.update({ where: { id: f.source.id }, data: {
+            audience: [{ level: 'view', principal: { kind: 'account', accountId: sourceGuest.id } }],
+        } });
+        const linkArtifact = await db.artifact.create({ data: { id: randomUUID(), accountId: f.account.id,
+            kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { contentArtifactId: linkArtifact.id } });
+        await db.artifactGrant.create({ data: { artifactId: linkArtifact.id, principalKind: 'account', accountId: linkGuest.id,
+            accessLevel: 'view', createdByAccountId: f.account.id } });
+        await db.deployment.update({ where: { id: f.receipt.id }, data: {
+            state: 'succeeded', settledAt: new Date(), teardownProof: teardownProof(f.machine, false),
+        } });
+
+        await withAuthenticatedTestApp(registerAccountErasureRoute, async app => {
+            const headers = { 'x-test-user-id': f.account.id };
+            const preview = await app.inject({ method: 'GET', url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, headers });
+            expect(preview.statusCode, preview.body).toBe(200);
+            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).sharedEnvironments).toMatchObject([
+                { environmentId: f.environment.id, memberCount: 2 },
+            ]);
+            const result = await app.inject({ method: 'POST', url: ACCOUNT_ERASURE_HTTP_PATH_V1,
+                headers, payload: { confirmation: 'DELETE' } });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toMatchObject({ status: 'deleted' });
+        });
+        await expect(db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).resolves.toBeNull();
+        const change = buildDeploymentAccountChangeV1({
+            projectSourceId: f.source.id, environmentId: f.environment.id, revision: f.environment.revision + 1,
+        });
+        const changes = await db.accountChange.findMany({
+            where: { kind: 'account', entityId: change.entityId },
+            select: { accountId: true, hint: true },
+        });
+        expect(changes).toHaveLength(2);
+        expect(changes).toEqual(expect.arrayContaining([
+            { accountId: sourceGuest.id, hint: change.hint },
+            { accountId: linkGuest.id, hint: change.hint },
+        ]));
+        expect(changes.some(({ accountId }) => accountId === unrelated.id)).toBe(false);
     });
 
     it('keeps a colleague’s Automation after its shared Environment is erased', async () => {

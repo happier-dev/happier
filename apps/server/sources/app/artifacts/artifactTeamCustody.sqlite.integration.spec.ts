@@ -131,15 +131,18 @@ describe('last managing keyholder of encrypted Team items', () => {
     });
 
     it.each([['active', null], ['archived', new Date()]] as const)(
-        'keeps the Account of the last keyholder while somebody else is in the %s Team', async (_case, archivedAt) => {
+        'erases the last keyholder and stranded items while somebody else is in the %s Team', async (_case, archivedAt) => {
         const team = await soleKeyholderTeam();
         await db.team.update({ where: { id: team.teamId }, data: { archivedAt } });
         // A guest counts: they would lose the Team's items as well.
         await db.teamMembership.updateMany({ where: { teamId: team.teamId, accountId: team.owner.id }, data: { role: 'guest' } });
         await db.teamMembership.create({ data: { teamId: team.teamId, accountId: (await createEnrolledE2eeFixtureAccount()).id, role: 'owner', status: 'suspended' } });
         expect(await deleteAccountForErasure({ accountId: team.admin.id })).toMatchObject({ status: 'failed',
-            code: 'artifact_key_handoff_required', items: [{ artifactId: team.artifactId, teamId: team.teamId }] });
-        expect(await team.readMembership()).toEqual({ role: 'admin', status: 'active' });
+            code: 'artifact_key_handoff_required', items: [{ artifactId: team.artifactId }] });
+        expect(await deleteAccountForErasure({ accountId: team.admin.id, reviewedTeamArtifactIds: [team.artifactId] }))
+            .toMatchObject({ status: 'deleted' });
+        expect(await team.readMembership()).toBeNull();
+        expect(await db.artifact.findUnique({ where: { id: team.artifactId } })).toBeNull();
     });
 
     it('keeps Team items visible and locked after a confirmed recovery reset', async () => {

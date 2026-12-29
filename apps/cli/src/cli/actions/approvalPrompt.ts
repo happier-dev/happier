@@ -161,6 +161,12 @@ export async function presentCliActionApproval(
     }
     if (erasure.success) for (const line of describeRemainingDeployments(erasure.data.remainingDeployments ?? [])) console.error(terminalText(line));
     else if (options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1) console.error(OTHER_PERSON_DEPLOYMENTS_NOTICE);
+    if (erasure.success && erasure.data.teamItemsEnding?.length) {
+      for (const { name } of erasure.data.teamItemsEnding) {
+        console.error(`${terminalText(name)} will be removed because nobody else can open it.`);
+      }
+      console.error('To keep an item, go back and share it with someone in the Team. Suspended Team members do not count.');
+    }
     for (const line of describeTeamItemsLockedAfter(preview)) console.error(terminalText(line));
   }
   if (decidedInApp) return;

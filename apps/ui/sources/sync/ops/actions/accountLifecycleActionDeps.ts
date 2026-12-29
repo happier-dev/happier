@@ -1,5 +1,5 @@
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1,
-    ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1,
+    ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1,
     AccountErasurePreviewResponseV1Schema,
     openAccountErasureReviewV1, type OpenedAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -38,6 +38,7 @@ export function createUiAccountErasureReviewReader(
                 detail: ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1,
                 teamComputerLoss: ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1,
                 teamContentLoss: ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1,
+                teamContentItems: ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1,
             });
             const response = await account.request(`${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?${query}`, { signal });
             const preview = response.ok && AccountErasurePreviewResponseV1Schema.safeParse(await response.json());
@@ -138,14 +139,36 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             else stoppedByPerson = !context.signal?.aborted;
             return answer;
         };
+        const consent = context.accountErasureConsent;
+        const storeCancellationReviewed = consent?.accountErasureStoreCancellationReviewed
+            || context.presentUserConfirmation?.accountErasureStoreCancellationReviewed;
         let run = () => completeAccountDeletion({ target: account.accountLifetime, confirmManagedResourceRemoval, askPerson,
+            reviewedTeamArtifactIds: consent?.reviewedTeamArtifactIds,
+            reviewTeamItems: async items => {
+                const refreshed = await createUiAccountErasureReviewReader(account)({ accountId: input.accountId, context });
+                const { sharedEnvironmentDetails, ...review } = refreshed && !('ok' in refreshed) ? refreshed : { sharedEnvironments: [], sharedEnvironmentDetails: undefined, teamItemsEnding: undefined };
+                const labels = new Map((review.teamItemsEnding ?? []).map(({ artifactId, name }) => [artifactId, name]));
+                const teamItemsEnding = items.map(({ artifactId, teamId }) => ({
+                    artifactId, name: labels.get(artifactId) ?? `${teamId} · ${artifactId}`,
+                }));
+                const { presentActionApproval } = await import('@/components/approvals/actionApprovalPresentation');
+                const presentation = presentActionApproval({ kind: 'confirmation', actionId, actionArgs: input, serverId: account.serverId,
+                    preview: { accountErasure: { ...review, teamItemsEnding }, accountErasureSharedEnvironmentDetails: sharedEnvironmentDetails },
+                });
+                context.signal?.throwIfAborted();
+                account.assertCurrent();
+                const confirmed = await Modal.confirm(presentation.title, presentation.summary ?? undefined, {
+                    confirmText: t('homeGovernance.erasureDeleteAnyway'), destructive: true,
+                });
+                return confirmed ? teamItemsEnding.map(({ artifactId }) => artifactId) : null;
+            },
             readManagedResourcePreview: async () => {
                 const response = await account.request(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, { signal: context.signal });
                 const preview = response.ok && AccountErasurePreviewResponseV1Schema.safeParse(await response.json());
                 if (!preview || !preview.success || !preview.data.managedResources || preview.data.erasureBlocked === undefined) return null;
                 // The Home refuses an unreviewed store subscription, so nothing may be revoked before that refusal.
                 const storeReviewMissing = Boolean(preview.data.storeCancellations?.length)
-                    && !context.presentUserConfirmation?.accountErasureStoreCancellationReviewed;
+                    && !storeCancellationReviewed;
                 return { resources: preview.data.managedResources, erasureBlocked: preview.data.erasureBlocked || storeReviewMissing };
             },
             revokeOauthConnectedAccounts: async () => {
@@ -176,7 +199,7 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             },
             deleteCurrentAccount: options => deleteCurrentAccount(account.credentials, {
                 ...options,
-                ...(context.presentUserConfirmation?.accountErasureStoreCancellationReviewed
+                ...(storeCancellationReviewed
                     ? { storeCancellationAcknowledged: true } : {}),
                 request: account.request,
             }),

@@ -8948,6 +8948,12 @@ const ca: typeof en = {
     erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
         `${name || "Un entorn de l’equip"} es retirarà de l’equip perquè ningú més pot obrir-ne la configuració. El que hi funciona es quedarà a l’ordinador o a la plataforma.`,
     erasureTeamEnvironmentContentLossHelp: "Per conservar el contingut, torna enrere i comparteix-lo amb un membre que pugui gestionar la font del projecte. Si continues, se suprimirà el contingut que l’equip encara no pugui obrir.",
+    erasureTeamItemRemoval: ({ name }: { name: string }) => `S’eliminarà ${name} de l’equip perquè ningú més no ho pot obrir.`,
+    erasureTeamItemRemovalHelp: "Per conservar un element, torna enrere i comparteix-lo amb algú de l’equip.",
+    erasureSuspendedTeamMembers: "Els membres de l’equip suspesos no compten com a persones que puguin obrir aquests elements.",
+    erasureDeleteAnyway: "Suprimeix igualment",
+    erasureTeamItemsRemoval: ({ team, count, names }: { team: string; count: number; names: string }) =>
+        `Se suprimiran ${count} elements xifrats de l’equip ${team} perquè ningú més no els pot obrir.${names ? ` (${names})` : ''}`,
     erasureReviewUnavailableTitle: "No s’ha pogut comprovar què se suprimirà",
     erasureReviewUnavailable: "No s’ha pogut comprovar quins entorns compartits se suprimirien. Torna-ho a provar.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} s’executa a ${platform}.`,

@@ -6,7 +6,7 @@ import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/accoun
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
 import type { AccountErasurePreviewResponseV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { hasDeploymentArtifactContentV1, type DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { hasDeploymentArtifactContentV1, type RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { deploymentContentReference } from './deploymentStoredContent';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
@@ -22,37 +22,50 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { lockDeploymentEnvironmentsInTx } from './deploymentEnvironmentService';
 import { retireDeploymentDomainsInTx } from './deploymentDomainService';
 import { readDeploymentTargetCleanupBlockerInTx, removeAdmittedDeploymentEnvironmentInTx, retireDeploymentTargetLinksInTx } from './deploymentDispositionService';
-import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesBatchInTx } from './deploymentPublication';
+import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesBatchInTx, type DeploymentChangePublicationEntry } from './deploymentPublication';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows, TEARDOWN_ATTEMPT_SELECT } from './deploymentTeardownProof';
 import { clearErasedAccountDeploymentEnvironmentReferencesInTx } from '@/app/automations/automationDeploymentEnvironment';
 
 type SharedEnvironment = AccountErasurePreviewResponseV1['sharedEnvironments'][number];
 type TeamComputerLoss = NonNullable<AccountErasurePreviewResponseV1['teamEnvironmentsLosingOwnComputer']>[number];
-type TeamContentLoss = NonNullable<AccountErasurePreviewResponseV1['teamEnvironmentsLosingContent']>[number];
+type TeamContentLoss = Extract<NonNullable<AccountErasurePreviewResponseV1['teamEnvironmentsLosingContent']>[number], { environmentId: string }>;
 export type SharedEnvironmentPreview = 'counts' | 'details';
 type SharedSource = Readonly<{
     source: ProjectSourceV1;
-    environments: readonly (DeploymentArtifactContentReferenceV1 & { id: string })[];
+    environments: readonly (RetainedDeploymentArtifactContentReferenceV1 & { id: string })[];
 }>;
+export type ErasedEnvironmentAudience = Readonly<{ environmentId: string; accountIds: readonly string[] }>;
 
-async function describeErasedSharedEnvironmentsInTx(
-    tx: Tx, accountId: string, shares: SharedSource[], mode: SharedEnvironmentPreview,
-): Promise<SharedEnvironment[]> {
+async function resolveErasedSharedEnvironmentAudiencesInTx(
+    tx: Tx, accountId: string, shares: readonly SharedSource[],
+): Promise<ErasedEnvironmentAudience[]> {
+    if (!shares.length) return [];
     const sourceAudiences = await resolveProjectSourceAudiencesInTx(tx, shares.map(entry => entry.source));
     const linkAudiences = await readEnvironmentReceiptLinkGranteesInTx(tx,
         shares.flatMap(({ environments }) => environments.map(({ id }) => id)));
-    const shared = shares.flatMap(({ source, environments }, index) => environments.flatMap(({ id, ...content }) => {
+    return shares.flatMap(({ environments }, index) => environments.flatMap(({ id }) => {
         const members = new Set(sourceAudiences[index]);
         for (const audience of linkAudiences.get(id)?.values() ?? []) {
             for (const readerId of audience) members.add(readerId);
         }
         members.delete(accountId);
-        return members.size ? [{ environmentId: id, projectName: source.name, content, members }] : [];
+        return members.size ? [{ environmentId: id, accountIds: [...members] }] : [];
     }));
+}
+
+async function describeErasedSharedEnvironmentsInTx(
+    tx: Tx, shares: readonly SharedSource[], audiences: readonly ErasedEnvironmentAudience[], mode: SharedEnvironmentPreview,
+): Promise<SharedEnvironment[]> {
+    const membersByEnvironment = new Map(audiences.map(({ environmentId, accountIds }) => [environmentId, accountIds]));
+    const shared = shares.flatMap(({ source, environments }) =>
+        environments.filter(hasDeploymentArtifactContentV1).flatMap(({ id, ...content }) => {
+            const members = membersByEnvironment.get(id);
+            return members ? [{ environmentId: id, projectName: source.name, content, members }] : [];
+        }));
     const names = new Map<string, string>();
     if (mode === 'details') {
-        const memberIds = [...new Set(shared.flatMap(({ members }) => [...members]))];
+        const memberIds = [...new Set(shared.flatMap(({ members }) => members))];
         for (const ids of portableQueryChunks({ values: memberIds, bindingsPerValue: 1 })) {
             const members = await tx.account.findMany({ where: { id: { in: [...ids] } },
                 select: { id: true, name: true, username: true } });
@@ -65,7 +78,7 @@ async function describeErasedSharedEnvironmentsInTx(
     return shared.map(({ environmentId, projectName, content, members }) => {
         const details = mode === 'details'
             ? { projectName, memberNames: [...members].flatMap(id => names.get(id) ?? []).sort() } : {};
-        return { environmentId, memberCount: members.size, ...content, ...details };
+        return { environmentId, memberCount: members.length, ...content, ...details };
     }).sort((left, right) => left.environmentId.localeCompare(right.environmentId));
 }
 
@@ -77,6 +90,7 @@ type PurgeDecision = ReturnType<typeof refused> | Readonly<{
     /** The person's own targets without proof of removal. They are told about them; the deletion goes on. */
     remainingDeployments: readonly RemainingDeployment[];
     sharedEnvironments?: SharedEnvironment[];
+    erasedEnvironmentAudiences?: readonly ErasedEnvironmentAudience[];
     teamEnvironmentsLosingOwnComputer?: TeamComputerLoss[];
     teamEnvironmentsLosingContent?: TeamContentLoss[];
     changedTeamSourceIds: readonly string[];
@@ -103,7 +117,10 @@ async function forIds(values: readonly string[], mutate: (ids: string[]) => Prom
  */
 export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Readonly<{
     accountId: string; preflight?: boolean; endingTeamIds?: ReadonlySet<string>;
+    strandedTeamArtifactIds?: readonly string[];
     previewSharedEnvironments?: SharedEnvironmentPreview;
+    captureErasedEnvironmentAudiences?: boolean;
+    erasedEnvironmentAudiences?: readonly ErasedEnvironmentAudience[];
     previewTeamComputerLoss?: boolean;
     previewTeamContentLoss?: boolean;
     deleteErasedBlobRows?: (transferringArtifactIds: readonly string[]) => Promise<void>;
@@ -117,7 +134,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     if (requested) return refused('running_work', { deploymentId: requested.id });
     const artifacts = await tx.artifact.findMany({ where: { accountId },
         select: { id: true } });
-    const artifactIds = new Set(artifacts.map(row => row.id));
+    const artifactIds = new Set([...artifacts.map(row => row.id), ...(input.strandedTeamArtifactIds ?? [])]);
     const references = await readProjectSourceContentReferencesInTx(tx, { artifactIds: [...artifactIds] });
     const authored = await tx.deploymentEnvironment.findMany({ where: { createdByAccountId: accountId },
         select: { projectSourceId: true } });
@@ -223,11 +240,9 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         const teamContinues = owner.kind === 'team' && !input.endingTeamIds?.has(owner.teamId);
         if (owner.kind === 'account' && owner.accountId === accountId) {
             environments.push(...source.deploymentEnvironments);
-            if (input.previewSharedEnvironments) {
-                const shared = source.deploymentEnvironments
-                    .filter(row => row.deletedAt === null).filter(hasDeploymentArtifactContentV1)
-                    .map(({ id, contentArtifactId, contentHeaderVersion, contentBodyVersion }) =>
-                        ({ id, contentArtifactId, contentHeaderVersion, contentBodyVersion }));
+            if (input.previewSharedEnvironments || input.captureErasedEnvironmentAudiences) {
+                const shared = source.deploymentEnvironments.filter(row => row.deletedAt === null)
+                    .map(row => ({ id: row.id, ...deploymentContentReference(row) }));
                 if (shared.length) sharedSources.push({ source: parsed.data, environments: shared });
             }
             continue;
@@ -461,7 +476,9 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             !environment.deletedAt && fields.includes('controllerMachineId') && environment.controllerMachineId
                 ? [environment.controllerMachineId] : [])),
     ])];
+    const erasedEnvironmentAudiences = await resolveErasedSharedEnvironmentAudiencesInTx(tx, accountId, sharedSources);
     const admitted = { status: 'ok' as const, retiringEnvironmentControllerIds, remainingDeployments: remaining, retiringSetups, retiringDefaults,
+        ...(input.captureErasedEnvironmentAudiences ? { erasedEnvironmentAudiences } : {}),
         changedTeamSourceIds: [...changedTeamSourceIds],
         transferringArtifactIds: [...custody.plain.keys(), ...custody.encrypted.keys()],
         retiringEnvironments: environments.map(({ id, projectSourceId, telemetryEventsEnabled, telemetryMachineId }) =>
@@ -490,7 +507,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         });
         return { ...admitted, ...(input.previewTeamComputerLoss ? { teamEnvironmentsLosingOwnComputer } : {}),
             ...(input.previewTeamContentLoss ? { teamEnvironmentsLosingContent } : {}),
-            sharedEnvironments: await describeErasedSharedEnvironmentsInTx(tx, accountId, sharedSources, input.previewSharedEnvironments) };
+            sharedEnvironments: await describeErasedSharedEnvironmentsInTx(tx, sharedSources, erasedEnvironmentAudiences, input.previewSharedEnvironments) };
     }
     await input.deleteErasedBlobRows?.(admitted.transferringArtifactIds);
     await preparedTransfers.apply();
@@ -512,7 +529,22 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     const liveSources = [...environmentChanges].filter(([, changes]) => changes.some(({ environment }) => !environment.deletedAt));
     const audiences = await resolveProjectSourceAudiencesInTx(tx, liveSources.map(([source]) => source));
     const audienceBySource = new Map(liveSources.map(([source], index) => [source, audiences[index]]));
-    const publications = [];
+    const removalAudiences = new Map(input.erasedEnvironmentAudiences?.map(({ environmentId, accountIds }) => [environmentId, accountIds]));
+    const liveRemovals = environments.filter(row => row.deletedAt === null && removalAudiences.has(row.id));
+    const removalRecipients = new Set(liveRemovals.flatMap(row => removalAudiences.get(row.id) ?? []));
+    removalRecipients.delete(accountId);
+    // A guest may also have left while the Account's files were being deleted.
+    const activeRecipients = new Set<string>();
+    for (const ids of portableQueryChunks({ values: [...removalRecipients], bindingsPerValue: 1 })) {
+        for (const recipient of await tx.account.findMany({
+            where: { id: { in: [...ids] }, status: 'active' }, select: { id: true },
+        })) activeRecipients.add(recipient.id);
+    }
+    const publications: DeploymentChangePublicationEntry[] = liveRemovals.flatMap(row => {
+        const accountIds = (removalAudiences.get(row.id) ?? []).filter(id => activeRecipients.has(id));
+        return accountIds.length ? [{ projectSourceId: row.projectSourceId, environmentId: row.id,
+            revision: row.revision + 1, accountIds }] : [];
+    });
     const endingEnvironments = liveSources.flatMap(([, changes]) => changes.flatMap(change =>
         change.environmentRemoved ? [change.environment.id] : []));
     await lockDeploymentEnvironmentsInTx(tx, endingEnvironments);

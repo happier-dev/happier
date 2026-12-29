@@ -11,6 +11,7 @@ import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalRequestSchema, Appro
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
 import { readLiveCliApprovalOriginScope } from '../approvals/liveCliOrigin.js';
+import { buildUiActionDispatchRequestV1, UiActionDispatchRequestV1Schema } from './clientDispatchV1.js';
 import { getActionSpec } from './actionSpecs.js';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorDeps, type ActionExecutorContext } from './actionExecutor.js';
 import { resolveApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
@@ -932,6 +933,46 @@ function sharedRequesterCurrentUiContext(input: unknown): ActionExecutorContext 
 }
 
 describe('createActionExecutor (approvals)', () => {
+  it('carries the Team item shown in an Agent’s Account deletion approval to the answering App', async () => {
+    const artifactId = 'account-deletion-approval';
+    const actionId = 'account.delete';
+    const input = { serverId: 'server-1', accountId: 'alice' };
+    const teamItemsEnding = [{ artifactId: 'private-settings', name: 'Operations · private-settings' }];
+    let stored: ApprovalRequestV2 | null = null;
+    const received: unknown[] = [];
+    const clientActionExecute: NonNullable<ActionExecutorDeps['clientActionExecute']> = async request => {
+      const wire = UiActionDispatchRequestV1Schema.parse(JSON.parse(JSON.stringify(buildUiActionDispatchRequestV1(request))));
+      received.push(wire.context);
+      return { ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } };
+    };
+    const executeOnApp = vi.fn(clientActionExecute);
+    const executor = createExecutor({
+      readAccountErasureReview: async () => ({ sharedEnvironments: [], teamItemsEnding }),
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        if (!stored) throw new Error('Missing deletion approval');
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
+        if (!transition.ok) return transition;
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { ok: true };
+      },
+      clientActionExecute: executeOnApp,
+    });
+    const requested = await executor.execute(actionId, input, {
+      surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'alice', serverId: 'server-1', serverIdentityId: 'stable-home',
+    });
+    expect(requested).toMatchObject({ ok: true, result: { artifactId, accountErasure: { teamItemsEnding } } });
+    expect(executeOnApp).not.toHaveBeenCalled();
+    const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'alice', serverId: 'server-1', serverIdentityId: 'stable-home',
+    });
+    expect(received).toMatchObject([{ accountErasureConsent: { reviewedTeamArtifactIds: ['private-settings'] } }]);
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+  });
+
   it('refuses an unknown approval kind at decision and replay without updating the artifact', async () => {
     // The artifact store may return persisted data from an unrecognized producer.
     const request = TargetActionApprovalRequestV1Schema.parse({

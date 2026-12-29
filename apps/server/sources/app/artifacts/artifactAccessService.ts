@@ -416,7 +416,7 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
 }
 
 /** Head, quota and grant mutations all lock the same parent rows after the Account fence. */
-async function lockArtifactWriteRowsInTx(tx: Tx, artifactIds: readonly string[]): Promise<void> {
+export async function lockArtifactWriteRowsInTx(tx: Tx, artifactIds: readonly string[]): Promise<void> {
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
     if (dialect === 'sqlite') return;
     const postgres = dialect === 'postgres';

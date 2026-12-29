@@ -196,7 +196,14 @@ details; this list is the overview.
   removed because their settings or selected runtime settings are unreadable. It also names
   Environments that will lose other deployment details. You can go back and share access before
   confirming. What is running stays on its computer or platform. The Team can enable its own
-  automatic Deploy and choose replacements for private connections.
+  automatic Deploy and choose replacements for private connections. If a Team already owns an
+  encrypted item and nobody else can open it, the review names the item and affected Environments.
+  To keep an item, go back and share it with someone in the Team. An active Team member or an
+  authorized guest with a usable current copy of the key can keep the item in the Team.
+  Suspended Team members do not count as able to open these items. The Home retires items only
+  after the request confirms their reviewed Artifact IDs. If another item loses its last opener after
+  review, the Home refuses deletion and returns the current list. The administrator's review shows
+  the Team and item count. It shows item titles only for items the administrator can already open.
 - **When a saved Workflow starts is the Home's word.** An Action or Workflow that starts by itself
   still needs content your Account made.
 - **An AI account used through its owner's computer** is reached on the computer the Home names.

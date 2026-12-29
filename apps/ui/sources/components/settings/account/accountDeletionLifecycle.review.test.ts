@@ -108,6 +108,35 @@ describe('ordinary Account erasure managed-resource review', () => {
         expect(replace).not.toHaveBeenCalled();
     });
 
+    it('renews Team item consent after a deletion conflict before signing out', async () => {
+        const requests: unknown[] = [];
+        const items = ['reviewed', 'newly-unreadable'].map(artifactId => ({ artifactId, teamId: 'team', kind: null }));
+        setRuntimeFetch(async (url, init) => {
+            if (new URL(String(url)).pathname !== '/v1/auth/account/delete') return new Response('{}', { status: 404 });
+            requests.push(JSON.parse(String(init?.body)));
+            return requests.length === 1
+                ? Response.json({ error: 'artifact_key_handoff_required', items }, { status: 409 })
+                : Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
+        });
+        let signedOut = false;
+        await expect(completeAccountDeletion({ target, reviewedTeamArtifactIds: ['reviewed'],
+            reviewTeamItems: async currentItems => {
+                expect(currentItems).toEqual(items);
+                expect(requests).toHaveLength(1);
+                expect(signedOut).toBe(false);
+                return currentItems.map(({ artifactId }) => artifactId);
+            },
+            deleteCurrentAccount: options => deleteCurrentAccount(credentials, options),
+            logout: async options => { await options?.beforeMutation?.(); signedOut = true; return { kind: 'completed' }; },
+            replace: () => {},
+        })).resolves.toMatchObject({ kind: 'completed', erasure: { status: 'deleted' } });
+        expect(requests).toEqual([
+            { confirmation: 'DELETE', reviewedTeamArtifactIds: ['reviewed'] },
+            { confirmation: 'DELETE', reviewedTeamArtifactIds: ['reviewed', 'newly-unreadable'] },
+        ]);
+        expect(signedOut).toBe(true);
+    });
+
     it('requires fresh consent for renewed exact native review and completes local teardown only after deleted', async () => {
         const resources = [7, 8].map(revision => ({ ...createManagedResourceDependencyFixture(revision), homeId: target.scope.serverId, custodianAccountId: target.scope.accountId }));
         const requests: unknown[] = [];

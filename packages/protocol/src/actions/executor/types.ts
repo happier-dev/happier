@@ -169,7 +169,7 @@ import type {
   PUBLIC_ACTION_INPUT_SCHEMAS,
   SessionTranscriptGetResult,
 } from '../actionSpecs.js';
-import type { OpenedAccountErasureReviewV1 } from '../../auth/accountErasureReviewBindingV1.js';
+import type { AccountErasureConsentV1, OpenedAccountErasureReviewV1 } from '../../auth/accountErasureReviewBindingV1.js';
 import type { HomeDomainActionIdV1 } from '../homeDomainActionFamily.js';
 import type { AdmittedActionInputById } from '../actionSpecs.js';
 import type { WorkspaceActionId } from '../workspaceActionFamily.js';
@@ -1407,6 +1407,9 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-only: moves the person's own Team shares of a connection to what they just saved, from its former to its new fingerprint. */
   carryOwnTeamShares?: (moved: Readonly<{ connectionId: string; fingerprints: ReadonlyMap<string, string> }>) => Promise<void>;
+
+  /** Reviewed effects of this exact Account deletion. Carries no execution authority. */
+  accountErasureConsent?: AccountErasureConsentV1;
 
   /** Host-only approved proposal reference. Original caller facts supply defaults, never execution authority or policy. */
   approvedActionReplay?: Readonly<{ artifactId?: string;

@@ -3,7 +3,8 @@ import type { ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines
 import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { AccountErasureManagedResourcesReviewRequiredError, type DeleteCurrentAccountOptions } from '@/sync/api/account/deleteCurrentAccount';
+import type { TeamArtifactCustodyLossV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { AccountErasureManagedResourcesReviewRequiredError, AccountErasureTeamItemsReviewRequiredError, type DeleteCurrentAccountOptions } from '@/sync/api/account/deleteCurrentAccount';
 import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
 import { forgetStoredAccounts, storedHomeIds } from '@/sync/domains/state/forgetStoredAccounts';
 import { forgetLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
@@ -42,6 +43,8 @@ export async function completeAccountDeletion(params: Readonly<{
     logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void>; localOnly?: true }>): Promise<AuthCredentialLifecycleResult>;
     replace(path: '/'): void | Promise<void>;
     confirmManagedResourceRemoval?: boolean;
+    reviewedTeamArtifactIds?: readonly string[];
+    reviewTeamItems?: (items: readonly TeamArtifactCustodyLossV1[]) => Promise<readonly string[] | null>;
     /** Runs a question to the person; its caller owns what else is on screen. Null means they stopped. */
     askPerson?: <T>(question: () => Promise<T | null>) => Promise<T | null>;
 }>): Promise<AccountDeletionLifecycleResult> {
@@ -66,6 +69,7 @@ export async function completeAccountDeletion(params: Readonly<{
                 localOnly: true,
                 beforeMutation: async () => {
                     if (deleteRemotely) {
+                        let reviewedTeamArtifactIds = params.reviewedTeamArtifactIds;
                         let managedResourceDispositions: DeleteCurrentAccountOptions['managedResourceDispositions'];
                         if (params.revokeOauthConnectedAccounts) {
                             const preview = await params.readManagedResourcePreview?.().catch(() => null) ?? null;
@@ -86,10 +90,20 @@ export async function completeAccountDeletion(params: Readonly<{
                             if (!params.target.isCurrent()) throw abortError();
                             try {
                                 erasure = await params.deleteCurrentAccount({
+                                    ...(reviewedTeamArtifactIds?.length ? { reviewedTeamArtifactIds } : {}),
                                     ...(managedResourceDispositions ? { managedResourceDispositions } : {}),
                                 });
                                 break;
                             } catch (cause) {
+                                const reviewTeamItems = params.reviewTeamItems;
+                                if (cause instanceof AccountErasureTeamItemsReviewRequiredError && reviewTeamItems) {
+                                    if (!params.target.isCurrent()) throw abortError();
+                                    const question = () => reviewTeamItems(cause.items);
+                                    const reviewed = await (params.askPerson ? params.askPerson(question) : question());
+                                    if (!reviewed || !params.target.isCurrent()) throw abortError();
+                                    reviewedTeamArtifactIds = reviewed;
+                                    continue;
+                                }
                                 if (cause instanceof AccountErasureManagedResourcesReviewRequiredError) {
                                     if (!params.target.isCurrent()) throw abortError();
                                     const reviewed = await reviewManagedResources(cause.resources);

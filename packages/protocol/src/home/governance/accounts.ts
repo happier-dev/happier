@@ -1,3 +1,4 @@
+import { ReviewedTeamArtifactIdsV1Schema } from '../../auth/accountErasureReviewBindingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
@@ -435,6 +436,7 @@ export type HomeAccountGetInputV1 = z.infer<typeof HomeAccountGetInputV1Schema>;
 
 export const HomeAccountDeleteInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(HomeAccountTargetInputV1Schema, {
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
+  reviewedTeamArtifactIds: z.optional(ReviewedTeamArtifactIdsV1Schema),
 })));
 export type HomeAccountDeleteInputV1 = z.infer<typeof HomeAccountDeleteInputV1Schema>;
 

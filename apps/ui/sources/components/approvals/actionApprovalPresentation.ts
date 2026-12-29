@@ -728,6 +728,11 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         ...(erasureDetails.data.teamEnvironmentsLosingContent ?? []).map(name => t('homeGovernance.erasureTeamEnvironmentContentLoss', { name })),
     ] : [];
     if (teamContentLoss.length) teamContentLoss.push(t('homeGovernance.erasureTeamEnvironmentContentLossHelp'));
+    const teamItemsEnding = erasure.success ? erasure.data.teamItemsEnding ?? [] : [];
+    if (teamItemsEnding.length) {
+        teamContentLoss.push(...teamItemsEnding.map(({ name }) => t('homeGovernance.erasureTeamItemRemoval', { name })),
+            t('homeGovernance.erasureTeamItemRemovalHelp'), t('homeGovernance.erasureSuspendedTeamMembers'));
+    }
     const remaining = erasure.success ? erasure.data.remainingDeployments ?? [] : [];
     const erasureHomeId = input.serverId ?? input.executionOriginV1?.serverId ?? readNonEmptyString(readRecord(input.actionArgs).serverId);
     const erasureMachines = remaining.length && erasureHomeId

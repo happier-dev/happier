@@ -8866,6 +8866,12 @@ const zhHant: typeof en = {
     erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
         `${name || "一個團隊環境"}將從團隊中移除，因為其他人都無法開啟其設定。它執行的內容會留在原有的電腦或平台上。`,
     erasureTeamEnvironmentContentLossHelp: "若要保留這些內容，請返回並與可管理專案來源的成員分享存取權限。如果繼續，團隊仍無法開啟的內容將會刪除。",
+    erasureTeamItemRemoval: ({ name }: { name: string }) => `由於沒有其他人能開啟 ${name}，它將從團隊中刪除。`,
+    erasureTeamItemRemovalHelp: "若要保留項目，請返回並與團隊中的其他人分享。",
+    erasureSuspendedTeamMembers: "已暫停的團隊成員不計入能開啟這些項目的人。",
+    erasureDeleteAnyway: "仍要刪除",
+    erasureTeamItemsRemoval: ({ team, count, names }: { team: string; count: number; names: string }) =>
+        `團隊「${team}」的 ${count} 個加密項目將被刪除，因為沒有其他人能開啟。${names ? ` (${names})` : ''}`,
     erasureReviewUnavailableTitle: "無法檢查將刪除的內容",
     erasureReviewUnavailable: "無法檢查將刪除哪些共用環境。請再試一次。",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} 在 ${platform} 上執行。`,

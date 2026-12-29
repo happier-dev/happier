@@ -12,7 +12,7 @@ import {
   AccountErasureResponseV1Schema,
 } from '@happier-dev/protocol/auth/accountErasure';
 import { qualifiedConnectedAccountMayHoldOauthGrantV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { isProvenPreDispatchConnectionFailure } from '@/api/client/classifyServerEndpointError';
@@ -103,19 +103,29 @@ export function createCliAccountLifecycleAction(params: Readonly<{
       }
     }
     const serverUrl = params.serverHttpBaseUrl();
+    const consent = context.accountErasureConsent;
+    const storeCancellationReviewed = consent?.accountErasureStoreCancellationReviewed
+      || context.presentUserConfirmation?.accountErasureStoreCancellationReviewed;
+    const reviewedIds = consent?.reviewedTeamArtifactIds;
     const previewResponse = await axios.get<unknown>(`${serverUrl}${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}`, {
+      params: { teamContentItems: ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1 },
       headers: { Authorization: `Bearer ${params.credentials.token}` },
       ...(context.signal ? { signal: context.signal } : {}),
     }).then(response => AccountErasurePreviewResponseV1Schema.safeParse(response.data)).catch(() => null);
     const canRevokeBeforeErasure = previewResponse?.success === true
       && previewResponse.data.erasureBlocked === false
       && previewResponse.data.managedResources?.length === 0
-      && !previewResponse.data.storeCancellations?.length;
+      && (!previewResponse.data.storeCancellations?.length || storeCancellationReviewed === true)
+      && (previewResponse.data.teamEnvironmentsLosingContent ?? []).every(row => !('artifactId' in row)
+        || reviewedIds?.includes(row.artifactId));
     const manualRevokeRequired = !canRevokeBeforeErasure || !await revokeOauthBeforeErasure({ credentials: params.credentials,
       serverUrl, accountId: input.accountId, signal: context.signal });
     context.signal?.throwIfAborted();
     const response = await axios.post<unknown>(`${serverUrl}${ACCOUNT_ERASURE_HTTP_PATH_V1}`,
-      AccountErasureRequestV1Schema.parse({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }), {
+      AccountErasureRequestV1Schema.parse({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1,
+        ...(reviewedIds?.length ? { reviewedTeamArtifactIds: reviewedIds } : {}),
+        ...(storeCancellationReviewed ? { storeCancellationAcknowledged: true } : {}),
+      }), {
         headers: { Authorization: `Bearer ${params.credentials.token}` },
         validateStatus: () => true,
         ...(context.signal ? { signal: context.signal } : {}),

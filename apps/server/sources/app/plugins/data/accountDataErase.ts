@@ -4,9 +4,9 @@ import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hoste
 import { deleteProjectSourcesOfEndedTeamInTx, eraseProjectSourceAccountReferencesInTx, readProjectSourceErasurePublicationAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
-import { AccountErasureRequestV1Schema } from '@happier-dev/protocol/auth/accountErasure';
 import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, type TeamArtifactCustodyLossV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
-import { readTeamArtifactCustodyRefusalInTx } from '@/app/artifacts/artifactTeamCustody';
+import { AccountErasureRequestV1Schema } from '@happier-dev/protocol/auth/accountErasure';
+import { readTeamArtifactCustodyLossInTx, retireTeamArtifactsForAccountErasureInTx } from '@/app/artifacts/artifactTeamCustody';
 import { z } from 'zod';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
@@ -64,7 +64,7 @@ import { readSessionAccessGrantsForAccountErasureInTx } from "@/app/session/acce
 import { readDiscussionAccessGrantsForAccountErasureInTx } from "@/app/discussions/accessService";
 import { resolveDiscussionAudiencesInTx } from "@/app/discussions/access";
 import { assertTeamOwnershipAllowsAccountErasureInTx } from "@/app/teams/memberships/erasurePrecondition";
-import { purgeRetiredAccountDeploymentGraphInTx, type SharedEnvironmentPreview } from "@/app/deployments/deploymentAccountPurge";
+import { purgeRetiredAccountDeploymentGraphInTx, type ErasedEnvironmentAudience, type SharedEnvironmentPreview } from "@/app/deployments/deploymentAccountPurge";
 import { publishAccountTeamMembershipsChangedInTx } from "@/app/teams/teamChanges";
 import { clearSessionResponsibilitiesForAccountRemovalInTx, readSessionResponsibilityRemovalSessionIdsInTx } from "@/app/session/access/sessionResponsibilityService";
 import { getWorkflowPublicationAudienceInTx } from "@/app/workflows/workflowPublicationAudience";
@@ -530,12 +530,12 @@ export type DeleteAccountForErasureResult =
 export function accountErasureFailureResponse(result: Extract<DeleteAccountForErasureResult, { status: "failed" }>,
     includeDeploymentReferences = true): HomeGovernanceErrorV1 {
     switch (result.code) {
+        case ARTIFACT_KEY_HANDOFF_REQUIRED_V1:
+            return { error: result.code, items: result.items };
         case "account_erasure_managed_resources_review_required":
             return { error: result.code, resources: [...result.resources] };
         case "account_erasure_deployment_cleanup_required":
             return { error: result.code, blocker: includeDeploymentReferences ? result.blocker : { reason: result.blocker.reason } };
-        case ARTIFACT_KEY_HANDOFF_REQUIRED_V1:
-            return { error: result.code, items: result.items };
         default:
             return { error: result.code };
     }
@@ -766,11 +766,15 @@ const pendingErasureSchema = z.object({
     managedResourceDispositions: AccountErasureRequestV1Schema.shape.managedResourceDispositions,
     deploymentsMayRemain: z.literal(true).optional(),
     retiringEnvironmentIds: z.array(z.string().min(1)).optional(),
+    erasedEnvironmentAudiences: z.array(z.object({
+        environmentId: z.string().min(1), accountIds: z.array(z.string().min(1)),
+    })).optional(),
 });
 const pendingAdminErasureSchema = pendingErasureSchema.extend({ actorAccountId: z.string().min(1) });
 type PendingErasureFacts = Readonly<{
     deploymentsMayRemain?: true;
     retiringEnvironmentIds?: readonly string[];
+    erasedEnvironmentAudiences?: readonly ErasedEnvironmentAudience[];
 }>;
 
 function pendingErasureKey(accountId: string, actor: AccountErasureActor): string {
@@ -793,9 +797,9 @@ function readPendingErasure(row: Readonly<{ key: string; value: string }>): Acco
     };
 }
 
-function pendingErasureValue({ actor, managedResourceDispositions, deploymentsMayRemain, retiringEnvironmentIds }:
+function pendingErasureValue({ actor, managedResourceDispositions, deploymentsMayRemain, retiringEnvironmentIds, erasedEnvironmentAudiences }:
     Pick<AccountErasureRequest, "actor" | "managedResourceDispositions"> & PendingErasureFacts): string {
-    if (actor?.kind !== "home_administration" && !deploymentsMayRemain && !retiringEnvironmentIds?.length) {
+    if (actor?.kind !== "home_administration" && !deploymentsMayRemain && !retiringEnvironmentIds?.length && !erasedEnvironmentAudiences?.length) {
         return JSON.stringify(managedResourceDispositions ?? []);
     }
     return JSON.stringify({
@@ -803,6 +807,7 @@ function pendingErasureValue({ actor, managedResourceDispositions, deploymentsMa
         ...(actor?.kind === "home_administration" ? { actorAccountId: actor.actorAccountId } : {}),
         deploymentsMayRemain,
         retiringEnvironmentIds,
+        erasedEnvironmentAudiences,
     });
 }
 
@@ -812,6 +817,7 @@ type AccountErasureRequest = Readonly<{
     /** Defaults to the released present-user erasure of one's own Account. */
     actor?: AccountErasureActor;
     managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
+    reviewedTeamArtifactIds?: readonly string[];
 }>;
 
 /**
@@ -909,7 +915,7 @@ export async function readManualAccountManagedResourceDependenciesInTx(tx: Tx, a
 /** The read-only deterministic refusal checks used by both preview and retirement. */
 export async function readAccountErasureBlockingPreconditionInTx(
     tx: Tx, accountId: string, fence: 'read' | 'account-mutation' = 'read', previewSharedEnvironments?: SharedEnvironmentPreview,
-    previewTeamComputerLoss = false, previewTeamContentLoss = false,
+    previewTeamComputerLoss = false, previewTeamContentLoss = false, captureErasedEnvironmentAudiences = false,
 ) {
     const ownership = await assertHomeOwnershipSurvivesTransitionInTx(tx, {
         targetAccountId: accountId, removesAccount: true,
@@ -919,11 +925,11 @@ export async function readAccountErasureBlockingPreconditionInTx(
         accountId, includeSoleOwnerTeams: true,
     });
     if (teamOwnership.status === "rejected") return { status: "rejected" as const, code: teamOwnership.code };
-    const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence, accountEnds: true });
-    if (custodyRefusal) return { status: 'rejected' as const, code: custodyRefusal.error, items: custodyRefusal.items };
+    const teamArtifactsLosingCustody = await readTeamArtifactCustodyLossInTx(tx, { accountId, fence, accountEnds: true });
     const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
         accountId, preflight: true, endingTeamIds: await readTeamsBecomingEmptyInTx(tx, accountId),
-        previewSharedEnvironments, previewTeamComputerLoss, previewTeamContentLoss,
+        previewSharedEnvironments, previewTeamComputerLoss, previewTeamContentLoss, captureErasedEnvironmentAudiences,
+        strandedTeamArtifactIds: teamArtifactsLosingCustody.map(({ artifactId }) => artifactId),
     });
     if (deploymentCleanup.status === "rejected") return deploymentCleanup;
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
@@ -932,9 +938,11 @@ export async function readAccountErasureBlockingPreconditionInTx(
         deploymentContentSourceIds: [...new Set([...deploymentCleanup.retiringSetups.keys(), ...deploymentCleanup.retiringDefaults.keys(),
             ...deploymentCleanup.changedTeamSourceIds])],
         transferringArtifactIds: deploymentCleanup.transferringArtifactIds,
+        teamArtifactsLosingCustody,
         teamEnvironmentsLosingContent: deploymentCleanup.teamEnvironmentsLosingContent,
         teamEnvironmentsLosingOwnComputer: deploymentCleanup.teamEnvironmentsLosingOwnComputer,
-        remainingDeployments: deploymentCleanup.remainingDeployments, sharedEnvironments: deploymentCleanup.sharedEnvironments };
+        remainingDeployments: deploymentCleanup.remainingDeployments, sharedEnvironments: deploymentCleanup.sharedEnvironments,
+        erasedEnvironmentAudiences: deploymentCleanup.erasedEnvironmentAudiences };
 }
 
 async function eraseAccount(input: AccountErasureRequest, invocation: "request" | "resume"): Promise<DeleteAccountForErasureResult> {
@@ -943,12 +951,12 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     const pendingKeys = pendingAccountErasureKeys(input.accountId);
     const fenceAccounts = async (tx: Tx, admittingActorAccountId: string | null,
         environmentControllerIds?: readonly string[], deploymentContentSourceIds?: readonly string[],
-        retiringEnvironmentIds?: readonly string[],
+        retiringEnvironmentIds?: readonly string[], publicationAccountIds: readonly string[] = [],
     ) => {
         const captured = await readAccountErasureScopeInTx(tx, input.accountId, deploymentContentSourceIds, retiringEnvironmentIds);
         await acquireAccountLifecycleAdmissionInTx(tx, {
             accountId: input.accountId,
-            additionalAccountIds: [...captured.accountIds,
+            additionalAccountIds: [...captured.accountIds, ...publicationAccountIds,
                 ...(admittingActorAccountId ? [admittingActorAccountId] : [])],
             additionalSessionIds: captured.sessionIds,
             includeLifecyclePublications: true,
@@ -1013,8 +1021,19 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             ? await admitAccountErasureActorInTx(tx, { actor, accountId: input.accountId }) : null;
         if (actorRejection) return { status: "rejected" as const, code: actorRejection };
         // The preview and retirement consume the same canonical ownership and deployment checks.
-        const precondition = await readAccountErasureBlockingPreconditionInTx(tx, input.accountId, 'account-mutation');
+        const previousEnvironmentAudiences = pendingIntents.find(intent => intent.erasedEnvironmentAudiences)?.erasedEnvironmentAudiences;
+        const precondition = await readAccountErasureBlockingPreconditionInTx(tx, input.accountId, 'account-mutation',
+            undefined, false, false, previousEnvironmentAudiences === undefined);
         if (precondition.status === "rejected") return precondition;
+        // Recheck the exact disclosure under the same custody locks as retirement.
+        const items = precondition.teamArtifactsLosingCustody;
+        const reviewedTeamArtifactIds = new Set(input.reviewedTeamArtifactIds);
+        if (items.some(({ artifactId }) => !reviewedTeamArtifactIds.has(artifactId))) {
+            return { status: "rejected" as const, code: ARTIFACT_KEY_HANDOFF_REQUIRED_V1, items };
+        }
+        // The target Link grants are withdrawn here. Keep their audience in the
+        // admitted intent so the release transaction can still wake those guests.
+        const erasedEnvironmentAudiences = previousEnvironmentAudiences ?? precondition.erasedEnvironmentAudiences ?? [];
 
         const resources = await readManualAccountManagedResourceDependenciesInTx(tx, input.accountId);
         if (pendingIntents.length > 0 && dispositions) {
@@ -1046,6 +1065,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 ? { status: "rejected" as const, code: "home_owner_transfer_required" as const }
                 : { status: "already-deleted" as const };
         }
+        await retireTeamArtifactsForAccountErasureInTx(tx, input.accountId, precondition.teamArtifactsLosingCustody);
         await withdrawHostedEscrowArmsInTx(tx, input.accountId, input.now ?? new Date());
         for (const team of precondition.soleOwnerTeams) {
             await enqueueEndingTeamBillingInTx(tx, team, process.env);
@@ -1060,6 +1080,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 actor, managedResourceDispositions: dispositions,
                 ...(deploymentsMayRemain ? { deploymentsMayRemain: true } : {}),
                 ...(retiringEnvironmentIds.size > 0 ? { retiringEnvironmentIds: [...retiringEnvironmentIds] } : {}),
+                ...(erasedEnvironmentAudiences.length > 0 ? { erasedEnvironmentAudiences } : {}),
             });
             await tx.simpleCache.upsert({
                 where: { key: pendingKey },
@@ -1094,6 +1115,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             retiringEnvironmentControllerIds: precondition.retiringEnvironmentControllerIds,
             deploymentContentSourceIds: precondition.deploymentContentSourceIds,
             retiringEnvironmentIds: precondition.retiringEnvironmentIds,
+            erasedEnvironmentAudiences,
             deploymentsMayRemain,
             soleOwnerTeamIds: new Set(precondition.soleOwnerTeams.map(team => team.id)),
             locators: await captureAccountErasureBlobLocatorsInTx(tx, input.accountId),
@@ -1114,9 +1136,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     if (preflight.status === "outside-pending") return { status: "deleted", unconfirmedExternalSteps: preflight.pending };
     if (preflight.status === "already-deleted") return { status: "already-deleted" };
     if (preflight.status === "rejected") {
+        if (preflight.code === ARTIFACT_KEY_HANDOFF_REQUIRED_V1) return { status: "failed", code: preflight.code, items: preflight.items };
         if (preflight.code === "account_erasure_managed_resources_review_required") return { status: "failed", code: preflight.code, resources: preflight.resources };
         if (preflight.code === "account_erasure_deployment_cleanup_required") return { status: "failed", code: preflight.code, blocker: preflight.blocker };
-        if (preflight.code === ARTIFACT_KEY_HANDOFF_REQUIRED_V1) return { status: "failed", code: preflight.code, items: preflight.items };
         return { status: "failed", code: preflight.code };
     }
     // The actor was admitted above; Phase C finishes this admitted invocation.
@@ -1161,12 +1183,12 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     };
     /** The complete review, before the first content row goes and again before the Account row does. */
     const admitDeletion = async (tx: Tx, environmentControllerIds: readonly string[], deploymentContentSourceIds?: readonly string[],
-        retiringEnvironmentIds?: readonly string[],
+        retiringEnvironmentIds?: readonly string[], publicationAccountIds?: readonly string[],
     ) => {
         // Retirement already removed this Account from active ownership and
         // prevents new ownership/admission. Its existing Account fence also
         // serializes Session, content and managed-resource publication.
-        const erasureScope = await fenceAccounts(tx, null, environmentControllerIds, deploymentContentSourceIds, retiringEnvironmentIds);
+        const erasureScope = await fenceAccounts(tx, null, environmentControllerIds, deploymentContentSourceIds, retiringEnvironmentIds, publicationAccountIds);
         const admission = await admitRetiredAccount(tx);
         if (admission.status === "stopped") return admission;
         // Ownership is rechecked defensively: another transaction may have
@@ -1210,11 +1232,12 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
 
     const released = await inTx(async (tx) => {
         const admission = await admitDeletion(tx, preflight.retiringEnvironmentControllerIds, preflight.deploymentContentSourceIds,
-            preflight.retiringEnvironmentIds);
+            preflight.retiringEnvironmentIds, preflight.erasedEnvironmentAudiences.flatMap(({ accountIds }) => accountIds));
         if (admission.status === "stopped") return admission;
         // The deployment owner validates closure before its first mutation, so a refusal changes nothing.
         const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
             accountId: input.accountId, endingTeamIds: admission.endingTeamIds,
+            erasedEnvironmentAudiences: preflight.erasedEnvironmentAudiences,
             deleteErasedBlobRows: async artifactIds => {
                 const transferring = new Set(artifactIds);
                 const deletedIds = new Set(deletedLocators.artifactBlobs.map(({ id }) => id));

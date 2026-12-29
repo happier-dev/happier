@@ -8972,6 +8972,12 @@ const pl: typeof en = {
     erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
         `${name || "Środowisko zespołu"} zostanie usunięte z zespołu, ponieważ nikt inny nie może otworzyć jego ustawień. To, co w nim działa, pozostanie na jego komputerze lub platformie.`,
     erasureTeamEnvironmentContentLossHelp: "Aby zachować zawartość, wróć i udostępnij ją osobie, która może zarządzać źródłem projektu. Jeśli przejdziesz dalej, zawartość, której zespół nadal nie może otworzyć, zostanie usunięta.",
+    erasureTeamItemRemoval: ({ name }: { name: string }) => `Element ${name} zostanie usunięty z zespołu, ponieważ nikt inny nie może go otworzyć.`,
+    erasureTeamItemRemovalHelp: "Aby zachować element, wróć i udostępnij go komuś z zespołu.",
+    erasureSuspendedTeamMembers: "Zawieszeni członkowie zespołu nie są zaliczani do osób, które mogą otworzyć te elementy.",
+    erasureDeleteAnyway: "Usuń mimo to",
+    erasureTeamItemsRemoval: ({ team, count, names }: { team: string; count: number; names: string }) =>
+        `Liczba zaszyfrowanych elementów, które zostaną usunięte z zespołu ${team}, ponieważ nikt inny nie może ich otworzyć: ${count}.${names ? ` (${names})` : ''}`,
     erasureReviewUnavailableTitle: "Nie udało się sprawdzić, co zostanie usunięte",
     erasureReviewUnavailable: "Nie udało się sprawdzić, które współdzielone środowiska zostaną usunięte. Spróbuj ponownie.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} działa na ${platform}.`,

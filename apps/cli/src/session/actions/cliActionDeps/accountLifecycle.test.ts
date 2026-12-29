@@ -6,6 +6,8 @@ import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/account
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { ManagedResourceDependencyV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { StoredCredentials } from '@/persistence';
+import { readConfirmedAccountErasureConsentV1 } from '@happier-dev/protocol/auth/accountErasureReviewBindingV1';
+import { createCliActionApprovalPresenter } from '@/cli/actions/createCliActionApprovalPresenter';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCliAccountLifecycleAction } from './accountLifecycle';
@@ -23,16 +25,20 @@ async function home(reply: (attempt: number) => Readonly<{ status: number; body:
   machines: unknown[] = [], preview: unknown = { sharedEnvironments: [], managedResources: [], erasureBlocked: false }) {
   const app = Fastify();
   const bodies: unknown[] = [];
+  const previewQueries: unknown[] = [];
   app.get('/v1/account/profile', async () => profile);
   app.get('/v1/machines', async () => machines);
-  app.get(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, async () => preview);
+  app.get(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, async request => {
+    previewQueries.push(request.query);
+    return preview;
+  });
   app.post(ACCOUNT_ERASURE_HTTP_PATH_V1, async (request, response) => {
     bodies.push(request.body);
     const next = reply(bodies.length);
     return await response.code(next.status).send(next.body);
   });
   const restore = installAxiosFastifyAdapter({ app, origin: 'https://home.test' });
-  return { bodies, close: async () => { restore(); await app.close(); } };
+  return { bodies, previewQueries, close: async () => { restore(); await app.close(); } };
 }
 
 describe('CLI Account self-deletion', () => {
@@ -58,6 +64,30 @@ describe('CLI Account self-deletion', () => {
       .resolves.toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
     expect(server.bodies).toEqual([{ confirmation: 'DELETE' }]);
     expect(retireLocalSignIn).toHaveBeenCalledOnce();
+  });
+
+  it('names the unreadable Team item before approval and sends the reviewed ID on deletion', async () => {
+    const { serverId, server, action } = await setup({ preview: {
+      sharedEnvironments: [], managedResources: [], erasureBlocked: false,
+      teamEnvironmentsLosingContent: [{ artifactId: 'private-settings', teamName: 'Operations' }],
+    } });
+    const output = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const args = { serverId, accountId: 'owner' };
+    const deps = createAccountServerActionDeps({ token: tokenFor('owner'), serverId, serverHttpBaseUrl: 'https://home.test' });
+    const review = await deps.readAccountErasureReview!({ accountId: args.accountId, context: { ...terminal, runtimeAccountId: 'owner' } });
+    if (!review || 'ok' in review) throw new Error(`The Home preview could not be opened: ${JSON.stringify(review)}`);
+    const { sharedEnvironmentDetails, ...erasureBinding } = review;
+    const preview = { accountErasure: erasureBinding, accountErasureSharedEnvironmentDetails: sharedEnvironmentDetails };
+    const present = createCliActionApprovalPresenter({ actionId: 'account.delete', json: false, envelopeKind: 'actions', approve: true });
+    await present('approval', new AbortController().signal, async () => {
+      expect(output.mock.calls.flat().join('\n')).toContain('Operations · private-settings');
+      expect(server.bodies).toEqual([]);
+      return await action({ actionId: 'account.delete', input: args, context: { ...terminal,
+        accountErasureConsent: readConfirmedAccountErasureConsentV1(preview),
+      } });
+    }, async () => preview);
+    expect(server.previewQueries[0]).toMatchObject({ teamContentItems: 'v1' });
+    expect(server.bodies).toEqual([{ confirmation: 'DELETE', reviewedTeamArtifactIds: ['private-settings'] }]);
   });
 
   it('says that the Home is unreachable when it cannot read what the deletion would affect', async () => {
