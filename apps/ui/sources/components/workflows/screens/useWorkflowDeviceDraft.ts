@@ -14,7 +14,7 @@ import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happi
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionCaptureProvenanceV1Schema, WorkflowDefinitionMetadataV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowDefinitionEditabilityV1Schema } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreSetupV1Schema } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
-import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema, WorkflowStepSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
@@ -59,6 +59,7 @@ const recordSchema = z.object({
     triggerBaseRevision: z.optional(z.nullable(z.number())),
     pendingComputerRunId: z.optional(z.string()),
     pendingComputerRunPlace: z.optional(WorkflowRunsOnTargetV1Schema),
+    pendingComputerRunDefaults: z.optional(WorkflowStepSelectionV1Schema),
     snapshot: z.extend(WorkflowDraftSettingsV1Schema, {
         draft: draftSchema,
         incompleteTriggers: z.object({
@@ -75,6 +76,7 @@ export type WorkflowDeviceDraft = Readonly<{
     triggerBaseRevision?: number | null;
     pendingComputerRunId?: string;
     pendingComputerRunPlace?: z.infer<typeof WorkflowRunsOnTargetV1Schema>;
+    pendingComputerRunDefaults?: WorkflowEditorDraft['defaults'];
     snapshot: WorkflowEditorSnapshot;
 }>;
 type StoredDraft = WorkflowDeviceDraft & Readonly<{ omittedPrivateValues: boolean }>;
@@ -110,6 +112,8 @@ function encode(draft: WorkflowDeviceDraft): string {
     };
 
     omitField(definition.defaults, 'environmentVariables', definition.defaults.environmentVariables, undefined);
+    const pendingDefaults = draft.pendingComputerRunDefaults;
+    if (pendingDefaults) omitField(pendingDefaults, 'environmentVariables', pendingDefaults.environmentVariables, undefined);
     for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
         if ('execution' in block && block.execution !== undefined) {
             omitField(block.execution, 'environmentVariables', block.execution.environmentVariables, undefined);

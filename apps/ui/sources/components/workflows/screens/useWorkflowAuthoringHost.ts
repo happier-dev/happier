@@ -35,6 +35,19 @@ export type WorkflowAuthoringHostContext = Readonly<{
     onSessionOptionsDemandChange: (demanded: boolean) => void;
 }>;
 
+/** The shared Agent picker reads its catalog from the place being edited or reviewed. */
+export function useWorkflowAuthoringFacts(params: Readonly<{
+    machineId: string | null;
+    serverId: string | null;
+    directory: string | null;
+    presetId: string | null;
+}>): SessionAuthoringControlFacts {
+    const { machineId, serverId, directory, presetId } = params;
+    const modelMachineId = useModelCatalogMachineId(serverId, machineId, presetId);
+    return useSessionAuthoringControlFacts({ machineId, serverId, directory, forWorkflowStep: true,
+        ...(presetId === null ? {} : { modelMachineId }) });
+}
+
 /**
  * The one adapter every Workflow editor host uses to supply the controlled
  * editor with its host-owned context.
@@ -68,9 +81,7 @@ export function useWorkflowAuthoringHost(params: Readonly<{
 
     const placement = params.projectTarget && 'sessionPlacement' in params.projectTarget ? params.projectTarget.sessionPlacement : undefined;
     const presetId = placement?.kind === 'preset' ? placement.presetId : null;
-    const modelMachineId = useModelCatalogMachineId(serverId, machineId, presetId);
-    const authoringFacts = useSessionAuthoringControlFacts({ machineId, serverId, directory, forWorkflowStep: true,
-        ...(presetId === null ? {} : { modelMachineId }) });
+    const authoringFacts = useWorkflowAuthoringFacts({ machineId, serverId, directory, presetId });
 
     const [sessionChooserCount, setSessionChooserCount] = React.useState(0);
     const onSessionOptionsDemandChange = React.useCallback((demanded: boolean) => {

@@ -3685,8 +3685,10 @@ describe('editor workflow composer', () => {
             return guest.handle(url, init);
         } });
         const definitionId = '8fab3a81-5e64-4000-8000-000000000005';
-        await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'review',
-            document: { text: 'Saved contents', references: [], attachments: [] } }] }), 'Their cloud draft');
+        const definition = savedAgentDefinition();
+        const agent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        await seedSavedDefinition(definitionId, { ...definition, inputs: [{ name: 'notify', valueType: 'boolean', required: true }] }, 'Their cloud draft');
         home.answer(serverId, `/v1/artifacts/${definitionId}/access/grants`, { body: { artifactId: definitionId,
             ownerAccountId: 'account-a', access: 'owner', grants: [] } });
         runStart.mockImplementation(async request => ({
@@ -3695,8 +3697,15 @@ describe('editor workflow composer', () => {
         const open = () => renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
             createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
         });
-        const start = async (screen: Awaited<ReturnType<typeof open>>) => {
+        const start = async (screen: Awaited<ReturnType<typeof open>>, selectAgent = false) => {
             await screen.pressByTestIdAsync('workflow-editor-run-now');
+            if (selectAgent) {
+                await screen.pressByTestIdAsync('workflow-run-inputs-review-engine-agentTarget');
+                await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+                await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${buildBackendTargetKeyV2(agent)}`);
+            }
+            await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+            await screen.pressByTestIdAsync('workflow-run-inputs-notify:yes');
             await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
             await screen.pressByTestIdAsync('workflow-run-inputs-run');
         };
@@ -3705,7 +3714,7 @@ describe('editor workflow composer', () => {
             const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
             await act(async () => first.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget?.(
                 { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } }));
-            await start(first);
+            await start(first, true);
             await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1));
             const storage = getPersistenceStorage();
             const key = storage.getAllKeys().find(name => name.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX) && name.includes(definitionId));
@@ -3725,7 +3734,8 @@ describe('editor workflow composer', () => {
             try {
                 await start(reopened);
                 await vi.waitFor(() => expect(startRequests(), reopened.getTextContent()).toMatchObject([{ runId: pendingComputerRunId,
-                    source: { definition: { blocks: [{ document: { text: 'Saved contents' } }] } } }]));
+                    source: { definition: { defaults: { agentTarget: agent } } } }]));
+                expect(reopened.root.findByType(WorkflowEditorBody).props.draftStore.get()?.defaults.agentTarget).toEqual(definition.defaults.agentTarget);
                 expect(lookedUp).toHaveBeenCalledWith(requestId);
                 expect(acquire).toHaveBeenCalledTimes(1);
                 expect(runStart.mock.calls[0]?.[1]).toMatchObject({ machineId: 'machine-1', directory: '~' });
@@ -3792,7 +3802,7 @@ describe('editor workflow composer', () => {
             await screen.pressByTestIdAsync('workflow-start-where-chip');
             await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
             await screen.pressByTestIdAsync(`workflow-start-where-machine-option:${reachable.machine.id}`);
-            await vi.waitFor(() => expect(body().props.projectTarget?.machineId).toBe(reachable.machine.id));
+            expect(body().props.projectTarget?.machineId).toBe(offline.id);
             await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).not.toBe(reason));
             expect(screen.findByTestId('workflow-run-inputs-start-problem-details') === null).toBe(true);
             expect(runStart).not.toHaveBeenCalled();
@@ -3801,6 +3811,88 @@ describe('editor workflow composer', () => {
             await vi.waitFor(() => expect(runStart.mock.calls.map(([, project]) => project)).toEqual([
                 expect.objectContaining({ machineId: reachable.machine.id }),
             ]));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('accepts a different folder and Agent for one Run without revising the saved draft', async () => {
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000008';
+        const definition = { ...savedAgentDefinition(), inputs: [{ name: 'notify', valueType: 'boolean', required: true }] } as const;
+        await seedSavedDefinition(definitionId, { ...definition, inputs: [...definition.inputs] });
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const codex = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const savedPlace = { machineId: 'machine-1', directory: '/repo/saved' };
+        const runPlace = { ...savedPlace, directory: '/repo/one-run' };
+        const accepted: Array<Extract<Awaited<ReturnType<typeof materializeWorkflowAcceptedSnapshotV1>>, { ok: true }>['snapshot']> = [];
+        runStart.mockImplementation(async (request, project) => {
+            if (request.source.kind !== 'inline') throw new Error('Expected the editor’s reviewed definition');
+            const target = project as typeof savedPlace;
+            const result = await materializeWorkflowAcceptedSnapshotV1({
+                definition: request.source.definition,
+                admission: { kind: 'user' },
+                effects: { resolveTargetAvailability: async () => true },
+                context: { source: { kind: 'inline', sourceArtifactId: definitionId },
+                    inputs: request.inputs ?? {}, machineId: target.machineId, executionTarget: { kind: 'session' },
+                    workspaceTarget: { project: { ...target, checkoutRootPath: target.directory } },
+                    authorization: { principal: { kind: 'host' } } },
+            });
+            if (!result.ok) throw new Error(`Fixture materialization failed: ${JSON.stringify(result.error)}`);
+            accepted.push(result.snapshot);
+            return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId, sourceArtifactId: definitionId }) };
+        });
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        try {
+            const body = () => screen.root.findByType(WorkflowEditorBody).props;
+            await waitForHomeGovernance(() => expect(body().saveStatus?.kind).toBe('saved'));
+            await act(async () => { body().onChangeProjectTarget?.(savedPlace); });
+            expect(body().saveStatus?.kind).toBe('unsaved');
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await waitForHomeGovernance(() => expect(body().saveStatus?.kind).toBe('saved'));
+            const saved = await getWorkflowDefinition({ definitionId });
+            const draft = body().draftStore.get();
+            const draftRevision = body().mountedDraftActions!.getSnapshot()!.draftRevision;
+            const saveCount = definitionWrites().length;
+
+            await screen.pressByTestIdAsync('workflow-editor-run-now');
+            await screen.pressByTestIdAsync('workflow-start-where-chip-folder');
+            await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+            const folderInput = 'path-selection-list:header:input';
+            await act(async () => { screen.changeTextByTestId(folderInput, runPlace.directory); });
+            await act(async () => { invokeTestInstanceHandler(screen.findHostByTestId(folderInput)!, 'onSubmitEditing'); });
+            await screen.pressByTestIdAsync('workflow-run-inputs-review-engine-agentTarget');
+            await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+            await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${buildBackendTargetKeyV2(codex)}`);
+            expect(body().projectTarget).toEqual(savedPlace);
+            expect(body().draftStore.get()).toBe(draft);
+            expect(body().mountedDraftActions!.getSnapshot()!.draftRevision).toBe(draftRevision);
+            expect(body().saveStatus?.kind).toBe('saved');
+            expect(screen.findByTestId('workflow-run-inputs-unsaved')).toBeNull();
+
+            await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+            await screen.pressByTestIdAsync('workflow-run-inputs-notify:yes');
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await vi.waitFor(() => expect(accepted).toHaveLength(1));
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')).toBeNull());
+            await screen.pressByTestIdAsync('workflow-editor-run-now');
+            if (screen.findByTestId('workflow-run-inputs-run')) await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await vi.waitFor(() => expect(accepted).toHaveLength(2));
+            expect(accepted).toEqual([
+                expect.objectContaining({ workspaceTarget: { project: expect.objectContaining(runPlace) },
+                    authoredDefinition: expect.objectContaining({ defaults: expect.objectContaining({ agentTarget: codex }) }) }),
+                expect.objectContaining({ workspaceTarget: { project: expect.objectContaining(savedPlace) },
+                    authoredDefinition: expect.objectContaining({ defaults: expect.objectContaining({ agentTarget: definition.defaults.agentTarget }) }) }),
+            ]);
+            expect(body().projectTarget).toEqual(savedPlace);
+            expect(body().draftStore.get()).toBe(draft);
+            expect(body().mountedDraftActions!.getSnapshot()!.draftRevision).toBe(draftRevision);
+            expect(body().saveStatus?.kind).toBe('saved');
+            expect(definitionWrites()).toHaveLength(saveCount);
+            expect(await getWorkflowDefinition({ definitionId })).toEqual(saved);
         } finally {
             await screen.unmount();
         }
