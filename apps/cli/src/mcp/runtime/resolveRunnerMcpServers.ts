@@ -1159,6 +1159,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
         wireName, input.args, {
           buildNativeChoices: facts => createMcpPermissionChoices('mcp.tool', facts.mcpTool),
           signal,
+          ...(input.nativeToolCallId ? { toolCallId: input.nativeToolCallId } : {}),
           ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId, lifetime: 'occurrence' } : {}),
           ...(witness ? { turnId: witness.turnId, causalPermissionAuthority: witness.causalPermissionAuthority ?? null } : {}),
           callerPermissionMode: mode,

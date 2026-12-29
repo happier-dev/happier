@@ -54,6 +54,7 @@ export type SessionCustomMcpServer = Readonly<{
 }>;
 
 type CustomCallInput = Parameters<SessionMcpCustomToolsBridge['call']>[0];
+type SelectedCallInput = CustomCallInput & Readonly<{ nativeToolCallId?: string }>;
 type ResolvedCallResult = Awaited<ReturnType<typeof callResolvedCustomHappierTool>>;
 type CustomCallResult = ResolvedCallResult & Readonly<{ signInMessage?: string }>;
 type ManagedCallResult = Extract<CustomCallResult, { ok: false }> | Readonly<{ ok: true; result: CallToolResult }>;
@@ -122,7 +123,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
   readServer?: (source: string, normalizedSource: string, signal: AbortSignal) =>
     SessionCustomMcpServer | undefined | Promise<SessionCustomMcpServer | undefined>;
   readServers: (signal: AbortSignal) => ReadonlyMap<string, SessionCustomMcpServer> | Promise<ReadonlyMap<string, SessionCustomMcpServer>>;
-  authorize: (request: CustomCallInput & Readonly<{ requesterAccountId?: string; selectedTool: SelectedMcpToolPolicyInput;
+  authorize: (request: SelectedCallInput & Readonly<{ requesterAccountId?: string; selectedTool: SelectedMcpToolPolicyInput;
     execute: () => Promise<ManagedCallResult> }>,
     signal: AbortSignal, client: Pick<Client, 'listTools'>) => Promise<CustomCallAdmission>;
   readPreparedApprovalSettings?: ManagedSessionMcpToolsBridge['readPreparedApprovalSettings'];
@@ -222,7 +223,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       throw error;
     }
   }
-  async function callSelected(request: CustomCallInput, server: SessionCustomMcpServer, openConnection: () => Connection,
+  async function callSelected(request: SelectedCallInput, server: SessionCustomMcpServer, openConnection: () => Connection,
     active: AbortSignal, requesterAccountId?: string): Promise<ManagedCallResult> {
     const model = requesterAccountId === undefined;
     if (model && !input.readPreparedApprovalSettings && !isExposedCustomMcpTool(server.settings?.tools, request.toolName)) {
@@ -282,7 +283,9 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     // Shell discovery cannot represent the Agent's native tool allowlist. The native
     // launch planner projects that allowlist and the existing permission owner enforces it.
     if (transport === 'shell' ? input.isConfined() : input.hasNoTools?.()) return permissionDenied;
-    return await callSelected(request, server, () => open(server), active);
+    // Code Mode can carry an enclosing tool id. Only native delivery identifies this call itself.
+    const nativeToolCallId = transport === 'native' ? request.toolCallId : undefined;
+    return await callSelected({ ...request, nativeToolCallId }, server, () => open(server), active);
   }
   return {
     subscribeToolsChanged(listener) {

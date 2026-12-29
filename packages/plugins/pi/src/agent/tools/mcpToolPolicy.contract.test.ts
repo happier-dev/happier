@@ -22,6 +22,9 @@ it('publishes complete native delivery and zero calls for the delivered unused b
     });
     const result = await input.invokeTool(runtime, { server: 'a', tool: 'echo', arguments: {}, approvalScope: 'once' });
     expect(result.outcome).toBe('completed');
+    const nativeCall = input.observeLaunch().runtimeEvents.find(event => event.kind === 'tool-call');
+    expect(nativeCall?.toolCallId).toEqual(expect.any(String));
+    expect(input.observeServerCalls()).toMatchObject([{ server: 'a', toolCallId: nativeCall?.toolCallId }]);
     const usage = input.observeLaunch().runtimeEvents.filter(event => event.kind === 'mcp-tool-usage');
     // Servers start at the same time, so they are listed in the order in which they answered.
     expect(usage).toMatchObject([{ coverage: 'complete', servers: expect.toSatisfy((servers: Array<{ serverName: string }>) => {
