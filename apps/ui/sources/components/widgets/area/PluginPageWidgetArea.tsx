@@ -43,13 +43,17 @@ export function pluginPageWidgetContext(context: Readonly<Record<string, JsonVal
  * owner, reached through the mounted Host API port the page lent. Every operation carries the page's
  * current context, so the host admits it against the declared schema before reading or writing.
  */
-export function PluginPageWidgetArea(props: PluginUiWidgetAreaPresentation & Readonly<{ surfaceName: string }>): React.ReactElement {
+export function PluginPageWidgetArea(props: PluginUiWidgetAreaPresentation & Readonly<{
+    surfaceName: string;
+    selectionScope?: object;
+}>): React.ReactElement {
     const contextKey = stableJsonStringify(props.context);
     // Keyed by value, not identity: a page re-rendering with the same filter keeps one binding.
     const pageContext = React.useMemo(() => JSON.parse(contextKey) as Readonly<Record<string, JsonValue>>, [contextKey]);
     const { port: pagePort } = props;
-    const [selected, setSelected] = React.useState<Readonly<{ port: typeof pagePort; layoutId?: string }> | null>(null);
-    const selectedLayoutId = selected?.port === pagePort ? selected.layoutId : undefined;
+    const selectionScope = props.selectionScope ?? pagePort;
+    const [selected, setSelected] = React.useState<Readonly<{ scope: object; layoutId?: string }> | null>(null);
+    const selectedLayoutId = selected?.scope === selectionScope ? selected.layoutId : undefined;
     const context = React.useMemo(() => pluginPageWidgetContext(pageContext), [pageContext]);
     const mounted = React.useRef(true);
     const [readHandoff] = React.useState(() => createWidgetAreaSelectionReadHandoff<Awaited<ReturnType<typeof pagePort.execute>>>());
@@ -124,10 +128,10 @@ export function PluginPageWidgetArea(props: PluginUiWidgetAreaPresentation & Rea
                 pagePort.execute({ actionId: 'widgets.item.list' }, pageContext,
                     { signal: readSignal, layoutId: 'layoutId' in destination.owner ? destination.owner.layoutId : undefined })),
             select: destination => {
-                if (destination.owner.kind === 'pluginArea') setSelected({ port: pagePort, layoutId: destination.owner.layoutId });
+                if (destination.owner.kind === 'pluginArea') setSelected({ scope: selectionScope, layoutId: destination.owner.layoutId });
             },
         };
-    }, [base, context, handoffBinding, pageContext, pagePort, readHandoff, ready?.surface]);
+    }, [base, context, handoffBinding, pageContext, pagePort, readHandoff, ready?.surface, selectionScope]);
     useWidgetAreaLayoutSelectionOwner(selectionOwner);
     const executeLayoutAction = React.useCallback<WidgetAreaLayoutsExecute>(async (actionId, raw) => {
         const failed = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });

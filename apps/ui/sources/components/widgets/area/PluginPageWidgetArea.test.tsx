@@ -142,7 +142,7 @@ function widgetPlacements(layout: WidgetAreaLayoutV1) {
  * boundaries; the area Action executor, the mounted area host port with its declared context schema,
  * the Artifact reducer/CAS, the public author component and the host presentation bridge are real.
  */
-function createArea(options: Readonly<{ presets?: readonly WidgetAreaPresetV1[]; beforeRead?(artifactId: string): Promise<void> }> = {}) {
+function createArea(options: Readonly<{ presets?: readonly WidgetAreaPresetV1[]; pageId?: string; beforeRead?(artifactId: string): Promise<void> }> = {}) {
     const boundary = createWorkBoardArtifactBoundary({ v: 1, boards: [] });
     const accountTransport = boundary.forAccount(scope.accountId);
     const transport = { ...accountTransport,
@@ -176,7 +176,7 @@ function createArea(options: Readonly<{ presets?: readonly WidgetAreaPresetV1[];
             undo: (capture, _context, signal) => storeFor(capture.surface).undoReset(capture, signal),
         },
     }));
-    const hostPort = createPluginWidgetAreaHostPortV1({ scope, pluginId: 'acme.prs', pageId: 'overview', declarations, isCurrent: () => true,
+    const hostPort = createPluginWidgetAreaHostPortV1({ scope, pluginId: 'acme.prs', pageId: options.pageId ?? 'overview', declarations, isCurrent: () => true,
         execute: (id, input, context) => executor.execute(id, input, { ...context, surface: 'ui', bypassApprovals: true }) });
     // The mounted Host API's area method: the same port the native and declarative bindings reach.
     // A narrow boundary fixture: only the method this surface calls exists.
@@ -249,6 +249,40 @@ it.each(['available', 'unavailable'] as const)('rechecks a declarative area when
     await flushHookEffects({ cycles: 8 });
     expect(screen.findByTestId('prs.pinned.loading') !== null).toBe(false);
     expect(screen.findByTestId(outcome === 'available' ? 'prs.pinned.empty' : 'prs.pinned.unavailable')).not.toBeNull();
+});
+
+it('keeps a named declarative layout through readiness and resets it for a different page', async () => {
+    const fixture = createArea();
+    const anotherPage = createArea({ pageId: 'activity' });
+    const dispatchFor = (hostApi: PluginUiHostApi) =>
+        async (request: Parameters<PluginUiHostApi['widgetArea']>[0], options?: { signal?: AbortSignal }) =>
+            StrictJsonValueSchema.parse(await hostApi.widgetArea(request, options));
+    const dispatch = dispatchFor(fixture.hostApi);
+    const anotherDispatch = dispatchFor(anotherPage.hostApi);
+    await fixture.store.apply({ kind: 'add', instance: follow, size: 'small' });
+    await fixture.executor.execute('widgets.area.layout.create', { surface, layoutId: 'empty', name: 'Empty' }, { surface: 'ui', bypassApprovals: true });
+    const render = (pending: boolean, other = false) => page(fixture.hostApi, 'repo-a',
+        <DeclarativeWidgetArea area="pinned" context={{ repository: 'repo-a' }} testID="prs.pinned"
+            binding={{ dispatch: other ? anotherDispatch : dispatch, surfaceName: 'Test page',
+                machineConnectionPending: pending, machineExecutionReady: !pending }} />);
+    const screen = await renderScreen(render(false));
+    const layout = () => screen.findByType(WidgetArea)?.props.layout.state;
+    const owner = () => layout()?.status === 'ready' ? layout().surface.owner : null;
+    try {
+        await vi.waitFor(() => expect(screen.findByType(WidgetAreaLayoutBar).props.layouts).toEqual(
+            expect.arrayContaining([expect.objectContaining({ name: 'Empty' })])));
+        const id = screen.findByType(WidgetAreaLayoutBar).props.layouts.find((entry: { name: string }) => entry.name === 'Empty').id;
+        await act(async () => { screen.findByType(WidgetAreaLayoutBar).props.onSelect(id); });
+        await vi.waitFor(() => expect(owner()).toMatchObject({ pageId: 'overview', layoutId: 'empty' }));
+        await screen.update(render(true));
+        await screen.update(render(false));
+        await flushHookEffects({ cycles: 8 });
+        expect(owner()).toMatchObject({ pageId: 'overview', layoutId: 'empty' });
+
+        await screen.update(render(false, true));
+        await vi.waitFor(() => expect(owner()).toMatchObject({ pageId: 'activity' }));
+        expect(owner()).not.toHaveProperty('layoutId');
+    } finally { await screen.unmount(); }
 });
 
 it('retries the same edited area after a failed layout read without resetting its saved widgets', async () => {

@@ -41,6 +41,7 @@ export function DeclarativeWidgetArea(props: Readonly<{
     testID: string;
 }>): React.ReactElement {
     const dispatch = props.binding?.dispatch ?? null;
+    const selectionScope = React.useMemo(() => ({}), [dispatch, props.area]);
     const port = React.useMemo<PluginUiWidgetAreaPortV1>(() => ({
         execute: async (operation, context, options) => {
             if (!dispatch) return UNAVAILABLE;
@@ -59,6 +60,7 @@ export function DeclarativeWidgetArea(props: Readonly<{
             title={props.title}
             description={props.description}
             port={port}
+            selectionScope={selectionScope}
             surfaceName={props.binding?.surfaceName ?? props.area}
             testID={props.testID}
         />
