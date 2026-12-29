@@ -362,6 +362,21 @@ describe('SessionModelPicker', () => {
         expect(withdrawn?.props.accessibilityLabel).toContain(t('teams.credentials.detail.notFound'));
         await favoriteScreen.unmount();
     });
+    it('shows the full reason under a shared connection when its computer is offline', async () => {
+        const { selection, resource } = brokeredTeamModelFixture();
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={selection.agentTargetKey}
+            declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+            teamCredentialResources={[{ ...resource, readiness: { kind: 'broker_unavailable' }, providerModels: [],
+                sourceOwnerDisplayName: 'Grace Hopper' }]}
+            teamCredentialDisplayNames={{ [resource.id]: 'Shared connection' }} teamNameById={{ team: 'Studio' }}
+            selected={null} onSelect={() => {}} />);
+        await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
+        const reason = t('teams.credentials.errors.brokerUnavailable');
+        const visibleReason = findTestInstanceByTypeContainingText(screen.root, Text, reason);
+        expect(visibleReason).toBeTruthy();
+        expect(visibleReason?.props.numberOfLines).not.toBe(1);
+    });
+
     it.each([
         ['team_context_required', 'session.startFailure.teamCredentialBinding.runTeamContextRequired'],
         ['team_visibility_required', 'session.startFailure.teamCredentialBinding.runTeamVisibilityRequired'],

@@ -232,6 +232,7 @@ export function buildTeamCredentialModelPickerSections(
                 ...(consequence ? { consequence, descriptionLines: 0 } : {}),
                 disabled: Boolean(policyReason) || (!available && !input.onRecoverTeamCredentialResource),
                 availability: available ? 'available' : 'unavailable',
+                ...(!available && unavailableReason ? { unavailableDetail: unavailableReason } : {}),
                 ...(policyReason ? { refusedHere: true } : {}),
                 unavailableReason: available ? null : policyReason
                     ?? (current ? teamCredentialModelUnavailableReason(resource, row, input.teamCredentialDisplayNames, true) ?? t('common.unavailable')
@@ -252,14 +253,14 @@ export function buildTeamCredentialModelPickerSections(
                 && (resource.readiness.reason === undefined || resource.readiness.reason === 'projection_unavailable')
                 && resource.allowedRoutes?.every(route => route === 'direct') && resource.mayReceiveDirect
                 && resource.directMaterialState !== 'current';
-            const unavailableDetail = needsLenderComputer ? t('teams.credentials.errors.directKeyNeedsLenderComputer') : undefined;
-            const unavailableReason = unavailableDetail ?? teamCredentialUnavailableReason(resource, undefined, false, input.teamCredentialDisplayNames);
+            const unavailableReason = needsLenderComputer ? t('teams.credentials.errors.directKeyNeedsLenderComputer')
+                : teamCredentialUnavailableReason(resource, undefined, false, input.teamCredentialDisplayNames);
             if (!unavailableReason) return [];
             const policyDenied = resource.readiness.kind === 'policy_denied' && resource.readiness.reason !== undefined;
             const recoveryPresentation = policyDenied ? null : teamCredentialRecoveryPresentation(
                 resource.recoveryAction, { isSourceCustodian: false },
             );
-            const recovery = recoveryPresentation === null || unavailableDetail || namesOwnRecovery(resource, input.teamCredentialDisplayNames)
+            const recovery = recoveryPresentation === null || needsLenderComputer || namesOwnRecovery(resource, input.teamCredentialDisplayNames)
                 ? null : teamCredentialRecoveryLabel(recoveryPresentation);
             options.push({
                 value: null,
@@ -270,7 +271,7 @@ export function buildTeamCredentialModelPickerSections(
                     .filter((value): value is string => Boolean(value)).join(' · '),
                 disabled: policyDenied || !input.onRecoverTeamCredentialResource,
                 availability: 'unavailable',
-                ...(unavailableDetail ? { unavailableDetail } : {}),
+                unavailableDetail: unavailableReason,
                 unavailableReason: teamCredentialUnavailableReason(resource, undefined, true)
                     ?? resourceShortUnavailableLabel(resource.readiness,
                         input.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`)),
