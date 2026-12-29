@@ -275,6 +275,17 @@ describe('useAgentInputCommandMenu', () => {
             expect(hook.getCurrent().commandMenuOpen).toBe(false);
         });
 
+        it('starts on All after a deleted trigger is retyped at the same offset', async () => {
+            const hook = await renderHook((props: HookArgs) => useAgentInputCommandMenu(props), { initialProps: referenceArgs() });
+            await act(async () => hook.getCurrent().cycleKindTab?.());
+            expect(hook.getCurrent().kindTab).toBe('file');
+            await hook.rerender(referenceArgs({ activeWord: null, activeWordRange: null }));
+            expect(hook.getCurrent().commandMenuOpen).toBe(false);
+            await hook.rerender(referenceArgs());
+            expect(hook.getCurrent().kindTab).toBeNull();
+            expect(hook.getCurrent().items.map(item => item.label)).toEqual(['a.ts', 'Relay retry', 'b.ts']);
+        });
+
         it('starts a new trigger on All', async () => {
             const hook = await renderHook((props: HookArgs) => useAgentInputCommandMenu(props), { initialProps: referenceArgs() });
             await act(async () => hook.getCurrent().cycleKindTab?.());

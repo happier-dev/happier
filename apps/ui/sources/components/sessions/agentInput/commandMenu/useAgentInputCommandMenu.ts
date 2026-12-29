@@ -92,10 +92,13 @@ export function useAgentInputCommandMenu(
     input.kindTabs !== undefined && input.kindTabs.length > 1
       ? input.kindTabs
       : null;
-  const triggerStart = activeWordRange?.start ?? null;
+  const triggerStart = activeTriggerKey === null ? null : activeWordRange?.start ?? null;
   const [kindTabState, setKindTabState] = React.useState<
     Readonly<{ trigger: number | null; kind: ComposerSuggestionKindId | null }>
   >({ trigger: null, kind: null });
+  if (kindTabState.kind !== null && kindTabState.trigger !== triggerStart) {
+    setKindTabState({ trigger: null, kind: null });
+  }
   const kindTab =
     kindTabs !== null &&
     kindTabState.trigger === triggerStart &&
