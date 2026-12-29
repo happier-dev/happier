@@ -309,7 +309,9 @@ it.each([
     });
     const browser = new EventTarget();
     vi.stubGlobal('window', browser);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => {
+        vi.unstubAllGlobals();
+    });
     const warned = () => {
         const event = new Event('beforeunload', { cancelable: true });
         Object.defineProperty(event, 'returnValue', { writable: true });

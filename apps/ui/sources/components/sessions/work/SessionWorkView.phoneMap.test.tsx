@@ -367,7 +367,10 @@ describe('phone Work List → Map', () => {
                         hasActionChip: key => key === chip.key,
                         openActionChip: key => {
                             if (key !== chip.key || !chip.collapsedContentPopover) return false;
-                            editor = chip.collapsedContentPopover.renderContent({ requestClose: () => {}, maxHeight: 420 });
+                            const { renderContent } = chip.collapsedContentPopover;
+                            editor = typeof renderContent === 'function'
+                                ? renderContent({ requestClose: () => {}, maxHeight: 420 })
+                                : renderContent;
                             return true;
                         },
                     });
