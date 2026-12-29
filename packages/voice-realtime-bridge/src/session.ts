@@ -460,6 +460,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         await audio;
         if (audioFailure) throw audioFailure;
         if (signal.aborted || active !== turn) return;
+        if (bytes === 0 && !incomplete) throw new Error('voice_upstream_failed');
       }
       if (!textOnly) message.content = exact?.text ?? segments.map(segment => segment.text).join('');
       messageBytesCache.delete(message);

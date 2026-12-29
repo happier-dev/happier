@@ -273,7 +273,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     textTail?: string; textFinishReason?: 'length'; cutoffToolArguments?: string; holdToolSpeech?: boolean;
     partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect';
     streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number; emptyReplyEnd?: Record<string, string>;
-    mediaModel?: bridgeModule.Llm } = {}) {
+    mediaModel?: bridgeModule.Llm; toolAnswer?: 'complete' | 'interrupted' | 'empty' } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -292,8 +292,13 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         return;
       }
       res.writeHead(200, { 'content-type': 'audio/pcm' });
+      if (options.toolAnswer === 'empty' && body.input !== 'control') {
+        res.end();
+        return;
+      }
       res.write(Buffer.alloc(4800));
       if ((mode === 'interrupt' && body.input.startsWith('Second')) ||
+          (options.toolAnswer === 'interrupted' && body.input === 'Next sentence.') ||
           (options.holdToolSpeech && body.input !== 'control' && synthesis.length === 1)) {
         res.on('close', () => { closed.tts = true; });
       } else res.end();
@@ -338,6 +343,12 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         delta({ content: 'I can check. Starting now' });
         releaseText = finishTools;
       } else finishTools();
+    } else if (options.toolAnswer && requests.length === 2) {
+      delta({ content: "I've started a new Codex session." });
+      releaseText = () => {
+        if (options.toolAnswer === 'interrupted') delta({ content: ' Next sentence.' });
+        end();
+      };
     } else if (mode === 'interrupt' && requests.length === 1) {
       delta({ content: 'First sentence. Second sentence includes ' + 'several words '.repeat(24) + 'and an ending. Unheard tail' });
       res.on('close', () => { closed.llm = true; });
@@ -1570,6 +1581,56 @@ it('creates exactly one response for each user turn and complete tool-result bat
   expect(f.requests[0]?.messages).toEqual([{ role: 'user', content: 'Run checks' }]);
   expect(f.requests[1]?.messages.filter(message => (message as { role: string }).role === 'tool')).toHaveLength(2);
 });
+
+it.each(['complete', 'interrupted', 'empty'] as const)(
+  'retains only the played Voice answer after tool results and interleaved context (%s)', async toolAnswer => {
+    const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { toolAnswer });
+    f.mode('tools');
+    const client = f.connect();
+    await client.event('session.created');
+    client.send({ type: 'session.update', session: { tools: ['lookup', 'summarize'].map(name => ({ type: 'function', name })) } });
+    client.send(user);
+    client.send(create);
+    const first = await client.event('response.done');
+    for (const call_id of ['a', 'b']) client.send({
+      type: 'conversation.item.create', item: { type: 'function_call_output', call_id, output: 'ok-' + call_id },
+    });
+    client.send(create);
+    const answer = await client.event('response.created', event => event.response.id !== first.response.id);
+    const context = '[Context update]\nCURRENT UI CONTEXT';
+    client.send({ type: 'conversation.item.create', item: {
+      type: 'message', role: 'system', content: [{ type: 'input_text', text: context }],
+    } });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    f.release();
+    if (toolAnswer === 'interrupted') {
+      const audio = await client.event('response.output_audio.delta', event => event.response_id === answer.response.id);
+      await vi.waitFor(() => expect(client.events.filter(event => event.type === 'response.output_audio.delta'
+        && event.response_id === answer.response.id)).toHaveLength(2));
+      client.send({ type: 'response.cancel', response_id: answer.response.id });
+      client.send({ type: 'conversation.item.truncate', item_id: audio.item_id, content_index: 0, audio_end_ms: 100 });
+      await client.event('conversation.item.truncated');
+    }
+    const done = await client.event('response.done', event => event.response.id === answer.response.id);
+    if (toolAnswer === 'empty') {
+      expect(done.response).toMatchObject({
+        status: 'failed', output: [], status_details: { error: { code: 'voice_upstream_failed' } },
+      });
+    } else {
+      expect(done.response.status).toBe(toolAnswer === 'interrupted' ? 'cancelled' : 'completed');
+    }
+    client.send(user);
+    client.send(create);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(3));
+    expect(f.requests[2]?.messages).toEqual([
+      ...f.requests[1]!.messages,
+      ...(toolAnswer === 'empty' ? [] : [{ role: 'assistant', content: "I've started a new Codex session." }]),
+      { role: 'system', content: context },
+      { role: 'user', content: 'Run checks' },
+    ]);
+    f.release();
+  },
+);
 
 it('says exact words after the tool results without asking the model, and the model knows them in the next turn', async () => {
   const f = await fixture();
