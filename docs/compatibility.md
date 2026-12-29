@@ -3533,6 +3533,21 @@ This permits additive display and advisory fields across independently updated
 Computers and Homes starting with Homes that use these schemas. A legacy Home
 that refuses the tuple requires a Home update.
 
+## Editing layout-1 Sessions with newer fields (unreleased 0.3)
+
+Session metadata edits in the App and CLI validate the known fields they change.
+An encrypted write carries opaque stored fields in their existing shared or
+owner payload. After a conflict, the write uses those fields from the retried
+revision. Display projections continue to contain only known fields.
+
+A Home accepts retained plaintext fields that its schema declares. If Home
+returns `Invalid parameters` for a write carrying retained plaintext fields,
+the writer sends the known fields once within the same attempt. An unchanged
+owner projection lets Home keep the stored owner column.
+
+Session color still needs a Home write contract, and preservation within a
+single edited Account setting or in Machine metadata remains open.
+
 ## Provider broker refusal causes (unreleased 0.3)
 
 A retained Team broker Session refresh can admit the selected model at the

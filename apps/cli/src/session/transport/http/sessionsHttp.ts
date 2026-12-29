@@ -1020,6 +1020,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
   }>) => Readonly<Record<string, string>> | null;
   sessionId: string;
   commitDirectTeamModel?: SessionDirectTeamModelCommitV1;
+  deferInvalidParametersFallback?: true;
   patch:
     | SessionMetadataTuplePatchV1
     | SessionMetadataInactiveModelIntentOwnerPatchV1
@@ -1049,7 +1050,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     });
   };
   let response = await send(params.patch);
-  if (response.status === 400 && response.data && typeof response.data === 'object'
+  if (!params.deferInvalidParametersFallback && response.status === 400 && response.data && typeof response.data === 'object'
     && 'error' in response.data && response.data.error === 'Invalid parameters'
     && params.patch.mode === 'owner' && params.patch.usageLimitWaitV1) {
     // Older layout-1 Homes reject the additional closed-schema field before
@@ -1073,7 +1074,9 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     // tuple-only boundary that response is an unsupported-peer result, never
     // authority to retry through the layout-0 socket/metadata path.
     throw Object.assign(
-      new Error('This Home could not accept the Session metadata. Update the Home and try again.'),
+      new Error('This Home could not accept the Session metadata. Update the Home and try again.', {
+        cause: { status: response.status, body: response.data },
+      }),
       {
         code: 'metadata_privacy_upgrade_required' as const,
         retryable: false as const,

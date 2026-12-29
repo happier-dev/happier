@@ -844,6 +844,11 @@ describe('fetchAndApplySessionById', () => {
     });
     const ownerMetadataEnvelope =
       createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata);
+    const rawSharedMetadata = { ...sharedMetadata, futureShared: 'shared' };
+    const rawOwnerMetadata = {
+      ...ownerMetadata,
+      workspace: { ...ownerMetadata.workspace, futureWorkspace: 'owner' },
+    };
     const fullAgentState = AgentStateSchema.parse({
       controlledByUser: false,
       requests: {
@@ -868,8 +873,8 @@ describe('fetchAndApplySessionById', () => {
           dataEncryptionKey: null,
           metadataLayoutVersion: 1,
           metadataVersion: 4,
-          metadata: JSON.stringify(sharedMetadata),
-          ownerMetadata: ownerMetadataEnvelope,
+          metadata: JSON.stringify(rawSharedMetadata),
+          ownerMetadata: { ...ownerMetadataEnvelope, v: rawOwnerMetadata },
           agentStateVersion: 5,
           agentState: JSON.stringify(fullAgentState),
           share: null,
@@ -910,7 +915,9 @@ describe('fetchAndApplySessionById', () => {
       mode: 'owner',
       metadataLayoutVersion: 1,
       metadataVersion: 4,
-      sharedMetadataCiphertext: JSON.stringify(sharedMetadata),
+      sharedMetadataCiphertext: JSON.stringify(rawSharedMetadata),
+      rawSharedMetadata,
+      rawOwnerMetadata,
       ownerMetadataEnvelope,
       agentStateVersion: 5,
       agentStateCiphertext: JSON.stringify(fullAgentState),
@@ -991,6 +998,7 @@ describe('fetchAndApplySessionById', () => {
         summary: { text: 'Shared title', updatedAt: 10 },
       },
     });
+    const rawSharedMetadata = { ...sharedMetadata, futureShared: 'shared' };
     const decryptAgentState = vi.fn(async () => {
       throw new Error('shared recipients must not request full Agent state');
     });
@@ -1033,7 +1041,7 @@ describe('fetchAndApplySessionById', () => {
         initializeSessions: async () => {},
         getSessionEncryption: () => ({
           decryptMetadata: async () => null,
-          decryptMetadataPayload: async () => sharedMetadata,
+          decryptMetadataPayload: async () => rawSharedMetadata,
           decryptAgentState,
         }),
       },
@@ -1062,6 +1070,7 @@ describe('fetchAndApplySessionById', () => {
       metadataLayoutVersion: 1,
       metadataVersion: 4,
       sharedMetadataCiphertext: 'encrypted-shared-metadata',
+      rawSharedMetadata,
       value: {
         metadata: sharedMetadata,
         sharedMetadata,

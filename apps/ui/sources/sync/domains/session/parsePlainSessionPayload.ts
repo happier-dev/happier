@@ -67,10 +67,13 @@ export function parseDecryptedSessionMetadata(
 export function tryParsePlainSessionMetadata(
     value: string,
     metadataLayoutVersion?: unknown,
+    onStoredMetadata?: (value: unknown) => void,
 ): Metadata | undefined {
     try {
         const parsedJson = JSON.parse(value);
-        return tryParseDecryptedSessionMetadata(parsedJson, metadataLayoutVersion);
+        const metadata = tryParseDecryptedSessionMetadata(parsedJson, metadataLayoutVersion);
+        if (metadata !== undefined) onStoredMetadata?.(parsedJson);
+        return metadata;
     } catch {
         return undefined;
     }
@@ -79,8 +82,9 @@ export function tryParsePlainSessionMetadata(
 export function parsePlainSessionMetadata(
     value: string,
     metadataLayoutVersion?: unknown,
+    onStoredMetadata?: (value: unknown) => void,
 ): Metadata | null {
-    return tryParsePlainSessionMetadata(value, metadataLayoutVersion) ?? null;
+    return tryParsePlainSessionMetadata(value, metadataLayoutVersion, onStoredMetadata) ?? null;
 }
 
 export function tryParsePlainSessionAgentState(value: string | null): AgentState | undefined {

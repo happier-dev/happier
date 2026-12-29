@@ -4,6 +4,7 @@ import { createSessionListOwnerContentReader } from '@/sync/encryption/sessionDi
 import { isSessionAccessOwner, normalizeSessionAccessProjection } from './normalizeSessionAccessProjection';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readStoredPlainSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import * as z from 'zod/mini';
@@ -697,19 +698,21 @@ async function fetchAndApplySessionByIdWithHistory(
     return { ok: false, session: null, errorCode: 'client_e2ee_required' };
   }
 
+  const retainStoredMetadata = params.includeMetadataTupleMutationSnapshot === true;
   const prepareRotatedOwnerContent = async (accountCurrentness: AccountEncryptionIdentity | undefined) => {
     if (accountCurrentness?.mode !== 'e2ee' || !accountCurrentness.rotatedContentKeyFingerprint
       || readSessionMetadataLayoutVersion(row.metadataLayoutVersion) !== 1
       || access?.role !== 'owner' || row.ownerMetadata?.t !== 'encrypted'
       || params.composerOptionsInput !== undefined) return undefined;
-    const reader = createSessionListOwnerContentReader({ credentials: params.credentials, serverId: params.serverId });
+    const reader = createSessionListOwnerContentReader({ credentials: params.credentials, serverId: params.serverId,
+      retainStoredOwnerMetadata: retainStoredMetadata });
     reader.setCurrentness(accountCurrentness);
     try {
       await reader.prepareRotatedMaterial(params.encryption, params.signal, historyRead);
       const previous = params.getExistingSession?.(sessionId)?.[SESSION_OWNER_METADATA_PROJECTION]
         ?? params.ownerMetadataProjectionBaseline;
-      if (isCurrent() && !previous?.canReuse?.({ credentials: params.credentials, accountMode: accountCurrentness.mode,
-        accountCurrentness, ownerMetadataEnvelope: row.ownerMetadata })) {
+      if (isCurrent() && (retainStoredMetadata || !previous?.canReuse?.({ credentials: params.credentials, accountMode: accountCurrentness.mode,
+        accountCurrentness, ownerMetadataEnvelope: row.ownerMetadata }))) {
         await reader.prepareAccountOwnerMetadata(row.ownerMetadata.c);
       }
       return reader;
@@ -940,6 +943,7 @@ async function fetchAndApplySessionByIdWithHistory(
   const rotatedFingerprint = accountCurrentness?.rotatedContentKeyFingerprint;
   const ownerContentReader = rotatedFingerprint ? await prepareRotatedOwnerContent(accountCurrentness) : undefined;
   if (!isHydrationCurrent()) return staleResult();
+  let rawOwnerMetadata: unknown;
   const ownerMetadataRead = metadataLayoutVersion === 1
     ? readSessionLayout1OwnerMetadata({
         access,
@@ -948,6 +952,7 @@ async function fetchAndApplySessionByIdWithHistory(
         accountCurrentness,
         readAccountMaterial: ownerContentReader?.readAccountMaterial ?? (rotatedFingerprint ? () => null : params.readAccountMaterial),
         openAccountOwnerMetadata: ownerContentReader?.openAccountOwnerMetadata,
+        onStoredOwnerMetadata: retainStoredMetadata ? value => { rawOwnerMetadata = value; } : undefined,
         ownerMetadataAdmission: 'stored',
         ownerMetadataEnvelope: row.ownerMetadata,
         credentials: params.credentials,
@@ -957,6 +962,10 @@ async function fetchAndApplySessionByIdWithHistory(
           ?? params.ownerMetadataProjectionBaseline,
       })
     : null;
+  if (retainStoredMetadata && ownerMetadataRead?.kind === 'owner' && row.ownerMetadata?.t === 'plain'
+    && isUnknownRecord(body) && isUnknownRecord(body.session)) {
+    rawOwnerMetadata = readStoredPlainSessionOwnerMetadataV1(body.session.ownerMetadata);
+  }
   const lockedOwnerProjection = ownerMetadataRead?.kind === 'owner' ? ownerMetadataRead : null;
   const lockedOwnerVisibility = projectSessionLayout1LockedOwnerVisibility(lockedOwnerProjection);
 
@@ -1037,6 +1046,7 @@ async function fetchAndApplySessionByIdWithHistory(
   }
   let metadataAuthenticationFailed = false;
   const metadataDecryptOptions = { onAuthenticationFailure: () => { metadataAuthenticationFailed = true; } };
+  let rawPlainSharedMetadata: unknown;
   const opened = await open(async () => {
     if (!isHydrationCurrent()) return null;
     const agentStateVisible = isSessionAgentStateVisible({
@@ -1059,7 +1069,8 @@ async function fetchAndApplySessionByIdWithHistory(
       return [result.metadata, result.agentState] as const;
     }
     const decryptedMetadataPromise = encryptionMode === 'plain'
-      ? Promise.resolve(parsePlainSessionMetadata(row.metadata, row.metadataLayoutVersion))
+      ? Promise.resolve(parsePlainSessionMetadata(row.metadata, row.metadataLayoutVersion,
+          retainStoredMetadata && metadataLayoutVersion === 1 ? value => { rawPlainSharedMetadata = value; } : undefined))
       : metadataLayoutVersion === 1
         ? (
             sessionEncryption!.decryptMetadataPayload?.(row.metadataVersion, row.metadata, metadataDecryptOptions)
@@ -1265,6 +1276,8 @@ async function fetchAndApplySessionByIdWithHistory(
             metadataLayoutVersion: 1,
             metadataVersion: row.metadataVersion,
             sharedMetadataCiphertext: row.metadata,
+            rawSharedMetadata: encryptionMode === 'plain' ? rawPlainSharedMetadata : decryptedMetadata,
+            rawOwnerMetadata,
             ownerMetadataEnvelope: ownerProjection.ownerMetadataEnvelope,
             agentStateVersion: row.agentStateVersion,
             agentStateCiphertext: row.agentState ?? null,
@@ -1282,6 +1295,7 @@ async function fetchAndApplySessionByIdWithHistory(
               metadataLayoutVersion: 1,
               metadataVersion: row.metadataVersion,
               sharedMetadataCiphertext: row.metadata,
+              rawSharedMetadata: encryptionMode === 'plain' ? rawPlainSharedMetadata : decryptedMetadata,
               value: {
                 metadata,
                 sharedMetadata: layout1SharedMetadata!,

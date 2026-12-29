@@ -2,7 +2,7 @@ import { admitReportedSessionMode, AccountModeDowngradeUnverifiedError } from '@
 import { deriveSessionMutationEqualityTagV1, SESSION_INPUT_EQUALITY_HKDF_LABEL_V1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { openAdmittedSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { openAdmittedSessionOwnerMetadataEnvelopeV1, readStoredPlainSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { projectReleasedConfiguredAcpNativeResumeV1, projectSessionOwnerCompatibilityViewV1, resolveSessionOwnerMetadataModeV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema, type SessionOwnerMetadataEnvelopeV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
@@ -481,6 +481,7 @@ type SessionOwnerMetadataInput = Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: 'plain' | 'e2ee';
   rawSession: Pick<SessionMetadataSource, 'encryptionMode' | 'metadataLayoutVersion' | 'ownerMetadata' | 'runtimePlacement'>;
+  retainStoredFields?: boolean;
   /** A read's recovery history, for owner metadata sealed before a recovery-key replacement. */
   predecessorHistory?: RecoverySelectedResealHistory;
 }>;
@@ -523,10 +524,17 @@ function openParsedSessionOwnerMetadata(
   const readScope = scope === 'predecessor' && params.predecessorHistory ? 'current' : scope;
   return withSessionOwnerContentMaterial(params.credentials, readScope, material => {
     const opened = openAdmittedSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material,
+      retainStoredFields: params.retainStoredFields,
       ...(currentAlreadyTried && params.predecessorHistory
         ? { currentAlreadyTried: true, predecessorHistory: params.predecessorHistory }
         : { predecessorHistory: params.predecessorHistory }) });
-    return opened.ok ? { ownerMetadata: opened.ownerMetadata, ownerMetadataEnvelope: envelope } : null;
+    return opened.ok ? {
+      ownerMetadata: opened.ownerMetadata,
+      ownerMetadataEnvelope: envelope,
+      rawOwnerMetadata: !params.retainStoredFields ? undefined : envelope.t === 'plain'
+        ? readStoredPlainSessionOwnerMetadataV1(params.rawSession.ownerMetadata)
+        : opened.rawOwnerMetadata,
+    } : null;
   });
 }
 

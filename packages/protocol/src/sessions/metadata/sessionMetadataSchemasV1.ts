@@ -2270,6 +2270,28 @@ const REMOVAL_ONLY_OWNER_KEYS = new Set([
   'runtimeActivitySourceClass',
 ]);
 
+/** The raw companion can contribute extensions only within its admitted part. */
+export function projectSessionMetadataRetentionSourceV1(part: 'shared' | 'owner', value: unknown): unknown {
+  const record = readRecord(value);
+  if (!record) return value;
+  const shared = SessionSharedMetadataV1Schema.shape;
+  if (part === 'shared') {
+    const owner = SessionOwnerMetadataV1Schema.shape;
+    const compatibility = SessionOwnerCompatibilityViewV1Schema.shape;
+    return Object.fromEntries(Object.entries(record).filter(([key]) =>
+      // Completed requests within public Agent state are a projection of private Agent state.
+      key !== 'publicAgentState' && (Object.hasOwn(shared, key)
+        || (!Object.hasOwn(owner, key) && !Object.hasOwn(compatibility, key) && !REMOVAL_ONLY_OWNER_KEYS.has(key)))));
+  }
+  const nativeSession = readRecord(record.nativeSession);
+  const fields = Object.fromEntries(Object.entries(record).filter(([key]) => !Object.hasOwn(shared, key)));
+  if (!nativeSession) return fields;
+  // Their stored-read overrides reconcile aliases and remove link data. Reuse
+  // those projections when writing the link rather than restoring removed facts.
+  const { directSessionV1: _direct, externalSessionV1: _external, ...retained } = nativeSession;
+  return { ...fields, nativeSession: retained };
+}
+
 function copyPresentKeys(
   source: UnknownRecord,
   keys: readonly string[],
@@ -2861,8 +2883,11 @@ export function writeSessionApprovalReviewerOverrideV1<T extends Record<string, 
 
 export function createPlainSessionOwnerMetadataEnvelopeV1(
   ownerMetadata: SessionOwnerMetadataV1,
+  retainedOwnerMetadata?: SessionOwnerMetadataV1,
 ): Extract<SessionOwnerMetadataEnvelopeV1, { t: 'plain' }> {
-  return { t: 'plain', v: SessionOwnerMetadataV1Schema.parse(ownerMetadata) };
+  const validated = SessionOwnerMetadataV1Schema.parse(ownerMetadata);
+  // Only an edit of stored data supplies retained fields. Home still admits the whole plain request.
+  return { t: 'plain', v: retainedOwnerMetadata ?? validated };
 }
 
 export function encodeSessionOwnerMetadataEnvelopeV1(

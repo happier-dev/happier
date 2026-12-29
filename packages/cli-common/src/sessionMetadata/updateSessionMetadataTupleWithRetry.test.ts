@@ -74,9 +74,9 @@ function cryptoAdapter() {
   return {
     encryptPayload: vi.fn(async (payload: unknown) =>
       `encrypted:${JSON.stringify(payload)}`),
-    encodeOwnerMetadata: vi.fn(async (owner: SessionOwnerMetadataV1) => ({
+    encodeOwnerMetadata: vi.fn(async (owner: SessionOwnerMetadataV1, retained?: SessionOwnerMetadataV1) => ({
       t: 'plain' as const,
-      v: owner,
+      v: retained ?? owner,
     })),
   };
 }
@@ -150,6 +150,66 @@ function legacyOwnerSnapshot(params: Readonly<{
 }
 
 describe('updateSessionMetadataTupleWithRetry', () => {
+  it('retains the winning shared and owner extensions through a retry, with known deletions', async () => {
+    const snapshot = (metadataVersion: number, marker: string) => {
+      const current = ownerSnapshot({ metadataVersion, metadata: {
+        path: '/workspace', host: 'local', name: 'before', summary: { text: 'before', updatedAt: 1 },
+      } });
+      const { sharedMetadata, ownerMetadata } = current.value;
+      return { ...current,
+        rawSharedMetadata: { ...sharedMetadata, futureShared: marker,
+          summary: { ...sharedMetadata.summary, futureSummary: marker } },
+        rawOwnerMetadata: { ...ownerMetadata, futureOwner: marker,
+          workspace: { ...ownerMetadata.workspace, futureWorkspace: marker } },
+      };
+    };
+    const first = snapshot(2, 'old');
+    const latest = snapshot(3, 'new');
+    const patches: SessionMetadataTuplePatchV1[] = [];
+    await updateSessionMetadataTupleWithRetry({
+      initialSnapshot: first,
+      crypto: cryptoAdapter(),
+      mutation: { kind: 'metadata', update: ({ name: _removed, ...metadata }) => ({
+        ...metadata, summary: { text: 'after', updatedAt: 2 },
+      }) },
+      commit: async patch => {
+        patches.push(patch);
+        return patches.length === 1 ? { result: 'conflict', currentSnapshot: latest }
+          : { result: 'success', metadataVersion: 4, agentStateVersion: 4 };
+      },
+    });
+    const winning = patches[1];
+    expect(winning?.mode).toBe('owner');
+    if (winning?.mode !== 'owner') throw new Error('Expected owner write');
+    expect(winning.sharedMetadata.expectedVersion).toBe(3);
+    expect(JSON.parse(winning.sharedMetadata.ciphertext.slice('encrypted:'.length))).toEqual({
+      v: 1, futureShared: 'new', summary: { text: 'after', updatedAt: 2, futureSummary: 'new' },
+    });
+    expect(winning.ownerMetadata).toMatchObject({
+      t: 'plain', v: { futureOwner: 'new', workspace: { futureWorkspace: 'new' } },
+    });
+    expect(winning.ownerMetadata).not.toHaveProperty('v.workspace.name');
+    expect(winning.ownerMetadata).not.toHaveProperty('v.futureShared');
+  });
+
+  it('never sends owner fields from stored shared metadata or shared fields from stored owner metadata', async () => {
+    const source = ownerSnapshot({ metadata: { path: '/workspace', host: 'local', name: 'Before' } });
+    const result = await prepareSessionMetadataTuplePatchV1({
+      current: { ...source,
+        rawSharedMetadata: { ...source.value.sharedMetadata, workspace: { path: '/private' },
+          path: '/private-legacy', runtimeActivitySourceClass: 'private-retired', futureShared: 1 },
+        rawOwnerMetadata: { ...source.value.ownerMetadata, summary: { text: 'wrong partition' }, futureOwner: 2 },
+      },
+      mutation: { kind: 'metadata', update: metadata => ({ ...metadata, name: 'After' }) },
+      crypto: cryptoAdapter(),
+    });
+    if (result?.mode !== 'owner') throw new Error('Expected owner write');
+    expect(JSON.parse(result.sharedMetadata.ciphertext.slice('encrypted:'.length))).toEqual({ v: 1, futureShared: 1 });
+    expect(result.ownerMetadata).toEqual({ t: 'plain', v: {
+      v: 1, workspace: { path: '/workspace', host: 'local', name: 'After' }, futureOwner: 2,
+    } });
+  });
+
   it('does not revisit private metadata fields to commit an Agent-state change', async () => {
     const current = ownerSnapshot();
     let ownerPathReads = 0;
@@ -815,10 +875,14 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     expect(crypto.encryptPayload.mock.calls.map(([payload]) => payload)).not.toContainEqual(initialSnapshot.value.agentState);
   });
 
-  it('rejoins a lost metadata-only response without requiring unchanged request state to advance', async () => {
-    const initial = ownerSnapshot({ agentState: { requests: {} }, agentStateCiphertext: 'retained-requests' });
+  it.each([false, true])('rejoins a lost metadata-only response with retained owner fields: %s', async retainOwnerFields => {
+    const source = ownerSnapshot({ agentState: { requests: {} }, agentStateCiphertext: 'retained-requests' });
+    const initial = {
+      ...source,
+      ...(retainOwnerFields ? { rawOwnerMetadata: { ...source.value.ownerMetadata, futureOwner: true } } : {}),
+    };
     const lostResponse = new Error('response lost after commit');
-    let committed = initial;
+    let committed: SessionMetadataOwnerTupleMutationSnapshotV1<Metadata, AgentState> = initial;
     let writes = 0;
     const result = await updateSessionMetadataTupleWithRetry({ initialSnapshot: initial,
       mutation: { kind: 'metadata', update: metadata => ({ ...metadata, summary: { text: 'after', updatedAt: 2 } }) },
@@ -826,8 +890,14 @@ describe('updateSessionMetadataTupleWithRetry', () => {
         if (patch.mode !== 'owner') throw new Error('Expected owner patch');
         writes++;
         committed = ownerSnapshot({ metadata: { ...initial.value.metadata, summary: { text: 'after', updatedAt: 2 } },
-          metadataVersion: 3, sharedMetadataCiphertext: patch.sharedMetadata.ciphertext, ownerMetadataEnvelope: patch.ownerMetadata,
+          metadataVersion: 3, sharedMetadataCiphertext: patch.sharedMetadata.ciphertext,
+          ownerMetadataEnvelope: source.ownerMetadataEnvelope,
           agentState: initial.value.agentState, agentStateVersion: 4, agentStateCiphertext: patch.agentState.ciphertext });
+        if (retainOwnerFields) {
+          expect(patch.ownerMetadata).toMatchObject({ t: 'plain', v: { futureOwner: true } });
+          if (patch.ownerMetadata.t !== 'plain') throw new Error('Expected plain owner metadata');
+          committed = { ...committed, rawOwnerMetadata: patch.ownerMetadata.v };
+        }
         throw lostResponse;
       }, isAmbiguousCommitError: error => error === lostResponse, refreshAfterConflict: async () => committed,
     });

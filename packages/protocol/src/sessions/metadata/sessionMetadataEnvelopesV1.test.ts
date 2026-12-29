@@ -53,6 +53,7 @@ import {
   createSessionOwnerMetadataV1,
   encodeSessionOwnerMetadataEnvelopeV1,
   openSessionOwnerMetadataEnvelopeV1,
+  readStoredPlainSessionOwnerMetadataV1,
   isSessionOwnerMetadataCiphertextV1,
   openSessionOwnerMetadataV1,
   parseSessionOwnerMetadataEnvelopeV1,
@@ -383,6 +384,28 @@ describe('Bot identity metadata', () => {
       .toBeNull();
   });
 
+  it('carries opened owner extensions through an encrypted name edit without projecting them', () => {
+    const ownerMetadata = { v: 1, workspace: { path: '/project', name: 'before', futureNested: [1, 2] }, futureRoot: { enabled: true } };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const envelope = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+      writePolicy, kind: 'session_owner_metadata', material: material(7), payload: ownerMetadata, randomBytes: deterministicRandomBytes(3),
+    }) };
+    const opened = openSessionOwnerMetadataEnvelopeV1({
+      accountMode: 'e2ee', material: material(7), envelope, retainStoredFields: true,
+    });
+    if (!opened.ok) throw new Error('Owner envelope unavailable');
+    expect(opened.ownerMetadata).toEqual({ v: 1, workspace: { path: '/project', name: 'before' } });
+    expect(opened.rawOwnerMetadata).toEqual(ownerMetadata);
+    const edited = { ...opened.ownerMetadata, workspace: { ...opened.ownerMetadata.workspace, path: '/project', name: 'after' } };
+    const retained = { ...ownerMetadata, v: 1 as const, workspace: { ...ownerMetadata.workspace, name: 'after' } };
+    const rewritten = sealSessionOwnerMetadataV1({
+      material: material(7), ownerMetadata: edited, retainedOwnerMetadata: retained, writePolicy,
+      randomBytes: deterministicRandomBytes(4),
+    });
+    expect(openAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material: material(7), ciphertext: rewritten }))
+      .toMatchObject({ value: retained });
+  });
+
   it('opens additive encrypted Bot work without losing the private memory baseline', () => {
     const ownerMetadata = { v: 1, work: { bot: { kind: 'bot', future: true }, memoryEnabled: false, future: true } };
     const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata',
@@ -459,6 +482,18 @@ describe('session role owner metadata', () => {
       t: 'plain', v: { v: 1, work: { authoringOriginV1: { ...authoringOriginV1, workspace: { machineId: 'machine-a' } } } },
     } }).ok).toBe(false);
   });
+  it('does not return a migrated role pointer as a retained plaintext owner field', () => {
+    const ref = { kind: 'doc', artifactId: 'old-role-doc' };
+    const envelope = { t: 'plain', v: { v: 1, futureOwner: true, work: {
+      sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: 'Keep notes', memoryDocRef: ref },
+    } } };
+    expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'plain', envelope }).ok).toBe(true);
+    const retained = readStoredPlainSessionOwnerMetadataV1(envelope);
+    expect(retained).not.toHaveProperty('work.sessionRolesV1.memoryDocRef');
+    expect(retained).toHaveProperty('work.promptStack.0.id', 'session.legacy-role-memory');
+    expect(retained).toHaveProperty('futureOwner', true);
+  });
+
   it.each(['plain', 'e2ee'] as const)('opens stored %s owner role metadata with additive fields without weakening mode or write admission', (accountMode) => {
     const sessionRolesV1 = { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: 'Keep stored role notes' };
     const ownerMetadata = { v: 1, work: { sessionRolesV1: { ...sessionRolesV1, future: true } } };

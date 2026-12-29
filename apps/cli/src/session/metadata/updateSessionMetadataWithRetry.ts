@@ -290,11 +290,13 @@ function encodeSessionOwnerMetadataEnvelope(params: Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   ownerMetadata: SessionOwnerMetadataV1;
+  retainedOwnerMetadata?: SessionOwnerMetadataV1;
   writePolicy: AdmittedAccountWritePolicy;
 }>): SessionOwnerMetadataEnvelopeV1 {
   if (params.accountEncryptionMode === 'plain') {
     return createPlainSessionOwnerMetadataEnvelopeV1(
       params.ownerMetadata,
+      params.retainedOwnerMetadata,
     );
   }
   const scope = resolveSessionOwnerContentWriteScope(params.accountEncryptionMode, params.writePolicy);
@@ -303,6 +305,7 @@ function encodeSessionOwnerMetadataEnvelope(params: Readonly<{
     return sealSessionOwnerMetadataEnvelopeV1({
       material,
       ownerMetadata: params.ownerMetadata,
+      retainedOwnerMetadata: params.retainedOwnerMetadata,
       randomBytes: length => nodeRandomBytes(length),
       writePolicy: params.writePolicy,
     });
@@ -325,12 +328,13 @@ function createSessionMetadataTupleCrypto(params: Readonly<{
     return owner;
   };
   return {
+    sharedMetadataIsPlain: () => params.cryptoContext.mode === 'plain',
     encryptPayload: async payload => encryptStoredSessionPayload({ ...params.cryptoContext, payload }),
-    encodeOwnerMetadata: ownerMetadata => {
+    encodeOwnerMetadata: (ownerMetadata, retainedOwnerMetadata) => {
       const owner = requireOwnerAuthority();
       const ownerMetadataMode = resolveSessionOwnerMetadataModeV1({ accountMode: owner.accountEncryptionMode,
         sessionMode: params.cryptoContext.mode, runtimePlacement: params.runtimePlacement });
-      return encodeSessionOwnerMetadataEnvelope({ ...owner, accountEncryptionMode: ownerMetadataMode, ownerMetadata });
+      return encodeSessionOwnerMetadataEnvelope({ ...owner, accountEncryptionMode: ownerMetadataMode, ownerMetadata, retainedOwnerMetadata });
     },
     encodeSharedDisplay: display => {
       const sealed = sealSessionSharedDisplayEnvelopeV1Sync({
@@ -494,6 +498,7 @@ function readLayout1TupleSnapshot(params: Readonly<{
     credentials: ownerRead.credentials,
     accountEncryptionMode: ownerRead.accountEncryptionCurrentness.mode,
     rawSession: params.rawSession,
+    retainStoredFields: true,
     ...(predecessorHistory ? { predecessorHistory } : {}),
   }, predecessorHistory !== undefined);
   const currentOwner = ownerRead?.openedOwner
@@ -551,6 +556,8 @@ function readLayout1TupleSnapshot(params: Readonly<{
     sharedMetadataCiphertext:
       String(params.rawSession.metadata ?? '').trim(),
     ...readDisplayProjectionField(params.rawSession),
+    rawSharedMetadata: sharedPlaintext,
+    rawOwnerMetadata: 'rawOwnerMetadata' in owner ? owner.rawOwnerMetadata : undefined,
     ownerMetadataEnvelope,
     ...(currentOwner ? {} : { ownerMetadataEnvelopeRetired: true as const }),
     agentStateVersion,
@@ -625,12 +632,11 @@ export function readSessionMetadataSharedEditorTupleSnapshot(
   }
   const sharedMetadataCiphertext =
     String(params.rawSession.metadata ?? '').trim();
-  const sharedMetadata = StoredSessionSharedMetadataV1Schema.safeParse(
-    decryptStoredSessionPayload({
-      ...cryptoContext,
-      value: sharedMetadataCiphertext,
-    }),
-  );
+  const rawSharedMetadata = decryptStoredSessionPayload({
+    ...cryptoContext,
+    value: sharedMetadataCiphertext,
+  });
+  const sharedMetadata = StoredSessionSharedMetadataV1Schema.safeParse(rawSharedMetadata);
   if (!sharedMetadata.success) {
     throw createMetadataUpdateError(
       'Shared Session metadata is unavailable',
@@ -642,6 +648,7 @@ export function readSessionMetadataSharedEditorTupleSnapshot(
     metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
     metadataVersion,
     sharedMetadataCiphertext,
+    rawSharedMetadata,
     ...readDisplayProjectionField(params.rawSession),
     value: {
       metadata: sharedMetadata.data as unknown as Metadata,
@@ -674,7 +681,8 @@ async function admitSessionMetadataTupleSource(
 ) {
   const { credentials, rawSession, accountEncryptionCurrentness } = params;
   const accountEncryptionMode = accountEncryptionCurrentness.mode;
-  const ownerInput = { credentials, rawSession, accountEncryptionMode };
+  const ownerInput = {
+    retainStoredFields: true, credentials, rawSession, accountEncryptionMode };
   const expectedOwnerMode = resolveSessionOwnerMetadataModeV1({ accountMode: accountEncryptionMode,
     sessionMode: rawSession.encryptionMode === 'plain' ? 'plain' : undefined,
     runtimePlacement: rawSession.runtimePlacement });
@@ -854,7 +862,11 @@ export async function prepareSessionMetadataTuplePatchForTransaction(
     );
   }
   const patch = await prepareSessionMetadataTuplePatchV1<Metadata, AgentState>({
-    current,
+    // The surrounding transaction has its own admission. Retain extensions
+    // in its encrypted payloads and keep its existing plaintext write shape.
+    current: cryptoContext.mode === 'plain'
+      ? { ...current, rawSharedMetadata: undefined, rawOwnerMetadata: undefined }
+      : current,
     ...(params.clearAgentState ? { clearAgentState: true } : {}),
     mutation: {
       kind: 'metadata',
@@ -1019,7 +1031,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           ? { credentials: owner.credentials, accountEncryptionMode: accountEncryptionCurrentness.mode,
             writePolicy: admitAccountWritePolicy({ mode: accountEncryptionCurrentness.mode,
               accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At ?? null }) } : null } : {}) }),
-      commit: async (patch) => {
+      commit: async (patch, retainedPlain) => {
         assertSessionMetadataMutationCurrentness(params.currentness);
         let transportPatch:
           | SessionMetadataTuplePatchV1
@@ -1095,6 +1107,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
               : {}),
             sessionId: params.sessionId,
             patch: committedPatch,
+            ...(retainedPlain ? { deferInvalidParametersFallback: true } : {}),
             commitDirectTeamModel: params.commitDirectTeamModel,
           });
         if (result.success) {

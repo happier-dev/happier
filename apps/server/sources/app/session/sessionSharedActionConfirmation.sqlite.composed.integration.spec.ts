@@ -20,7 +20,7 @@ import { updateSessionMetadataEnvelopeTuple } from './sessionWriteService';
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
 import { AgentStateRequestStore } from '../../../../cli/src/agent/permissions/agentStateRequestStore';
 import { createSessionActionConfirmationAdapter } from '../../../../cli/src/session/actions/approvals/sessionActionConfirmation';
-import { readSessionMetadataSharedEditorTupleSnapshot, updateSessionMetadataEnvelopeTupleWithRetry } from '../../../../cli/src/session/metadata/updateSessionMetadataWithRetry';
+import { readSessionMetadataEnvelopeTupleSnapshot, readSessionMetadataSharedEditorTupleSnapshot, updateSessionMetadataEnvelopeTupleWithRetry } from '../../../../cli/src/session/metadata/updateSessionMetadataWithRetry';
 import { encryptStoredSessionPayload } from '../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 import type { SessionStoredContentCryptoContext } from '../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 import type { Metadata } from '../../../../cli/src/api/types';
@@ -37,6 +37,75 @@ describe('shared-editor Action confirmation → cold viewer → Next (SQLite)', 
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it.each([
+        { name: 'retries without retired shared and owner fields', retired: true },
+        { name: 'keeps a field Home knows and the writer does not', retired: false },
+    ])('renames a plaintext Session and $name', async ({ retired }) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1, ...(retired ? { retiredShared: 'old shared field' } : {}) }),
+            ownerMetadata: JSON.stringify({ t: 'plain', v: {
+                v: 1,
+                workspace: { path: '/repo', host: 'local', name: 'Before', ...(retired ? {} : { branch: 'current' }) },
+                ...(retired ? { retiredOwner: 'old owner field' } : {}),
+            } }),
+        } });
+        const credentials = { token: 'fixture', encryption: null };
+        const accountEncryptionCurrentness = {
+            mode: 'plain' as const, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+            recipientEnvelopeReadiness: { status: 'unavailable' as const, reason: 'plain_account' as const },
+        };
+        const app = createAuthenticatedTestApp();
+        const results: { status: number; body: unknown }[] = [];
+        app.addHook('onRequest', async request => { request.headers['x-test-user-id'] = owner.id; });
+        app.addHook('onSend', async (_request, reply, payload) => {
+            if (typeof payload === 'string') results.push({ status: reply.statusCode, body: JSON.parse(payload) });
+            return payload;
+        });
+        registerSessionPatchRoute(app);
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        try {
+            const opened = await readSessionMetadataEnvelopeTupleSnapshot({
+                credentials, accountEncryptionCurrentness, rawSession: { ...decodeSessionStoredContent(session),
+                    ownerMetadata: JSON.parse(session.ownerMetadata!),
+                },
+            });
+            if (opened.ownerMetadataEnvelope.t !== 'plain' || !opened.value.ownerMetadata?.workspace) {
+                throw new Error('Expected plaintext owner workspace');
+            }
+            // In the mixed-schema case, the older writer's parser omits branch
+            // from the known view while keeping the exact admitted payload.
+            const { branch: _knownToHome, ...workspace } = opened.value.ownerMetadata.workspace;
+            const { branch: _flattened, ...metadata } = opened.value.metadata;
+            const ownerMetadata = { ...opened.value.ownerMetadata, workspace };
+            const initialSnapshot = retired ? opened : {
+                ...opened,
+                ownerMetadataEnvelope: { t: 'plain' as const, v: ownerMetadata },
+                value: { ...opened.value, ownerMetadata, metadata },
+            };
+            await runWithServerHttpBaseUrl(origin, () => updateSessionMetadataEnvelopeTupleWithRetry({
+                token: credentials.token, sessionId: session.id, mode: 'plain', ctx: null,
+                authority: { kind: 'owner', credentials, accountEncryptionCurrentness }, initialSnapshot,
+                mutation: { kind: 'metadata', update: metadata => ({ ...metadata, name: 'After' }) },
+            }));
+            expect(results).toEqual([
+                ...(retired ? [{ status: 400, body: { error: 'Invalid parameters' } }] : []),
+                { status: 200, body: expect.objectContaining({ sharedMetadata: { version: session.metadataVersion + 1 } }) },
+            ]);
+            const stored = decodeSessionStoredContent(await db.session.findUniqueOrThrow({ where: { id: session.id } }));
+            expect(JSON.parse(stored.metadata)).toEqual({ v: 1 });
+            const storedOwner = JSON.parse(stored.ownerMetadata!);
+            expect(storedOwner).toMatchObject({
+                t: 'plain', v: { v: 1, workspace: { path: '/repo', host: 'local', name: 'After' } },
+            });
+            expect(storedOwner).not.toHaveProperty('v.retiredOwner');
+            if (!retired) expect(storedOwner).toHaveProperty('v.workspace.branch', 'current');
+        } finally {
+            await app.close();
+        }
+    });
 
     it.each(['plain', 'e2ee'] as const)('publishes, retries and settles %s confirmations without replacing the owner summary', async mode => {
         const owner = await db.account.create({ data: mode === 'plain' ? { encryptionMode: mode }

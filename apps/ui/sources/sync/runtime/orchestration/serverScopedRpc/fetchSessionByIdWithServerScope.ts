@@ -59,6 +59,7 @@ export type SessionMetadataTupleWriterContext = Readonly<{
     encryptPayload: (payload: unknown) => Promise<string>;
     encodeOwnerMetadata: (
         ownerMetadata: SessionOwnerMetadataV1,
+        retainedOwnerMetadata?: SessionOwnerMetadataV1,
     ) => SessionOwnerMetadataEnvelopeV1;
     ownerMigrationCurrentness?:
         SessionMetadataOwnerMigrationCurrentnessV1;
@@ -433,14 +434,15 @@ async function withMetadataTupleWriterContext<T extends Awaited<
                 return ownerMigrationCurrentness;
             },
             encryptPayload,
-            encodeOwnerMetadata: (ownerMetadata) => {
+            encodeOwnerMetadata: (ownerMetadata, retainedOwnerMetadata) => {
                 params.accountCurrentnessSource.assertCurrent();
                 return ownerMetadataMode === 'plain'
-                    ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
+                    ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata, retainedOwnerMetadata)
                     : sealSessionOwnerMetadataEnvelopeV1({
                         material: ownerWriteMaterial ?? params.accountCurrentnessSource.readAccountMaterialProof(accountCurrentness).material,
                         writePolicy,
                         ownerMetadata,
+                        retainedOwnerMetadata,
                         randomBytes: getRandomBytes,
                     });
             },
@@ -517,7 +519,7 @@ async function maintainAuthorizedFullRead(params: Readonly<{
             },
             tupleCrypto: {
                 encryptPayload: payload => writer().encryptPayload(payload),
-                encodeOwnerMetadata: metadata => writer().encodeOwnerMetadata(metadata),
+                encodeOwnerMetadata: (metadata, retained) => writer().encodeOwnerMetadata(metadata, retained),
                 encodeSharedDisplay: display => writer().encodeSharedDisplay(display),
                 encodeOwnerDisplay: display => writer().encodeOwnerDisplay(display),
             },

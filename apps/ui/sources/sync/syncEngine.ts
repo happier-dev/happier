@@ -6980,7 +6980,7 @@ class Sync {
                     return null;
                 }
             },
-            emitUpdateMetadata: async (payload) => {
+            emitUpdateMetadata: async (payload, retainedPlain) => {
                 assertCurrent();
                 const scope = resolvedServerIdOverride
                     ? { serverId: resolvedServerIdOverride }
@@ -7025,6 +7025,7 @@ class Sync {
                     : await emitSessionMetadataUpdateWithServerScope({
                         sessionId,
                         patch: payload,
+                        ...(retainedPlain ? { retainedPlain } : {}),
                         ...(directTeamModelCommit ? { commitTeamModel: directTeamModelCommit } : {}),
                         ...scope,
                         ...(exactAuthority ? { authority: exactAuthority } : {}),
@@ -7057,13 +7058,14 @@ class Sync {
             },
             acquireTupleSnapshot,
             tupleCrypto: {
+                sharedMetadataIsPlain: () => patchContext.sessionEncryptionMode === 'plain',
                 encryptPayload: async (payload) => {
                     const encrypted = await requireTupleWriterContext().encryptPayload(payload);
                     assertCurrent();
                     return encrypted;
                 },
-                encodeOwnerMetadata: (ownerMetadata) => {
-                    const encoded = requireTupleWriterContext().encodeOwnerMetadata(ownerMetadata);
+                encodeOwnerMetadata: (ownerMetadata, retainedOwnerMetadata) => {
+                    const encoded = requireTupleWriterContext().encodeOwnerMetadata(ownerMetadata, retainedOwnerMetadata);
                     assertCurrent();
                     return encoded;
                 },
@@ -7103,7 +7105,8 @@ class Sync {
                             session: currentSession,
                             accountCurrentness,
                             credentials,
-                            ownerMetadataEnvelope: next.ownerMetadataEnvelope,
+                            ownerMetadataEnvelope: next.ownerMetadataEnvelope.t === 'plain' && next.value.ownerMetadata
+                                ? { t: 'plain', v: next.value.ownerMetadata } : next.ownerMetadataEnvelope,
                             previousProjection: currentSession[SESSION_OWNER_METADATA_PROJECTION],
                         }),
                     }) : null;

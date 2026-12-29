@@ -4,6 +4,7 @@ import {
     type SessionMetadataLegacyOwnerMutationRequestV1,
     type SessionMetadataLegacyOwnerTupleMutationSnapshotV1,
     type SessionMetadataOwnerMigrationCurrentnessV1,
+    type SessionMetadataRetainedPlainWriteV1,
     type SessionMetadataTupleMutationCryptoV1,
     type SessionMetadataTupleMutationSnapshotV1,
 } from '@happier-dev/cli-common/sessionMetadata';
@@ -31,6 +32,7 @@ export type UpdateMetadataAck = {
     agentStateVersion?: number;
     metadata?: string | null;
     message?: string;
+    refusal?: Readonly<{ status: number; body: unknown }>;
 };
 
 function createForbiddenMetadataUpdateError(): Error & { code: 'forbidden' } {
@@ -127,6 +129,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
         refreshSessions: () => Promise<void>;
         emitUpdateMetadata: (
             payload: SessionMetadataUpdatePayload,
+            retainedPlain?: SessionMetadataRetainedPlainWriteV1,
         ) => Promise<UpdateMetadataAck>;
         encryptMetadata?: (metadata: M) => Promise<string>;
         decryptMetadata?: (
@@ -325,15 +328,14 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
         crypto: tupleCrypto,
         botPausedAt: params.botPausedAt,
         sentSecrets: params.sentSecrets,
-        commit: async (patch) => {
+        commit: async (patch, retainedPlain) => {
             conflict = undefined;
             if ((params.sessionExpectation || params.teamCredentialBinding) && patch.mode !== 'owner') {
                 throw createMetadataPrivacyUpgradeRequiredError(
                     'Inactive model intent requires Session owner metadata',
                 );
             }
-            const result = await emitUpdateMetadata(
-                params.teamCredentialBinding && patch.mode === 'owner'
+            const payload = params.teamCredentialBinding && patch.mode === 'owner'
                     ? ({ ...patch, ...params.teamCredentialBinding, mode: 'owner_team_credential_binding',
                         ...(params.sessionExpectation ? { sessionExpectation: params.sessionExpectation } : {}),
                     } satisfies SessionTeamCredentialBindingMetadataPatchV1)
@@ -345,8 +347,10 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
                     } satisfies SessionMetadataInactiveModelIntentOwnerPatchV1)
                     : patch.mode === 'shared_editor' && params.mutationIntent
                         ? { ...patch, mutationIntent: params.mutationIntent }
-                        : patch,
-            );
+                        : patch;
+            const result = retainedPlain
+                ? await emitUpdateMetadata(payload, retainedPlain)
+                : await emitUpdateMetadata(payload);
             if (
                 result.result === 'success'
                 && result.metadataLayoutVersion
@@ -386,6 +390,7 @@ export async function updateSessionMetadataWithRetry<M, A = unknown>(
             throw new Error(
                 result.message
                 || 'Failed to update session metadata',
+                { cause: result.refusal },
             );
         },
         refreshAfterConflict: async (previous) => {
