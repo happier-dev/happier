@@ -54,11 +54,7 @@ export const SessionSubagentDetailsView = React.memo((props: Readonly<{
     const message = useMessage(props.sessionId, resolvedMessageId ?? routeMessageId);
     const transcriptInteraction = React.useMemo(() => {
         if (!session) return { canSendMessages: false } as const;
-        return deriveTranscriptInteractionFromSession({
-            access: session.access,
-            active: session.active,
-            presence: session.presence,
-        });
+        return deriveTranscriptInteractionFromSession(session);
     }, [session]);
 
     if (!session || !subagent || !entry) {

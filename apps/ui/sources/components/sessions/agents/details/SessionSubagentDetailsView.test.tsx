@@ -183,6 +183,19 @@ describe('SessionSubagentDetailsView', () => {
         expect(executionRunDetailsSpy).not.toHaveBeenCalled();
     });
 
+    it('keeps a recovered teammate transcript read-only', async () => {
+        const current = getStorage().getState().sessions.s1!;
+        getStorage().setState({ sessions: { s1: { ...current, historicalContentReadOnly: true } } });
+        seedMessages([teamTool('alpha', 'tool-msg-1', 'toolu_1')]);
+        await renderScreen(<SessionSubagentDetailsView sessionId="s1" scopeId="session:s1"
+            subagentId="agent_team_member:qa-team:alpha@qa-team" />);
+
+        expect(participantComposerSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+            canSendMessages: false,
+        }));
+        expect(messageDetailsSpy).toHaveBeenCalled();
+    });
+
     it('allows sending when the session grants agent-input submission', async () => {
         const current = getStorage().getState().sessions.s1!;
         getStorage().setState({ sessions: { s1: { ...current, access: createSessionAccessFixture('owner') } } });
