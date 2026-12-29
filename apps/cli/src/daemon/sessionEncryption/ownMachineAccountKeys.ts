@@ -4,6 +4,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionRequestEnvelopeV2 } from '@happier-dev/protocol/actions/externalActionApi';
 import { openLimitedApiTokenRequestV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { API_TOKEN_MAKER_RULES_CHANGED_REFUSAL, API_TOKEN_RULES_CHANGED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import type { SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { shareStatementNamesRecipientV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
@@ -172,7 +173,8 @@ export async function admitOwnEncryptedPendingWake(input: Readonly<{
   verifyLocalNativeResume?: () => Promise<OwnSessionLocalConversation | null>;
 }>): Promise<Readonly<{ nativeResume?: OwnSessionLocalConversation }> | null> {
   const { message, binding, guest } = input;
-  if (typeof message !== 'object' || message === null || !('role' in message) || message.role !== 'user') return null;
+  const isUserMessage = typeof message === 'object' && message !== null && 'role' in message && message.role === 'user';
+  if (!isUserMessage && !isSessionOpenRequestV1(message)) return null;
   const decision = await admitUnattendedOwnSessionStart({
     accountMadeSessionKey: input.accountMadeSessionKey,
     hasSenderProof: () => {

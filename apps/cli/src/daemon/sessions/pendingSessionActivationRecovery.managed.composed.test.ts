@@ -79,6 +79,8 @@ import type { Metadata } from '@/api/types';
 import { resolveWorkflowSessionConversation } from '../workflows/invocationRecoveryObserver';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
+import { enqueueSessionOpenRequest } from '@/session/services/enqueueSessionOpenRequest';
+
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('managed Pending rearm through Home and daemon reconnect', () => {
@@ -93,6 +95,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'wakes an own stopped encrypted SELF Session from its exact queued message on reconnect', source: 'self' },
     { name: 'wakes an idle-stopped Session once from a message sent while its computer was away, also after a daemon restart', source: 'away' },
     { name: 'wakes the retired host for an attached Run without a foreground message', source: 'run' },
+    { name: 'wakes an idle encrypted Session for a guest’s new Run open request', source: 'guest-open' },
     { name: 'wakes an idle encrypted Session for a guest’s attached Run input', source: 'guest-run' },
     { name: 'does not wake an explicitly stopped Session for an attached Run', source: 'stopped-run' },
     { name: 'leaves a message queued that asked for no start', source: 'queue-only' },
@@ -130,6 +133,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'refuses a released App message after a rename, then starts it by its owner\'s press', source: 'pressed-renamed' },
   ] as const)('$name', async ({ source, ...row }) => {
     const computerIsStarting = 'computerIsStarting' in row;
+    const guestOpen = source === 'guest-open';
     const firstNoFolder = source === 'first-no-folder';
     const templateBirth = source === 'first' || firstNoFolder;
     const directory = await mkdtemp(join(tmpdir(), 'own-encrypted-pending-'));
@@ -157,7 +161,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const authoringEncryption = source === 'historical' ? oldEncryption : encryption;
       const guestEncryption = { type: 'legacy' as const, secret: getRandomBytes(32) };
       const guestContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(guestEncryption)).publicKey;
-      const ownComputerGuest = source === 'own-computer-guest' || source === 'own-computer-guest-stopped' || source === 'guest-run';
+      const ownComputerGuest = source === 'own-computer-guest' || source === 'own-computer-guest-stopped' || source === 'guest-run' || guestOpen;
       const guest = source === 'guest' || source === 'unnamed-guest' || ownComputerGuest ? await db.account.create({ data: {
         ...createSignedAccountContentBinding(guestContentPublicKey, tweetnacl.sign.keyPair.fromSeed(guestEncryption.secret)),
         encryptionMode: 'e2ee',
@@ -293,7 +297,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       await app.ready();
       const serverUrl = source === 'historical' ? await app.listen({ host: '127.0.0.1', port: 0 }) : resolveServerHttpBaseUrl();
       if (source !== 'historical') restore = installAxiosFastifyAdapter({ app, origin: new URL(serverUrl).origin });
-      const localId = creation ? buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: creation.sessionCreationTag }) : randomUUID();
+      const localId = creation ? buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: creation.sessionCreationTag }) : guestOpen ? `execution.run.start:${randomUUID()}` : randomUUID();
       const messageKey = source === 'unreadable' ? getRandomBytes(32) : served.dataKey;
       const record = { role: 'user' as const, content: { type: 'text', text: 'Reply after reconnect.' }, meta: {} };
       const proved = source.includes('proof') || source === 'other-session' || source === 'plain-text'
@@ -319,6 +323,11 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
               runtime: { hostPid: 4242, startedBy: 'daemon', lifecycleState: 'running', lifecycleStateSince: 9,
                 permissionMode: 'read-only', permissionModeUpdatedAt: 9 } })) } });
         }
+      } else if (guestOpen) {
+        await runWithServerHttpBaseUrl(serverUrl, () => enqueueSessionOpenRequest({
+          token, sessionId, localId, executionAuthority: 'present_user',
+          crypto: { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } },
+        }));
       } else if (source === 'run' || source === 'stopped-run' || source === 'guest-run') {
         expect(await runWithServerHttpBaseUrl(serverUrl, () => enqueuePendingExecutionRunMessageViaHttp({
           token, sessionId, executionAuthority: 'present_user', recipient: { kind: 'execution_run', runId: 'resting-delegate' },
@@ -335,7 +344,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       }
       const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
       expect(pending.inputAdmissionReceipt).toMatchObject({ admittedTarget: target });
-      if (source === 'guest-run') expect(pending.authorAccountId).toBe(guest?.id);
+      if (source === 'guest-run' || guestOpen) expect(pending.authorAccountId).toBe(guest?.id);
       const stamp = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
         pendingActivationRequestId: true, pendingActivationStatus: true,
       } });
