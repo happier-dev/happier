@@ -695,7 +695,7 @@ function ListingDetail(
     setSave(current => current.kind === 'saving' ? current : { kind: 'idle' });
   }, []);
   const editable = (listing.status === 'live' || listing.status === 'restricted') && save.kind !== 'saving';
-  const draftTags = draft.tags === baseline.tags ? listing.tags : readStoreListingTags(draft.tags);
+  const draftTags = draft.tags === baseline.tags ? listing.tags : readStoreListingTags(draft.tags, listing.tags);
   const patch = patchOf(listing, baseline, draft, draftTags);
   const current = currentVersion(listing);
   const live = listing.status === 'live';

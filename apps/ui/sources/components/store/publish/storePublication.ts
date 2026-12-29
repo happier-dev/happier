@@ -115,16 +115,25 @@ export function storePublishFailureMessage(failure: CommunityIndexPublisherFailu
   return t(`capabilities.store.community.publish.errors.${code}`);
 }
 
-/** Comma-separated tags, trimmed, lower-cased and once each. */
-export function readStoreListingTags(value: string): string[] {
-  return [
-    ...new Set(
-      value
-        .split(',')
-        .map((tag) => tag.trim().toLowerCase())
-        .filter(Boolean),
-    ),
-  ];
+/** Keep exact saved tags at comma boundaries and normalize newly typed tags. */
+export function readStoreListingTags(value: string, savedTags: readonly string[] = []): string[] {
+  // A saved tag can span more than one comma-separated segment.
+  const longestFirst = [...savedTags].sort((a, b) => b.length - a.length);
+  const tags = new Set<string>();
+  const retained = new Set<string>();
+  let remaining = value.trim();
+  while (remaining) {
+    const saved = longestFirst.find(tag => remaining.startsWith(tag)
+      && (remaining.length === tag.length || remaining.slice(tag.length).trimStart().startsWith(',')));
+    const separator = remaining.indexOf(',', saved?.length ?? 0);
+    const tag = saved ?? (separator < 0 ? remaining : remaining.slice(0, separator)).trim().toLowerCase();
+    if (tag) tags.add(tag);
+    if (saved) retained.add(saved);
+    if (separator < 0) break;
+    remaining = remaining.slice(separator + 1).trimStart();
+  }
+  const retainedNames = new Set([...retained].map(tag => tag.toLowerCase()));
+  return [...tags].filter(tag => retained.has(tag) || !retainedNames.has(tag));
 }
 
 /** The listing the person confirmed, or null while a required fact is still missing. */

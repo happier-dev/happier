@@ -546,7 +546,7 @@ describe('Store → My listings', () => {
     }
   });
 
-  it('preserves stored summary and tags across a title-only listing edit', async () => {
+  it('preserves stored tags across title edits and when tags are added or removed', async () => {
     const summary = '  A calm editorial system.  ';
     const tags = ['Editorial, Print', 'PAPER'];
     const listings = [listing({ summary, tags })];
@@ -569,9 +569,20 @@ describe('Store → My listings', () => {
       expect.soft(listings[0]).toMatchObject({ summary, tags });
       expect.soft(reopened.getTextContent()).toContain('Editorial, Print');
       await reopened.pressByTestIdAsync('store.mine.details.edit.tags');
-      await act(async () => reopened.changeTextByTestId('store.mine.details.tags', ' PAPER, Print, paper '));
+      const field = 'store.mine.details.tags';
+      await act(async () => reopened.changeTextByTestId(field, reopened.findByTestId(field)?.props.value + ', new'));
       await reopened.pressByTestIdAsync('store.mine.details.save');
-      await vi.waitFor(() => expect(laterWrites.map(write => write.body)).toEqual([{ tags: ['paper', 'print'] }]));
+      await vi.waitFor(() => expect(reopened.findByTestId('store.mine.details.saved')).not.toBeNull());
+      expect(laterWrites.map(write => write.body)).toEqual([{ tags: ['Editorial, Print', 'PAPER', 'new'] }]);
+
+      await reopened.pressByTestIdAsync('store.mine.details.edit.tags');
+      await act(async () => reopened.changeTextByTestId(field, ' PAPER, Print, paper, new '));
+      await reopened.pressByTestIdAsync('store.mine.details.save');
+      await vi.waitFor(() => expect(reopened.findByTestId('store.mine.details.saved')).not.toBeNull());
+      expect(laterWrites.map(write => write.body)).toEqual([
+        { tags: ['Editorial, Print', 'PAPER', 'new'] },
+        { tags: ['PAPER', 'print', 'new'] },
+      ]);
     } finally {
       await reopened.unmount();
     }
