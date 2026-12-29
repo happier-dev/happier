@@ -2270,7 +2270,9 @@ export function createDiscussionRepository(options: Readonly<{
             change: Parameters<DiscussionRepositoryClient['mutateReaction']>[2], signal?: AbortSignal):
             ReturnType<DiscussionRepositoryClient['mutateReaction']> {
             const operation = captureOperation(discussionId);
-            const context = snapshot.threads[discussionId]?.summary ?? undefined;
+            const threadAtWriteStart = snapshot.threads[discussionId];
+            const context = threadAtWriteStart?.summary ?? undefined;
+            const reactionsAtWriteStart = threadAtWriteStart?.messages.find(row => row.id === messageId)?.reactions;
             const outcome = await client.mutateReaction(context ?? discussionId, messageId, change, signal);
             if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' } as const;
             if (outcome.kind === 'failed') invalidateMutationKeyContext(discussionId, context, outcome.errorCode);
@@ -2278,7 +2280,15 @@ export function createDiscussionRepository(options: Readonly<{
             const retained = snapshot.threads[discussionId];
             const current = retained?.messages.find(row => row.id === messageId);
             if (retained && current) {
-                updateThread(discussionId, { ...retained, messages: mergeDiscussionMessages(retained.messages, [{ ...current, reactions: outcome.value }]) });
+                if (current.reactions !== reactionsAtWriteStart) {
+                    // A read settled during the write. Only a read after both
+                    // responses can tell which facts are current.
+                    if (retainDeep(current.reactions, outcome.value) !== current.reactions) {
+                        await readExactMessage(discussionId, messageId, signal);
+                    }
+                } else {
+                    updateThread(discussionId, { ...retained, messages: mergeDiscussionMessages(retained.messages, [{ ...current, reactions: outcome.value }]) });
+                }
             }
             return outcome;
         },

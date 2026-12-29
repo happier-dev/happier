@@ -392,6 +392,48 @@ it.each(['add', 'remove'] as const)('keeps an accepted reaction %s when an older
     }
 });
 
+it.each([true, false])('keeps both reactions when a mutation and newer read overlap (committed before read: %s)', async committedBeforeRead => {
+    const id = 'discussion-a';
+    const target = storedMessage(id, 2);
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const fact = (actorId: string) => {
+        const identity = { targetKind: 'discussion_message', targetId: target.id, actorId } as const;
+        return { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+            encryptedPayload: { t: 'plain', v: reaction } } as const;
+    };
+    const a = fact(scope.accountId);
+    const b = fact('account-b');
+    const both = [a, b];
+    const held = createDeferred<Response>();
+    const sent = createDeferred<void>();
+    const discussion = { ...storedSummary(id), messageSeq: 2 };
+    let mutationAnswered = false;
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+        if (path === `/v1/discussions/${id}`) return response({ discussion });
+        if (path.endsWith('/reactions')) {
+            sent.resolve();
+            return held.promise;
+        }
+        const reactions = mutationAnswered || committedBeforeRead ? both : [b];
+        return messagePageResponse(init, discussion, { messages: [storedMessage(id, 1), { ...target, reactions: path.includes('messageId=') ? reactions : [] }],
+            hasMoreOlder: false, messageSeq: 2 });
+    }) });
+    const actors = () => repository.getSnapshot().threads[id]?.messages.find(row => row.id === target.id)?.reactions?.map(row => row.actorId);
+    try {
+        await repository.refreshDiscussion(id);
+        const accepted = repository.mutateReaction(id, target.id, { operation: 'add', reaction });
+        await sent.promise;
+        await repository.openMessage(message(2, null, id).messageRef);
+        expect(actors()).toEqual((committedBeforeRead ? both : [b]).map(row => row.actorId));
+        mutationAnswered = true;
+        held.resolve(response({ facts: committedBeforeRead ? [a] : both }));
+        expect((await accepted).kind).toBe('succeeded');
+        await vi.waitFor(() => expect(actors()).toEqual(both.map(row => row.actorId)));
+    } finally {
+        repository.clear();
+    }
+});
+
 it('reuses the opened summary root when the ordinary history tail starts later', async () => {
     const id = 'discussion-a';
     const requests: string[] = [];

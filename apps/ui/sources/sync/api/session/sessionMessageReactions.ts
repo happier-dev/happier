@@ -13,6 +13,7 @@ import {
     formatMessageReactionV1,
     type SessionReactionTargetPositionV1,
 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -308,6 +309,7 @@ export async function mutateSessionMessageReaction(input: Readonly<{
         }
         const mutation = SessionMessageReactionMutationV1Schema.safeParse(body);
         if (!mutation.success) return { kind: 'failed', errorCode: 'invalid_parameters' };
+        const orderAtWriteStart = reactionOrder;
         const response = await request(buildSessionMessageReactionsPathV1(sessionId, messageId), {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
@@ -329,10 +331,33 @@ export async function mutateSessionMessageReaction(input: Readonly<{
         }
         const parsed = MessageReactionMutationResponseV1Schema.safeParse(raw);
         if (!parsed.success) return { kind: 'failed', errorCode: 'outcome_unknown' };
-        const opened = await openAndPublishSessionFacts(
-            accountLifetime, sessionId, messageId, parsed.data.facts, encryptionMode === 'e2ee' ? encryption : null,
-            'mutation', ++reactionOrder,
-        );
+        const contentEncryption = encryptionMode === 'e2ee' ? encryption : null;
+        const key = accountLifetime?.isCurrent() ? serverAccountScopedResourceKey(accountLifetime.scope, sessionId, messageId) : null;
+        const committed = key && accountLifetime
+            ? reactionsByScope.get(serverAccountScopeKeySuffix(accountLifetime.scope))?.values.get(key)
+            : undefined;
+        const overlapped = key !== null && Math.max(committed?.order ?? 0, pendingOpenings.get(key) ?? 0) > orderAtWriteStart;
+        let opened: readonly OpenedMessageReactionV1[];
+        if (overlapped && accountLifetime) {
+            // The overlapping read and write may have snapshotted in either order.
+            // Keep the published facts visible while the exact page settles.
+            const order = admitSessionMessageReactionPage();
+            try {
+                const exact = await request(buildSessionMessagesPath({ sessionId, messageId, scope: 'all' }), { method: 'GET', signal });
+                if (exact.ok) {
+                    const page = SessionMessagesPageV1Schema.safeParse(await exact.json());
+                    const row = page.success ? page.data.messages.find(message => message.id === messageId) : undefined;
+                    if (row) await publishSessionMessagePageReactions(accountLifetime, sessionId, [row], contentEncryption, order);
+                }
+            } catch {
+                // A failed refresh leaves the last projection and the accepted write intact.
+            }
+            opened = readOwnedSessionMessageReactions(accountLifetime, sessionId, messageId);
+        } else {
+            opened = await openAndPublishSessionFacts(
+                accountLifetime, sessionId, messageId, parsed.data.facts, contentEncryption, 'mutation', ++reactionOrder,
+            );
+        }
         return {
             kind: 'succeeded',
             value: opened,
