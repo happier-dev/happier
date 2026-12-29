@@ -226,6 +226,7 @@ import {
   ApiSessionClient,
   type ApiSessionClientOptions,
 } from '@/api/session/sessionClient';
+import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
 import { createMutableApiSessionClientFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
@@ -13429,6 +13430,142 @@ describe('runHostSessionRuntime', () => {
     const names = (refs: Array<typeof chosen>) => refs.map(({ resourceId, modelId }) => ({ resourceId, modelId }));
     expect(opened).toEqual(names(chosenInApp ? [first, chosen, chosen, next] : [first, chosen, next]));
     expect(answered).toEqual(names(reason === 'Agent process exit' ? [chosen] : [chosen, next]));
+  });
+
+  it.each(['brokered', 'direct'] as const)('sends through the accepted Team route after switching direct → %s → direct with requester sign-in', async deliveryMode => {
+    const harness = createHarness('team-model-switchback');
+    const stop = new AbortController();
+    onTestFinished(() => stop.abort());
+    let committedSequence = 0;
+    harness.session.enqueueAgentMessageCommitted.mockImplementation(async () => ({
+      persisted: true, delivered: true, committedSequence: ++committedSequence,
+    }));
+    const agentId = 'acme-team-model-switchback';
+    const target = { kind: 'backend', backendId: agentId } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(target);
+    const first = { source: 'team_resource', resourceId: 'credential-a', teamId: 'team',
+      expectedResourceRevision: 3, deliveryMode: 'direct', agentTargetKey, modelId: 'shared-model' } as const;
+    const second = { ...first, resourceId: 'credential-b', deliveryMode };
+    const selection = { v: 2 as const, ref: first, updatedAt: 1 };
+    const acceptedAtLaunch = sessionModelSelectionV2TeamBindingIntent(selection);
+    harness.config.flavor = agentId;
+    harness.config.policyAgentId = agentId;
+    harness.config.runtimeAuthority = { scope: 'account', sessionCredentials: harness.opts.credentials,
+      accountCredentials: harness.opts.credentials };
+    harness.opts.backendTarget = target;
+    harness.opts.modelSelection = selection;
+    // The requester's sign-in is available for Account operations. The
+    // Session still holds only its Session key and never opens owner metadata.
+    harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    harness.session.hasOwnerMetadataAuthority.mockReturnValue(false);
+    const client = createTestApiSessionClient(ApiSessionClient, harness.opts.credentials.token,
+      createPlainSessionFixture({ id: harness.session.sessionId, acceptedTeamCredentialBinding: acceptedAtLaunch }),
+      {
+        metadataAuthority: { kind: 'shared_editor' },
+        transport: { ...createAccountSessionClientTransport(harness.opts.credentials.token),
+          sessionDetailProof: { 'x-happier-session-detail-proof': 'signed-fixture' } },
+      });
+    harness.session.getAcceptedTeamCredentialBinding = client.getAcceptedTeamCredentialBinding.bind(client);
+    harness.session.getAcceptedScopedTeamCredentialBinding = client.getAcceptedScopedTeamCredentialBinding.bind(client);
+    harness.session.recordAcceptedTeamCredentialBinding = client.recordAcceptedTeamCredentialBinding.bind(client);
+    onTestFinished(() => client.close());
+
+    const sources = new Map([
+      [first.resourceId, { url: 'http://127.0.0.1:8741/v1', key: 'stand-in-a' }],
+      [second.resourceId, { url: 'http://127.0.0.1:8742/v1', key: 'stand-in-b' }],
+    ]);
+    const delivered: Array<{ url: string; key: string | undefined }> = [];
+    const contributions = createExternalContributionFixtures(agentId);
+    const plan = await createNativeAgentRuntimeSessionPlanFixture({
+      backend: contributions.backend, agent: contributions.agent, lease: createReplacementLease(agentId),
+      createSessionHostServiceOwners: createReplacementHostOwners,
+      sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false, configuration: true },
+      sessionInput: buildPluginSessionBindingInput({
+        credentials: harness.opts.credentials, directory: harness.opts.directory, backendTarget: target,
+        modelSelection: selection, teamCredentialBindings: [acceptedAtLaunch],
+      }),
+      // Only the daemon RPC and native provider are substituted. The prepared
+      // address and sign-in come from the already accepted Home choice.
+      prepareTeamCredentialProviderBinding: async request => {
+        const accepted = client.getAcceptedTeamCredentialBinding();
+        const source = sources.get(request.resourceId);
+        if (!source || accepted?.resourceId !== request.resourceId) {
+          throw new SessionTeamCredentialLaunchUnavailableError();
+        }
+        return {
+          providerBinding: {
+            source: { kind: 'team_resource', resourceId: request.resourceId, resourceRevision: request.expectedResourceRevision },
+            upstream: { protocol: 'openai-responses', normalizedUrl: source.url, credential: 'apiKey' },
+            model: { id: request.modelId, name: request.modelId }, materialization: { v: 1, kind: 'spawnEnv' },
+          },
+          environmentOverlay: [{ name: 'FIXTURE_TEAM_KEY', value: source.key, source: 'provider' }],
+          additionalRedactionValues: [source.key], cleanup() {},
+        };
+      },
+      runtime: { sessions: { async open(request, context) {
+        const binding = request.providerBinding;
+        if (binding?.source?.kind !== 'team_resource') throw new Error('Expected the Team binding');
+        const models = context.session.services.models.bind({
+          read: () => ({ models: null, currentModelId: binding.model.id }), subscribe: () => ({ dispose() {} }),
+        });
+        let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        let sequence = 0;
+        const emit = (event: Record<string, unknown>) => listener?.({
+          sessionId: request.sessionId, emittedAtMs: ++sequence, sequence, ...event,
+        } as AgentSessionRuntimeEvent);
+        return {
+          async updateConfiguration() { return { status: 'applied', changed: ['model'] }; },
+          async send(input) {
+            const { turnId } = input.delivery;
+            delivered.push({ url: binding.upstream.normalizedUrl, key: request.launchEnvironment?.values.FIXTURE_TEAM_KEY });
+            emit({ kind: 'provider-session-id', providerSessionId: 'team-model-conversation' });
+            emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+            emit({ kind: 'transcript-message-committed', turnId, messageId: turnId,
+              role: 'assistant', text: 'Stand-in answered.' });
+            emit({ kind: 'turn-complete', turnId });
+            return { status: 'admitted' };
+          },
+          watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
+          async dispose() { models.dispose(); },
+        };
+      } } },
+    });
+    setSessionRuntimeFactory(harness.config, plan.config.createSessionRuntime);
+    harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
+    harness.deps.createProviderEnforcedPermissionHandlerFn = () => new ProviderEnforcedPermissionHandler(
+      harness.session, { logPrefix: '[TeamModelSwitchback]' });
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      let index = 0;
+      let promptFailure: unknown;
+      const journey = [first, second, first];
+      const enqueue = () => {
+        const ref = journey[index]!;
+        // The Home snapshot carries this choice. The message carries no model.
+        client.recordAcceptedTeamCredentialBinding(sessionModelSelectionV2TeamBindingIntent({ v: 2, ref, updatedAt: index + 1 }));
+        params.messageQueue.push({ text: 'Use the selected Team route.', localId: `team-model-turn-${index}` },
+          { permissionMode: 'default' });
+      };
+      enqueue();
+      await runPermissionModePromptLoop({ ...params,
+        shouldExit: () => stop.signal.aborted, getAbortSignal: () => stop.signal,
+        onPromptFailure: async (error, info) => {
+          await params.onPromptFailure?.(error, info);
+          promptFailure = error;
+          stop.abort();
+        },
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason !== 'turn_completed') return;
+          index++;
+          if (index < journey.length) enqueue();
+          else stop.abort();
+        },
+      });
+      if (promptFailure) throw promptFailure;
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect(delivered).toEqual([sources.get(first.resourceId), sources.get(second.resourceId), sources.get(first.resourceId)]);
   });
 
   it('applies a model choice where nobody can write the owner record, and hands it back to be saved', async () => {

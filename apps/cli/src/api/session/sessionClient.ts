@@ -6039,6 +6039,11 @@ export class ApiSessionClient extends EventEmitter {
         return this.acceptedTeamCredentialBindingSnapshot;
     }
 
+    /** The signed Session binding is authoritative for input even when requester sign-in is available. */
+    getAcceptedScopedTeamCredentialBinding(): ReturnType<ApiSessionClient['getAcceptedTeamCredentialBinding']> {
+        return this.isSessionKeyRuntime() ? this.getAcceptedTeamCredentialBinding() : undefined;
+    }
+
     recordAcceptedTeamCredentialBinding(binding: NonNullable<ReturnType<ApiSessionClient['getAcceptedTeamCredentialBinding']>>): void {
         this.acceptedTeamCredentialBindingSnapshot = binding;
     }

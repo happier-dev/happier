@@ -4198,8 +4198,7 @@ async function runHostedSessionRuntime(
     conversation: { agentId: policyAgentId, hasMessages: sessionIsNew === false
       && (currentLifecycleSession.getLastObservedMessageSeq?.() ?? 0) > 0 },
     readAcceptedTeamModelSelection: () => {
-      if (runtimeAuthority.scope !== 'session') return null;
-      const binding = currentLifecycleSession.getAcceptedTeamCredentialBinding?.();
+      const binding = currentLifecycleSession.getAcceptedScopedTeamCredentialBinding?.();
       if (binding?.slot.kind !== 'provider_model' || binding.resourceId === null || !binding.teamId
         || !binding.providerModelSelection
         || (binding.deliveryMode !== 'direct' && binding.deliveryMode !== 'brokered')) return null;
