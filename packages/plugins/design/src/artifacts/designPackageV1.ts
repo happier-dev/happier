@@ -69,7 +69,7 @@ export function designPackageAssetIdFromSha256(mime: string, sha256: string): st
     return `asset-${computeSha256HexDigest(`${mime}:${sha256}`)}`;
 }
 
-function fontFaceIdentityKey(face: DesignPackageFontFaceV1): string {
+export function fontFaceIdentityKey(face: DesignPackageFontFaceV1): string {
     return JSON.stringify([face.assetId, face.family, face.style ?? null, face.weight ?? null, face.unicodeRange ?? null]);
 }
 

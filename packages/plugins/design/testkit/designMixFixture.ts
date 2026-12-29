@@ -22,7 +22,7 @@ import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../../../protocol/src/actions
 import { activate, activateAccount, manifest } from '../src/manifest.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../src/actions/designActionIds.js';
 import { designProposalActions } from '../src/actions/designProposalActions.js';
-import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, type DesignPackageAssetV1 } from '../src/artifacts/designPackageV1.js';
+import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../src/artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../src/artifacts/designWorkV1.js';
 
 type CanvasEditDecisionInputV1 = ReturnType<typeof CanvasEditDecisionInputV1Schema.parse>;
@@ -59,12 +59,13 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], beforeAction, sessionSendRefusal, sessionSendReceipt }: {
+export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt }: {
     team?: boolean;
     targetSession?: ActionSessionAddressV1;
     proposalSessionId?: string;
     /** Pictures a Work can use. A Work that lists one is stored as a Design package. */
     pictures?: readonly DesignPackageAssetV1[];
+    fontFaces?: readonly DesignPackageFontFaceV1[];
     beforeAction?: (id: string) => Promise<void> | void;
     sessionSendRefusal?: () => ActionExecuteFailure | undefined;
     sessionSendReceipt?: Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>;
@@ -81,11 +82,14 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     revisions.set(firstVariant.ref.artifactId, firstVariant.revision);
     type RetainedBody = { body: ArtifactBodyV1; bytes?: Uint8Array };
     const retained = new Map<string, Map<number, RetainedBody>>();
+    const received = new WeakMap<ReturnType<typeof work>, Uint8Array>();
     function storedBody(row: ReturnType<typeof work>, packaged = false): RetainedBody {
         const snapshot = JSON.stringify(row);
         const assets = pictures.filter(picture => row.assets.includes(picture.assetId));
-        if (!packaged && !assets.length) return { body: snapshot };
-        const bytes = encodeDesignPackageV1({ snapshot, assets });
+        if (!packaged && !assets.length && !received.has(row)) return { body: snapshot };
+        const bytes = received.get(row) ?? encodeDesignPackageV1({ snapshot, assets,
+            fontFaces: fontFaces.filter(face => assets.some(asset => asset.assetId === face.assetId)),
+        });
         return { bytes, body: { blobId: '813ab162-01b7-4ab1-af93-3d873b2a1b29', mime: DESIGN_PACKAGE_MIME_V1,
             sizeBytes: bytes.byteLength, sha256: computeSha256HexDigest(bytes) } };
     }
@@ -232,8 +236,10 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                     }
                     const uploaded = 'uploadHandle' in edit ? options?.artifactBinaryTransfer?.consume?.(edit) : undefined;
                     if (!uploaded && !('body' in edit)) throw new Error('Expected the Design write');
-                    advance(edit.artifactId, DesignWorkV1Schema.parse(JSON.parse(uploaded
-                        ? decodeDesignPackageV1(uploaded.bytes).snapshot : (edit as { body: string }).body)));
+                    const next = DesignWorkV1Schema.parse(JSON.parse(uploaded
+                        ? decodeDesignPackageV1(uploaded.bytes).snapshot : (edit as { body: string }).body));
+                    if (uploaded) received.set(next, uploaded.bytes);
+                    advance(edit.artifactId, next);
                     return ArtifactActionOutputSchemasV1[id].parse({ artifactId: edit.artifactId, revision: revisions.get(edit.artifactId) });
                 }
                 case 'discussion.create': {

@@ -2,7 +2,7 @@ import { flushSync } from 'react-dom';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
-import { designImplementMessage, prepareMix } from '../actions/designMixActions.js';
+import { designImplementMessage, prepareMix, prepareMixMedia } from '../actions/designMixActions.js';
 import type { DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
@@ -1161,10 +1161,14 @@ export async function mountDesignPage(context: RenderContext) {
                     const item = readSource(source);
                     const frame = item?.work.frames[source.frameId];
                     if (!item || !frame) throw new Error(say('plugins.design.ui.aSelectedDesignIsUnavailable', 'A selected Design is unavailable.'));
-                    return { opened: item, work: item.work, frame, sha256ByImageId: item.media?.sha256ByImageId };
+                    return { opened: item, work: item.work, frame, sha256ByImageId: item.media?.sha256ByImageId,
+                        mimeByAssetId: item.media?.mimeByAssetId, fontFaces: item.media?.fontFaces };
                 }
                 const destination = selectedFrame(input.destination);
                 const composed = prepareMix(input, { destination, sources: input.variants.map(selectedFrame) });
+                const media = composed.media && await prepareMixMedia(composed.work, composed.media, destination.opened.media,
+                    (source, assetId) => readSource(source)?.media?.assets.get(assetId));
+                const previewMedia = media ?? destination.opened.media;
                 const title = destination.opened.title;
                 const destinationPart = parts.find(part => part.source && sourceKey(part.source) === sourceKey(input.destination));
                 const candidate = candidates.find(row => row.index + 1 === destinationPart?.variantIndex
@@ -1252,8 +1256,8 @@ export async function mountDesignPage(context: RenderContext) {
                 const proposalId = globalThis.crypto.randomUUID();
                 const preview: DesignPanelMix = {
                     destination: title, parts: parts.filter(part => copied.has(designMixPartKey(part))),
-                    work: designWorkWithEffectiveViewports(composed.work, destination.opened.breakpointProjection), frameId: composed.frame.frameId,
-                    ...(destination.opened.media ? designBrowserMedia(destination.opened.media) : {}),
+                    work: designWorkWithEffectiveViewports(media?.snapshot ?? composed.work, destination.opened.breakpointProjection), frameId: composed.frame.frameId,
+                    ...(previewMedia ? designBrowserMedia(previewMedia) : {}),
                     onBack() {
                         dismissed = true;
                         controls.preview(undefined);

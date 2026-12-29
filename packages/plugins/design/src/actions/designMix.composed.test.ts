@@ -1,6 +1,7 @@
 import { designMediaCreditParts, writeDesignCopiedMediaAttribution } from '../artifacts/designUnsplashPhoto.js';
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { createDesignPackageAssetV1, decodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { projectDesignPlacementParameters } from '../artifacts/designParameters.js';
 import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { PluginActionConfirmationV2 } from '@happier-dev/protocol/plugins/actions/v2';
@@ -589,6 +590,55 @@ it.each([true, false])('applies a packaged image from another Work when bytes ma
             await expect(f.invoke(ids.mixHandoff, handoff)).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
             expect(f.sends).toHaveLength(0);
         }
+    } finally { await f.dispose(); }
+});
+
+it.each(['font-family', 'font'] as const)('copies the packaged face used in %s into a Mix and restores the earlier Work with Undo', async property => {
+    const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 0x01));
+    const face = { assetId: font.assetId, family: 'Brand Face', style: 'normal', weight: '400' };
+    const f = await createDesignMixFixture({ pictures: [font], fontFaces: [face], team: true });
+    try {
+        const source = f.rows.get('first')!;
+        const destination = f.rows.get('destination')!;
+        const mode = { id: 'day', name: 'Day', kind: 'light' as const, tokens: { '--sc-font': '"Brand Face"' } };
+        source.themeModes = [mode];
+        destination.themeModes = [mode];
+        source.assets = [font.assetId];
+        const declaration = property === 'font' ? '400 16px var(--sc-font)' : 'var(--sc-font)';
+        source.frames[frameId]!.layerTree = importDesignHtml(`<header style="${property}:${declaration}">Brand headline</header>`);
+        const nodeId = source.frames[frameId]!.layerTree.roots[0]!;
+        const original = structuredClone(destination);
+        const input = { destination: pinned('destination'), variants: [{ ...pinned('first'), selections: [
+            { nodeId, target: { kind: 'insert', parentId: 'card', index: 0 } },
+            { nodeId, target: { kind: 'insert', parentId: 'card', index: 1 } },
+        ] }] };
+        const result = await f.invoke(ids.mixApply, input);
+        expect(result).toMatchObject({ kind: 'applied' });
+        const savedRevision = f.revisions.get('destination')!;
+        const reopened = decodeDesignPackageV1(f.storedBodyAt('destination', savedRevision).bytes!);
+        expect(reopened.fontFaces).toEqual([face]);
+        expect([...reopened.assets.keys()]).toEqual([font.assetId]);
+        expect(reopened.assets.get(font.assetId)?.bytes).toEqual(font.bytes);
+        expect(DesignWorkV1Schema.parse(JSON.parse(reopened.snapshot)).assets).toEqual([font.assetId]);
+        expect(reopened.snapshot).toContain('Brand headline');
+        f.artifactReads.length = 0;
+        await expect(f.invoke(ids.mixApply, { ...input, destination: {
+            ...input.destination, revision: savedRevision, frameRevision: f.rows.get('destination')!.frames[frameId]!.frameRevision,
+        } })).resolves.toMatchObject({ kind: 'applied' });
+        expect(f.artifactReads.filter(id => id === 'first')).toHaveLength(1);
+        const latest = f.revisions.get('destination')!;
+        const mixedAgain = decodeDesignPackageV1(f.storedBodyAt('destination', latest).bytes!);
+        expect(mixedAgain.fontFaces).toEqual([face]);
+        expect([...mixedAgain.assets.keys()]).toEqual([font.assetId]);
+        await f.invoke(ids.restore, { ref: input.destination.ref, expectedRevision: latest, bodyVersion: revision.bodyVersion });
+        const restored = f.storedBodyAt('destination', f.revisions.get('destination')!);
+        expect(restored.bytes).toBeUndefined();
+        expect(DesignWorkV1Schema.parse(JSON.parse(restored.body as string))).toMatchObject({ assets: original.assets, themeModes: original.themeModes,
+            frames: { [frameId]: { layerTree: original.frames[frameId]!.layerTree } } });
+        await expect(f.invoke(ids.mixApply, { ...input, destination: {
+            ...input.destination, revision: f.revisions.get('destination')!, frameRevision: f.rows.get('destination')!.frames[frameId]!.frameRevision,
+        }, proposal: { localId: 'font-mix' } })).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
+        expect(f.proposals).toHaveLength(0);
     } finally { await f.dispose(); }
 });
 

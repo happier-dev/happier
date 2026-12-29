@@ -10,6 +10,9 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport, ProtocolComposerAttachmentAuthorValueV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/plugin-sdk/sessions';
 
+import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
+import { encodeDesignPackageV1, fontFaceIdentityKey, includeDesignWorkAssetIds, prepareDesignWorkMedia,
+    type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { buildDesignHandoffBundle } from '../artifacts/designExport.js';
 import { designMixComponentKey, designPartName } from '../artifacts/designLayerNames.js';
@@ -19,7 +22,7 @@ import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.j
 import { DESIGN_EXPLORE_RENDERER } from '../ui/designPage.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision,
-    designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save } from './designActions.js';
+    designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save, saveDesignPackageContent } from './designActions.js';
 import { proposeCanvasEdit } from './designProposalActions.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
 export { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
@@ -116,20 +119,31 @@ type MixInput = Readonly<{
     variants: readonly Readonly<PinnedFrame & { selections: readonly MixSelection[]; instruction?: string }>[];
     instruction?: string;
 }>;
-type MixFrame = Readonly<{ work: DesignWorkV1; frame: DesignFrameV1; sha256ByImageId?: ReadonlyMap<string, string> }>;
+type MixFrame = Readonly<{
+    work: DesignWorkV1;
+    frame: DesignFrameV1;
+    sha256ByImageId?: ReadonlyMap<string, string>;
+    mimeByAssetId?: ReadonlyMap<string, string>;
+    fontFaces?: readonly DesignPackageFontFaceV1[];
+}>;
+type MixPart = Readonly<{ source: PinnedFrame; nodeId: string }>;
 
 function refuse(code: string, message: string, details?: JsonValue): never {
     throw new PluginError({ code, message, ...(details === undefined ? {} : { details }) });
 }
 
-function createPinnedDesignFrameReader(context: PluginAccountActionContext) {
+function unavailableAsset(part: MixPart): never {
+    refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
+}
+
+function createPinnedDesignFrameReader(context: PluginAccountActionContext, readAssets = false) {
     const reads = new Map<string, ReturnType<typeof openDesignWorkRevision>>();
     return async (address: PinnedFrame, prepareSnapshotRewrite = false) => {
         const { ref, revision, frameId, frameRevision } = address;
         const key = designPanelVariantRevisionKey({ ...ref, revision });
         let pending = reads.get(key);
         if (!pending) {
-            pending = openDesignWorkRevision(context, ref, revision, prepareSnapshotRewrite
+            pending = openDesignWorkRevision(context, ref, revision, readAssets ? undefined : prepareSnapshotRewrite
                 ? { prepareSnapshotRewrite: true } : { includeAssets: false });
             reads.set(key, pending);
         }
@@ -172,8 +186,24 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
     const frame = destination.frame;
     const tree = frame.layerTree;
     const operations: Extract<DesignLayerEditV1, { op: 'insert_layers' | 'delete' }>[] = [];
+    const assetIds = new Set(destination.work.assets);
+    const installedAssetCount = assetIds.size;
+    const presentFaces = new Set(destination.fontFaces?.map(fontFaceIdentityKey));
+    const modeTokens = destination.work.themeModes.map(mode => mode.tokens);
+    const faces: DesignPackageFontFaceV1[] = [];
+    const copies = new Map<string, { part: MixPart; sourceAssetId: string }>();
+    let firstMissingPart: MixPart | undefined;
+    function carryAsset(part: MixPart, sourceAssetId: string, assetId = sourceAssetId) {
+        assetIds.add(assetId);
+        if (!destination.mimeByAssetId?.has(assetId) && !copies.has(assetId)) {
+            copies.set(assetId, { part, sourceAssetId });
+            firstMissingPart ??= part;
+        }
+        return assetId;
+    }
+
     let destinationImages: Map<string, string> | undefined;
-    function destinationImageId(source: MixFrame, id: string, part: { source: PinnedFrame; nodeId: string }) {
+    function destinationImageId(source: MixFrame, id: string, part: MixPart) {
         const digest = source.sha256ByImageId?.get(id);
         if (digest !== undefined) {
             if (!destinationImages) {
@@ -186,7 +216,7 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             const assetId = destinationImages.get(digest);
             if (assetId !== undefined) return assetId;
         }
-        refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
+        unavailableAsset(part);
     }
 
     const childLists = new Map<string | null, string[]>([[null, [...tree.roots]]]);
@@ -225,6 +255,15 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             refuse('design_mix_styles_unavailable', 'The selected frame has a stylesheet that cannot be carried into this destination.', part);
         }
         const subtree = collectDesignLayerCopy(source.frame.layerTree, part.nodeId);
+        for (const face of collectDesignFontFaces(source.fontFaces, [{ layerTree: subtree,
+            styles: frame.styles, stylesheet: frame.stylesheet }], modeTokens)) {
+            const key = fontFaceIdentityKey(face);
+            if (presentFaces.has(key)) continue;
+            presentFaces.add(key);
+            faces.push(face);
+            firstMissingPart ??= part;
+            carryAsset(part, face.assetId);
+        }
         const mapAssetId = source.work === destination.work ? undefined : (assetId: string) => destinationImageId(source, assetId, part);
         const { layerTree: copied, parameterCopies } = remapDesignLayerCopy(subtree, copyIndex => `mix-${stem}-${index}-${copyIndex}`, mapAssetId);
         const copiedParameters = copyDesignLayerParameters(source.work.parameters, parameterCopies).map(parameter => {
@@ -286,8 +325,22 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
         operations.push({ op: 'insert_layers', parentId, index: position, layerTree: copied, ...(copiedParameters.length ? { copiedParameters } : {}) });
         mappings[index] = { ...part, insertedNodeId };
     }
-    const next = editDesignWorkLayers(destination.work, frame.frameId, operations, input.destination.revision.bodyVersion + 1).work;
-    return { work: next, frame: next.frames[frame.frameId]!, operations, mappings };
+    const work = assetIds.size === installedAssetCount ? destination.work : includeDesignWorkAssetIds(destination.work, assetIds);
+    const next = editDesignWorkLayers(work, frame.frameId, operations, input.destination.revision.bodyVersion + 1).work;
+    return { work: next, frame: next.frames[frame.frameId]!, operations, mappings,
+        media: firstMissingPart ? { firstMissingPart, copies, faces } : undefined };
+}
+
+/** Resolve only the missing members. Preview and Apply assemble the same package media. */
+export async function prepareMixMedia(work: DesignWorkV1, media: NonNullable<ReturnType<typeof prepareMix>['media']>,
+    existing: Parameters<typeof prepareDesignWorkMedia>[1],
+    readAsset: (source: PinnedFrame, assetId: string) => DesignPackageAssetV1 | undefined | Promise<DesignPackageAssetV1 | undefined>) {
+    const assets = await Promise.all([...media.copies].map(async ([assetId, { part, sourceAssetId }]) => {
+        const asset = await readAsset(part.source, sourceAssetId);
+        if (!asset) unavailableAsset(part);
+        return asset.assetId === assetId ? asset : { ...asset, assetId };
+    }));
+    return prepareDesignWorkMedia(work, existing, { assets, faces: media.faces });
 }
 
 function authoredInstructions(input: MixInput): string {
@@ -338,6 +391,7 @@ export const designMixActions = {
             const { destination } = opened;
             const prepared = prepareMix(input, opened);
             if (input.proposal) {
+                if (prepared.media) unavailableAsset(prepared.media.firstMissingPart);
                 const { ref, revision, frameId, frameRevision } = input.destination;
                 const rationale = authoredInstructions(input);
                 const result = await proposeCanvasEdit(CanvasEditProposeInputV1Schema.parse({
@@ -350,7 +404,18 @@ export const designMixActions = {
                 return isPluginActionApprovalRequestCreated(result) ? result : { kind: 'proposed', result, mappings: prepared.mappings };
             }
             const basis = { ...destination, artifact: { ...destination.artifact, revision: input.destination.revision } };
-            const saved = await save(context, basis, prepared.work);
+            let saved;
+            if (prepared.media) {
+                const read = createPinnedDesignFrameReader(context, true);
+                const existing = destination.media ? (await read(input.destination)).media : undefined;
+                const media = await prepareMixMedia(prepared.work, prepared.media, existing,
+                    async (source, assetId) => (await read(source)).media?.assets.get(assetId));
+                saved = await saveDesignPackageContent(context, basis.artifact, encodeDesignPackageV1({
+                    snapshot: JSON.stringify(media.snapshot), assets: [...media.assets.values()], fontFaces: media.fontFaces,
+                }), undefined, input.destination.ref.serverId);
+            } else {
+                saved = await save(context, basis, prepared.work);
+            }
             return { kind: 'applied', ...saved, frameRevision: prepared.frame.frameRevision, mappings: prepared.mappings };
         }, { invokingUi: true }),
         confirmVerb: { key: 'plugins.design.text.apply', fallback: 'Apply' },
@@ -367,7 +432,9 @@ export const designMixActions = {
                 refuse('design_invalid_edit', 'Send the selected draft on its original frame.');
             }
             const opened = await openMix(context, input, 'handoff');
-            const composed = input.variants.length ? prepareMix(input, opened) : opened.destination;
+            const mix = input.variants.length ? prepareMix(input, opened) : undefined;
+            if (mix?.media) unavailableAsset(mix.media.firstMissingPart);
+            const composed = mix ?? opened.destination;
             const references = {
                 destination: input.destination,
                 variants: input.variants.map(({ instruction: _instruction, ...variant }) => variant),
