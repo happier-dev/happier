@@ -398,7 +398,7 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                     };
                     if (bundledServices && reference.localId === composeAdapterLocalId && request.kind === 'command' && options?.operationId) {
                         // Only the bundled Compose adapter lends this exact Docker exec member.
-                        const [verb, container] = result.launch.args;
+                        const [verb, container] = result.launch.args ?? [];
                         if (verb === 'exec' && container) return bindDockerServiceCommandForHost(retainedLaunch, {
                             operationId: options.operationId, prefix: [], container, argv: request.argv,
                         });

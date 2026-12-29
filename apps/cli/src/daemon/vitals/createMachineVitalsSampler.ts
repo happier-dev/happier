@@ -230,12 +230,12 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     }
 
     async function readServiceAccounting(sampledAt: number, automaticOnly: boolean) {
-        if (!input.readServiceUsage) return;
+        if (!input.readServiceUsage) return undefined;
         const minute = Math.floor(sampledAt / MINUTE_MS);
-        if (automaticOnly && (!serviceAccountingDemand || minute === serviceAccountingMinute)) return;
+        if (automaticOnly && (!serviceAccountingDemand || minute === serviceAccountingMinute)) return undefined;
         serviceAccountingMinute = minute;
         try { return automaticOnly ? await input.readServiceUsage(true) : await input.readServiceUsage(); }
-        catch (error) { onError(error); }
+        catch (error) { onError(error); return undefined; }
     }
 
     function sample(): Promise<void> {

@@ -14,8 +14,8 @@ import type { ManagedServiceProcessHandle, ManagedServiceProcessHealthSnapshot,
     ManagedServiceProcessSupervisorHost, ProjectBuiltinNativeLifecycle } from './managedProcessSupervisor';
 import type { ManagedServiceSemanticEntry, ManagedServicesSemanticEntry, ManagedServiceHandleWrapper } from './managedServicesOwner';
 import type { ManagedServiceNativeLogReadOptionsForHost } from './managedServiceNativeLogs';
-import { admitNativeServiceCommandForHost, executeAdmittedServiceCommand, withAdmittedServiceShellForHost,
-    type ServiceCommandCancellation, type ServiceCommandResultV1, type ServiceCommandV1, type ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
+import { admitNativeServiceCommandForHost, executeStoppableServiceCommand, withAdmittedServiceShellForHost,
+    type ServiceCommandCancellation, type StoppableServiceCommandResultV1, type ServiceCommandV1, type ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
 import type { HostAuthorizedPluginExecLaunch } from './exec';
 
 type MachineServiceEffectOptions = Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal;
@@ -55,7 +55,7 @@ export type MachineManagedServiceHandle = ManagedServiceHandle & Readonly<{
     watchLogs: NonNullable<ManagedServiceProcessHandle['watchNativeLogs']>;
     readAccounting?(options?: Readonly<{ signal?: AbortSignal }>): ReturnType<NonNullable<ManagedServiceNativeLifecycleV1['accounting']>>;
     /** Present only when the watched plugin declares the exec/shell launch role. */
-    executeServiceCommand?(command: ServiceCommandV1, options: MachineServiceEffectOptions): Promise<ServiceCommandResultV1>;
+    executeServiceCommand?(command: ServiceCommandV1, options: MachineServiceEffectOptions): Promise<StoppableServiceCommandResultV1>;
     withServiceShell?<TTerminal>(options: MachineServiceEffectOptions,
         consume: (launch: HostAuthorizedPluginExecLaunch) => Promise<ServiceShellObservation<TTerminal>>): Promise<ServiceShellObservation<TTerminal>>;
 }>;
@@ -294,7 +294,7 @@ export function createMachineManagedServices(input: Readonly<{
                             message: 'A watched service runs commands only in its existing members' });
                         const { signal, assertEffectCurrent, admission } = effect(options);
                         await assertEffectCurrent();
-                        return runManagedServiceNativeControl(entry, admission, context => executeAdmittedServiceCommand(
+                        return runManagedServiceNativeControl(entry, admission, context => executeStoppableServiceCommand(
                             admitNativeServiceCommandForHost({ context, signal, assertCurrent: assertEffectCurrent,
                                 launch: () => launchServiceExec({ kind: 'command', ...select(options), argv: command.argv },
                                     { signal, operationId: options.operation.operationId }) }), options.cancellation),

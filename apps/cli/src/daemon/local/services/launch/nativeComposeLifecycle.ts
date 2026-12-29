@@ -1837,7 +1837,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             return machineNativeEffectAdmission.runAdmitted(context, { operation: context.operation, keys: render.keys }, async () => {
                 await assertCurrent(signal);
                 const automatic = typeof preference.data !== 'number';
-                const maximum = automatic ? preference.data.most : preference.data;
+                const maximum = typeof preference.data === 'number' ? preference.data : preference.data.most;
                 const unavailable = preference.data === 1 ? undefined : copiesRefusal(capture, service);
                 if (unavailable) refuseCopies(unavailable);
                 const facts = copyFacts(render);

@@ -19,8 +19,9 @@ type ServiceCommandOutput = Readonly<{ exitCode: number; stdout: string; stderr:
     producer?: Readonly<{ exitCode: number; bytes: number; checksumSha256: string; stderr: string; stderrTruncated: boolean }> }>;
 export type ServiceCommandResultV1 =
     | (Readonly<{ kind: 'completed' }> & ServiceCommandOutput)
-    | (Readonly<{ kind: 'stopped' }> & ServiceCommandOutput)
     | Readonly<{ kind: 'outcome_unknown' }>;
+/** Only a command that a person runs in a service can be stopped inside its container. */
+export type StoppableServiceCommandResultV1 = ServiceCommandResultV1 | (Readonly<{ kind: 'stopped' }> & ServiceCommandOutput);
 export type ServiceCommandRuntimeForHost = Readonly<{ exec: ExecService; envPort: DeploymentExecEnvPortV1;
     assertCurrent(): Promise<void>; settleNative(): Promise<void> }>;
 export type ServiceCommandCancellation = ActionOperationCancellation;
@@ -205,7 +206,12 @@ export function admitServiceCommandInputForHost(input: Readonly<{
 }
 
 /** The existing Action operation owns dispatch and replay. */
-export function executeAdmittedServiceCommand(context: AdmittedServiceExecContextV1, cancellation?: ServiceCommandCancellation): Promise<ServiceCommandResultV1> {
+export async function executeAdmittedServiceCommand(context: AdmittedServiceExecContextV1): Promise<ServiceCommandResultV1> {
+    const result = await executeStoppableServiceCommand(context);
+    return result.kind === 'stopped' ? { kind: 'outcome_unknown' } : result;
+}
+
+export function executeStoppableServiceCommand(context: AdmittedServiceExecContextV1, cancellation?: ServiceCommandCancellation): Promise<StoppableServiceCommandResultV1> {
     const capture = commands.get(context);
     if (!capture) return Promise.reject(new PluginError({ code: 'service_admission_unavailable', message: 'Service command admission is unavailable' }));
     const parent = 'context' in capture ? capture.context : capture.producer.context;
@@ -213,7 +219,7 @@ export function executeAdmittedServiceCommand(context: AdmittedServiceExecContex
         ? execute(capture, cancellation) : executeServiceCommandStream(capture));
 }
 
-async function execute(capture: CommandCapture, cancellation?: ServiceCommandCancellation): Promise<ServiceCommandResultV1> {
+async function execute(capture: CommandCapture, cancellation?: ServiceCommandCancellation): Promise<StoppableServiceCommandResultV1> {
     const signal = capture.signal;
     signal?.throwIfAborted();
     await capture.assertCurrent();

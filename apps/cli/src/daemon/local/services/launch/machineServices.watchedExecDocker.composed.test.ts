@@ -17,7 +17,8 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createMachineServiceExecAction } from '@/session/actions/cliActionDeps/machineServiceExec';
 import { createMachineServicesRuntime } from './machineServices';
-import { createNativeComposeLifecycle, executeAdmittedServiceCommand } from './nativeComposeLifecycle';
+import { createNativeComposeLifecycle } from './nativeComposeLifecycle';
+import { executeStoppableServiceCommand } from './serviceCommand';
 import { readNativeComposeEngine } from './nativeComposeEngine';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
@@ -173,7 +174,7 @@ it.skipIf(!image || !dockerExecutable || process.platform === 'win32')('stops a 
       const command = await admit({ mode: 'exec', argv: ['sh', '-c',
         'printf "partial %s\n" "$FIXTURE_SECRET"; printf "%s" "$$" >/fixture/environment.pid; exec sleep 120'],
       }, { context, keys, assertCurrent });
-      const running = executeAdmittedServiceCommand(command);
+      const running = executeStoppableServiceCommand(command);
       void running.catch(() => undefined);
       const pid = await vi.waitFor(() => readFile(join(root, 'environment.pid'), 'utf8'), { timeout: 15_000 });
       expect(await running).toMatchObject({ kind: 'stopped', stdout: 'partial [REDACTED]\n' });

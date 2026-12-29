@@ -52,8 +52,8 @@ import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
 import type { ManagedServiceNativeLogReadOptionsForHost } from './managedServiceNativeLogs';
 import type { MachineNativeEffectKey, MachineNativeEffectOperation } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { ManagedServiceNativeControlResult } from './managedServiceNativeControl';
-import { executeAdmittedServiceCommand, withAdmittedServiceShellForHost, type ServiceCommandV1,
-    type ServiceCommandCancellation, type ServiceCommandResultV1, type ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
+import { executeStoppableServiceCommand, withAdmittedServiceShellForHost, type ServiceCommandV1,
+    type ServiceCommandCancellation, type StoppableServiceCommandResultV1, type ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
 
 import { isPluginError, PluginError, type Disposable } from '@happier-dev/plugin-sdk';
 import type {
@@ -228,7 +228,7 @@ export type ProjectManagedServiceHandle = ManagedServiceHandle & ProjectManagedS
     controlNative?(operation: 'start' | 'stop' | 'restart', options: Readonly<{ operation: MachineNativeEffectOperation;
         admittedContext?: import('@/daemon/local/services/launch/machineNativeEffectAdmission').MachineNativeEffectContext; signal?: AbortSignal }>): Promise<ManagedServiceNativeControlResult>;
     nativeControlCapabilities?: ManagedServiceProcessHandle['nativeControlCapabilities'];
-    executeServiceCommand?(command: ServiceCommandV1, options: Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal; cancellation?: ServiceCommandCancellation }>): Promise<ServiceCommandResultV1>;
+    executeServiceCommand?(command: ServiceCommandV1, options: Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal; cancellation?: ServiceCommandCancellation }>): Promise<StoppableServiceCommandResultV1>;
     /** Host-private person-terminal handoff; no caller command/cwd/endpoint. */
     withServiceShell?<TTerminal>(options: Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal }>,
         consume: (launch: HostAuthorizedPluginExecLaunch) => Promise<ServiceShellObservation<TTerminal>>): Promise<ServiceShellObservation<TTerminal>>;
@@ -5023,7 +5023,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                         operation: { ...options.operation, signal } }, async context => {
                         const admitted = await admit(command, { context, keys: request.nativeEffects.keys, signal,
                             assertCurrent: assertCommandCurrent });
-                        return executeAdmittedServiceCommand(admitted, options.cancellation);
+                        return executeStoppableServiceCommand(admitted, options.cancellation);
                     }, notifyActivity);
                 },
                 async readNativeEffectKeys(options?: Readonly<{ signal?: AbortSignal }>) {
