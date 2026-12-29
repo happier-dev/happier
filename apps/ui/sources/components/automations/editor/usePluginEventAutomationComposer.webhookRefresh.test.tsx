@@ -800,7 +800,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                     const transport = trigger?.kind === 'pluginEvent' ? trigger.observationTransport : null;
                     if (transport?.kind !== 'durablePush' || transport.webhookEndpointId !== endpoint.webhookEndpointId
                         || !arePluginMachineMaterializationRefsEqual(transport.endpointMaterializationRef, endpoint.targetMaterialization)) {
-                        refusedTarget = { expected: endpoint.targetMaterialization.machineId, received: transport?.endpointMaterializationRef.machineId ?? null };
+                        refusedTarget = { expected: endpoint.targetMaterialization.machineId, received: transport?.kind === 'durablePush' ? transport.endpointMaterializationRef.machineId : null };
                         return { status: 409, body: { error: 'webhook_endpoint_mismatch' } };
                     }
                 }

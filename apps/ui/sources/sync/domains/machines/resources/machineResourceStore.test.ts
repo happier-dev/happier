@@ -709,14 +709,16 @@ describe('machine resources subscription owner', () => {
       today: { rxBytes: 2, txBytes: 4 } };
     h.historyClient.mockResolvedValue({ ok: true, value: history });
     await h.store.readHistory(input);
-    const before = h.store.getHistory(input);
+    const { history: before } = h.store.getHistory(input);
+    if (!before || !('today' in before)) throw new Error('Expected whole-machine history before refresh');
     h.historyClient.mockResolvedValueOnce({ ok: true, value: { ...structuredClone(history),
       points: [structuredClone(history.points[0]!), { ...history.points[1]!, cpu: 30 }] } });
     await h.store.readHistory(input);
-    const changed = h.store.getHistory(input);
-    expect(changed.history?.points[1]?.cpu).toBe(30);
-    expect(changed.history?.points[0]).toBe(before.history?.points[0]);
-    expect(changed.history?.today).toBe(before.history?.today);
+    const { history: changed } = h.store.getHistory(input);
+    if (!changed || !('today' in changed)) throw new Error('Expected whole-machine history after refresh');
+    expect(changed.points[1]?.cpu).toBe(30);
+    expect(changed.points[0]).toBe(before.points[0]);
+    expect(changed.today).toBe(before.today);
     h.store.reset();
   });
 
