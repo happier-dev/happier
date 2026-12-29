@@ -177,6 +177,19 @@ function tryReadScheduledTaskStatus(label: string, includeAutostart = false, dea
   }
 }
 
+/** Linger applies to an active unit with persistent systemd enablement. */
+export function isRunningEnabledLinuxUserService(params: Readonly<{
+  uid: number;
+  label: string;
+  deadlineMs?: number;
+}>): boolean {
+  const status = tryReadSystemdStatus({
+    unitName: normalizeSystemdUnitName(params.label), mode: 'user', uid: params.uid,
+    includeEnablement: true, deadlineMs: params.deadlineMs,
+  });
+  return status?.activeState === 'active' && status.unitFileState === 'enabled';
+}
+
 /** Effective login trigger, not merely the last preference written in the definition. */
 export function readBackgroundServiceAutostartMode(params: Readonly<{
   platform: NodeJS.Platform;

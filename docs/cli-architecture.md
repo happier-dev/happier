@@ -8727,10 +8727,15 @@ hidden PowerShell wrapper, service policy, and explicit Run lifecycle remain the
 Status and start/restart resolve their expected launcher through the installer's canonical
 `resolveDaemonServiceInstallRuntimeTarget` policy without acquiring a JavaScript runtime.
 Explicit runtime paths take precedence. When a managed shim is available, start/restart refresh
-an older version-pinned managed bootstrap
-launcher to that shim. With no stable launcher available they retain the already-resolved runtime
-target. Installed autostart, desktop attribution, relay configuration and Home carrier policy
-continue through their existing preservation owners.
+an older version-pinned managed bootstrap launcher to that shim. For Linux user services, the
+resolver keeps a direct external CLI launcher when its files exist. A Homebrew CLI can replace
+a keg path with the `opt` launcher from the same installation. If the managed shim is missing,
+the resolver can use the same installation's `current` executable when it resolves to the CLI
+running the restart.
+A successful restart of the invoking user's already running, persistently enabled managed unit
+tries to enable linger. A refusal is reported with the command the user can run.
+Installed autostart, desktop attribution, relay configuration and Home carrier policy continue
+through their existing preservation owners.
 
 The desktop status task publishes `serviceAutostart` from one common-mode fact:
 every desktop-managed service in this Happier home and ring, independent of the requested Home.

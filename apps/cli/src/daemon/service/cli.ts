@@ -81,7 +81,7 @@ import { readGuestServiceErrorCode } from '@happier-dev/protocol/ssh/commandFail
 import { discoverInstalledDaemonServiceEntries } from './discoverInstalledDaemonServiceEntries';
 import { isInstalledDaemonServiceForHappierHome, isValidInstalledDaemonServiceFile, readInstalledDaemonServiceLauncher, resolveInstalledDaemonServiceDefinitionPath } from './discoverInstalledDaemonServiceEntries';
 import { readInstalledDaemonServiceAutostartMode, readInstalledDaemonServiceInstallOptions, readInstalledDaemonServiceManagedBy } from './discoverInstalledDaemonServiceEntries';
-import { readBackgroundServiceStartupFailure, readBackgroundServiceAutostartMode, readBackgroundServiceHealth } from './readBackgroundServiceHealth';
+import { isRunningEnabledLinuxUserService, readBackgroundServiceStartupFailure, readBackgroundServiceAutostartMode, readBackgroundServiceHealth } from './readBackgroundServiceHealth';
 import { resolveDaemonServiceDiscoveryTargets } from './resolveDaemonServiceDiscoveryTargets';
 import type { DaemonServiceInstallStrategy } from './daemonInstallConflict';
 import { assertDaemonServiceModeSupported } from './assertDaemonServiceModeSupported';
@@ -1195,8 +1195,16 @@ export async function recordDesktopDaemonServiceUse(bundleId: string): Promise<v
   }
 }
 
-async function resolveExpectedDaemonServiceRuntimeTarget(runtime: DaemonServiceCliRuntime) {
+async function resolveExpectedDaemonServiceRuntimeTarget(
+  runtime: DaemonServiceCliRuntime,
+  installedLinuxUserDefinitionPath?: string,
+): ReturnType<typeof resolveDaemonServiceInstallRuntimeTarget> {
+  const fallbackRuntimeTarget = { nodePath: runtime.nodePath, entryPath: runtime.entryPath };
   return await resolveDaemonServiceInstallRuntimeTarget({
+    installedLinuxUserService: installedLinuxUserDefinitionPath ? {
+      launcher: readInstalledDaemonServiceLauncher({ platform: 'linux', path: installedLinuxUserDefinitionPath }),
+      fallbackRuntimeTarget,
+    } : undefined,
     allowBootstrap: false,
     currentExecPath: runtime.nodePath,
     explicitNodePath: process.env.HAPPIER_DAEMON_SERVICE_NODE_PATH,
@@ -1207,7 +1215,7 @@ async function resolveExpectedDaemonServiceRuntimeTarget(runtime: DaemonServiceC
       ...process.env,
       HAPPIER_HOME_DIR: runtime.happierHomeDir,
     },
-  }).catch(() => ({ nodePath: runtime.nodePath, entryPath: runtime.entryPath }));
+  }).catch(() => fallbackRuntimeTarget);
 }
 
 export async function resolveDaemonServiceListEntries(
@@ -1250,14 +1258,15 @@ export async function resolveDaemonServiceListEntries(
     return resolvedEntries;
   }
 
-  const expectedDefaultRuntimeTarget = await resolveExpectedDaemonServiceRuntimeTarget({
-    ...runtime,
-    targetMode: 'default-following',
-  });
   const installedDefaultTarget = resolvedEntries.find((entry) => (
     entry.targetMode === 'default-following'
     && entry.releaseChannel === runtime.channel
   ));
+  const expectedDefaultRuntimeTarget = await resolveExpectedDaemonServiceRuntimeTarget({
+    ...runtime,
+    targetMode: 'default-following',
+  }, runtime.platform === 'linux' && options.mode === 'user' && installedDefaultTarget?.mode === 'user'
+    ? installedDefaultTarget.path : undefined);
 
   const expectedDefaultPlan = planDaemonServiceInstall({
     platform: runtime.platform,
@@ -2227,6 +2236,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
     // spawn with stale args. Only triggered for start/restart; stop doesn't
     // care about content drift.
     let refreshedInstalledServiceDefinition = false;
+    let managedInstalledLauncher = false;
     let serviceDefinitionReloadCommands: DaemonServicePlannedCommand[] = [];
     if (action === 'start' || action === 'restart') {
       const irohRelayConfig = resolveDaemonServiceIrohRelayConfig({
@@ -2234,7 +2244,10 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         installedService: { platform: runtime.platform, path: installedDefinitionPath },
       });
       try {
-        const expectedRuntimeTarget = await resolveExpectedDaemonServiceRuntimeTarget(runtime);
+        const { managedInstalledLauncher: isManaged, ...expectedRuntimeTarget } = await resolveExpectedDaemonServiceRuntimeTarget(
+          runtime, runtime.platform === 'linux' && mode === 'user' ? installedDefinitionPath : undefined,
+        );
+        managedInstalledLauncher = isManaged === true;
         const expectedPlan = planDaemonServiceInstall({
           platform: runtime.platform,
           mode,
@@ -2389,6 +2402,9 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         return;
       }
 
+      const shouldEnableLinger = action === 'restart' && managedInstalledLauncher
+        && runtime.uid !== null && runtime.uid === process.getuid?.()
+        && isRunningEnabledLinuxUserService({ uid: runtime.uid, label: paths.serviceManagerName, deadlineMs: ownershipDeadlineMs });
       await withManualRelayTakeoverRecovery({
         shouldTakeOverManualOwner: takeoverNotice !== null,
         action,
@@ -2442,11 +2458,16 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         },
       });
 
+      let lingerNotice: string | undefined;
+      if (shouldEnableLinger) {
+        const { describeUserServiceLingerRefusal, keepUserServicesRunningWithoutLogin } = await import('./userServiceLinger');
+        if (!await keepUserServicesRunningWithoutLogin(ownershipDeadlineMs)) lingerNotice = describeUserServiceLingerRefusal();
+      }
       if (flags.json) {
         await printJson({
           ok: true,
           platform: runtime.platform,
-          warning: warningText,
+          warning: [warningText, lingerNotice].filter(Boolean).join(' ') || undefined,
           ...buildStandingByJson(runtime.activeServerId, standingByFor),
         });
         return;
@@ -2458,6 +2479,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       // that implies async completion.
       const pastTense = action === 'start' ? 'started' : action === 'restart' ? 'restarted' : `${action}ed`;
       process.stdout.write(`✓ Background service ${pastTense}.\n`);
+      if (lingerNotice) process.stderr.write(`${lingerNotice}\n`);
       writeStandingByLines(runtime.activeServerId, standingByFor);
       if (takeoverNotice) {
         process.stdout.write(`${takeoverNotice.title}\n`);
