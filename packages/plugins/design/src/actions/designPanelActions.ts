@@ -183,7 +183,7 @@ export const designPanelStartAction = {
                     }
                 }
                 if (note?.trim()) brief = [brief, note].filter(Boolean).join('\n\n');
-                return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+                return projectNativeJsonValueForTransport(await context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
                     runId,
                     source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id, DESIGN_PANEL_IMPROVE_WORKFLOW),
                         pluginVersion: context.plugin.version },
@@ -192,7 +192,7 @@ export const designPanelStartAction = {
                         ...(system ? { system } : {}),
                         publication: await publishDesignPanel(context, runId, session) },
                     executionTarget: { kind: 'session' },
-                }, { sessionAddress: session, signal: context.signal });
+                }, { sessionAddress: session, signal: context.signal }));
             }
             // Each round keeps only the parts explicitly selected for it.
             const keep = explicit.keep ?? [];
@@ -253,7 +253,7 @@ export const designPanelStartAction = {
             const kept = openedKeptParts?.value ?? await resolveDesignPanelKeep(context, keep);
             const drawnOn = 'ref' in target ? target : await saveNewDesignTarget(context, target, serverId);
             const publication = session ? await publishDesignPanel(context, runId, session) : undefined;
-            return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+            return projectNativeJsonValueForTransport(await context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
                 runId,
                 source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id), pluginVersion: context.plugin.version },
                 inputs: { request: { brief, mode, ...(roundNote?.trim() ? { note: roundNote } : {}),
@@ -264,7 +264,7 @@ export const designPanelStartAction = {
                     ...(previous ? { previous: { runId: previous.runId, round: previous.round } } : {}), ...(previousBoardItemId ? { previousBoardItemId } : {}),
                     ...(publication ? { publication } : {}) },
                 executionTarget: session ? { kind: 'session' } : { kind: 'detached_run' },
-            }, { signal: context.signal, ...(session ? { sessionAddress: session } : {}) });
+            }, { signal: context.signal, ...(session ? { sessionAddress: session } : {}) }));
         }),
     confirmVerb: { key: 'plugins.design.text.draw', fallback: 'Draw' },
     // The person who presses Draw or Keep improving chose the engines and rounds on the same sheet.
