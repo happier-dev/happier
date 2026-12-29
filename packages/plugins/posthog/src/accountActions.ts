@@ -9,6 +9,10 @@ import { PosthogCodeVariablesInputV1Schema, PosthogCodeVariablesResultV1Schema }
 import { getPosthogSourceEntry, readPosthogNativeOverview, listPosthogInstances, readPosthogActivity, readPosthogConfigurationDirectory, readPosthogScopeUnits, readPosthogCodeVariablesForIssue, readPosthogSampledEvents, scanPosthogSource, resolvePosthogIssue, suppressPosthogIssue, unsuppressPosthogIssue, assignPosthogIssue } from './source/operations.js';
 import { PosthogIssueAssignInputV1Schema, PosthogIssueWriteInputV1Schema } from './source/writeContracts.js';
 import { listPosthogSavedInsights, readPosthogSavedInsight } from './source/savedInsights.js';
+import { setPosthogConnectedFlagEnabled } from './source/connectedReleases.js';
+import {
+    SetConnectedFlagEnabledInputSchema, SetConnectedFlagEnabledResultSchema,
+} from './source/connectedReleasesContract.js';
 import {
     PosthogSavedInsightInputSchema, PosthogSavedInsightResultSchema,
     PosthogSavedInsightsInputSchema, PosthogSavedInsightsResultSchema,
@@ -21,6 +25,24 @@ const INSTANCE_ACCOUNT_BINDINGS = [{
         purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
     }];
 export const POSTHOG_ACCOUNT_ACTIONS = {
+    [POSTHOG_ACTION_IDS.setConnectedFlagEnabled]: {
+        execution: ACCOUNT_EXECUTION,
+        title: 'Turn a PostHog flag on or off',
+        description: 'Sets the state of one PostHog flag through the selected connected account.',
+        surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
+        dangerLevel: 'writesRemote',
+        changesAccount: true,
+        confirmation: {
+            title: { key: 'plugins.posthog.text.confirmToggleFlag', fallback: 'Change this PostHog flag?' },
+            body: { key: 'plugins.posthog.text.confirmToggleFlagBody', fallback: 'Changes who can receive this flag and any experiment it controls.' },
+            confirmLabel: { key: 'plugins.posthog.text.changeFlag', fallback: 'Change flag' },
+        },
+        inputSchema: SetConnectedFlagEnabledInputSchema.jsonSchema,
+        resultSchema: SetConnectedFlagEnabledResultSchema.jsonSchema,
+        hostAccess: READ_HOST_ACCESS,
+        connectedAccountPurposeBindings: [{ path: 'binding.account', purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE }],
+        run: setPosthogConnectedFlagEnabled,
+    },
     [POSTHOG_ACTION_IDS.listSavedInsights]: {
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.posthog.text.listSavedPosthogTrends', fallback: 'List saved PostHog trends' },

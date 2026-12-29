@@ -2219,6 +2219,54 @@ describe('saved PostHog trends through the portable Actions', () => {
     });
 });
 
+describe('connected releases through the PostHog Account Actions', () => {
+    const toggle = POSTHOG_ACTION_IDS.setConnectedFlagEnabled;
+    const target = {
+        binding: { purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE, account: ACCOUNT },
+        scope: { projectId: '4821' },
+    };
+    const flag = {
+        id: 53, version: 3, name: 'Checkout', key: 'checkout-v2', active: true, archived: false,
+        filters: { groups: [{ rollout_percentage: 25, properties: [{ type: 'person', key: 'plan', operator: 'exact', value: ['pro'] }] }] },
+    };
+    const access = { surface: 'agent' } as const;
+    async function withActions(host: ReturnType<typeof context>, run: (kit: Awaited<ReturnType<typeof createPluginTestkit>>) => Promise<void>) {
+        const kit = await createPluginTestkit({
+            manifest: PLUGIN_MANIFEST, module: { activate: POSTHOG_PLUGIN.activate, activateAccount },
+            services: host.value.services,
+        });
+        try {
+            await run(kit);
+        } finally {
+            await kit.dispose();
+        }
+    }
+
+    it('refuses a toggle with a read-only key', async () => {
+        const host = context([{ detail: 'Missing scope' }], [403]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', enabled: false }, access))
+                .toMatchObject({ kind: 'refused', failure: { class: 'permission' } });
+        });
+    });
+
+    it('confirms only the returned flag identity and state, and never replays an unknown write', async () => {
+        const host = context([{ ...flag, active: false }, { ...flag, id: 54 }]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', flagVersion: '3', enabled: false }, access))
+                .toEqual({ kind: 'confirmed', flagId: '53', enabled: false });
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', enabled: true }, access))
+                .toMatchObject({ kind: 'notKnown' });
+            expect(host.request.mock.calls.map(([request]) => [request.method, new URL(request.url).pathname]))
+                .toEqual([
+                    ['POST', '/api/projects/4821/feature_flags/53/disable/'],
+                    ['POST', '/api/projects/4821/feature_flags/53/enable/'],
+                ]);
+            expect(new TextDecoder().decode(host.request.mock.calls[0]![0].body)).toBe('{"version":3}');
+        });
+    });
+});
+
 describe('PostHog detail overview and discovery concurrency contracts', () => {
     async function flushMicrotasks(): Promise<void> {
         for (let i = 0; i < 16; i += 1) {
