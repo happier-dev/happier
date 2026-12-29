@@ -1876,6 +1876,17 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.findHostByTestId('machine-service-stale')).toBeNull();
     });
 
+    it('says in the list when shared services were read when their live watch is unavailable', async () => {
+        await shareWith('use');
+        const row = service('Web', { authority: 'project', lifecyclePurpose: 'deployment', environmentId: 'env' });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }),
+            'machines.services.list', current => current, 'admission_unavailable');
+        const { screen } = await mount({ params: { id: 'services' } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-snapshot'), screen.getTextContent()).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Web');
+        expect(screen.findHostByTestId('machine-services-stale')).toBeNull();
+    });
+
     it.each([false, true])('presents a refused online grantee read without a false offline warning (retained=%s)', async retained => {
         await shareWith('use');
         const value = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('Retained')] });
