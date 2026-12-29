@@ -2,14 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
-import { buildAccountEncryptionPluginDataDirectives } from '../../../../apps/ui/sources/sync/ops/account/buildAccountEncryptionPluginDataDirectives';
+import { buildAccountEncryptionPluginDataDirectives } from './buildAccountEncryptionPluginDataDirectives';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { SOCIAL_ACTIONS } from './actionIds.js';
-import { socialDrafts } from './drafts.js';
-import * as social from './manifest.js';
+import { SOCIAL_ACTIONS } from '../../../../../../packages/plugins/social/src/actionIds.js';
+import { socialDrafts } from '../../../../../../packages/plugins/social/src/drafts.js';
+import * as social from '../../../../../../packages/plugins/social/src/manifest.js';
 
 const alice = { accountId: 'alice', service: { pluginId: 'happier.social', localId: 'x' } };
 const draft = {

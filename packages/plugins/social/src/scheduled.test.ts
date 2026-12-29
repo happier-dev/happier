@@ -1,9 +1,4 @@
-import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
-import { buildAccountEncryptionPluginDataDirectives } from '../../../../apps/ui/sources/sync/ops/account/buildAccountEncryptionPluginDataDirectives';
 import { definePlugin, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
@@ -11,7 +6,6 @@ import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { productAnalyticsCollectorActions } from '@happier-dev/plugin-sdk/database';
 import { seoCollectorAnalyticsReadRef } from '@happier-dev/seo-protocol/v1';
-import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, parseQualifiedPluginActionId, pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/plugin-sdk/actions';
 import { getActionSpec } from '@happier-dev/plugin-sdk/actions';
 import * as social from './manifest.js';
@@ -23,13 +17,9 @@ type TargetedContributionsService = PluginInvocationContext['services']['targete
 import { SOCIAL_ACTIONS } from './actionIds.js';
 import { executeHostedScheduledPost } from './scheduled.js';
 import { provider } from './posting.js';
+import { account, harness, photo, project, scheduledCause, schedulePost } from './scheduled.test-support.js';
 
-const account = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'alice' };
-const project = { machineId: 'machine-1', directory: '/repo' };
 const cloudCredential = { resourceId: 'social-secret', revision: 1 };
-const photo = { path: 'media/photo.png', sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81' };
-const scheduledCause = { kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-trigger', triggerRevision: 0,
-    occurredAt: 2000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2000 } } as const;
 
 it('treats a project file import as an effect while exact Artifact attachment remains a read', () => {
     const prepare = social.actions[SOCIAL_ACTIONS.mediaPrepare];
@@ -40,198 +30,6 @@ it('treats a project file import as an effect while exact Artifact attachment re
         headerVersion: 1, bodyVersion: 1,
     }, sha256: photo.sha256, mimeType: 'image/png', size: 3 })).toBe(true);
 });
-
-function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { id: '1' } }),
-    status: (request: HttpRequest) => number = () => 201) {
-    const { collection: store } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
-    const put = vi.fn(store.put);
-    let exists = true;
-    let requester = 'owner';
-    const materialize = vi.fn(async () => ({
-        kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
-            token: 'test-token', scopes: [], identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://x.com/alice' },
-        }) },
-    }));
-    const calls: HttpRequest[] = [];
-    const cloudPosts = new Map<string, { value: ReturnType<typeof scheduledPosts.schema.parse>; revision: number }>();
-    const automations = new Map<string, { automationId: string; revision: number; enabled: boolean; inputs: unknown;
-        context: { inputs: unknown; inlineDefinition?: unknown };
-        triggers: { id: string; revision: number; [key: string]: unknown }[] }>();
-    const workflows = new Map<string, string>();
-    let bytes = Uint8Array.of(1, 2, 3);
-    let artifactAvailable = false;
-    let activeCloudRun = false;
-    let admittedMachineRun: { automationId: string; state: 'running' | 'queued' | 'claimed' } | undefined;
-    const artifactRevision = { headerVersion: 1, bodyVersion: 1 };
-    const trigger = vi.fn(async (id: typeof AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1 | 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.run.list' | 'workflow.trigger.update' | 'workflow.trigger.run_now' | 'artifact.publish_from_file' | 'artifact.get' | 'artifact.create' | { pluginId: string; localId: string }, raw: unknown, _options?: ActionExecutionOptions): Promise<unknown> => {
-        if (typeof id !== 'string') {
-            if (id.localId === SOCIAL_ACTIONS.publish) return {
-                kind: 'approval_request_created', artifactId: 'approved-draft', actionId: 'happier.social/actions/post-publish',
-            };
-            if (id.localId === SOCIAL_ACTIONS.metrics) return { status: 'available', asOf: Date.now(), counts: { likes: 0 } };
-            throw new PluginError({ code: 'action_unavailable' });
-        }
-        if (id.startsWith('growth.social.post.')) {
-            const input = getActionSpec(id).inputSchema.parse(raw) as { scheduledPostId?: string; expectedRevision?: number };
-            if (id === 'growth.social.post.list') {
-                const rows = [...cloudPosts.values()];
-                _options?.cloudSocialPost?.openedPage?.({ rows });
-                return { count: rows.length };
-            }
-            const scheduledPostId = input.scheduledPostId!;
-            const current = cloudPosts.get(scheduledPostId);
-            if (id === 'growth.social.post.get') {
-                _options?.cloudSocialPost?.opened?.(current ?? null);
-                return current ? { found: true, revision: current.revision } : { found: false };
-            }
-            if (id === 'growth.social.post.create') {
-                if (current) throw new PluginError({ code: 'plugin_collection_conflict' });
-                const value = scheduledPosts.schema.parse(_options?.cloudSocialPost?.value);
-                cloudPosts.set(scheduledPostId, { value, revision: 1 });
-                return { scheduledPostId, revision: 1 };
-            }
-            if (!current) throw new PluginError({ code: 'scheduled_post_not_found' });
-            if (current.revision !== input.expectedRevision) throw new PluginError({ code: 'plugin_collection_conflict' });
-            if (id === 'growth.social.post.delete') {
-                cloudPosts.delete(scheduledPostId);
-                return { ok: true };
-            }
-            const value = scheduledPosts.schema.parse(_options?.cloudSocialPost?.value);
-            if (activeCloudRun) throw new PluginError({ code: 'scheduled_post_active' });
-            if (value.outcome !== null && current.value.outcome !== null) throw new PluginError({ code: 'scheduled_post_outcome_forbidden' });
-            cloudPosts.set(scheduledPostId, { value, revision: current.revision + 1 });
-            return { scheduledPostId, revision: current.revision + 1 };
-        }
-        if (id === 'artifact.create') {
-            getActionSpec(id).inputSchema.parse(raw);
-            return { artifactId: 'learning-artifact' };
-        }
-        if (id === 'artifact.publish_from_file' || id === 'artifact.get') {
-            if (!artifactAvailable) throw new PluginError({ code: 'action_unavailable' });
-            if (id === 'artifact.publish_from_file') return { artifactId: 'artifact-1', revision: artifactRevision };
-            const handoff = _options?.artifactBinaryTransfer?.scheduledMediaHandoff;
-            handoff?.prepared({
-                binding: { requesterAccountId: handoff.request.requesterAccountId, teamId: handoff.request.teamId,
-                    scheduledPostId: handoff.request.scheduledPostId, scheduledAt: handoff.request.scheduledAt,
-                    artifactId: 'artifact-1', revision: 1, blobId: 'blob-1', recipientKeyId: 'worker-key', provider: handoff.request.provider },
-                keyEnvelope: 'sealed-key',
-                bindingTag: 'bound',
-            });
-            return { artifact: { revision: artifactRevision, body: { sha256: photo.sha256 } } };
-        }
-        if (id === 'workflow.run.list') {
-            const input = getActionSpec(id).inputSchema.parse(raw);
-            const runs = admittedMachineRun && input.automationId === admittedMachineRun.automationId
-                && (!input.states || input.states.includes(admittedMachineRun.state)) ? [admittedMachineRun] : [];
-            return { runs, nextCursor: null };
-        }
-        if (id === 'workflow.trigger.list') {
-            const input = getActionSpec(id).inputSchema.parse(raw);
-            return { sets: [...automations.values()].filter(set => !('automationId' in input) || set.automationId === input.automationId) };
-        }
-        if (id === AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1) {
-            const input = getActionSpec(id).inputSchema.parse(raw);
-            const fixtureTimes = input.preferredTimes.includes('09:00')
-                ? ['2026-03-07T14:00:00Z', '2026-03-08T13:00:00Z']
-                : ['2026-03-07T15:00:00Z', '2026-03-08T14:00:00Z'];
-            return { status: 'ready', nextRunAt: fixtureTimes.map(time => Date.parse(time)).find(time => !input.occupied.includes(time)) };
-        }
-        if (id === 'workflow.trigger.update') {
-            const input = getActionSpec(id).inputSchema.parse(raw);
-            const current = automations.get(input.automationId);
-            if (!current || current.revision !== input.expectedRevision) throw new PluginError({ code: 'automation_revision_conflict' });
-            const set = { ...current, revision: current.revision + 1, enabled: input.patch.enabled ?? current.enabled,
-                triggers: current.triggers.map(item => item.id === input.triggerId
-                    ? (() => {
-                        const nextTrigger = input.patch.trigger;
-                        const changed = nextTrigger !== undefined &&
-                            (JSON.stringify(item.schedule) !== JSON.stringify(nextTrigger.kind === 'schedule' ? nextTrigger.schedule : undefined)
-                                || (nextTrigger.kind === 'schedule' && nextTrigger.advanceRevision === true));
-                        return { ...item, ...(nextTrigger ?? {}),
-                            revision: item.revision + (changed || (input.patch.enabled !== undefined && input.patch.enabled !== item.enabled) ? 1 : 0),
-                            enabled: input.patch.enabled ?? item.enabled };
-                    })() : item) };
-            automations.set(set.automationId, set);
-            if (input.patch.enabled === false) activeCloudRun = false;
-            return { set, triggerRevision: set.triggers.find(item => item.id === input.triggerId)?.revision };
-        }
-        if (id === 'workflow.trigger.run_now') {
-            const input = getActionSpec(id).inputSchema.parse(raw);
-            return { run: { id: 'manual-run', automationId: input.automationId } };
-        }
-        const input = getActionSpec(id).inputSchema.parse(raw);
-        const workflow = input.workflow ?? (input.target?.kind === 'workflow' ? input.target.ref : undefined);
-        const automationId = (workflow && workflows.get(workflow)) || 'automation-' + (automations.size + 1);
-        if (workflow) workflows.set(workflow, automationId);
-        const inputs = 'inputs' in input ? input.inputs : undefined;
-        const context = { inputs, inlineDefinition: input.target?.kind === 'inline' ? input.target.definition : undefined };
-        const nextRunAt = input.trigger.kind === 'schedule' && input.trigger.schedule.kind === 'once'
-            ? input.trigger.schedule.scheduledAt : null;
-        const set = { automationId, revision: 1, enabled: true, inputs, context,
-            ...('cloudGrowth' in input ? {} : { project: input.project }), triggers: [{ ...input.trigger, id: 'schedule-trigger', revision: 0, nextRunAt }] };
-        automations.set(automationId, set);
-        return { set };
-    });
-    const getBinding = vi.fn(async () => {
-        if (requester !== 'owner') throw new PluginError({ code: 'connected_account_not_authorized' });
-        return { purpose: 'social', service: account.service, account, target: { kind: 'account', displayName: 'Alice' } };
-    });
-    const collection = { ...store, put, get: vi.fn(store.get) };
-    let actionCollection: typeof store = collection;
-    const savedKv = new Map<string, { version: number; value: JsonValue }>();
-    const kv = {
-        get: vi.fn(async (key: string) => savedKv.get(key) ?? null),
-        set: vi.fn(async (key: string, value: JsonValue, options: { expectedVersion: number | 'absent' }) => {
-            const previous = savedKv.get(key);
-            if ((previous?.version ?? 'absent') !== options.expectedVersion) throw new PluginError({ code: 'plugin_kv_conflict' });
-            const version = (previous?.version ?? 0) + 1;
-            savedKv.set(key, { version, value });
-            return { version };
-        }),
-    };
-    const services = {
-        storage: { account: { collection: () => actionCollection, kv } },
-        actions: { execute: trigger },
-        connectedAccounts: { getBinding, materialize },
-        fs: {
-            async stat() {
-                if (!exists) throw new PluginError({ code: 'plugin_fs_not_found' });
-                return { kind: 'file', size: bytes.length };
-            },
-            async readFile() { return bytes; },
-        },
-        http: { async request(request: HttpRequest) {
-            calls.push(request);
-            const body = Buffer.from(JSON.stringify(await respond(request)));
-            return { status: status(request), finalUrl: request.url, headers: {}, body };
-        } },
-    };
-    function context(at: number, automated = false, triggerRevision: number = scheduledCause.triggerRevision,
-        scheduledFor: number = scheduledCause.evidence.scheduledFor) {
-        return {
-            services, surface: 'agent', agentCaller: true, chosenMachine: { machineId: project.machineId, installationId: 'installation' },
-            requesterAccount: { accountId: requester }, invokedAtMs: at, signal: new AbortController().signal,
-            ...(automated ? { caller: { kind: 'automationRun', automationId: 'automation-1', runId: 'run-1',
-                cause: { ...scheduledCause, triggerRevision, evidence: { scheduledFor } } } } : {}),
-        } as unknown as PluginInvocationContext;
-    }
-    async function actionHost(contributors: Parameters<typeof createPluginTestkit>[0]['targetedContributionContributors'] = []) {
-        return createPluginTestkit({ manifest: social.manifest, module: social.plugin,
-            services: context(1000).services, targetedContributionContributors: contributors });
-    }
-    return { collection, store, kv, cloudPosts, trigger, calls, context, actionHost, getBinding, materialize, automations,
-        reopenCollection: (reopened: typeof store) => { actionCollection = reopened; },
-        removeFile: () => { exists = false; }, mutateFile: () => { bytes = Uint8Array.of(3, 2, 1); },
-        restorePhoto: () => { bytes = Uint8Array.of(1, 2, 3); },
-        enableArtifact: () => { artifactAvailable = true; },
-        markCloudRunActive: () => { activeCloudRun = true; },
-        markMachineRunAdmitted: (run: NonNullable<typeof admittedMachineRun>) => { admittedMachineRun = run; },
-        changePerson: () => { requester = 'other'; } };
-}
-
-async function schedulePost(fixture: ReturnType<typeof harness>, parts = [{ text: 'Ready to ship' }]) {
-    return social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
-}
 
 it.each(['current', 'legacy', 'grouped', 'retained attachment without alt text'] as const)(
     'reschedules %s Machine rows through strict Account Collection storage',
@@ -2194,65 +1992,6 @@ describe('Social scheduled publication', () => {
         await expect(fire.run(input, fixture.context(2001, true))).rejects.toMatchObject({ code: 'already_settled' });
         expect(fixture.calls.filter(request => request.url.endsWith('/tweets'))).toHaveLength(1);
         expect((await fixture.collection.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
-    });
-
-    it.each(['plain', 'e2ee'] as const)('publishes the retained scheduled post from its existing Automation after switching to %s', async mode => {
-        const fixture = harness();
-        const { scheduledPostId, automationId } = await schedulePost(fixture);
-        const saved = await fixture.store.get(scheduledPostId);
-        const automation = fixture.automations.get(automationId);
-        if (!saved || !automation) throw new Error('Scheduling did not persist the post and its Automation');
-
-        const { normalized: contract } = preparePluginAccountCollectionContractV1({
-            pluginId: social.manifest.id,
-            contribution: social.manifest.contributes.accountCollections?.find(record => record.id === scheduledPosts.id),
-        });
-        const plain = { mode: 'plain', material: null,
-            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: 1 }) } as const;
-        const encrypted = { mode: 'e2ee',
-            material: { type: 'dataKey', machineKey: randomBytes(32), contentRoot: randomBytes(32) },
-            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) } as const;
-        const [source, target] = mode === 'plain' ? [encrypted, plain] : [plain, encrypted];
-        const encoded = encodePluginCollectionLogicalValueV1({
-            contract, value: saved.value, encryptionMode: source.mode, material: source.material,
-            writePolicy: source.writePolicy, randomBytes,
-            isValidLogicalValue: candidate => scheduledPosts.schema.safeParse(candidate).success,
-        });
-        if (encoded.status !== 'encoded') throw new Error('Could not encode the retained scheduled post');
-        const { collections: [migrated] } = await buildAccountEncryptionPluginDataDirectives({
-            accountId: 'owner', source, target, randomBytes, assertCurrent: () => {},
-            pluginRecords: { settings: [], storage: [] },
-            collections: [{
-                pluginId: contract.pluginId, collectionId: contract.collectionId, rowId: encoded.rowId,
-                revision: saved.revision, rowIdField: contract.rowIdField, schemaVersion: contract.schemaVersion,
-                contractDigest: contract.contractDigest, identityFields: [...contract.identityFields],
-                sourceEnvelope: encoded.content, projection: encoded.projection,
-            }],
-        });
-        if (!migrated?.targetEnvelope) throw new Error('The Switch omitted the scheduled post');
-        const decoded = decodePluginCollectionLogicalRowV1({
-            contract, encryptionMode: target.mode, material: target.material,
-            row: { rowId: migrated.targetRowId ?? migrated.rowId, content: migrated.targetEnvelope,
-                projection: migrated.targetProjection ?? encoded.projection, revision: migrated.expectedRevision + 1 },
-            parseStoredLogicalValue: candidate => {
-                const parsed = scheduledPosts.schema.safeParse(candidate);
-                return parsed.success ? parsed.data : null;
-            },
-        });
-        if (decoded.status !== 'decoded') throw new Error('Could not reopen the migrated scheduled post');
-        const reopened = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
-        reopened.control.seed(decoded.value);
-        fixture.reopenCollection(reopened.collection);
-
-        const host = await fixture.actionHost();
-        try {
-            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, automation.inputs, fixture.context(2000, true)))
-                .resolves.toMatchObject({ status: 'published' });
-            expect((await reopened.collection.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
-            expect(fixture.calls.filter(request => request.url.endsWith('/tweets'))).toHaveLength(1);
-        } finally {
-            await host.dispose();
-        }
     });
 
     it('sends only once when two due fires read the same scheduled row revision', async () => {
