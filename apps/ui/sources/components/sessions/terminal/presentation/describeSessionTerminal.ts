@@ -69,7 +69,7 @@ function resolveStatus(member: SessionTerminalMemberV1, summary: TerminalSurface
     if (summary?.failure === 'connection-lost') return 'connection-lost';
     if (summary?.failure === 'failed') return 'failed';
     if (summary?.status === 'exited') return 'exited';
-    if (summary?.bell) return 'attention';
+    if (summary?.bell != null) return 'attention';
     if (summary?.url) return 'running';
     const target = member.target;
     const runsCommand = (target.kind === 'workspace_shell' || target.kind === 'machine_shell') && Boolean(target.launch);
@@ -120,7 +120,7 @@ export function describeSessionTerminal(
     const status = resolveStatus(member, summary, context);
     const title = distinctTitle ?? resolveTitle(member, summary, context);
     const place = resolvePlace(member, context);
-    const url = summary?.url ?? null;
+    const url = summary?.status === 'exited' ? null : summary?.url ?? null;
     const mark: SessionTerminalMark = member.target.kind === 'session_attach' && context.agentId
         ? { kind: 'agent', agentId: context.agentId }
         : member.target.kind === 'machine_shell' && member.target.machineId !== context.sessionMachineId

@@ -13,9 +13,9 @@ const ARROW_FINAL: Readonly<Record<TerminalArrowDirection, string>> = { up: 'A',
 function controlCharacter(character: string): string {
     if (character === ' ' || character === '@') return '\u0000';
     if (character === '?') return '\u007f';
-    const code = character.toUpperCase().charCodeAt(0);
-    // A–Z and [ \ ] ^ _ map to 0x01–0x1f.
-    if (code >= 0x40 && code <= 0x5f) return String.fromCharCode(code & 0x1f);
+    const code = character.charCodeAt(0);
+    // ASCII letters and [ \ ] ^ _ map to control characters. Unicode case folding can expand a key.
+    if ((code >= 0x40 && code <= 0x5f) || (code >= 0x61 && code <= 0x7a)) return String.fromCharCode(code & 0x1f);
     return character;
 }
 

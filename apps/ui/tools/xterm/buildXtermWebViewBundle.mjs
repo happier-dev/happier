@@ -120,9 +120,9 @@ export async function buildXtermWebViewBundle({ expoAppDir, repoRootDir }) {
         ...webViewBuildOptions,
         stdin: {
             contents: `
-import { registerXtermReadOnlyCursorPolicy, resolveXtermCursorAppearance } from './sources/components/terminal/xterm/cursorAppearance';
+import { applyXtermCursorInputPolicy, registerXtermReadOnlyCursorPolicy, resolveXtermCursorAppearance } from './sources/components/terminal/xterm/cursorAppearance';
 import { createXtermFindEngine } from './sources/components/terminal/xterm/findEngine';
-globalThis.HAPPIER_XTERM_WEBVIEW_HELPERS = { createXtermFindEngine, registerXtermReadOnlyCursorPolicy, resolveXtermCursorAppearance };
+globalThis.HAPPIER_XTERM_WEBVIEW_HELPERS = { applyXtermCursorInputPolicy, createXtermFindEngine, registerXtermReadOnlyCursorPolicy, resolveXtermCursorAppearance };
 `,
             loader: 'ts',
             resolveDir: expoAppDir,

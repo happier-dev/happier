@@ -9,7 +9,7 @@ import { XtermRetainedResource } from './retainedResource';
 
 import { ensureXtermStylesheet } from './ensureXtermStylesheet.web';
 import { XTERM_READABILITY_OPTIONS } from './readability';
-import { registerXtermReadOnlyCursorPolicy, resolveXtermCursorAppearance } from './cursorAppearance';
+import { applyXtermCursorInputPolicy, registerXtermReadOnlyCursorPolicy, resolveXtermCursorAppearance } from './cursorAppearance';
 import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
 import {
     buildTerminalRendererInteractionContract,
@@ -469,11 +469,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         lastAppliedAppearanceRef.current = currentAppearance;
         try {
             const cursor = resolveXtermCursorAppearance(currentAppearance.readOnly, currentAppearance.foreground);
-            // Application cursor commands remain authoritative while writable. Only a change
-            // in host input eligibility replaces them with the hidden/default cursor options.
-            if (term.options.disableStdin !== currentAppearance.readOnly) {
-                Object.assign(term.options, cursor.options);
-            }
+            applyXtermCursorInputPolicy(term, cursor.options);
             term.options.fontSize = currentAppearance.fontSize;
             term.options.lineHeight = currentAppearance.lineHeight;
             term.options.theme = {

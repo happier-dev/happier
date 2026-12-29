@@ -11,10 +11,11 @@ vi.mock('./xtermWebViewAssets.generated', () => ({
 }));
 
 import { buildXtermWebViewHtml } from './xtermWebViewHtml';
+import { createWebViewFindEngine } from './findBridge';
 
 function buildHtml(overrides: Partial<Parameters<typeof buildXtermWebViewHtml>[0]> = {}): string {
     return buildXtermWebViewHtml({
-        theme: { backgroundColor: '#000', textColor: '#fff', cursorColor: '#fff', selectionBackgroundColor: '#222', isDark: true },
+        theme: { backgroundColor: '#000', textColor: '#fff', cursorColor: '#fff', selectionBackgroundColor: '#222', isDark: true, findColors: { matchAll: '#333', matchCurrent: '#444' } },
         fontSizePx: 14,
         lineHeightPx: 18,
         maxChunkBytes: 64_000,
@@ -149,6 +150,18 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
         }
         dispose() {}
     }
+    class EmptySearchAddon {
+        private report: ((result: { resultCount: number; resultIndex: number }) => void) | undefined;
+        activate() {}
+        dispose() {}
+        clearDecorations() {}
+        onDidChangeResults(report: NonNullable<EmptySearchAddon['report']>) {
+            this.report = report;
+            return { dispose() {} };
+        }
+        findNext() { this.report?.({ resultCount: 0, resultIndex: -1 }); return false; }
+        findPrevious() { return this.findNext(); }
+    }
     class WebLinksAddonStub {
         constructor(handler?: (event: unknown, uri: string) => void) { linkHandler = handler ?? null; }
         activate() {}
@@ -165,7 +178,7 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
     };
 
     runInNewContext(script, {
-        HAPPIER_XTERM_WEBVIEW: { Terminal: ParserTerminal, FitAddon: FitAddonStub, WebLinksAddon: WebLinksAddonStub },
+        HAPPIER_XTERM_WEBVIEW: { Terminal: ParserTerminal, FitAddon: FitAddonStub, WebLinksAddon: WebLinksAddonStub, SearchAddon: EmptySearchAddon },
         window: {
             ReactNativeWebView: { postMessage: (message: string) => messages.push(JSON.parse(message)) },
             addEventListener: addListener(windowListeners),
@@ -285,6 +298,36 @@ describe('buildXtermWebViewHtml', () => {
         } finally {
             activeTerminal.dispose();
         }
+    });
+
+    it('clears a program-set cursor when the existing terminal becomes read-only', async () => {
+        const guest = await bootXtermWebViewGuest();
+        const programStyle = () => Reflect.get(guest.terminal, '_core').coreService.decPrivateModes.cursorStyle;
+        guest.terminal.write('\x1b[2 q');
+        await guest.flushParser();
+        expect(programStyle()).toBe('block');
+
+        guest.send('setReadOnly', { readOnly: true });
+        guest.terminal.write('\x1b[2 q');
+        await guest.flushParser();
+        expect(programStyle()).toBeUndefined();
+        expect(guest.terminal.options.cursorStyle).toBe('bar');
+
+        guest.send('setReadOnly', { readOnly: false });
+        guest.terminal.write('\x1b[4 q');
+        await guest.flushParser();
+        expect(programStyle()).toBe('underline');
+    });
+
+    it('delivers the current zero-match result when stepping before the first reply arrives', async () => {
+        const guest = await bootXtermWebViewGuest();
+        const bridge = createWebViewFindEngine(({ type, payload }) => guest.send(type, payload));
+        bridge.engine.open();
+        bridge.engine.setQuery('missing text');
+        bridge.engine.step(1);
+
+        for (const result of guest.ofType('find.results')) bridge.accept(result.payload);
+        expect(bridge.engine.getSnapshot().status).toMatchObject({ kind: 'results', current: null, total: 0 });
     });
 
     it('sends pad arrows using the current terminal cursor mode', async () => {

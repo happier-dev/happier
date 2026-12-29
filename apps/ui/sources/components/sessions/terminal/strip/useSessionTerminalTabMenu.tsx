@@ -7,6 +7,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 
+import { canRestartSessionTerminalTarget } from '../sessionTerminalActions';
 import { getSplitMeasurementsForScope } from '../sessionTerminalWorkspaceRuntime';
 import type { SessionTerminalTabDescriptor } from '../presentation/describeSessionTerminal';
 import { createSessionTerminalLeafHandles } from './sessionTerminalLeafHandles';
@@ -46,6 +47,7 @@ export function useSessionTerminalTabMenu(input: Readonly<{
             tab: descriptor,
             terminalId: terminal.id,
             mounted: { find: Boolean(handle?.find), copySelection: Boolean(handle?.copySelection), paste: Boolean(handle), clear: Boolean(handle), restart: Boolean(handle) },
+            canRestart: canRestartSessionTerminalTarget(terminal.target.kind),
             canSplit: canOpenNewShell !== false && getSplitMeasurementsForScope(scopeId, tabId) !== null,
             splitShortcut: shortcutLabels['terminal.split'],
             canOpenInDetails: terminal.target.kind === 'workspace_shell',

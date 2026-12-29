@@ -743,6 +743,39 @@ describe('XtermTerminalView.web', () => {
         }
     });
 
+    it('clears a program-set cursor when the mounted web terminal becomes read-only', async () => {
+        const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+        const { Terminal } = await vi.importActual<typeof import('@xterm/xterm')>('@xterm/xterm');
+        getContext.mockRestore();
+        const parsed = new Terminal();
+        const { XtermTerminalView } = await import('./XtermTerminalView.web');
+        const programStyle = () => Reflect.get(parsed, '_core').coreService.decPrivateModes.cursorStyle;
+        const flushParser = () => new Promise<void>((resolve) => parsed.write('', resolve));
+        const render = (readOnly: boolean) => act(async () => root.render(
+            <XtermTerminalView fontSize={14} readOnly={readOnly} onInput={() => {}} onResize={() => {}} onReady={() => {}} />,
+        ));
+        try {
+            await render(false);
+            const terminal = terminalInstances[0];
+            terminal.write.mockImplementation((data, callback) => parsed.write(data, callback));
+            parsed.write('\x1b[2 q');
+            await flushParser();
+            expect(programStyle()).toBe('block');
+
+            await render(true);
+            await flushParser();
+            expect(programStyle()).toBeUndefined();
+            expect(terminal.options.cursorStyle).toBe('bar');
+
+            await render(false);
+            parsed.write('\x1b[4 q');
+            await flushParser();
+            expect(programStyle()).toBe('underline');
+        } finally {
+            parsed.dispose();
+        }
+    });
+
     it('moves the same parsed buffer beyond the preview cap and retains an unfinished UTF8 character', async () => {
         const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
         const { Terminal } = await vi.importActual<typeof import('@xterm/xterm')>('@xterm/xterm');

@@ -17,6 +17,8 @@ export type EmbeddedTerminalPaneController = Readonly<{
     personShell?: DaemonPersonTerminalPresentationV1;
     /** A borrowed view of a process another lifecycle owns: it reads output, it never types, resets or restarts. */
     readOnly?: boolean;
+    /** Whether this presentation can restart the process through its owner. */
+    canRestart?: boolean;
     error: string | null;
     /** The machine sleeps: it runs nothing until it starts, so no line says that commands go on. */
     machineAsleep?: boolean;
@@ -53,7 +55,7 @@ export type EmbeddedTerminalPaneController = Readonly<{
     onTitle?: (title: string) => void;
     onBell?: (label: string) => void;
     terminalTitle?: string | null;
-    terminalBell?: string | null;
+    terminalBell?: Readonly<{ label: string }> | null;
     approvalPending?: boolean;
     approvalId?: string | null;
     approvalServerId?: string;

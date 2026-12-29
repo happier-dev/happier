@@ -19,11 +19,21 @@ export function resolveXtermCursorAppearance(readOnly: boolean, cursorColor: str
     };
 }
 
+export function applyXtermCursorInputPolicy(
+    terminal: Pick<Terminal, 'options' | 'write'>,
+    options: XtermCursorAppearance['options'],
+): void {
+    if (terminal.options.disableStdin === options.disableStdin) return;
+    Object.assign(terminal.options, options);
+    // DECSCUSR 0 clears an earlier program-selected style so xterm uses the hidden cursor options.
+    if (options.disableStdin) terminal.write('\x1b[0 q');
+}
+
 export function registerXtermReadOnlyCursorPolicy(terminal: Pick<Terminal, 'parser'>, isReadOnly: () => boolean): Readonly<{ dispose: () => void }> {
     // Replay can include cursor style/color commands. Consume only those commands while the
     // host hides the cursor; writable terminals retain xterm's own cursor command handling.
     const handlers = [
-        terminal.parser.registerCsiHandler({ intermediates: ' ', final: 'q' }, isReadOnly),
+        terminal.parser.registerCsiHandler({ intermediates: ' ', final: 'q' }, (params) => isReadOnly() && params[0] !== 0),
         terminal.parser.registerOscHandler(12, isReadOnly),
         terminal.parser.registerOscHandler(112, isReadOnly),
     ];

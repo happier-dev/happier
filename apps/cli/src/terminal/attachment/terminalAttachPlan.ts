@@ -1,6 +1,7 @@
 import type { Metadata } from '@/api/types';
 import {
-  normalizeHerdrCoreTerminalIdentity,
+  normalizeHerdrTerminalIdentity,
+  readZellijTerminalIdentity,
   readAgentManagerTerminalIdentity,
 } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { formatTmuxSessionIdentifier, parseTmuxSessionIdentifier } from '@/integrations/tmux';
@@ -106,11 +107,9 @@ export function createTerminalAttachPlan(params: {
   }
 
   if (params.terminal.mode === 'zellij') {
-    const sessionName = params.terminal.zellij?.sessionName?.trim();
-    if (!sessionName) return { type: 'not-attachable', reason: 'Session does not include a Zellij session name.' };
-    const paneId = params.terminal.zellij?.paneId?.trim();
-    const socketDir = params.terminal.zellij?.socketDirV1?.trim();
-    return { type: 'zellij', sessionName, ...(paneId ? { paneId } : {}), ...(socketDir ? { socketDir } : {}) };
+    const identity = readZellijTerminalIdentity(params.terminal.zellij);
+    return identity ? { type: 'zellij', ...identity }
+      : { type: 'not-attachable', reason: 'Session does not include a Zellij session name.' };
   }
 
   if (params.terminal.mode === 'agent_manager') {
@@ -128,17 +127,13 @@ export function createTerminalAttachPlan(params: {
     };
   }
   if (params.terminal.mode === 'herdr') {
-    const sessionName = params.terminal.herdr?.sessionName?.trim();
-    const socketPath = params.terminal.herdr?.socketPath?.trim();
-    const terminalId = params.terminal.herdr?.terminalId?.trim();
-    if (!sessionName || !socketPath || !terminalId) {
-      return { type: 'not-attachable', reason: 'Session does not include a complete Herdr terminal identity.' };
-    }
-    return { type: 'herdr', sessionName, socketPath, terminalId };
+    const identity = normalizeHerdrTerminalIdentity(params.terminal.herdr);
+    return identity ? { type: 'herdr', ...identity }
+      : { type: 'not-attachable', reason: 'Session does not include a complete Herdr terminal identity.' };
   }
 
   if (params.terminal.mode === 'herdr_core') {
-    const identity = normalizeHerdrCoreTerminalIdentity(params.terminal.herdrCore);
+    const identity = normalizeHerdrTerminalIdentity(params.terminal.herdrCore);
     if (!identity) {
       return { type: 'not-attachable', reason: 'Session does not include a complete herdr-core terminal identity.' };
     }

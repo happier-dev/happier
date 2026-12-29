@@ -1692,7 +1692,7 @@ describe('useMachineTerminalSession', () => {
         );
         const controller = hook.getCurrent() as typeof hook extends { getCurrent: () => infer T } ? T & Readonly<{
             terminalTitle?: string | null;
-            terminalBell?: string | null;
+            terminalBell?: Readonly<{ label: string }> | null;
             copySelection?: (request?: Readonly<{ source: 'user-selection' | 'remote-osc52'; text: string }>) => void;
         }> : never;
 
@@ -1707,10 +1707,38 @@ describe('useMachineTerminalSession', () => {
         expect(updatedController.terminalTitle).toHaveLength(120);
         expect(updatedController.terminalTitle).toContain('status[31m');
         expect(updatedController.terminalTitle).not.toContain('\u001b');
-        expect(updatedController.terminalBell).toBe('ding[31m');
+        expect(updatedController.terminalBell?.label).toBe('ding[31m');
         expect(clipboardState.setClipboardStringSafe).toHaveBeenCalledWith('selected terminal output');
         expect(clipboardState.setClipboardStringSafe).not.toHaveBeenCalledWith('remote clipboard payload');
 
+        await hook.unmount();
+    });
+
+    it('shows each background bell even when it has no label and the previous bell was read', async () => {
+        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
+        const { useEmbeddedTerminalPresentation } = await import('@/components/terminal/embedded/useEmbeddedTerminalPresentation');
+        const { peekTerminalSurfaceSummary } = await import('@/components/sessions/terminal/terminalSurfaceSummary');
+        const terminalKey = 'session:terminal-background-bell';
+        const terminalRef = { current: null };
+        let focused = false;
+        const hook = await renderHook(() => {
+            const controller = useMachineTerminalSession({ machineId: null, cwd: null, terminalKey, terminalRef });
+            useEmbeddedTerminalPresentation({
+                scopeId: 'session:bell', terminalKey, terminalId: null, available: false, focused, terminalRef, controller,
+            });
+            return controller;
+        });
+
+        await act(async () => { hook.getCurrent().onBell?.(''); });
+        expect(peekTerminalSurfaceSummary(terminalKey)?.bell).toBe('');
+        focused = true;
+        await hook.rerender();
+        expect(peekTerminalSurfaceSummary(terminalKey)?.bell).toBeNull();
+        focused = false;
+        await hook.rerender();
+        expect(peekTerminalSurfaceSummary(terminalKey)?.bell).toBeNull();
+        await act(async () => { hook.getCurrent().onBell?.(''); });
+        expect(peekTerminalSurfaceSummary(terminalKey)?.bell).toBe('');
         await hook.unmount();
     });
 

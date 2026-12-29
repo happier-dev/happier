@@ -119,6 +119,7 @@ export type SessionTerminalTabMenuInput = Readonly<{
     terminalId: string;
     mounted: Readonly<{ copySelection: boolean; paste: boolean; clear: boolean; restart: boolean; find?: boolean }>;
     canSplit: boolean;
+    canRestart: boolean;
     canOpenInDetails: boolean;
     splitShortcut?: string;
     hasOtherTabs: boolean;
@@ -147,8 +148,10 @@ export function buildSessionTerminalTabMenuItems(input: SessionTerminalTabMenuIn
         items.push(
             { id: 'paste', testID: 'terminal-tab-menu-paste', title: t('terminalWorkspace.tabMenu.paste'), icon: glyph('clipboard'), disabled: !input.mounted.paste },
             { id: 'clear', testID: 'terminal-tab-menu-clear', title: t('terminalWorkspace.tabMenu.clear'), icon: glyph('trash'), disabled: !input.mounted.clear },
-            { id: 'restart', testID: 'terminal-tab-menu-restart', title: t('terminalWorkspace.tabMenu.restart'), subtitle: t('terminalWorkspace.tabMenu.restartHint', { title: member?.title ?? input.tab.title }), icon: glyph('arrow-clockwise'), disabled: !input.mounted.restart },
         );
+    }
+    if (input.canRestart) {
+        items.push({ id: 'restart', testID: 'terminal-tab-menu-restart', title: t('terminalWorkspace.tabMenu.restart'), subtitle: t('terminalWorkspace.tabMenu.restartHint', { title: member?.title ?? input.tab.title }), icon: glyph('arrow-clockwise'), disabled: !input.mounted.restart });
     }
     items.push(borrowed
         ? { id: 'close', testID: 'terminal-tab-menu-close', title: t('terminalWorkspace.tabMenu.closeView'), subtitle: t('terminalWorkspace.tabMenu.closeViewHint'), icon: glyph('x') }

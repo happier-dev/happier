@@ -5,6 +5,7 @@ import { invokeSessionTerminalAction } from './sessionTerminalActions';
 import { registerSessionTerminalWorkspaceOwner, registerSessionTerminalSplitMeasurements } from './sessionTerminalWorkspaceRuntime';
 import { createEmptyTerminalSurfaceState, readTerminalSurfaceState, replaceTerminalSurfaceState } from './terminalSurfaceStateCache';
 import { resolveSessionTerminalIdentity } from './sessionTerminalMode';
+import { EMPTY_TERMINAL_WORKSPACE } from './sessionTerminalWorkspace';
 import { machineTerminalEnsure, machineTerminalRestart } from '@/sync/ops/machineTerminal';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { createSessionTerminalLeafHandles } from './strip/sessionTerminalLeafHandles';
@@ -49,6 +50,36 @@ describe('mounted terminal Actions', () => {
             expect([...running]).toEqual(['other-session', 'other-root']);
         } finally { retire(); machineRpc.mockReset(); }
     });
+    it('removes each stopped shell from Close others while retaining a shell that refused to close', async () => {
+        const scopeId = 'session:address:home-close-others:session-close-others';
+        let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'activateScope', scopeId });
+        state = appPaneReduce(state, { type: 'setBottomTabState', scopeId, tabId: 'terminal', nextState: EMPTY_TERMINAL_WORKSPACE });
+        const ids = ['keep', 'stopped', 'busy'];
+        for (const id of ids) {
+            state = appPaneReduce(state, { type: 'terminalWorkspace', scopeId, command: { type: 'open', terminal: {
+                id, target: { kind: 'machine_shell', machineId: 'machine', cwd: '/repo' },
+            } } });
+        }
+        const stop = registerSessionTerminalWorkspaceOwner({ getState: () => state, dispatch: action => { state = appPaneReduce(state, action); } });
+        const running = new Set(ids);
+        machineRpc.mockImplementation(async ({ method, payload }: { method: string; payload: { terminalId: string } }) => {
+            if (method === 'daemon.terminal.list') return { ok: true, terminals: [...running].map(terminalId => ({
+                terminalId, terminalKey: `${scopeId}:terminal:${terminalId}`, cwd: '/repo', ended: false, exit: null,
+            })) };
+            if (payload.terminalId === 'busy') return { ok: false, errorCode: 'terminal_busy', error: 'terminal_busy' };
+            running.delete(payload.terminalId);
+            return { ok: true };
+        });
+        try {
+            expect(await invokeSessionTerminalAction({ actionId: 'session.terminals.close_others', input: { scopeId, tabId: 'keep' } }))
+                .toMatchObject({ ok: false, errorCode: 'terminal_busy' });
+            expect([...running]).toEqual(['keep', 'busy']);
+            const result = await invokeSessionTerminalAction({ actionId: 'session.terminals.list', input: { scopeId } });
+            if (!result.ok || !('workspace' in result) || !result.workspace) throw new Error('Workspace unavailable');
+            expect(result.workspace.tabs.map(tab => tab.id)).toEqual(['keep', 'busy']);
+        } finally { stop(); machineRpc.mockReset(); }
+    });
+
     it('stops the script of the closed tab, and nothing a Session runs under the same key', async () => {
         const scopeId = 'session:address:home-identity:session-script';
         let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'activateScope', scopeId });

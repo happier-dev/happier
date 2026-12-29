@@ -3,6 +3,7 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
+import { act } from 'react-test-renderer';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
     installDisconnectedServerSocketBoundary,
@@ -10,6 +11,7 @@ import {
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
+import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 
 const probe = vi.hoisted(() => ({
@@ -103,11 +105,21 @@ async function renderTerminalForPlatform(platform: 'darwin' | 'win32', machineId
         const detectCalls = probe.rpc.mock.calls.filter(([call]) => call.method === 'capabilities.detect');
         expect(detectCalls).toHaveLength(1);
     });
-    return probe.rpc.mock.calls.filter(([call]) => call.method === 'capabilities.detect');
+    return { screen, serverId, machine, detectCalls: probe.rpc.mock.calls.filter(([call]) => call.method === 'capabilities.detect') };
 }
 
+it('refreshes capabilities on daemon authority changes without using unrelated daemon state updates', async () => {
+    const { screen, serverId, machine } = await renderTerminalForPlatform('win32', 'term-registry');
+    const detectCalls = () => probe.rpc.mock.calls.filter(([call]) => call.method === 'capabilities.detect');
+    await screen.update(<MachineTerminalPageBody machine={{ ...machine, daemonStateVersion: 2 }}
+        serverId={serverId} isServerSwitching={false} refreshKey={0} />);
+    expect(detectCalls()).toHaveLength(1);
+    await act(async () => publishMachineContributionRegistryProjectionInvalidation({ machineId: machine.id, serverId }, 'authority'));
+    await vi.waitFor(() => expect(detectCalls()).toHaveLength(2));
+});
+
 it('requests only tool.tmux on non-Windows machines without agent CLI or login-status probes', async () => {
-    const detectCalls = await renderTerminalForPlatform('darwin', 'term-mac');
+    const { detectCalls } = await renderTerminalForPlatform('darwin', 'term-mac');
     expect(detectCalls).toHaveLength(1);
     const payload = detectCalls[0]![0].payload as Record<string, unknown>;
     expect(payload).toEqual({ requests: [{ id: 'tool.tmux' }] });
@@ -116,7 +128,7 @@ it('requests only tool.tmux on non-Windows machines without agent CLI or login-s
 });
 
 it('requests only tool.tmux and tool.windowsTerminal on Windows machines without agent CLI or login-status probes', async () => {
-    const detectCalls = await renderTerminalForPlatform('win32', 'term-win');
+    const { detectCalls } = await renderTerminalForPlatform('win32', 'term-win');
     expect(detectCalls).toHaveLength(1);
     const payload = detectCalls[0]![0].payload as Record<string, unknown>;
     expect(payload).toEqual({ requests: [{ id: 'tool.tmux' }, { id: 'tool.windowsTerminal' }] });

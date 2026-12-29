@@ -5,9 +5,16 @@ import { applyTerminalKeyModifiers, terminalArrowSequence } from './terminalKeyI
 describe('terminal key input', () => {
     it('turns the next character into its control code while Ctrl is latched', () => {
         expect(applyTerminalKeyModifiers('c', { ctrl: true, alt: false })).toBe('\u0003');
+        expect(applyTerminalKeyModifiers('i', { ctrl: true, alt: false })).toBe('\u0009');
+        expect(applyTerminalKeyModifiers('S', { ctrl: true, alt: false })).toBe('\u0013');
         expect(applyTerminalKeyModifiers('D', { ctrl: true, alt: false })).toBe('\u0004');
         expect(applyTerminalKeyModifiers('[', { ctrl: true, alt: false })).toBe('\u001b');
         expect(applyTerminalKeyModifiers(' ', { ctrl: true, alt: false })).toBe('\u0000');
+    });
+
+    it('sends a non-ASCII key unchanged even if Unicode uppercase resembles an ASCII control key', () => {
+        expect(applyTerminalKeyModifiers('ß', { ctrl: true, alt: false })).toBe('ß');
+        expect(applyTerminalKeyModifiers('ı', { ctrl: true, alt: true })).toBe('\u001bı');
     });
 
     it('prefixes Escape while ⌥ is latched, and combines both modifiers', () => {

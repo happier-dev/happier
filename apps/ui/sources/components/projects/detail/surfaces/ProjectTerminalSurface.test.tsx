@@ -37,6 +37,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { EMPTY_TERMINAL_WORKSPACE, reduceSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
 import type { SessionTerminalWorkspaceV1 } from '@happier-dev/protocol/terminal/workspace';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SessionTerminalWorkspaceView } from '@/components/sessions/terminal/strip/SessionTerminalWorkspaceView';
 import { SessionTerminalPage, SessionTerminalPageView } from '@/components/sessions/panes/terminal/SessionTerminalPage';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -545,7 +546,7 @@ describe('Project terminal through the incumbent pane workspace', () => {
         }
     });
 
-    it.each(['selecting a running Shell', 'creating a new Shell', 'closing a recovered tab'])('lists this Project\'s running Shells on the Machine and preserves their original members when %s', async intent => {
+    it.each(['selecting a running Shell', 'creating a new Shell', 'closing a recovered tab', 'renaming a recovered Shell'])('lists this Project\'s running Shells on the Machine and preserves their original members when %s', async intent => {
         const serverId = 'srv_pf56_recover';
         const workspace = { serverId, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
         const sibling = { ...workspace, workspaceId: 'same-project-checkout', rootPath: '/accepted-sibling' };
@@ -599,6 +600,17 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 await act(async () => screen.findAllByType(SessionTerminalWorkspaceView)[0]!.props.onNewShell());
                 await vi.waitFor(() => expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs
                     .some(tab => tab.terminals.some(member => !['old-desktop', 'sibling-shell'].includes(member.id)))).toBe(true));
+            } else if (intent === 'renaming a recovered Shell') {
+                const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValueOnce('Reopened shell');
+                try {
+                    const row = screen.findByTestId('project-terminal-workspace-list-row-sibling-shell')!;
+                    await act(async () => row.props.onLongPress({}));
+                    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.items?.some((item: { id: string }) => item.id === 'rename'));
+                    expect(menu).toBeDefined();
+                    expect(readSessionTerminalWorkspaceForScope(scopeId, EMPTY_TERMINAL_WORKSPACE)?.tabs ?? []).toEqual([]);
+                    await act(async () => menu!.props.onSelect('rename'));
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Reopened shell'));
+                } finally { prompt.mockRestore(); }
             } else {
                 await act(async () => screen.findByTestId('project-terminal-workspace-list-row-sibling-shell')!.props.onPress());
             }
@@ -616,7 +628,7 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 expect(active?.terminals[0]).toMatchObject({ target: { kind: 'workspace_shell', workspace } });
                 expect(['old-desktop', 'sibling-shell']).not.toContain(active?.focusedTerminalId);
                 expect(active?.focusedTerminalId).toBe(active?.terminals[0]?.id);
-            } else if (intent !== 'closing a recovered tab') {
+            } else if (intent === 'selecting a running Shell') {
                 expect(recovered?.activeTabId).toBe('sibling-shell');
                 expect(active?.focusedTerminalId).toBe('sibling-shell');
             }

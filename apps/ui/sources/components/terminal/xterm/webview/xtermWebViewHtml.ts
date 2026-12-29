@@ -88,7 +88,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
       };
       const INTERACTION_POLICY = ${interactionContractJson};
       ${XTERM_WEBVIEW_HELPERS_JS}
-      const { createXtermFindEngine, resolveXtermCursorAppearance, registerXtermReadOnlyCursorPolicy } = globalThis.HAPPIER_XTERM_WEBVIEW_HELPERS;
+      const { applyXtermCursorInputPolicy, createXtermFindEngine, resolveXtermCursorAppearance, registerXtermReadOnlyCursorPolicy } = globalThis.HAPPIER_XTERM_WEBVIEW_HELPERS;
       let readOnly = DEFAULT_CONFIG.readOnly;
       let currentTheme = DEFAULT_CONFIG.theme;
       const INITIAL_READY_FIT_DELAY_MS = 20;
@@ -534,6 +534,11 @@ export function buildXtermWebViewHtml(params: Readonly<{
         }
       }
 
+      function publishFindSnapshot() {
+        const snapshot = find.getSnapshot();
+        sendEnvelope({ v: 1, type: 'find.results', payload: { revision: findRevision, status: snapshot.status, retainedLines: snapshot.retainedLines } });
+      }
+
       function onHostMessage(message) {
         if (!message || typeof message !== 'object') return;
         if (message.v !== 1) return;
@@ -551,7 +556,9 @@ export function buildXtermWebViewHtml(params: Readonly<{
           }
           if (message.type === 'find.step' && (payload.direction === 1 || payload.direction === -1)) {
             findRevision = payload.revision;
+            const previous = find.getSnapshot();
             find.step(payload.direction);
+            if (find.getSnapshot() === previous) publishFindSnapshot();
             return;
           }
           if (message.type === 'find.close') {
@@ -590,7 +597,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
         if (message.type === 'setReadOnly' && typeof payload.readOnly === 'boolean') {
           if (payload.readOnly === readOnly) return;
           readOnly = payload.readOnly;
-          if (term) Object.assign(term.options, resolveXtermCursorAppearance(readOnly, currentTheme.cursorColor).options);
+          if (term) applyXtermCursorInputPolicy(term, resolveXtermCursorAppearance(readOnly, currentTheme.cursorColor).options);
           applyTheme(currentTheme);
           return;
         }
@@ -723,10 +730,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
           const search = new mod.SearchAddon();
           term.loadAddon(search);
           find = createXtermFindEngine(term, search, DEFAULT_CONFIG.theme.findColors);
-          find.subscribe(() => {
-            const snapshot = find.getSnapshot();
-            sendEnvelope({ v: 1, type: 'find.results', payload: { revision: findRevision, status: snapshot.status, retainedLines: snapshot.retainedLines } });
-          });
+          find.subscribe(publishFindSnapshot);
         }
         window.addEventListener('pagehide', () => { if (find) find.dispose(); cursorPolicy.dispose(); term.dispose(); }, { once: true });
         const focusTerminalWhenAllowed = () => {

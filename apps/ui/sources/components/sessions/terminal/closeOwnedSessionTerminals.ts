@@ -41,8 +41,9 @@ function readProjectShellName(scopeId: string, project: NonNullable<ReturnType<t
 /** Pane ownership never implies ownership of an agent or a borrowed terminal. */
 export async function closeOwnedSessionTerminals(input: Readonly<{
     scopeId: string; terminals: readonly SessionTerminalMemberV1[]; context?: ActionExecutorContext; signal?: AbortSignal;
-}>): Promise<{ ok: true } | { ok: false; errorCode: string; error: string }> {
-    const failed = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
+}>): Promise<{ ok: true } | { ok: false; errorCode: string; error: string; closedTerminalIds: readonly string[] }> {
+    const closedTerminalIds: string[] = [];
+    const failed = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode, closedTerminalIds });
     const address = parseSessionPaneScopeId(input.scopeId)?.address;
     const project = address ? null : resolveProjectTerminalScope(input.scopeId);
     if (!address && !project) return failed('terminal_scope_unavailable');
@@ -167,6 +168,7 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
             if (!outcome.ok) return failed(outcome.errorCode);
             lists.set(uniqueCensusTargets[i]!.censusKey, outcome.list);
         }
+        const absent: typeof identities = [];
         for (const identity of identities) {
             if (input.signal?.aborted) return failed('action_cancelled');
             if (!isCurrent()) return failed('terminal_scope_unavailable');
@@ -179,6 +181,7 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
                 : approvalReceipts.get(identity.terminalKey) ?? readTerminalSurfaceState(identity.terminalKey)?.terminalId;
             if (!list && !terminalId) return failed('terminal_close_identity_unavailable');
             if (terminalId) closable.push({ ...identity, terminalId });
+            else absent.push(identity);
         }
         // A person closing Project Shells answers one question about the Shells themselves: "Close Shell 2?",
         // or "Close 3 terminals?" for several, never one Machine-close dialog per process naming the host.
@@ -195,7 +198,12 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
             if (!confirmed) return failed('approval_canceled');
             batchConfirmed = true;
         }
-        const closeOne = async (terminal: typeof closable[number]): Promise<string | null> => {
+        const recordClosed = (terminal: typeof identities[number]) => {
+            closedTerminalIds.push(terminal.member.id);
+            if (isCurrent()) replaceTerminalSurfaceState(terminal.terminalKey, createEmptyTerminalSurfaceState());
+        };
+        for (const terminal of absent) recordClosed(terminal);
+        const requestClose = async (terminal: typeof closable[number]): Promise<string | null> => {
             if (input.signal?.aborted) return 'action_cancelled';
             if (!isCurrent()) return 'terminal_scope_unavailable';
             let outcome;
@@ -213,6 +221,15 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
             } else outcome = await machineTerminalClose(terminal.machineId, { terminalId: terminal.terminalId }, { serverId, accountId, signal: input.signal });
             return outcome.ok ? null : outcome.errorCode;
         };
+        const closeOne = async (terminal: typeof closable[number]): Promise<string | null> => {
+            try {
+                const errorCode = await requestClose(terminal);
+                if (errorCode === null) recordClosed(terminal);
+                return errorCode;
+            } catch {
+                return input.signal?.aborted ? 'action_cancelled' : 'terminal_close_unavailable';
+            }
+        };
         if (!project || batchConfirmed) {
             const errors = await Promise.all(closable.map(closeOne));
             const firstError = errors.find((errorCode): errorCode is string => errorCode !== null);
@@ -224,7 +241,6 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
             }
         }
         if (!isCurrent()) return failed('terminal_scope_unavailable');
-        for (const identity of identities) replaceTerminalSurfaceState(identity.terminalKey, createEmptyTerminalSurfaceState());
         return { ok: true };
     } catch {
         return failed(input.signal?.aborted ? 'action_cancelled' : 'terminal_close_unavailable');

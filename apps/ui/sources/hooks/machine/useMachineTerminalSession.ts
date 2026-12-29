@@ -4,7 +4,7 @@ import { TERMINAL_STREAM_MAX_READ_BYTES } from '@happier-dev/protocol/terminal/s
 import type { DaemonPersonTerminalPresentationV1, DaemonTerminalLaunchIntent } from '@happier-dev/protocol/daemon/terminal';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { EmbeddedTerminalPaneStatus } from '@/components/terminal/embedded/types';
+import type { EmbeddedTerminalPaneController, EmbeddedTerminalPaneStatus } from '@/components/terminal/embedded/types';
 
 import { createEmptyTerminalSurfaceState, readTerminalSurfaceState, type TerminalSurfaceState } from '@/components/sessions/terminal/terminalSurfaceStateCache';
 import { takeSessionTerminalOpenPress } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
@@ -164,7 +164,7 @@ export function useMachineTerminalSession(params: Readonly<{
         && ((status === 'error' && isTerminalAccessDenied(error))
             || ((status === 'error' || status === 'connecting') && hasEstablishedTerminalRef.current));
     const [terminalTitle, setTerminalTitle] = React.useState<string | null>(null);
-    const [terminalBell, setTerminalBell] = React.useState<string | null>(null);
+    const [terminalBell, setTerminalBell] = React.useState<EmbeddedTerminalPaneController['terminalBell']>(null);
     const mountedRef = React.useRef(false);
 
     React.useEffect(() => {
@@ -489,7 +489,7 @@ export function useMachineTerminalSession(params: Readonly<{
     const onBell = React.useCallback((label: string) => {
         const sanitized = sanitizeTerminalBell(label);
         void applyEmbeddedTerminalBellPolicy(sanitized);
-        setTerminalBell(sanitized || null);
+        setTerminalBell({ label: sanitized });
     }, []);
 
     const copySelection = React.useCallback((request?: Readonly<{

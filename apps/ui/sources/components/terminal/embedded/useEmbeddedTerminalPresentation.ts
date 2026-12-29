@@ -19,7 +19,7 @@ export function useEmbeddedTerminalPresentation(input: Readonly<{
     const onOpenApproval = useTerminalApprovalOpener(controller);
     const seenBell = React.useRef(controller.terminalBell ?? null);
     if (input.focused) seenBell.current = controller.terminalBell ?? null;
-    const unseenBell = controller.terminalBell && controller.terminalBell !== seenBell.current ? controller.terminalBell : null;
+    const unseenBell = controller.terminalBell !== seenBell.current ? controller.terminalBell?.label ?? null : null;
     const url = controller.detectedUrl?.url ?? null;
     React.useEffect(() => publishTerminalSurfaceSummary(terminalKey, {
         title: controller.terminalTitle ?? null, bell: unseenBell, status: controller.status,

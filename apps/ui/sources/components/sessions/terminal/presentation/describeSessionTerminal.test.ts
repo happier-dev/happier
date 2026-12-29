@@ -86,6 +86,20 @@ describe('describeSessionTerminal (terminal lab B1/A1/ST)', () => {
         expect(vite).toMatchObject({ title: 'vite', status: 'running', detail: 'localhost:5173', url: 'http://localhost:5173/' });
     });
 
+    it('shows attention for a bell without a label', () => {
+        const shell = { id: 'shell', target: { kind: 'workspace_shell' as const } };
+        expect(describeSessionTerminal(shell, summary({ bell: '' }), context()).status).toBe('attention');
+        expect(describeSessionTerminal(shell, summary({ bell: null }), context()).status).toBeNull();
+    });
+
+    it('retires a running address when the same terminal exits', () => {
+        const shell = { id: 'shell', target: { kind: 'workspace_shell' as const } };
+        const url = 'http://localhost:3000';
+        const running = summary({ status: 'connected', url });
+        expect(describeSessionTerminal(shell, running, context()).url).toBe(url);
+        expect(describeSessionTerminal(shell, { ...running, status: 'exited' }, context()).url).toBeNull();
+    });
+
     it('names a shell on another machine by the machine and says where it runs', () => {
         const devbox = describeSessionTerminal({ id: 'd', target: { kind: 'machine_shell', machineId: 'devbox', cwd: '~/' } }, null, context());
         expect(devbox).toMatchObject({ title: 'devbox', mark: { kind: 'machine' } });

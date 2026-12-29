@@ -9,7 +9,9 @@ import { useEmbeddedTerminalPresentation } from '@/components/terminal/embedded/
 import { useOpenTerminalUrl } from '@/components/terminal/embedded/useOpenTerminalUrl';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { canRestartSessionTerminalTarget } from './sessionTerminalActions';
+import { presentTerminalActionFailure } from './terminalActionFailure';
+import { useSessionTerminalActionExecute } from './useSessionTerminalWorkspace';
 
 import type { EmbeddedTerminalDockLocation } from './embeddedTerminalDocking';
 import type { SessionTerminalIdentity, SessionTerminalMode } from './sessionTerminalMode';
@@ -67,19 +69,20 @@ export function useSessionEmbeddedTerminalPaneModel(props: SessionEmbeddedTermin
         presentationId: props.presentationId,
         terminalId, available: props.terminalIdentity.available, focused: props.focused, controller, terminalRef: terminalRendererRef });
 
-    const execute = React.useMemo(() => createFrontDoorActionExecute(), []);
+    const execute = useSessionTerminalActionExecute(props.scopeId);
+    const canRestart = canRestartSessionTerminalTarget(props.terminalIdentity.terminalTarget?.kind);
     const restartFromSurface = React.useCallback(() => {
         if (!terminalId) return;
-        void execute('session.terminals.restart', { scopeId: props.scopeId, terminalId }, {
-            surface: 'ui', defaultSessionId: props.sessionId, serverId: serverId ?? undefined,
+        void execute('session.terminals.restart', { terminalId }).then((result) => {
+            if (!result.ok) presentTerminalActionFailure(result);
         });
-    }, [execute, props.scopeId, props.sessionId, serverId, terminalId]);
+    }, [execute, terminalId]);
     // Keep the registered worker handle raw; the toolbar is an Action caller, not another restart owner.
     const openTerminalUrl = useOpenTerminalUrl(props.scopeId, useSessionViewerSourceAccountLifetime());
     const machineId = controller.machineId;
     const onOpenUrl = React.useCallback((url: string) => { void openTerminalUrl(url, machineId); }, [machineId, openTerminalUrl]);
-    const surfaceController = React.useMemo(() => ({ ...controller, requestRestart: restartFromSurface, onOpenApproval, onOpenUrl }),
-        [controller, restartFromSurface, onOpenApproval, onOpenUrl]);
+    const surfaceController = React.useMemo(() => ({ ...controller, canRestart, requestRestart: restartFromSurface, onOpenApproval, onOpenUrl }),
+        [controller, canRestart, restartFromSurface, onOpenApproval, onOpenUrl]);
 
     const toolbarActionsStart = React.useMemo(() => (props.onOpenNewTerminalTab ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
