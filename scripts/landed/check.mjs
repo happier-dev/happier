@@ -50,10 +50,12 @@ const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TEST_PLACES = 6; // runs at the same time with the ordinary tests of a round
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
+const CONTRACTS_EVERY = 6 * 3600_000; // all contracts with the database: an hour in one place
 // Each kind has a loop of its own, so that one that waits long for its place, such as Docker, holds up no other. How many
 // files a round of it takes: new ones, a quarter of them the oldest, and repeated ones. An ordinary run gets about a hundred
 // of them: it waits behind everybody, and with 40 each the round then waited for its last run with four places empty.
-const KINDS = { ordinary: [480, 120], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [4, 1], large: [2, 3] };
+// The contracts with the database share one run: to start and fill the database costs more than most of them.
+const KINDS = { ordinary: [480, 120], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [1000, 1000], large: [2, 3] };
 
 /** Runs a shell command and returns its output, also when it fails. The two streams come mixed, but only in whole lines. */
 function sh(command, { cwd = root, env, minutes = 15, onLine, signal } = {}) {
@@ -193,6 +195,7 @@ export function diagnostics(output, folder) {
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const AGENT_CODE = /^(?:apps\/cli\/src\/agent|packages\/(?:agents|plugins))\//u;
 const ENGINE_TEST = /^apps\/cli\/src\/(?:testkit\/engines|agent\/runtime\/bridges\/executionRun)\//u;
+const DATABASE_TEST = /^apps\/server\/.*\.dbcontract\./u;
 const APP_RUN_TEST = /^apps\/ui\/sources\/(?:components\/(?:sessions|machines)\/runs|sync\/(?:runtime|domains)\/executionRuns)\//u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
 // The browser journeys need Playwright, the slow ones a large place for up to half an hour each.
@@ -602,6 +605,11 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
     if (!changed.length) entry.notRun.push('tests: no edited test files at this commit');
     entry.sha = entry.at = sha;
   }
+  // They find what SQLite hides, often in code far from them, so what changed doesn't say which of them to run.
+  if (Date.now() - (entry.contracts ??= Date.now()) > CONTRACTS_EVERY) {
+    entry.contracts = Date.now();
+    for (const file of known) if (DATABASE_TEST.test(file) && !waits(file)) entry.open[file] = { from: entry.ran[file] ?? null, reason: CONTRACTS, next: 'round', tried: Date.now() };
+  }
   for (const list of [entry.open, entry.ran]) for (const file of Object.keys(list)) if (!known.has(file) || !isTest(file)) delete list[file];
   const removed = compare(entry, { failures: new Map(), keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) && isTest(failure.file) }, sha, 'tests', read);
   if (moved || removed.length) tell({ events: removed });
@@ -627,7 +635,7 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
   ].map(([files, script, kind]) => ({ files, kind, setups: testScriptSetups(testScripts?.[`test:${script}`]) }));
   const kindOf = file => {
     if (NODE_TEST.test(file)) return 'node';
-    if (/^apps\/server\/.*\.dbcontract\./u.test(file)) return 'database';
+    if (DATABASE_TEST.test(file)) return 'database';
     const folder = packageOf(file);
     if (file.includes('.integration.') && setupsOf(folder).length) return 'integration';
     if (folder === testPackage) {
@@ -652,7 +660,7 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
     const kind = kindOf(all[0]);
     const setups = kind === 'integration' ? setupsOf(folder) : configuredSuites.find(suite => suite.kind === kind)?.setups ?? [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
     const quickly = loopOf(all[0]) === 'ordinary';
-    const size = quickly ? TESTS_AT_ONCE : INTEGRATION_AT_ONCE;
+    const size = quickly ? TESTS_AT_ONCE : kind === 'database' ? all.length : INTEGRATION_AT_ONCE;
     return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, quickly, large: large(all[0]), setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
   });
   const command = ({ folder, group, setups, setup, kind }) => {
@@ -744,7 +752,7 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
       tell({ now: [one.folder] });
       const options = one.large ? '--large --queue-first' : '--queue-last';
       const run = await (one.kind === 'database'
-        ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: `--required-tools=docker ${options}` })
+        ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: LONGEST, options: `--required-tools=docker ${options}` })
         : launch(sha, one.folder, command(one), { minutes: 45, options, patience: one.large ? undefined : patience }));
       if (run.tired) return; // its files keep their turn
       one = !one.large && noMemory(run) ? { ...one, large: true } : finish(one, run);
@@ -890,6 +898,7 @@ const MARK = '\t';
 export const row = ({ file, text, by: commit, known, times = 1 }) => [`${text}${times > 1 ? ` (${times} times)` : ''}`, !known ? 'first look' : inTests({ file }) ? 'new in a test' : 'new', commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.subject} [${commit.why}]` : commit?.why ?? 'no commit found', commit?.lane || 'no Lane'].join(MARK);
 const WAITS = 'waits for its turn';
 const AGENTS = 'code of an Agent changed, they run again';
+const CONTRACTS = 'contracts with the database, all run again every six hours';
 /** How many test files landed and did not run yet, and since when. */
 export function untried({ open = {} } = {}) {
   const since = Object.values(open).filter(({ reason }) => reason === WAITS).map(one => one.since);
@@ -952,7 +961,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     if (untried(entry)) own.push(`tests: ${untried(entry)}`);
     for (const [group, files] of Map.groupBy(open, ([file, { reason }]) => `tests of ${packageOf(file)}: ${reason}`)) {
       const names = files.map(([file]) => posix.relative(packageOf(file), file));
-      own.push(`${group}: ${group.endsWith(AGENTS) ? `${names.length} files` : names.join(', ')}`);
+      own.push(`${group}: ${group.endsWith(AGENTS) || group.endsWith(CONTRACTS) ? `${names.length} files` : names.join(', ')}`);
     }
     const packages = Object.entries(entry.packages ?? {});
     const waiting = packages.filter(([, one]) => one.sha !== entry.sha && !(one.tried === entry.sha && one.reason));

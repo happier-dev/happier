@@ -716,15 +716,30 @@ test('integration tests run with the setups the package names for them, and what
 });
 
 test('contracts of the Server with its database run through the command that starts one', async t => {
-  const { write, commit, tests } = await repositoryWithTests(t);
+  const { write, commit, tests, entry } = await repositoryWithTests(t);
   // In place of the command: it reports what it was asked to run.
   write('packages/tests/scripts/run-extended-db-docker.mjs', `import { writeFileSync } from 'node:fs';
     const value = name => process.argv.flatMap((one, i) => one === name ? [process.argv[i + 1]] : []);
-    const testResults = value('--contract-file').map(file => ({ name: process.cwd() + '/apps/server/' + file, status: 'failed', assertionResults: [{ status: 'failed', fullName: value('--db') + ' ' + value('--mode'), failureMessages: ['broke'] }] }));
+    const files = value('--contract-file');
+    const testResults = files.map(file => { const status = file.includes('own') ? 'failed' : 'passed'; return { name: process.cwd() + '/apps/server/' + file, status, assertionResults: [{ status, fullName: value('--db') + ' ' + value('--mode'), failureMessages: ['broke, 1 of ' + files.length] }] }; });
     writeFileSync(value('--contract-report')[0], JSON.stringify({ numTotalTestSuites: 1, testResults }) + '\\n'); process.exit(1);\n`);
   write('apps/server/src/own.dbcontract.spec.ts', "import './own';\n");
   commit('test: add a contract', 'TWO');
-  assert.deepEqual(Object.values((await tests()).failures).map(({ text }) => text), ['apps/server/src/own.dbcontract.spec.ts: postgres contract: broke']);
+  assert.deepEqual(Object.values((await tests()).failures).map(({ text }) => text), ['apps/server/src/own.dbcontract.spec.ts: postgres contract: broke, 1 of 1']);
+  // Such a test reaches far more code than its name says, so all of them run again after six hours, in one run.
+  const others = Array.from({ length: 6 }, (_, i) => `apps/server/src/other${i}.dbcontract.spec.ts`);
+  for (const other of others) write(other, "import './own';\n");
+  commit('test: add six', 'TWO');
+  const { sha: first } = await tests();
+  write('apps/server/src/own.ts', 'export {};\n');
+  commit('fix: change what they use', 'TWO');
+  assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => first));
+  await tests();
+  assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => first), 'less than six hours later nothing runs again');
+  entry.contracts -= 7 * 3600_000;
+  const { sha, failures } = await tests();
+  assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => sha));
+  assert.match(Object.values(failures)[0].text, /broke, 1 of 7$/u);
 });
 
 test('tests that were stopped are named and not green', async t => {
