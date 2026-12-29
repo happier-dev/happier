@@ -170,7 +170,8 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent, photoDelivery,
             cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
     const { sections: folderSections, confirmedOutsideSharedFolder } = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId, kind: props.kind,
-        editable: controller.model.editable, ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
+        editable: controller.model.editable, onRemovedFromSharedFolder: controller.onRemovedFromSharedFolder,
+        ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
     const publicLinkActive = isStoredContentPublicShareActiveV1(publicLink.publication, Date.now());
     const publicLinkState = publicLink.error ? t('common.error')
         : !publicLink.loaded ? t('common.loading')
@@ -205,9 +206,10 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     // The public link adds everyone who holds it, which no count of people covers. Until it is read, nothing is claimed.
     const publicLinkOn = canManagePublicLink && publicLinkActive;
     const publicLinkUnknown = canManagePublicLink && (!publicLink.loaded || Boolean(publicLink.error));
-    // A shared folder can let in more people than the grants here say; its own section names it.
+    // A shared folder may give access even when the caller cannot see the folder.
+    const canDescribeDirectAudience = confirmedOutsideSharedFolder && !controller.hasInheritedAudience;
     const accessFact = publicLinkOn ? t(workPreview ? 'shareSheet.documents.guestPreview.emptyBody' : 'shareSheet.documents.anyoneWithPublicLink')
-        : linkOpensIt || publicLinkUnknown || !confirmedOutsideSharedFolder ? null : audienceFact;
+        : linkOpensIt || publicLinkUnknown || !canDescribeDirectAudience ? null : audienceFact;
     const shownFolderSections = settled ? folderSections : NO_SECTIONS;
     const adapter = {
         ...baseAdapter,
@@ -223,7 +225,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                     subtitle: signedInLink.error ? undefined
                         : signedInLink.pendingApproval ? t('approvals.title')
                         : t(publication ? 'shareSheet.documents.signedInLink.on'
-                            : publicLinkOn || !confirmedOutsideSharedFolder ? 'common.off' : 'shareSheet.documents.signedInLink.off'),
+                            : publicLinkOn || !canDescribeDirectAudience ? 'common.off' : 'shareSheet.documents.signedInLink.off'),
                     loading: signedInOperation.pending, rightAccessoryOutsidePressable: true,
                     rightAccessory: () => signedInLink.error
                         ? <ShareRowAction useHost={useShareGrantRowPresentation} label={t('common.retry')} endsRow

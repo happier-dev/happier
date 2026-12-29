@@ -143,6 +143,7 @@ const host = vi.hoisted(() => ({
     publicShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     siblingPreviewShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     audienceFolder: null as string | null,
+    hiddenFolderGrantsEdit: false,
     placementReadGate: null as Promise<void> | null,
     placementReadFailed: false,
     placementReads: 0,
@@ -628,6 +629,7 @@ async function serveHome(): Promise<void> {
             return Response.json({ artifactId, ...(host.teamOwned ?? { ownerAccountId: host.ownerAccountId }), access: host.access, grants: host.access === null ? []
                 : request.method === 'PUT' && host.receiptPredatesKeys
                     ? host.grants.map(row => same(row) ? { ...row, readiness: keyReadiness({ pendingCount: 1 }) } : row) : host.grants,
+                ...(request.method === 'GET' && host.hiddenFolderGrantsEdit ? { inheritedAudienceAccess: 'edit' } : {}),
                 ...(request.method === 'GET' && request.url.searchParams.has('requestedAudience') && host.reviewedMissingAudience !== undefined
                     ? { missingAudience: host.reviewedMissingAudience } : {}),
                 ...(request.method === 'GET' ? {} : { changed: true }) });
@@ -1151,6 +1153,7 @@ describe('DocumentShareSheet', () => {
         host.publicShare = null;
         host.siblingPreviewShare = null;
         host.audienceFolder = null;
+        host.hiddenFolderGrantsEdit = false;
         host.placementReadGate = null;
         host.placementReadFailed = false;
         host.placementReads = 0;
@@ -2283,6 +2286,22 @@ describe('DocumentShareSheet', () => {
             expect(reopened.getTextContent()).toContain(t('shareSheet.folders.via', { name: 'Team drafts' }));
             assertAudience(reopened, false);
         } finally { await reopened.unmount(); }
+    });
+
+    it('does not call an owned Design private when a hidden folder still grants Edit', async () => {
+        host.grants = [];
+        host.hiddenFolderGrantsEdit = true;
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_work.v1" />);
+        try {
+            await settle();
+            expect(host.placementReads).toBe(1);
+            const row = screen.findByTestId('document-share-signed-in-link-row');
+            expect(row).not.toBeNull();
+            expect.soft(screen.getTextContent()).not.toContain(t('shareSheet.documents.audience', { people: 1, teams: 0 }));
+            expect.soft(screen.getTextContent(row!)).not.toContain(t('shareSheet.documents.signedInLink.off'));
+            expect.soft(screen.getTextContent(row!)).toContain(t('common.off'));
+        } finally { await screen.unmount(); }
     });
 
     it('withholds the audience claim when the folder placement read fails', async () => {

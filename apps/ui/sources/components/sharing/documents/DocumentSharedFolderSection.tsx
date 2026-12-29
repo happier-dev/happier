@@ -34,6 +34,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
   /** A kind never shared by name reaches nobody through a folder, so it is only taken out of one. */
   kind?: string | null;
   editable: boolean;
+  onRemovedFromSharedFolder?(): void;
   /** Where a new folder starts; every folder the person can use stays a destination. */
   projectKey?: string;
 }>;
@@ -47,7 +48,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
  * - Owners make the first shared folder here, and open the folder's own share sheet ("Change on folder").
  */
 export function useDocumentSharedFolderSections(props: DocumentSharedFolderSectionProps) {
-  const { scope, artifactId, editable, projectKey } = props;
+  const { scope, artifactId, editable, onRemovedFromSharedFolder, projectKey } = props;
   const offersFolders = getArtifactKindPolicyV1(props.kind).peopleSharingAllowed;
   const { theme } = useUnistyles();
   const { serverId, accountId } = scope;
@@ -158,6 +159,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
         if (request?.key === placementKey) {
           request.controller?.abort();
           setPlacement({ key: placementKey, status: 'ready', folder: destination, inheritedAudience: placed.value.inheritedAudience });
+          if (targetFolderId === null) onRemovedFromSharedFolder?.();
         }
         showKeyPreparation(placed.value.keyPreparation, undefined, placed.value.accessWaiting);
         const name = destination?.name ?? previousFolderName;
@@ -173,7 +175,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
         setBusy(false);
       }
     },
-    [artifactId, busy, currentFolder, folders, noticeKey, placementKey, scope, showKeyPreparation, showMoveNotice],
+    [artifactId, busy, currentFolder, folders, noticeKey, onRemovedFromSharedFolder, placementKey, scope, showKeyPreparation, showMoveNotice],
   );
 
   const createFolder = React.useCallback(async (name: string) => {

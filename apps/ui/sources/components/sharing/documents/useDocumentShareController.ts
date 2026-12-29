@@ -152,6 +152,8 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     canLoadPublicLink: boolean;
     retryContent(): void;
     grants: readonly ArtifactAccessGrantRowV1[];
+    hasInheritedAudience: boolean;
+    onRemovedFromSharedFolder(): void;
     /** The admitted roster's owner and grant principals, for sharing a linked document. */
     audience: readonly PrincipalRefV1[] | undefined;
     /** Undefined until the grant owner has completed the requested review. */
@@ -317,6 +319,14 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     }, [artifactId, execute, identity, scope?.serverId, scope?.accountId, requestedAudience]);
     React.useEffect(() => { void load(); void loadReview(); }, [load, loadReview]);
 
+    const onRemovedFromSharedFolder = React.useCallback(() => {
+        setState(previous => {
+            if (previous.reviewedIdentity !== identity || previous.response?.inheritedAudienceAccess === undefined) return previous;
+            const { inheritedAudienceAccess: _removed, ...response } = previous.response;
+            return { ...previous, response };
+        });
+    }, [identity]);
+
     const mutate = React.useCallback(async (mutation: Mutation, refreshReviewedAudience = true): Promise<GrantMutationResult> => {
         if (!scope || !artifactId) return { ok: false, error: presentDocumentShareFailure('action_account_scope_changed') };
         const key = sessionAccessSubjectKey(mutation.principal);
@@ -347,7 +357,10 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
                         issue: presentDocumentShareFailure('artifact_access_revoked') };
                 }
                 lastMutation.current.delete(key);
-                return { ...previous, phase: 'ready', response: { ...response, access }, operations, issue: undefined };
+                const inheritedAudienceAccess = previous.reviewedIdentity === identity ? previous.response?.inheritedAudienceAccess : undefined;
+                return { ...previous, phase: 'ready', response: { ...response, access,
+                    ...(inheritedAudienceAccess === undefined ? {} : { inheritedAudienceAccess }),
+                }, operations, issue: undefined };
             }
             return { ...previous,
                 operations: { ...operations, [key]: { kind: 'error', error: issue! } } };
@@ -512,6 +525,8 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
             || state.phase === 'ready' && state.reviewedIdentity === identity && isOwner && !state.issue),
         retryContent: () => { void load(); void loadReview(); },
         grants,
+        hasInheritedAudience: state.reviewedIdentity === identity && response?.inheritedAudienceAccess !== undefined,
+        onRemovedFromSharedFolder,
         audience,
         missingAudience,
         shareMissingAudience,
