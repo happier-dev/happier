@@ -209,9 +209,10 @@ function withReacquisition(
     if (reacquireInFlight) return await reacquireInFlight;
     reacquireInFlight = (async (): Promise<ReadinessProbeResult> => {
       try {
-        const connectionActive = await active.isConnectionActive?.().catch(() => undefined);
-        // A new Session uses a healthy host bridge without an HTTP readiness
-        // probe. A closed native lease needs the same recovery as a reconnect.
+        // Reconnect can verify a bridge over HTTP when its native status is
+        // unknown. A hosted Session's shortcut needs a positive native status.
+        const connectionActive = await active.isConnectionActive?.().catch(() => mode === 'closed' ? false : undefined);
+        // An already verified standard route has no native status to read.
         if (mode === 'closed' && connectionActive !== false) return { status: 'ready' };
         const currentProfile = await (input.readProfile ?? (async () => input.profile.id
           ? withCliInvocationHomeEndpoints(await getServerProfile(input.profile.id))

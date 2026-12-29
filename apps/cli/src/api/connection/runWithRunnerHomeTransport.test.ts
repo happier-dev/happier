@@ -653,7 +653,7 @@ describe('runWithRunnerHomeTransport', () => {
     expect(boundary.endpoints.size).toBe(0);
   });
 
-  it.each(['socket reconnect', 'new Session'] as const)('recovers the Session Host bridge when %s reaches it first after Home returns', async (first) => {
+  it.each(['socket reconnect', 'new Session', 'new Session with unreadable native state'] as const)('recovers the Session Host bridge when %s reaches it first after Home returns', async (first) => {
     let serving = false;
     const web = createServer((request, response) => {
       response.setHeader('content-type', 'application/json');
@@ -684,17 +684,27 @@ describe('runWithRunnerHomeTransport', () => {
         boundary.disconnectHome();
         expect(await readiness()).toMatchObject({ status: 'server_unreachable' });
         serving = true;
+        const statusRead = first === 'new Session with unreadable native state'
+          ? vi.spyOn(boundary.native, 'getTunnelStatus').mockRejectedValue(new Error('Cannot read tunnel status'))
+          : null;
         if (first === 'socket reconnect') expect(await readiness()).toEqual({ status: 'ready' });
 
-        await runAddedHostedSession({ environment: {}, workingDirectory: homeDir, end: () => undefined }, async () => {
+        const startSession = () => runAddedHostedSession({ environment: {}, workingDirectory: homeDir, end: () => undefined }, async () => {
           await runWithRunnerHomeTransport(async () => {
             const nextSession = createAccountSessionClientTransport('fixture-session-token');
             expect(nextSession.serverUrl).toBe(runningSession.serverUrl);
             expect((await fetchWithConfiguredHomeTransport(`${nextSession.serverUrl}/v1/features`)).status).toBe(200);
           });
         });
-        expect(await readiness()).toEqual({ status: 'ready' });
-        expect(boundary.listeners.size).toBe(0);
+        try {
+          await startSession();
+          expect(boundary.listeners.size).toBe(0);
+          await startSession();
+          if (statusRead) expect(statusRead).toHaveBeenCalledOnce();
+          expect(await readiness()).toEqual({ status: 'ready' });
+        } finally {
+          statusRead?.mockRestore();
+        }
       });
       await runWithRunnerHomeTransport(async () => {
         expect(resolveServerHttpBaseUrl()).toBe(`http://127.0.0.1:${address.port}`);
