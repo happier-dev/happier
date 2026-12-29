@@ -5083,13 +5083,14 @@ export function useSessionComposerController({
 
     // Continue from the transcript: the one replay continuation a stopped Session offers when
     // its native conversation cannot be resumed. The child keeps this Session's approval rows.
-    const continueFromTranscript = React.useCallback(async (): Promise<boolean> => {
+    const continueFromTranscript = React.useCallback(async (restoredDraftText?: string): Promise<boolean> => {
         const outcome = await openNewSessionSourceContextNavigation({
             sourceSessionId: sessionId,
             forkPoint: { type: 'latest' },
             serverId: sessionRouteServerId ?? null,
             accountLifetime: sessionAccountLifetime,
             continuation: true,
+            restoredDraftText,
             waitingMessages: readWaitingMessagesForNewSession(storage.getState().sessionPending[sessionId], sessionAccountScope),
             navigateToNewSession: route => router.push(route),
         });
@@ -5097,19 +5098,20 @@ export function useSessionComposerController({
     }, [router, sessionAccountLifetime, sessionAccountScope, sessionId, sessionRouteServerId]);
     // The one tap that continues with history: a failed Resume's alert and a start failure whose
     // conversation is gone both open this same continuation, so its approval rows always move.
-    const continueWithHistory = React.useCallback(() => {
-        fireAndForget(continueFromTranscript().catch((error: unknown) => {
+    const openHistoryContinuation = React.useCallback((restoredDraftText?: string) => {
+        fireAndForget(continueFromTranscript(restoredDraftText).catch((error: unknown) => {
             Modal.alert(t('common.error'), error instanceof Error ? error.message : t('session.resumeFailed'));
             return false;
         }), { tag: 'SessionComposer.continueWithHistory' });
     }, [continueFromTranscript]);
+    const continueWithHistory = React.useCallback(() => openHistoryContinuation(), [openHistoryContinuation]);
 
     // Explicit Resume and accepted input wake failures share the same recovery projection.
     const presentResumeFailureRecovery = useEventCallback((presentation: ReturnType<typeof resolveResumeFailurePresentation>,
         silent = false, targetHome: string | null = resolvePortableServerIdentityForRoutingId(sessionRouteServerId),
         agentTitle: string = currentAgentLabel, invocation?: CurrentUiContextCommandInvocation,
         diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>,
-        replacement?: ResumeReplacementContinuation | null): boolean => {
+        replacement?: ResumeReplacementContinuation | null, restoredDraftText?: string): boolean => {
         if (presentation.kind === 'directory_missing') {
             setDirectoryRecovery({ scopeKey: sessionAccountScopeKey, busy: false, failure: presentation, targetHome,
                 ...(invocation ? { invocation } : {}) });
@@ -5140,7 +5142,7 @@ export function useSessionComposerController({
             } : presentation.recovery === 'choose_account' && !isReadOnly && connectedServicesAuthRecoveryChip ? {
                 recovery: { label: t('session.pendingActivation.actions.chooseAccount'), onPress: openSessionAccountChooser },
             } : canContinue ? {
-                recovery: { label: t('session.startFailure.continueWithHistory'), onPress: continueWithHistory },
+                recovery: { label: t('session.startFailure.continueWithHistory'), onPress: () => openHistoryContinuation(restoredDraftText) },
             } : signInTeamId && sessionRouteServerId ? {
                 recovery: presentTeamSignInRequired({ code: 'team_authentication_required', teamId: signInTeamId,
                     serverId: sessionRouteServerId, accepted: [], navigate: href => router.push(href) }).action,
@@ -5161,10 +5163,12 @@ export function useSessionComposerController({
             if (resumeFailureNeedsOwner(presentation) || result.stopHoldResumeFailed) Modal.alert(t('session.embedded.nobodyCanAnswer'));
             return;
         }
-        if (presentResumeFailureRecovery(presentation, false, undefined, undefined, undefined, undefined,
-            readResumeReplacementContinuation(result.details)) || !result.stopHoldResumeFailed
+        const replacement = readResumeReplacementContinuation(result.details);
+        if (presentResumeFailureRecovery(presentation, false, undefined, undefined, undefined, undefined, replacement)
+            || (!result.stopHoldResumeFailed && !replacement)
             || presentation.kind !== 'alert' || readSessionAutoResumeRefusalV1(result.errorDetail) === 'held_by_person') return;
-        alertActionFailure({ ...resumeFailureTitle(presentation.message, null), reason: presentation.message, code: null });
+        const code = replacement ? presentation.errorCode ?? null : null;
+        alertActionFailure({ ...resumeFailureTitle(presentation.message, code), reason: presentation.message, code });
     }, [presentResumeFailureRecovery, showCloudConsent]);
 
     // Handle resuming an inactive session
@@ -8134,14 +8138,15 @@ export function useSessionComposerController({
                         ...(sessionMachineRecord && !isEmbedWindowContext() ? { openMachine: () => router.push(admitInternalRouteHref(
                             machineCollectionHref({ serverId: outboundAccountLifetime.scope.serverId, machineId: sessionMachineRecord.id }))) } : {}),
                     });
-                    const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult, message: SentMessageAddress) => {
+                    const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult, message: SentMessageAddress, submittedDraftText: string) => {
                         if (!redirectTargets) {
                             if (!isEmbedWindowContext() && !isReadOnly) {
                                 const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
                                 if (presentation.kind === 'agent_setup'
                                     || (presentation.kind === 'alert' && presentation.recovery === 'continue_from_transcript')) {
                                     presentResumeFailureRecovery(presentation, false, undefined, undefined, undefined, result,
-                                        readResumeReplacementContinuation(result.details));
+                                        readResumeReplacementContinuation(result.details),
+                                        result.persistence === 'none' && pendingLocalId === undefined ? submittedDraftText : undefined);
                                     return;
                                 }
                             }
@@ -9649,7 +9654,7 @@ export function useSessionComposerController({
                                                 restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
                                             }
                                         }
-                                        presentDeliveryRefusal(result, { ...sentMessage, localId: submittedLocalId });
+                                        presentDeliveryRefusal(result, { ...sentMessage, localId: submittedLocalId }, submittedComposerText);
                                         return {
                                             status: 'rejected',
                                             reason: {
@@ -9931,7 +9936,7 @@ export function useSessionComposerController({
                                     if (result.persistence === 'none') {
                                         restoreAfterFailedOutboundHandoff();
                                     }
-                                    presentDeliveryRefusal(result, { ...sentMessage, localId: submittedLocalId });
+                                    presentDeliveryRefusal(result, { ...sentMessage, localId: submittedLocalId }, submittedComposerText);
                                     return {
                                         status: 'rejected',
                                         reason: {

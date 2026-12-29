@@ -3317,6 +3317,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
             expect(readNewSessionDraftFromRepository({ scope: scope(), draftId })).toMatchObject({
                 selectedMachineId: machineId,
+                input: draft,
                 continuedSession: { sourceContext: { sourceSessionId: 's1', continuation: true, forkPoint: { type: 'latest' } } },
             });
             expect(homeSends).toHaveLength(1);
@@ -3352,8 +3353,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['install then resume', 'close setup then resume', 'take out and send again'] as const)(
-        'keeps one first Send at Home when the replacement Agent is missing (%s)', async recovery => {
+    it.each(['install then resume', 'close setup then resume', 'take out and send again', 'daemon unavailable'] as const)(
+        'keeps one first Send at Home when the replacement cannot start (%s)', async recovery => {
         await stoppedSession();
         showQueueTranscript = true;
         const text = 'Keep this input while I restore the Agent';
@@ -3428,6 +3429,9 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
         updateSession({ metadata: { ...requireMetadata(currentSession()), agent: 'codex' } });
         resumeResponse = async () => {
+            if (recovery === 'daemon unavailable') return {
+                type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'Daemon RPC is not available',
+            };
             if (!replacementAgentInstalled) return {
                 type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING, errorMessage: 'Agent executable is missing',
             };
@@ -3468,7 +3472,20 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             const rowTestId = `pendingMessages.row:${rowId}`;
             await vi.waitFor(() => expect(screen.findByTestId(rowTestId)).toBeTruthy());
             expect(screen.findAllByTestId(rowTestId)).toHaveLength(1);
-            const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
+            const alerts = modalMockState.current!.spies.alert;
+            const alert = alerts.mock.calls.at(-1);
+            if (recovery === 'daemon unavailable') {
+                expect(alerts).toHaveBeenCalledOnce();
+                expect(alert?.[1]).toBeTruthy();
+                const details = alert?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+                expect(details?.onPress).toBeTypeOf('function');
+                await act(async () => { details?.onPress?.(); });
+                expect(alerts.mock.calls.at(-1)?.[1]).toContain('DAEMON_RPC_UNAVAILABLE');
+                expect(admittedIds).toEqual([localId]);
+                expect(readPending().map(row => row.localId)).toEqual([localId]);
+                expect(resumeCalls()).toHaveLength(1);
+                return;
+            }
             expect(alert?.[0]).toBe('machineAgents.spawnCliMissing');
             const setup = alert?.[2]?.find(button => button.text === 'machineAgents.setUp');
             expect(setup?.onPress).toBeTypeOf('function');
