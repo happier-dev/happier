@@ -42,9 +42,9 @@ export function createCliWorkspaceSyncActionDeps(
     if (!params.credentials) {
       throw Object.assign(new Error('Workspace sync read requires an authenticated Account'), { code: 'not_authenticated' });
     }
-    const current = await readProjectRows({ kinds: ['workspace-ref', 'relationship-graph'] }, signal);
-    const workspaceRefs = current.workspaceRefs;
-    const relationships = current.relationships;
+    const { workspaceRefs, relationships } = input.workspaceRefId || input.relationshipId
+      ? await readProjectRows({ kinds: ['workspace-ref', 'relationship-graph'] }, signal)
+      : { workspaceRefs: [], relationships: [] };
     const relationship = input.relationshipId ? relationships.find(entry => entry.relationshipId === input.relationshipId) : undefined;
     const selectedRefId = input.workspaceRefId ?? relationship?.alphaWorkspaceRefId;
     const { resolveWorkspaceRefById } = await import("@/workspaces/workspaceRefsV1");

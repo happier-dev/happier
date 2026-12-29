@@ -230,6 +230,28 @@ afterEach(() => {
 });
 
 describe('workspace sync read Action transport', () => {
+  it('lists an explicit controller without querying Project topology', async () => {
+    const readRows = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Project rows unavailable'));
+    const result = {
+      controllerMachineId: 'machine-a', sets: [], relationships: [], remoteRelationships: [], discoveryAvailable: true,
+      membership: { workspaceRefId: null, found: null },
+    };
+    callMachineRpc.mockResolvedValueOnce(result);
+    const deps = createCliActionDeps({
+      token: 'token', credentials: { token: 'token', encryption: null },
+      serverId: 'server-a', serverIdentityId: 'server-a', serverHttpBaseUrl: 'https://server-a.example.test',
+      sessionId: 'session-c', mode: 'plain', ctx: null,
+      rawSession: { machineId: 'machine-a', path: '/c', metadata: {} },
+    });
+    const signal = new AbortController().signal;
+    await expect(deps.workspaceSyncRelationshipsList?.({ input: { controllerMachineId: 'machine-a' }, signal }))
+      .resolves.toEqual(result);
+    expect(readRows).not.toHaveBeenCalled();
+    expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
+      machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST, request: {}, signal,
+    }));
+  });
+
   it('routes a clean spoke to its current hub for all three reads', async () => {
     readSettings.mockResolvedValue({ servers: {} });
     onTestFinished(() => { readSettings.mockReset(); });
