@@ -147,6 +147,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     hostResourceFollow?: boolean;
     /** Observe the actual socket frame without replacing admission or dispatch. */
     observeReceivedRequest?(request: SocketRpcRequestPayload): Promise<void>;
+    observeCompletedRequest?(request: SocketRpcRequestPayload): void;
     /** Exercise the installed daemon's owner-scoped Activity publisher. */
     observeOperationPublication?(content: ActionOperationRevisionEphemeralV1['content']): void;
 }>): Promise<S0DeploymentDaemonIngress> {
@@ -505,7 +506,10 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         void (async () => {
             await input.observeReceivedRequest?.(request);
             return installationBoundary.run(readS0Installation(home), () => rpc.handleRequest(request, undefined, 'authenticated_home_socket'));
-        })().then(acknowledge);
+        })().then(response => {
+            input.observeCompletedRequest?.(request);
+            acknowledge(response);
+        });
     });
     let closed = false;
     let presenceInterval: ReturnType<typeof setInterval> | undefined;

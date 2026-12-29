@@ -20,7 +20,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { inReadSnapshot } from '@/storage/inTx';
 import { readCurrentSocketCredential } from './socketCredentialCurrentness';
 import type { ExternalActionDaemonDispatcher } from './externalActionDispatcher';
-import { isSharedMachineServiceWatchRoot, type createMachineServiceWatchAccess } from './machineServiceWatchAccess';
+import { isSharedMachineServiceWatchRoot, readSharedBuildLogWatchEnvironmentId, type createMachineServiceWatchAccess } from './machineServiceWatchAccess';
 
 type Continuation = NonNullable<NonNullable<Parameters<ExternalActionDaemonDispatcher>[1]>['continuation']>;
 const refused = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
@@ -68,8 +68,9 @@ export async function forwardHostResourceWatch(input: Readonly<{
         accountId: input.actorAccountId, authority, authentication: root.authentication,
     }, authority);
     if (!principal) return refused(RPC_ERROR_CODES.FORBIDDEN);
-    const shared = !input.handoffRecap && isSharedMachineServiceWatchRoot(root);
-    const release = shared && input.cancel ? input.sharedServiceWatchAccess?.(root, input.cancel) : undefined;
+    const buildEnvironmentId = input.handoffRecap ? undefined : readSharedBuildLogWatchEnvironmentId(root);
+    const shared = buildEnvironmentId !== undefined || !input.handoffRecap && isSharedMachineServiceWatchRoot(root);
+    const release = shared && input.cancel ? input.sharedServiceWatchAccess?.(root, input.cancel, buildEnvironmentId) : undefined;
     if (shared && !release) return refused(RPC_ERROR_CODES.FORBIDDEN);
     try {
         const admittedMachine = await inReadSnapshot(async tx => {
