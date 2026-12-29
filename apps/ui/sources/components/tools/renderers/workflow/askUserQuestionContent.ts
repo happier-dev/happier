@@ -1,0 +1,228 @@
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { formatStructuredQuestionAnswer, StructuredQuestionAnswerDetailsV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import type { ToolViewProps } from '../core/_registry';
+
+export interface QuestionOption {
+    answerValue: string;
+    label: string;
+    description: string;
+    settingMutation?: unknown;
+}
+
+interface QuestionFreeform {
+    placeholder?: string;
+    description?: string;
+    inputMode: 'singleLine' | 'multiLine';
+    initialValue?: string;
+    whitespace: 'preserve' | 'trim';
+    allowEmpty: boolean;
+}
+
+export interface Question {
+    canonical: boolean;
+    answerKey: string;
+    question: string;
+    header?: string;
+    description?: string;
+    options: QuestionOption[];
+    multiSelect: boolean;
+    required: boolean;
+    selection: 'text' | 'single' | 'multiple';
+    minSelections?: number;
+    maxSelections?: number;
+    allowNote?: boolean;
+    freeform?: QuestionFreeform;
+}
+
+export interface AskUserQuestionInput {
+    title?: string;
+    questions: Question[];
+    happierDialog?: unknown;
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readOptionalString(value: unknown): string | undefined {
+    return typeof value === 'string' ? value : undefined;
+}
+
+function normalizeQuestionOption(value: unknown, canonical: boolean): QuestionOption | null {
+    if (!isRecord(value) || typeof value.label !== 'string') return null;
+    const answerValue = canonical
+        ? readOptionalString(value.id)
+        : (readOptionalString(value.choice) ?? value.label);
+    if (!answerValue) return null;
+    return {
+        answerValue,
+        label: value.label,
+        description: readOptionalString(value.description) ?? '',
+        ...('settingMutation' in value ? { settingMutation: value.settingMutation } : {}),
+    };
+}
+
+function normalizeCanonicalQuestion(value: Record<string, unknown>): Question | null {
+    if (
+        typeof value.id !== 'string'
+        || value.id.trim().length === 0
+        || typeof value.question !== 'string'
+        || (value.selection !== 'text' && value.selection !== 'single' && value.selection !== 'multiple')
+    ) {
+        return null;
+    }
+
+    const common = {
+        canonical: true,
+        answerKey: value.id,
+        question: value.question,
+        description: readOptionalString(value.description),
+    };
+    if (value.selection === 'text') {
+        const presentation = isRecord(value.presentation) ? value.presentation : {};
+        return {
+            ...common,
+            ...(value.allowNote === true ? { allowNote: true } : {}),
+            options: [],
+            multiSelect: false,
+            required: value.required === true,
+            selection: 'text',
+            freeform: {
+                inputMode: presentation.inputMode === 'multiLine' ? 'multiLine' : 'singleLine',
+                ...(typeof presentation.placeholder === 'string' ? { placeholder: presentation.placeholder } : {}),
+                ...(typeof presentation.initialValue === 'string' ? { initialValue: presentation.initialValue } : {}),
+                whitespace: presentation.whitespace === 'preserve' ? 'preserve' : 'trim',
+                allowEmpty: presentation.allowEmpty === true,
+            },
+        };
+    }
+
+    const options = Array.isArray(value.options)
+        ? value.options.map((option) => normalizeQuestionOption(option, true))
+        : [];
+    if (options.some((option) => option === null)) return null;
+    const summary = buildAgentRequestSemanticSummary({
+        kind: 'user_action', toolName: 'AskUserQuestion', toolInput: { questions: [value] },
+    }).questions[0];
+    if (!summary || (summary.minSelections !== undefined && summary.minSelections > options.length)) return null;
+    return {
+        ...common,
+        options: options as QuestionOption[],
+        multiSelect: value.selection === 'multiple',
+        required: value.required === true,
+        selection: value.selection,
+        ...(summary.minSelections === undefined ? {} : { minSelections: summary.minSelections }),
+        ...(summary.maxSelections === undefined ? {} : { maxSelections: summary.maxSelections }),
+        ...(summary.allowNote === undefined ? {} : { allowNote: summary.allowNote }),
+        ...(value.allowCustom === true
+            ? {
+                freeform: {
+                    inputMode: 'singleLine' as const,
+                    whitespace: 'trim' as const,
+                    allowEmpty: false,
+                },
+            }
+            : {}),
+    };
+}
+
+function normalizeLegacyQuestion(value: Record<string, unknown>): Question | null {
+    if (typeof value.question !== 'string') return null;
+    const header = readOptionalString(value.header);
+    const answerKey = buildAgentRequestSemanticSummary({
+        kind: 'user_action', toolName: 'AskUserQuestion', toolInput: { questions: [value] },
+    }).questions[0]?.answerKey;
+    if (!answerKey) return null;
+    const options = Array.isArray(value.options)
+        ? value.options.map((option) => normalizeQuestionOption(option, false))
+        : [];
+    if (options.some((option) => option === null)) return null;
+    const freeform = isRecord(value.freeform) ? value.freeform : null;
+    return {
+        canonical: false,
+        answerKey,
+        question: value.question,
+        ...(header ? { header } : {}),
+        options: options as QuestionOption[],
+        multiSelect: value.multiSelect === true,
+        required: true,
+        selection: value.multiSelect === true ? 'multiple' : (options.length === 0 ? 'text' : 'single'),
+        ...(freeform || options.length === 0
+            ? {
+                freeform: {
+                    inputMode: 'singleLine' as const,
+                    ...(typeof freeform?.placeholder === 'string' ? { placeholder: freeform.placeholder } : {}),
+                    ...(typeof freeform?.description === 'string' ? { description: freeform.description } : {}),
+                    whitespace: 'trim' as const,
+                    allowEmpty: false,
+                },
+            }
+            : {}),
+    };
+}
+
+export function normalizeAskUserQuestionInput(value: unknown): AskUserQuestionInput | null {
+    if (!isRecord(value) || !Array.isArray(value.questions) || value.questions.length === 0) return null;
+    const questions = value.questions.map((question) => {
+        if (!isRecord(question)) return null;
+        return 'selection' in question
+            ? normalizeCanonicalQuestion(question)
+            : normalizeLegacyQuestion(question);
+    });
+    if (questions.some((question) => question === null)) return null;
+    return {
+        ...(typeof value.title === 'string' && value.title.trim().length > 0 ? { title: value.title } : {}),
+        questions: questions as Question[],
+        ...('happierDialog' in value ? { happierDialog: value.happierDialog } : {}),
+    };
+}
+
+export function readAskUserQuestionResult(result: unknown): Record<string, unknown> | null {
+    let parsedResult = result;
+    if (typeof parsedResult === 'string') {
+        try {
+            parsedResult = JSON.parse(parsedResult) as unknown;
+        } catch {
+            return null;
+        }
+    }
+    return isRecord(parsedResult) ? parsedResult : null;
+}
+
+export function isDismissedQuestion(
+    tool: ToolViewProps['tool'],
+    result = tool.state === 'completed' ? readAskUserQuestionResult(tool.result) : null,
+): boolean {
+    return tool.permission?.status === 'denied'
+        || (result?.status === 'declined');
+}
+
+/** What a kept answer chose, in the choices' own words, by question. */
+export function describeRecordedAnswers(
+    questions: readonly Question[],
+    answer: Readonly<{ answers?: unknown; answerDetails?: unknown }> | null,
+): Record<string, string> | null {
+    if (!isRecord(answer?.answers)) return null;
+    const answers = answer.answers;
+    const details = StructuredQuestionAnswerDetailsV1Schema.safeParse(answer.answerDetails).data;
+    return Object.fromEntries(questions.map((question) => {
+        const raw = answers[question.answerKey];
+        const values = typeof raw === 'string' ? [raw]
+            : Array.isArray(raw) && raw.every((value): value is string => typeof value === 'string') ? raw : [];
+        const chosen = values.map((value) =>
+            question.options.find((option) => option.answerValue === value)?.label ?? value);
+        return [question.answerKey, formatStructuredQuestionAnswer(chosen, details?.[question.answerKey])];
+    }));
+}
+
+export function resolveRecordedAskUserQuestionSubtitle(tool: ToolViewProps['tool']): string | null {
+    if (tool.state !== 'completed') return null;
+    const result = readAskUserQuestionResult(tool.result);
+    if (isDismissedQuestion(tool, result)) return null;
+    const recorded = tool.permission?.questionAnswer ?? result;
+    if (!recorded) return null;
+    const input = normalizeAskUserQuestionInput(tool.input);
+    if (!input) return null;
+    const answers = describeRecordedAnswers(input.questions, recorded);
+    return input.questions.map(question => answers?.[question.answerKey]).filter(Boolean).join('; ') || null;
+}

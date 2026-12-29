@@ -496,12 +496,14 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         () => readTranscriptProjectCommandCall(toolForRendering),
         [toolForRendering],
     );
+    const showsTitleQuestionPrompt = asksPermissionHere && normalizedToolName === 'AskUserQuestion' && collapsedDetailLevel === 'title';
+    const headerDetailLevel = showsTitleQuestionPrompt ? 'title' : asksPermissionHere ? 'full' : effectiveDetailLevel;
     const headerProps: React.ComponentProps<typeof ToolTimelineRowHeader> = {
         testID: "tool-timeline-row",
         openActionTestID: "tool-timeline-row-open",
         density: density,
         icon: icon,
-        ...resolveToolTimelineHeaderText(headerModel, asksPermissionHere ? 'full' : effectiveDetailLevel),
+        ...resolveToolTimelineHeaderText(headerModel, headerDetailLevel),
         findRanges: find?.ranges,
         findRevealBlockId: find?.reveal?.blockId,
         subtitleWraps: asksPermissionHere ? 'whole' : readHappierActionCallId(toolForRendering.name, toolForRendering.input) !== null,

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { makeToolCall, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installToolShellCommonModuleMocks } from '../ToolView.testHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -108,8 +108,9 @@ describe('ToolTimelineRowHeader', () => {
         const { resolveToolTimelineHeaderText, ToolTimelineRowHeader } = await import('./ToolTimelineRowHeader');
         const path = 'apps/ui/sources/components/settings/SettingsSheet.tsx';
         const props = normalizedToolName === 'Read' ? { title: 'Read File', subtitle: path } : { title: path, subtitle: null };
+        const toolForRendering = makeToolCall({ name: normalizedToolName });
         const row = (expanded: boolean) => <ToolTimelineRowHeader
-            {...resolveToolTimelineHeaderText({ normalizedToolName, ...props }, expanded ? 'full' : 'title')}
+            {...resolveToolTimelineHeaderText({ normalizedToolName, toolForRendering, ...props }, expanded ? 'full' : 'title')}
             density="compact" icon="tool"
         />;
         const screen = await renderScreen(row(false));
@@ -118,6 +119,35 @@ describe('ToolTimelineRowHeader', () => {
         const opened = screen.findAllByType('Text').find(node => node.props.children === path);
         expect(opened).toBeDefined();
         expect(opened!.props.numberOfLines).toBeUndefined();
+    });
+
+    it('shows the recorded answer at title detail while a shell row keeps only its title', async () => {
+        const { resolveToolTimelineHeaderText, ToolTimelineRowHeader } = await import('./ToolTimelineRowHeader');
+        const { resolveToolHeaderTextPresentation } = await import('../../presentation/resolveToolHeaderTextPresentation');
+        const questionTool = makeToolCall({
+            name: 'AskUserQuestion',
+            state: 'completed',
+            input: {
+                questions: [{ id: 'target', selection: 'single', question: 'Where should it go?',
+                    options: [{ id: 'garden', label: 'The garden' }] }],
+            },
+            permission: { id: 'target-request', status: 'approved', questionAnswer: { answers: { target: ['garden'] } } },
+        });
+        const command = "/bin/bash -lc 'git status --short'";
+        const shellTool = makeToolCall({ name: 'Bash', input: { cmd: command, command } });
+        const model = (tool: typeof questionTool) => ({
+            ...resolveToolHeaderTextPresentation({ tool, metadata: null }),
+            toolForRendering: tool,
+        });
+        const screen = await renderScreen(<>
+            {[questionTool, shellTool].map(tool => <ToolTimelineRowHeader key={tool.name} testID={tool.name}
+                {...resolveToolTimelineHeaderText(model(tool), 'title')} density="compact" icon="tool" />)}
+        </>);
+        const readRowText = (name: string) => screen.findByTestId(name)?.findAllByType('Text')
+            .map(node => node.props.children);
+        expect(model(shellTool).subtitle).toBe('git status --short');
+        expect(readRowText('Bash')).toEqual([model(shellTool).title]);
+        expect(readRowText('AskUserQuestion')).toContain('The garden');
     });
 
     it('emits the tool surface on the real header, icon, title and visible detail leaves', async () => {

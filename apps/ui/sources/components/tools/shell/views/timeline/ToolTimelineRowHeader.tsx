@@ -20,6 +20,7 @@ import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import type { ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import type { ToolHeaderModel } from '../../presentation/buildToolHeaderModel';
+import { resolveRecordedAskUserQuestionSubtitle } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { resolveToolWorkKind } from '../../presentation/toolWorkKind';
 import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 import { TRANSCRIPT_FOLD_GUTTER_PX } from '@/components/sessions/transcript/fold/TranscriptFoldHeader';
@@ -42,16 +43,19 @@ export type ToolTimelineRowHeaderDisclosure =
 
 /** Reads put the path beside the label, edits in the title. Give either the compact row's full width. */
 export function resolveToolTimelineHeaderText(
-    { normalizedToolName, title, subtitle }: Pick<ToolHeaderModel, 'normalizedToolName' | 'title' | 'subtitle'>,
+    { normalizedToolName, title, subtitle, toolForRendering }: Pick<ToolHeaderModel, 'normalizedToolName' | 'title' | 'subtitle' | 'toolForRendering'>,
     detail: ToolViewDetailLevel,
 ) {
     const compact = detail === 'title' || detail === 'compact';
     const readPath = (normalizedToolName === 'Read' || normalizedToolName === 'read') && subtitle;
     const kind = resolveToolWorkKind(normalizedToolName);
     const pathTitle = (kind === 'edit' || kind === 'read') && /[\\/]/.test(title);
+    const titleSubtitle = detail === 'title' && normalizedToolName === 'AskUserQuestion'
+        ? resolveRecordedAskUserQuestionSubtitle(toolForRendering)
+        : readPath ? subtitle : null;
     return {
         title,
-        subtitle: detail === 'title' && !readPath ? null : subtitle,
+        subtitle: detail === 'title' ? titleSubtitle : subtitle,
         compactPath: compact ? readPath || (pathTitle ? title : null) : null,
         wrapTitle: !compact && pathTitle,
         wrapPathDetail: !compact && Boolean(readPath),
