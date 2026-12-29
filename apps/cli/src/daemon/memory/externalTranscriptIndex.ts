@@ -3,7 +3,8 @@ import type { MemoryContentPolicyV1, MemorySettingsV1 } from '@happier-dev/proto
 import type { MemoryExternalTranscriptSourceV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { MemoryNativeReadFailureReasonV1Schema, type MemoryIndexSourceStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import { isAgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
-import { EXTERNAL_SESSIONS_INVOCATION_POLICY, type BoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
+import type { BoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
+import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/invocationPolicy';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 import type { DeepIndexDbHandle } from './deepIndex/deepIndexDb';
 import { backfillDeepChunkEmbeddings } from './deepIndex/syncDeepIndexForSessionsOnce';

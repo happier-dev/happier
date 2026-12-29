@@ -101,17 +101,19 @@ export async function runBackgroundServiceProcessWorker(
                     let local: ReturnType<typeof createBackgroundServiceProcessServices> | undefined;
                     try {
                         const loaded = await initialized!;
-                        const { createBackgroundServiceProcessServices } = await import('./backgroundServiceProcessServices');
-                        // Local policy is the daemon-admitted projection, never selected or re-admitted here.
-                        local = createBackgroundServiceProcessServices({
-                            metadata, signal: controller.signal,
-                            clientServices: services.services,
-                            ...(message.localPolicy === undefined ? {} : {
-                                localPolicy: message.localPolicy as BackgroundServiceProcessLocalPolicy,
-                            }),
-                        });
+                        if (loaded.entry === 'plugin') {
+                            const { createBackgroundServiceProcessServices } = await import('./backgroundServiceProcessServices');
+                            // Local policy is the daemon-admitted projection, never selected or re-admitted here.
+                            local = createBackgroundServiceProcessServices({
+                                metadata, signal: controller.signal,
+                                clientServices: services.services,
+                                ...(message.localPolicy === undefined ? {} : {
+                                    localPolicy: message.localPolicy as BackgroundServiceProcessLocalPolicy,
+                                }),
+                            });
+                        }
                         const context = {
-                            ...metadata, signal: controller.signal, services: local.services,
+                            ...metadata, signal: controller.signal, services: local?.services ?? services.services,
                             isOccurrenceCurrent: () => !stopping && !controller.signal.aborted,
                         };
                         // Plugin metadata was stamped by the parent's canonical invocation owner.

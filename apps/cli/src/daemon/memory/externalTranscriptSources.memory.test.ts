@@ -136,7 +136,10 @@ export function activate(api) {
     const { createMemoryExternalTranscriptSources: createSources } = await import('./testkit/externalTranscriptSources');
     let inspectSplit: Parameters<typeof run>[7];
     if (split) {
-      const { createMemoryExternalTranscriptObservation, createMemoryExternalTranscriptReader } = await import('./externalTranscriptSources');
+      const [{ createMemoryExternalTranscriptObservation }, { createMemoryExternalTranscriptReader }] = await Promise.all([
+        import('./externalTranscriptObservation'),
+        import('./externalTranscriptSources'),
+      ]);
       const daemon = createMemoryExternalTranscriptObservation({ credentials: { token: 'fixture', encryption: null }, onChange() {} });
       const makeReader = () => createMemoryExternalTranscriptReader({
         resolveReader: async id => runtime?.registry.agentRuntimesByAgentId.get(id)?.externalSessions ?? null,

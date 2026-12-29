@@ -2,12 +2,11 @@ import type { MemoryExternalTranscriptSourceV1 } from '@happier-dev/protocol/mem
 import type { MemorySettingsV1 } from '@happier-dev/protocol/memory/memorySettings';
 import type { MemoryIndexSourceStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import type { DeepIndexDbHandle } from './deepIndex/deepIndexDb';
-import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
+import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/invocationPolicy';
 import { externalMemoryStorageId, memoryExternalSourceReadError, memoryExternalSourceFailure, readExternalMemoryUnavailableFailure, type MemoryExternalSourceReader } from './externalTranscriptIndex';
 import { resolveMemoryCoverageCreatedAtCutoffMs } from './transcript/coveragePolicy';
 import { logger } from '@/ui/logger';
 import type { MemoryExternalTranscriptSourcesSnapshot } from './externalTranscriptObservation';
-export { createMemoryExternalTranscriptObservation, discoverMemoryExternalTranscriptSources } from './externalTranscriptObservation';
 export type { MemoryExternalObservation, MemoryExternalTranscriptSourceDescriptor, MemoryExternalTranscriptSourceChange, MemoryExternalTranscriptSourcesSnapshot } from './externalTranscriptObservation';
 
 type MemoryExternalTranscriptCandidate = Readonly<{
