@@ -9,7 +9,7 @@ import {
     MachinePoolPrivateLabelProjectionV1Schema,
     type MachinePoolViewV1,
 } from '@happier-dev/protocol/machines/pools/v1';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamCredentialUsageLimitListInputV1Schema, type TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamCredentialUsageLimitListInputV1Schema, TeamMemberGetInputV1Schema, type TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { PrivateLabelStoredV1Schema, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -424,8 +424,10 @@ async function renderEditor(params?: Readonly<{
     return { screen, firstPoolId, secondPoolId, resource, serverId, mount };
 }
 
-it.each(['Bob', 'everyone', 'Share Again failure'] as const)('handles the hosted Team press for %s', async audience => {
-    const shareAgain = audience === 'Share Again failure';
+it.each(['Bob', 'everyone', 'Share Again for Bob and Lee', 'Share Again failure'] as const)('handles the hosted Team press for %s', async audience => {
+    const namedRecovery = audience === 'Share Again for Bob and Lee';
+    const brokerFailure = audience === 'Share Again failure';
+    const shareAgain = namedRecovery || brokerFailure;
     const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
     const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
     const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
@@ -451,16 +453,18 @@ it.each(['Bob', 'everyone', 'Share Again failure'] as const)('handles the hosted
         callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback' } as const;
     const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: pin });
     try {
+        const roster = [
+            teamMembershipFixture({ id: 'membership-bob', accountId: 'account-bob', account: accountDisplayProfileFixture('Bob') }),
+            teamMembershipFixture({ id: 'membership-lee', accountId: 'account-lee', account: accountDisplayProfileFixture('Lee') }),
+        ];
         const { screen, serverId } = await renderEditor({
             ...(shareAgain ? { missingShareRecord: true, poolsEnabled: false } : { section: 'access' as const }),
             hostedBroker: true, encryptedAccount: true, placement: 'none',
-            roster: [
-                teamMembershipFixture({ id: 'membership-bob', accountId: 'account-bob', account: accountDisplayProfileFixture('Bob') }),
-                teamMembershipFixture({ id: 'membership-lee', accountId: 'account-lee', account: accountDisplayProfileFixture('Lee') }),
-            ],
+            roster,
             groups: [],
             resourceOverrides: { source, directExportSupport: 'unsupported',
-                ...(shareAgain ? { allMembersAllowedRoutes: ['brokered'] } : {}), memberGrants: [
+                ...(brokerFailure ? { allMembersAllowedRoutes: ['brokered'] } : {}), memberGrants: [
+                ...(namedRecovery ? [{ teamMembershipId: 'membership-bob', allowedRoutes: ['brokered' as const] }] : []),
                 { teamMembershipId: 'membership-lee', allowedRoutes: ['brokered'] },
             ] },
             beforeMount: id => harness.answer(id, '/v1/teams/credential-resources/sources/list', { body: {
@@ -469,6 +473,14 @@ it.each(['Bob', 'everyone', 'Share Again failure'] as const)('handles the hosted
                 brokerPresentation: { selectedTarget: null, eligibleTargets: [], selectedPool: null, eligiblePools: [] },
             } }),
         });
+        if (namedRecovery) {
+            harness.answer(serverId, '/v1/teams/members/get', { select: input => {
+                const { membershipId } = TeamMemberGetInputV1Schema.parse(input);
+                const member = roster.find(row => row.id === membershipId);
+                if (!member) throw new Error('Expected a named audience member');
+                return { body: member };
+            } });
+        }
         let saved: unknown;
         harness.answer(serverId, '/v4/connect/qualified/credential', { select: (_input, request) => {
             if (request.init?.method !== 'POST') return { body: saved };
@@ -514,7 +526,7 @@ it.each(['Bob', 'everyone', 'Share Again failure'] as const)('handles the hosted
             return { body: { resourceRevision: 2, sourceVersion, sourceMemberKey, recipients, nextCursor: null } };
         } });
         harness.answer(serverId, HOME_BROKER_PERMISSIONS_PATH_V1, { select: async input => {
-            if (shareAgain) {
+            if (brokerFailure) {
                 const { dispatchKvFeedChanges } = await import('@/sync/engine/socket/kvUpdateDispatcher');
                 dispatchKvFeedChanges({ credentials: hostedAccountCredentials, keys: [TEAM_CREDENTIAL_SHARES_KV_KEY_V1], cursor: 1 });
                 return { status: 503, body: { ok: false, errorCode: 'broker_unavailable', error: 'Broker unavailable' } };
@@ -528,6 +540,17 @@ it.each(['Bob', 'everyone', 'Share Again failure'] as const)('handles the hosted
             const recoveryId = 'team-credential-edit-share-again';
             await vi.waitFor(() => expect(screen.findByTestId(recoveryId)?.props.disabled).toBe(false));
             await screen.pressByTestIdAsync(recoveryId);
+            if (namedRecovery) {
+                await vi.waitFor(() => expect(harness.requestsFor(HOME_BROKER_PERMISSIONS_PATH_V1).map(request =>
+                    BrokerPermissionEnrollmentV1Schema.parse(request.input).permission.subject,
+                )).toMatchObject(recipients.map(({ accountId, signingPublicKey }) => ({
+                    kind: 'person', teamId, resourceId, accountId, signingPublicKey,
+                }))));
+                await vi.waitFor(() => expect(harness.requestsFor(materialPath).filter(({ method }) => method === 'PUT')
+                    .flatMap(request => (request.input as { items: { recipientAccountId: string }[] }).items)
+                    .map(item => item.recipientAccountId)).toEqual(['account-bob', 'account-lee']));
+                return;
+            }
             await vi.waitFor(() => expect(harness.requestsFor(HOME_BROKER_PERMISSIONS_PATH_V1)).toHaveLength(1));
             await vi.waitFor(() => expect(screen.findByTestId(recoveryId)).toBeNull());
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('teams.credentials.errors.brokerUnavailable')));

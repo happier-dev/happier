@@ -14,9 +14,11 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import type { TeamCredentialShareInput, TeamCredentialShareState, TeamCredentialUnencryptedMember } from '@/sync/domains/teams/teamCredentialShareContract';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { updateTeamCredentialResource } from '@/sync/ops/teams/teamCredentialOperations';
+import { getTeamMember } from '@/sync/ops/teams/teamMemberOperations';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
+import { teamMemberRefusalLabel } from '../members/teamMemberPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { credentialApprovalFailureMessage, credentialFailureMessage } from './teamCredentialPresentation';
 import { submitTeamCredentialBrokerShare } from './teamCredentialOfferSubmit';
@@ -148,16 +150,34 @@ export function useTeamCredentialShareAgain(input: Readonly<{
             ({ kind: 'failed', code, message: message ?? t('teams.errors.generic') });
         const hostedCandidate = source.kind === 'connected_account' && needed.custodianAccountId === scope.accountId
             && needed.brokerPlacement === null && needed.deliveryPolicy.preferredAllowedModes.includes('brokered') ? source : null;
-        const finishShare = async (): Promise<ShareAgainResult> => {
-            const failure = hostedCandidate ? await submitTeamCredentialBrokerShare({
-                scope, source: hostedCandidate, teamId: address.teamId, resourceId: needed.id,
-                selectedAccountIds: [], existingOffer: true,
-            }) : null;
-            if (failure) return failed(failure.code, credentialFailureMessage(failure));
-            if (mounted.current) onShared();
-            return { kind: 'shared' };
-        };
+        // The revision fence binds the audience shown at the press.
+        const audience = hostedCandidate && needed.capabilities.manageAudience ? {
+            allMembersAllowedRoutes: needed.allMembersAllowedRoutes,
+            groupGrants: needed.groupGrants,
+            memberGrants: needed.memberGrants,
+        } : undefined;
         try {
+            const selectedAccountIds: string[] = [];
+            // Only a named broker audience needs membership-to-Account resolution.
+            if (audience && !audience.allMembersAllowedRoutes?.includes('brokered')
+                && !audience.groupGrants.some(grant => grant.allowedRoutes.includes('brokered'))) {
+                const members = await Promise.all(audience.memberGrants
+                    .filter(grant => grant.allowedRoutes.includes('brokered'))
+                    .map(grant => getTeamMember({ scope, address, membershipId: grant.teamMembershipId })));
+                for (const member of members) {
+                    if (member.kind === 'failed') return failed(member.failure.code, teamMemberRefusalLabel(member.failure));
+                    selectedAccountIds.push(member.value.accountId);
+                }
+            }
+            const finishShare = async (): Promise<ShareAgainResult> => {
+                const failure = hostedCandidate ? await submitTeamCredentialBrokerShare({
+                    scope, source: hostedCandidate, teamId: address.teamId, resourceId: needed.id,
+                    selectedAccountIds, existingOffer: true,
+                }) : null;
+                if (failure) return failed(failure.code, credentialFailureMessage(failure));
+                if (mounted.current) onShared();
+                return { kind: 'shared' };
+            };
             const outcome = await updateTeamCredentialResource({
                 scope,
                 address,
@@ -170,12 +190,7 @@ export function useTeamCredentialShareAgain(input: Readonly<{
                         deliveryPolicy: { preferredAllowedModes: [...needed.deliveryPolicy.preferredAllowedModes] },
                         brokerPlacement: needed.brokerPlacement,
                     },
-                    // The revision fence binds the audience shown at the press.
-                    ...(hostedCandidate && needed.capabilities.manageAudience ? {
-                        allMembersAllowedRoutes: needed.allMembersAllowedRoutes,
-                        groupGrants: needed.groupGrants,
-                        memberGrants: needed.memberGrants,
-                    } : {}),
+                    ...audience,
                 },
                 // Always the Team the person has open and read about; another one is answered as changed.
                 share: { ...shareInput, teamId: address.teamId },
