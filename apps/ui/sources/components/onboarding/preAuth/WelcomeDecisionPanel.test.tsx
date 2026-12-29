@@ -1619,7 +1619,7 @@ describe('WelcomeDecisionPanel', () => {
         expect(screen.getTextContent()).toContain(t(text));
         // One way to a Home of their own, among the doors and not repeated at the page's edge.
         expect(screen.getTextContent().split(t('welcome.welcomeRunYourOwnHome'))).toHaveLength(2);
-        await screen.pressByTestIdAsync('welcome-self-hosting');
+        await screen.pressByTestIdAsync('welcome-run-own-home');
         expect(callbacks.onChangeRelay).toHaveBeenCalledOnce();
     });
 });

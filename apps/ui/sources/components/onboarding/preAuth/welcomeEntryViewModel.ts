@@ -100,8 +100,8 @@ export type WelcomeEntryViewModel = Readonly<{
     selfHosting?: Readonly<{ display: Action }>;
 }>;
 
-/** The one door to a Home of one's own, among the doors or in the corner. */
-const RUN_OWN_HOME_DOOR = { testID: 'welcome-self-hosting', iconName: 'hard-drives' } as const;
+/** The way to a Home of one's own among the doors. The corner offers it only while it isn't one of them. */
+const RUN_OWN_HOME_DOOR = { testID: 'welcome-run-own-home', iconName: 'hard-drives' } as const;
 
 function lastTimeSubtitle(execution: WelcomeAuthenticationMethod['execution'], provider: string): string {
     if (execution.kind === 'email_password') return t('welcome.lastTimeEmail');
@@ -395,9 +395,12 @@ export function projectWelcomeEntryViewModel(
         ...(ways ? { ways } : {}),
         notices,
         ...(homeBlocked ? { homeBlocked } : {}),
-        selfHosting: model.homeCorner && !doors.some(({ display }) => display.testID === RUN_OWN_HOME_DOOR.testID) ? {
+        // The corner of a selected Home names the address people sign in at, so it stays beside that door.
+        selfHosting: model.homeCorner && (model.homeCorner.kind === 'selected'
+            || !doors.some(({ display }) => display.testID === RUN_OWN_HOME_DOOR.testID)) ? {
             display: {
-                ...RUN_OWN_HOME_DOOR,
+                testID: 'welcome-self-hosting',
+                iconName: 'hard-drives',
                 title: model.homeCorner.kind === 'selected' ? model.homeCorner.address : t('welcome.welcomeRunYourOwnHome'),
                 presentation: 'pill',
             },
