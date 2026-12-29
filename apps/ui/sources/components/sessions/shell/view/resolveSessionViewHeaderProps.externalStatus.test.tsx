@@ -48,7 +48,6 @@ function input(externalSessionRuntime: ExternalSessionRuntimePresentation | null
     sessionRunsHref: `/session/${session.id}/runs`,
     sessionAutomationsHref: `/session/${session.id}/automations`,
     paneScopeId: 'pane-1',
-    sessionAutomationsEnabledCount: 0,
     sessionExecutionRunsSupported: false,
     showAutomations: false,
     shouldShowSubagentsButton: false,

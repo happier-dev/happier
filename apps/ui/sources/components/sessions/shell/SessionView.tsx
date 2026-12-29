@@ -61,7 +61,7 @@ import { useSessionExecutionRunsSupported } from "@/hooks/server/useSessionExecu
 import { Modal } from "@/modal";
 import { resolveActionExecutionErrorMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, selectComposerApprovalAttention, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from "@/components/tools/shell/approvals/transcriptSettledApprovalPresentations";
-import { storage, useStorage, useEnabledAutomationsCountForSession, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
+import { storage, useStorage, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
 import type { StorageSubscriptionScope } from "@/sync/domains/state/storageSubscriptions";
 import type { StorageState } from "@/sync/store/types";
 import type { SessionRouteHydrationState } from "@/sync/domains/session/sessionRouteHydrationState";
@@ -1489,10 +1489,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const shouldShowSubagentsButton = subagentCounts.total > 0 || sessionExecutionRunsSupported
         || hasSessionSubagentLaunchCards(session, sessionAccountBinding?.scope ?? null);
 
-    const sessionAutomationsEnabledCount = useEnabledAutomationsCountForSession(sessionId, {
-        enabled: showAutomations && acceptedSessionId !== '',
-        serverId: currentSessionRouteServerId ?? undefined,
-    });
     const paneRef = React.useRef(pane);
     paneRef.current = pane;
     // The mounted AppPane host owns pane selection and persistence. This
@@ -1799,7 +1795,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         actionRailVisible,
         mobileTerminalTabAvailable: mobileTerminalTabAvailable || !headerTerminalAction.available,
         browserMenuEntryAvailable,
-        sessionAutomationsEnabledCount,
         sessionExecutionRunsSupported,
         showAutomations,
         shouldShowSubagentsButton,
@@ -1885,7 +1880,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         paneScopeId,
         routeHydrationState,
         stableSessionForHeader,
-        sessionAutomationsEnabledCount,
         sessionExecutionRunsSupported,
         sessionId,
         shouldShowSubagentsButton,

@@ -217,7 +217,7 @@ it.each([false, true])('exposes the linked Task on the direct Session route (dif
             isDataReady: true, session, sessionId, paneScopeId: 'pane-1',
             taskSession: { sessionId, scope: account.scope },
             sessionInfoHref: `/session/${sessionId}/info`, sessionRunsHref: `/session/${sessionId}/runs`,
-            sessionAutomationsHref: `/session/${sessionId}/automations`, sessionAutomationsEnabledCount: 0,
+            sessionAutomationsHref: `/session/${sessionId}/automations`,
             sessionExecutionRunsSupported: false, showAutomations: false, shouldShowSubagentsButton: false,
             workSummary: { outstanding: 1, needsYou: 1, stalled: 0, sessions: 1, runs: 0 },
             navigateWithBlurOnWeb: action => action(), handleHeaderExtraItemSelect: () => false,

@@ -29,34 +29,3 @@ export function projectAutomationDefinitionSessionLink(params: Readonly<{
         ),
     };
 }
-
-/**
- * Current list summaries never guess at the private target. A link exists only
- * after the incumbent direct-detail projection supplied it to this same record.
- */
-export function tryGetAutomationDefinitionLinkedExistingSessionId(
-    automation: Pick<AutomationDefinition, 'targetType' | 'linkedExistingSessionId'>,
-): string | null {
-    if (automation.targetType !== 'existingSession') return null;
-    return normalizeLinkedExistingSessionId(automation.linkedExistingSessionId);
-}
-
-export function isAutomationDefinitionLinkedToSession(
-    automation: Pick<AutomationDefinition, 'targetType' | 'linkedExistingSessionId'>,
-    sessionId: string,
-): boolean {
-    return tryGetAutomationDefinitionLinkedExistingSessionId(automation) === sessionId;
-}
-
-export function countEnabledAutomationDefinitionsLinkedToSession(
-    automations: ReadonlyArray<Pick<AutomationDefinition, 'enabled' | 'targetType' | 'linkedExistingSessionId'>>,
-    sessionId: string,
-): number {
-    let count = 0;
-    for (const automation of automations) {
-        if (automation.enabled && isAutomationDefinitionLinkedToSession(automation, sessionId)) {
-            count += 1;
-        }
-    }
-    return count;
-}

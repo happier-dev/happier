@@ -102,7 +102,6 @@ import {
   type OpenApprovalSessionReference,
 } from '../domains/artifacts/approvalArtifacts';
 import { useApprovalsDecidingHere } from '../domains/artifacts/approvalsDecidingHere';
-import { countEnabledAutomationDefinitionsLinkedToSession } from '../domains/automations/automationSessionLink';
 import type { LocalSettings } from '../domains/settings/localSettings';
 import type { SessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import type { ProjectRememberedSelectionId } from '@/components/workspaceCockpit/project/projectCockpitState';
@@ -4982,43 +4981,6 @@ export function useAutomationDefinitionsById(automationIds: readonly string[]): 
     const definition = state.automations[id];
     return definition ? [[id, definition] as const] : [];
   }))), { automations: automationIds });
-}
-
-export function useEnabledAutomationsCountForSession(
-  sessionId: string | null | undefined,
-  options: Readonly<{ enabled?: boolean; serverId?: string | null }> = {},
-): number {
-  const normalizedSessionId = normalizeSessionId(sessionId);
-  const enabled = options.enabled !== false;
-  useAutomationCatalogRead(enabled && !!normalizedSessionId, options.serverId);
-  const selector = React.useMemo(() => {
-    let previousIsDataReady: boolean | null = null;
-    let previousAutomations: StorageState['automations'] | null = null;
-    let previousCount = 0;
-
-    return (state: StorageState): number => {
-      if (!enabled || !normalizedSessionId || !state.isDataReady) {
-        previousIsDataReady = state.isDataReady;
-        previousAutomations = state.automations;
-        previousCount = 0;
-        return previousCount;
-      }
-
-      if (state.isDataReady === previousIsDataReady && state.automations === previousAutomations) {
-        return previousCount;
-      }
-
-      previousIsDataReady = state.isDataReady;
-      previousAutomations = state.automations;
-      previousCount = countEnabledAutomationDefinitionsLinkedToSession(
-        Object.values(state.automations),
-        normalizedSessionId,
-      );
-      return previousCount;
-    };
-  }, [enabled, normalizedSessionId]);
-
-  return useStorage(selector);
 }
 
 export function useAutomation(

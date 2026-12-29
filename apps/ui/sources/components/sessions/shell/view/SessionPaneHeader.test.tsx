@@ -479,7 +479,7 @@ describe('SessionPaneHeader', () => {
             const header = () => resolveSessionViewHeaderProps({
                 isDataReady: true, session, sessionId, paneScopeId: 'pane-1', taskSession,
                 sessionInfoHref: `/session/${sessionId}/info`, sessionRunsHref: `/session/${sessionId}/runs`,
-                sessionAutomationsHref: `/session/${sessionId}/automations`, sessionAutomationsEnabledCount: 0,
+                sessionAutomationsHref: `/session/${sessionId}/automations`,
                 sessionExecutionRunsSupported: false, showAutomations: false, shouldShowSubagentsButton: false,
                 workSummary: { outstanding: 1, needsYou: 1, stalled: 0, sessions: 1, runs: 0 },
                 navigateWithBlurOnWeb: action => action(), handleHeaderExtraItemSelect: () => false,

@@ -1091,7 +1091,6 @@ describe('UI testkit mock factories', () => {
         expect(mock.useProjectLastMobileSurface('workspace-a')).toBeNull();
         expect(mock.useArtifacts()).toEqual([]);
         expect(mock.useOpenApprovalArtifactsForSession({ serverId: 'home-a', sessionId: 'session-a' })).toEqual([]);
-        expect(mock.useEnabledAutomationsCountForSession('session-a')).toBe(0);
         const reducerState = mock.useSessionMessagesReducerState('session-a');
         expect(reducerState.messages).toBeInstanceOf(Map);
         expect(mock.useSessionMessagesReducerState('session-a')).toBe(reducerState);

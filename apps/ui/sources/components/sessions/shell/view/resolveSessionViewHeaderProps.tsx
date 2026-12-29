@@ -140,7 +140,6 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     mobileTerminalTabAvailable?: boolean;
     /** Browser is a destination of this Session on this device (desktop/web with Browser enabled). */
     browserMenuEntryAvailable?: boolean;
-    sessionAutomationsEnabledCount: number;
     sessionExecutionRunsSupported: boolean;
     showAutomations: boolean;
     shouldShowSubagentsButton: boolean;
@@ -276,7 +275,6 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         ownerMetadata,
         input.currentMachineId,
     );
-    const badgeLabel = input.sessionAutomationsEnabledCount > 99 ? '99+' : String(input.sessionAutomationsEnabledCount);
     const title = getSessionName(session);
     const fallbackSubtitle = ownerMetadata?.path
         ? formatSessionPath(ownerMetadata.path, ownerMetadata.homeDir)

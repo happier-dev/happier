@@ -400,6 +400,26 @@ it.each([
     }
 });
 
+it('leaves Automation reads to the Session Automations destination', async () => {
+    const { SessionAutomationsPane } = await import('@/components/sessions/panes/SessionAutomationsPane');
+    const id = 's1';
+    const serverId = runtime.serverId;
+    const before = httpRequests.length;
+    const automationReads = () => httpRequests.slice(before).map(request => new URL(request).pathname)
+        .filter(path => path === '/v3/automations' || path === '/v3/automations/query');
+    const destination = (body: React.ReactNode) => <DestinationInstanceHost tabId={id}
+        ref={{ kind: 'session', params: { id, serverId } }} pathname={`/session/${id}`} focused visible
+        navigation={{ push() {}, replace() {}, back() {} }}>{body}</DestinationInstanceHost>;
+    const screen = await renderScreen(destination(<SessionDestinationBody />), { wrapper: runtime.Wrapper });
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`session-view-retained-surface:${id}`)).toBeTruthy());
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        expect(automationReads()).toEqual([]);
+        await screen.update(destination(<SessionAutomationsPane sessionId={id} serverId={serverId} />));
+        await waitForHomeGovernance(() => expect(automationReads()).toContain('/v3/automations/query'));
+    } finally { await screen.unmount(); }
+});
+
 it.each([
     { home: 'current Home', servesBatchPage: true, expectedMessageGets: 0 },
     { home: 'older read-batch Home', servesBatchPage: false, expectedMessageGets: 1 },

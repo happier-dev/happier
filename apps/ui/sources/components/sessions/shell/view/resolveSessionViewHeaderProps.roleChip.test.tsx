@@ -47,7 +47,7 @@ function input(id: string, roleId: string | null = 'orchestrator', name?: string
         isDataReady: true, session, sessionId: id,
         sessionInfoHref: `/session/${id}/info`, sessionRunsHref: `/session/${id}/runs`,
         sessionAutomationsHref: `/session/${id}/automations`, paneScopeId: `session:${id}`,
-         sessionAutomationsEnabledCount: 0, sessionExecutionRunsSupported: false,
+         sessionExecutionRunsSupported: false,
         showAutomations: false, shouldShowSubagentsButton: false, subagentActiveCount: 0,
         navigateWithBlurOnWeb: (action: () => void) => action(), handleHeaderExtraItemSelect: () => false,
         router: { push: () => {}, navigate: () => {} }, actionIconColor: '#000', headerTintColor: '#000',
