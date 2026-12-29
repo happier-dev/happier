@@ -22,7 +22,7 @@ import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
-import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarSubscriptionPayment, resolvePolarBillingProductKind } from './polarProductFacts';
+import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient, RevenueCatSubscriber, RevenueCatSupporterRefund } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
@@ -57,7 +57,6 @@ export function readPolarAddOnSubscription(subscriptions: readonly PolarSubscrip
 
 /** Orders whose money remains paid (a partial refund changes nothing). */
 const PAID_ORDER_STATUSES = new Set(["paid", "partially_refunded"]);
-const SUPPORTER_PRODUCT_KIND = "supporter";
 const pendingByRef = new Map<string, Promise<Readonly<{ changed: boolean }>>>();
 
 export async function clearAccountBillingReconciliationInTx(tx: Tx, accountId: string): Promise<void> {
@@ -195,7 +194,7 @@ export function deriveBillingFacts(input: Readonly<{
     }
 
     const supportSubscriptions = subscriptions.filter(({ item, kind, plan }) => isSupportKind(kind)
-        && (plan !== null || (kind === SUPPORTER_PRODUCT_KIND && isMonthlySubscription(item))));
+        && (plan !== null || (kind === POLAR_SUPPORTER_PRODUCT_KIND && isMonthlySubscription(item))));
     const trialSubscriptionIds = new Set(supportSubscriptions.flatMap(({ item, payment }) => payment.beganWithTrial ? [item.id] : []));
     // Polar issues a paid, zero-cost checkout invoice for an initial trial.
     const supportOrders = orders.filter(({ item, kind }) => isSupportKind(kind)
@@ -206,8 +205,8 @@ export function deriveBillingFacts(input: Readonly<{
     const refundedOrders = supportOrders.filter(({ item }) => item.status === "refunded");
 
     let kind: SupporterKindV1 = "plan";
-    if (supportSubscriptions.some(({ kind }) => kind === SUPPORTER_PRODUCT_KIND)) kind = "supporter_monthly";
-    else if (supportOrders.some(({ kind }) => kind === SUPPORTER_PRODUCT_KIND)) kind = "supporter_once";
+    if (supportSubscriptions.some(({ kind }) => kind === POLAR_SUPPORTER_PRODUCT_KIND)) kind = "supporter_monthly";
+    else if (supportOrders.some(({ kind }) => kind === POLAR_SUPPORTER_PRODUCT_KIND)) kind = "supporter_once";
 
     const purchaseDates = [
         ...supportOrders.map(({ item }) => toDate(item.created_at)),

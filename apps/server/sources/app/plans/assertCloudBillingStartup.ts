@@ -4,7 +4,7 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happ
 
 import { findPlanReductions } from "@happier-dev/protocol/plans/planLowerings";
 import { createPolarClient, readPolarConfig, type PolarCatalogProduct } from "@/app/billing/polarClient";
-import { isPolarTeamProduct } from "@/app/billing/polarProductFacts";
+import { hasYearlyPlusProductTag, isMonthlySubscription, isPolarTeamProduct, POLAR_SUPPORTER_PRODUCT_KIND, productKind } from "@/app/billing/polarProductFacts";
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 
@@ -133,6 +133,22 @@ export async function verifyCloudPolarPrices(
             throw new CloudProviderProductsBootError({
                 ok: false, code: "cloud_polar_price_mismatch",
                 error: `Polar product ${productId} does not match the Cloud catalog price or billing interval`,
+            });
+        }
+        if (price.interval === "year" && !hasYearlyPlusProductTag({ product })) {
+            throw new CloudProviderProductsBootError({
+                ok: false, code: "cloud_provider_products_invalid",
+                error: `Polar yearly Plus product ${productId} must set metadata.happier_kind = "plus" and metadata.happier_interval = "year"`,
+            });
+        }
+        if (price.type === "custom" && (productKind({ product }) !== POLAR_SUPPORTER_PRODUCT_KIND
+            || (price.interval === "month" && !isMonthlySubscription({
+                product, recurring_interval: product.recurring_interval, recurring_interval_count: product.recurring_interval_count,
+            })))) {
+            throw new CloudProviderProductsBootError({
+                ok: false, code: "cloud_provider_products_invalid",
+                error: `Polar Supporter product ${productId} must set metadata.happier_kind = "${POLAR_SUPPORTER_PRODUCT_KIND}"`
+                    + (price.interval === "month" ? ' and, if set, metadata.happier_interval must be "month" or "monthly"' : ""),
             });
         }
         if (productId === config.teams?.polarProductId && !isPolarTeamProduct(product)) {

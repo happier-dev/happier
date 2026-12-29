@@ -22,6 +22,8 @@ export function isPolarTeamProduct(product: PolarSubscription['product']): boole
     return productKind({ product }) === 'team';
 }
 
+export const POLAR_SUPPORTER_PRODUCT_KIND = 'supporter';
+
 export function productKind(item: Pick<PolarSubscription, 'product'>): string | null {
     const kind = item.product?.metadata?.happier_kind;
     return typeof kind === 'string' ? kind : null;
@@ -44,7 +46,7 @@ export function resolvePolarBillingProductKind(
     return productId && taggedPlan?.prices.some(price => price.polarProductId) ? null : kind;
 }
 
-export function hasYearlyPlusProductTag(item: PolarSubscription | PolarOrder): boolean {
+export function hasYearlyPlusProductTag(item: Pick<PolarSubscription, 'product'>): boolean {
     const interval = item.product?.metadata?.happier_interval;
     const kind = productKind(item);
     return interval === 'year' && kind !== null && isPolarAccountPlanInterval(kind, interval);
@@ -116,7 +118,9 @@ export function isIdentifiedLiveBackupVaultSubscription(subscription: PolarSubsc
 }
 
 /** Adapter for products with a single monthly period. */
-export function isMonthlySubscription(item: PolarSubscription): boolean {
+export function isMonthlySubscription(
+    item: Pick<PolarSubscription, 'product' | 'metadata' | 'recurring_interval' | 'recurring_interval_count'>,
+): boolean {
     // Older subscription responses omit the count for a single interval.
     const { recurring_interval_count: count = 1 } = item;
     if (!isMonthlyBillingPeriod(item.recurring_interval, count)) return false;
