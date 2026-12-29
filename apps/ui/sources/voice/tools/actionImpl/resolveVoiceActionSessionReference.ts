@@ -67,9 +67,10 @@ export async function resolveVoiceActionSessionReferenceFromAdmittedCorpus(
 ): Promise<ActionSessionReferenceResolution> {
   const state = storage.getState();
   const serverId = normalizeId(input.serverId);
-  if (serverId && normalizeId(input.sessionId)) {
+  const sessionId = normalizeId(input.sessionId);
+  if (serverId && sessionId) {
     const exact = await resolveVoiceActionSessionReference(input, {
-      state, options: { coverage: 'incomplete', addresses: [] },
+      state, options: { coverage: 'incomplete', addresses: [{ serverId, sessionId }] },
     });
     if (exact.kind !== 'incomplete') return exact;
   }
