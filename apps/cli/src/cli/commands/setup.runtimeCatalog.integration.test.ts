@@ -1,7 +1,7 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -2467,9 +2467,9 @@ function withoutAgentCliPathOverrides(): () => void {
           const fromPowerShell = execFileSync(powerShell, ['-NoProfile', '-NonInteractive', '-Command', match[1]!], {
             cwd: homeDir, encoding: 'utf8',
           });
-          const fromCmd = execFileSync(cmdPath, ['/D', '/S', '/C', `"${match[2]}"`], {
+          const fromCmd = spawnSync(cmdPath, ['/D', '/S', '/C', `"${match[2]}"`], {
             cwd: homeDir, encoding: 'utf8', windowsVerbatimArguments: true,
-          });
+          }).stdout;
           expect(JSON.parse(fromPowerShell)).toEqual(['install', agentId]);
           expect(JSON.parse(fromCmd)).toEqual(['install', agentId]);
         } else if (offPath) {
