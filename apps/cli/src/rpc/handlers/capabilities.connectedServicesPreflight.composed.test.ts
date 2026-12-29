@@ -582,7 +582,7 @@ describe('capabilities.invoke connected-service preflight', () => {
           v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
             source: 'connected', selection: 'group', groupId: 'codex-pool',
           } },
-        } } };
+        } } } as const;
       const inventory = createCliActionInventoryDeps({ token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
         callMachineAction: async request => call(request.method, request.request) });
       for (const [refusal, errorCode] of [
