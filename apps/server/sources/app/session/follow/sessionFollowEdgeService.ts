@@ -243,9 +243,10 @@ async function admitSessionFollowSourceForRunnerInTx(
     const rule = input.request.relation === 'rule' ? (await readStalledSessionFollowRulesInTx(tx, {
         accountId, destinationSessionId: input.destinationSessionId, sourceSessionId: input.request.sourceSessionId, readMuted,
     }))[0] ?? null : null;
-    // An original may carry other kinds of admission. A guest needs its current explicit Follow among them.
-    const guestOriginalEdge = guestRuntime ? custody?.relations.find(relation => relation.relation === 'follower') ?? null : null;
-    const edge = input.request.localInputId || input.request.relation === 'rule' ? guestOriginalEdge : readSessionEdge(await tx.sessionFollowEdge.findUnique({
+    // Custody already binds a Manager reason to its recorded attachment.
+    const guestOriginalEdges = guestRuntime && custody
+        ? custody.relations.filter(relation => isGuestSessionSourceRelationV1(relation.relation)) : [];
+    const edge = custody || input.request.relation === 'rule' ? null : readSessionEdge(await tx.sessionFollowEdge.findUnique({
         where: { destinationSessionId_sourceSessionId_relation: {
             destinationSessionId: input.destinationSessionId,
             sourceSessionId: input.request.sourceSessionId,
@@ -295,12 +296,19 @@ async function admitSessionFollowSourceForRunnerInTx(
     if (!source || source.archivedAt !== null || (source.encryptionMode !== "plain" && source.encryptionMode !== "e2ee")) return null;
     // A warm guest cannot use cached key material through an edge which no longer has a carrier for this installation.
     let guestSourceKey: SessionFollowGuestSourceKeyValueV1 | undefined;
-    if (guestRuntime && (!edge || source.accountId !== accountId)) return null;
-    if (guestRuntime && edge && source.encryptionMode === 'e2ee') {
-        const stored = readCurrentGuestSourceKey('guestSourceKey' in edge ? edge.guestSourceKey : undefined,
-            guestRuntime.installationId, edge.attachedAt.getTime());
-        if (!stored) return null;
-        if (input.request.includeGuestSourceKey === true) guestSourceKey = stored;
+    if (guestRuntime) {
+        const guestEdges = edge ? [edge] : guestOriginalEdges;
+        if (!guestEdges.length || source.accountId !== accountId) return null;
+        if (source.encryptionMode === 'e2ee') {
+            let stored: SessionFollowGuestSourceKeyValueV1 | undefined;
+            for (const guestEdge of guestEdges) {
+                stored = readCurrentGuestSourceKey('guestSourceKey' in guestEdge ? guestEdge.guestSourceKey : undefined,
+                    guestRuntime.installationId, guestEdge.attachedAt.getTime());
+                if (stored) break;
+            }
+            if (!stored) return null;
+            if (input.request.includeGuestSourceKey === true) guestSourceKey = stored;
+        }
     }
     const publication = projectSessionTranscriptPublicationPreview(source, source);
     // The Runner reports the observation it is hydrating, but those sequence

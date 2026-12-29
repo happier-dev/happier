@@ -5,6 +5,8 @@ import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sess
 import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createGuestFollowPair } from './sessionFollowGuestSourceKey.testkit';
+import { createSessionFollowSourceHydrator, type ReadGuestSessionFollowSourceProjection } from '../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceHydrator';
+import { createSessionFollowSourceMaterialResolver } from '../../../../../cli/src/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
 import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -175,46 +177,172 @@ const SEEDED_SOURCE = {
 describe('SessionFollowEdge service', () => {
     let harness: LightSqliteHarness;
 
-    it('gives a guest Session an unencrypted source only while its person follows it', async () => {
+    it('gives a guest Session an unencrypted source while its Manager attachment or Follow stands', async () => {
         const { accountId, sourceSessionId, destinationSessionId, homeId, machine, publicRecipient } = await createGuestFollowPair();
         const edge = { accountId, sourceSessionId, destinationSessionId, authentication };
         const target = { homeId, machineId: machine.id, accountId, installationId: publicRecipient.installationId,
             start: { id: destinationSessionId } };
         await db.session.update({ where: { id: sourceSessionId }, data: { encryptionMode: 'plain', metadata: '{}' } });
         type SourceRequest = Partial<Parameters<typeof projectSessionFollowSourceForRunnerInTx>[1]['request']>;
-        const project = (request: SourceRequest, guestRuntime?: typeof target) => inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, {
-            principal: runtimePrincipal(accountId), destinationSessionId, ...(guestRuntime ? { guestRuntime } : {}),
+        const project = (request: SourceRequest, guestRuntime = target) => inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, {
+            principal: runtimePrincipal(accountId), destinationSessionId, guestRuntime,
             request: { v: 1, relation: 'follower', sourceSessionId, afterTranscriptSeq: 0, observedTranscriptSeq: 0, limit: 1, ...request },
         }));
         const readable = { source: { id: sourceSessionId, encryptionMode: 'plain' } };
+        const changeManager = (managerSessionId: string | null, expectedManagerSessionId: string | null) =>
+            setSessionManager({ accountId, sessionId: sourceSessionId, managerSessionId, expectedManagerSessionId, authentication });
+        const readAttachment = () => db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: sourceSessionId } });
 
-        expect(await setSessionManager({ accountId, sessionId: sourceSessionId, managerSessionId: destinationSessionId,
-            expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
-        const manager = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: sourceSessionId } });
-        const byManager = { relation: 'manager' as const, attachedAt: manager.attachedAt.getTime() };
+        expect(await changeManager(destinationSessionId, null)).toMatchObject({ ok: true });
+        const original = await readAttachment();
+        const byManager = { relation: 'manager' as const, attachedAt: original.attachedAt.getTime() };
         expect(await project(byManager)).toMatchObject(readable);
-        expect(await project(byManager, target)).toBeNull();
+        expect(await project(byManager, { ...target, installationId: randomUUID() })).toBeNull();
 
-        const original = { sourceSessionId, sourceTurn: { id: 'reported-turn', status: 'failed' as const } };
-        await db.sessionTurn.create({ data: { sessionId: sourceSessionId, turnId: 'reported-turn', status: 'failed',
-            startedAt: 1n, updatedAt: 1n, terminalAt: 1n } });
-        const localInputId = deriveSessionFollowInputLocalIdV1({ destinationSessionId, original });
-        await db.sessionMessage.create({ data: { sessionId: destinationSessionId, seq: 1, localId: localInputId, messageRole: 'user',
-            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Original failed Turn' } } },
-            inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
-                ...buildSessionInputAdmissionReceipt({ issuer: 'authenticatedMachine', admittedTarget: { homeId, accountId,
-                    sessionId: destinationSessionId, machineId: machine.id, installationId: publicRecipient.installationId } }),
-                followDeliveryV1: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', event: { kind: 'failed_or_stopped' }, original }),
-                followRelations: [{ relation: 'manager', attachedAt: byManager.attachedAt }],
-            }) } });
-        expect(await project({ localInputId })).toMatchObject(readable);
-        expect(await project({ localInputId }, target)).toBeNull();
+        const replacement = await createSession(accountId);
+        expect(await changeManager(replacement.id, destinationSessionId)).toMatchObject({ ok: true });
+        expect(await project(byManager)).toBeNull();
+        expect(await changeManager(destinationSessionId, replacement.id)).toMatchObject({ ok: true });
+        const reattached = { ...byManager, attachedAt: (await readAttachment()).attachedAt.getTime() };
+        expect(reattached.attachedAt).toBeGreaterThan(byManager.attachedAt);
+        expect(await project(byManager)).toBeNull();
+        expect(await project(reattached)).toMatchObject(readable);
+        expect(await changeManager(null, destinationSessionId)).toMatchObject({ ok: true });
+        expect(await project(reattached)).toBeNull();
 
         expect(await setSessionFollowSource({ ...edge, policy: { preset: 'everything' } })).toMatchObject({ ok: true });
-        expect(await project({}, target)).toMatchObject(readable);
+        expect(await project({})).toMatchObject(readable);
         expect(await project({}, { ...target, installationId: randomUUID() })).toBeNull();
         expect(await removeSessionFollowSource(edge)).toMatchObject({ ok: true });
-        expect(await project({}, target)).toBeNull();
+        expect(await project({})).toBeNull();
+    });
+
+    it.each([
+        { encryptionMode: 'plain', alsoFollows: false },
+        { encryptionMode: 'e2ee', alsoFollows: false },
+        { encryptionMode: 'e2ee', alsoFollows: true },
+    ] as const)('hydrates a waking Manager report from a $encryptionMode source on a guest installation (also follows: $alsoFollows)', async ({
+        encryptionMode, alsoFollows,
+    }) => {
+        const { accountId, sourceSessionId, destinationSessionId, homeId, machine, keys, publicRecipient, custodian } = await createGuestFollowPair();
+        const { encryptWithDataKey } = await vi.importActual<{
+            encryptWithDataKey(value: unknown, key: Uint8Array): Uint8Array;
+        }>('../../../../../cli/src/api/encryption');
+        const edge = { accountId, sourceSessionId, destinationSessionId, authentication, relation: 'manager' as const };
+        const guestRuntime = { homeId, machineId: machine.id, accountId, installationId: publicRecipient.installationId,
+            start: { id: destinationSessionId } };
+        await db.machine.update({ where: { id: machine.id }, data: { active: true,
+            daemonState: encodePlainMachineStoredContent({ status: 'running' }),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] },
+                requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1 } });
+        const sourceDataKey = nacl.randomBytes(32);
+        const metadata = { path: '/source', host: 'source' };
+        await db.session.update({ where: { id: sourceSessionId }, data: { encryptionMode,
+            metadata: encryptionMode === 'plain' ? JSON.stringify(metadata) : encodeBase64(encryptWithDataKey(metadata, sourceDataKey)) } });
+        const setManager = (managerSessionId: string | null, expectedManagerSessionId: string | null) =>
+            setSessionManager({ accountId, sessionId: sourceSessionId, managerSessionId, expectedManagerSessionId, authentication });
+        expect(await setManager(destinationSessionId, null)).toMatchObject({ ok: true });
+        const manager = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: sourceSessionId } });
+        if (alsoFollows) expect(await setSessionFollowSource(edge)).toMatchObject({ ok: true });
+
+        const result = 'Original failed Turn report';
+        const finalContent = { role: 'agent', content: { type: 'text', text: result } };
+        await db.sessionMessage.create({ data: { sessionId: sourceSessionId, seq: 1, messageRole: 'agent',
+            content: encryptionMode === 'plain' ? { t: 'plain', v: finalContent }
+                : { t: 'encrypted', c: encodeBase64(encryptWithDataKey(finalContent, sourceDataKey)) } } });
+        await db.session.update({ where: { id: sourceSessionId }, data: { seq: 1 } });
+        const original = { sourceSessionId, sourceTurn: { id: 'reported-turn', status: 'failed' as const } };
+        const terminalAt = BigInt(Date.now());
+        await db.sessionTurn.create({ data: { sessionId: sourceSessionId, turnId: original.sourceTurn.id, status: original.sourceTurn.status,
+            startedAt: terminalAt, updatedAt: terminalAt, terminalAt,
+            transcriptAnchorsJson: JSON.stringify({ startSeqInclusive: 1, endSeqInclusive: 1, finalAssistantMessageSeq: 1 }) } });
+        const localInputId = deriveSessionFollowInputLocalIdV1({ destinationSessionId, original });
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const enqueue = await app.inject({ method: 'POST', url: `/v2/sessions/${destinationSessionId}/pending`,
+                headers: { 'x-test-user-id': accountId, 'x-happier-account-stored-content-protocol': '4' },
+                payload: { targetMachineId: machine.id, localId: localInputId, content: { t: 'encrypted', c: 'opaque' },
+                    requestedAction: { v: 1, kind: 'enqueue' },
+                    followDeliveryV1: { v: 1, delivery: 'wake', original, event: { kind: 'failed_or_stopped' } },
+                    followRelations: [{ relation: 'manager', attachedAt: manager.attachedAt.getTime() },
+                        ...(alsoFollows ? [{ relation: 'follower' }] : [])] },
+            });
+            expect(enqueue.statusCode, enqueue.body).toBe(200);
+        });
+
+        const principal = runtimePrincipal(accountId);
+        const observations = await inTx(tx => observeSessionFollowForDestinationInTx(tx, {
+            principal, destinationSessionId, includeManager: true, inputLocalIds: [localInputId],
+        }));
+        const report = observations.observations.find(row => 'kind' in row && row.kind === 'admitted_input');
+        expect(report).toMatchObject({ localInputId, effectiveDelivery: 'wake', delivery: { original } });
+        if (!report || !('kind' in report) || report.kind !== 'admitted_input') throw new Error('Expected the enqueued report');
+        const project = (request: Parameters<typeof projectSessionFollowSourceForRunnerInTx>[1]['request'], runtime = guestRuntime) =>
+            inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, { principal, destinationSessionId, guestRuntime: runtime, request }));
+        // Bridge the guest transport to Home using the request the real hydrator sends.
+        const readGuestProjection = vi.fn<ReadGuestSessionFollowSourceProjection>(async input => {
+            expect(input.destinationSessionId).toBe(destinationSessionId);
+            const projection = await project(SessionFollowSourceProjectionRequestV1Schema.parse(input.projection));
+            if (!projection) return null;
+            const { guestSourceKey: carrier } = projection;
+            if (encryptionMode === 'plain') {
+                expect(carrier).toBeUndefined();
+                return { projection };
+            }
+            expect(carrier).toMatchObject({ installationId: guestRuntime.installationId, attachedAt: manager.attachedAt.getTime() });
+            const dataKey = await openMachineInstallationDataKeyEnvelopeV1({
+                envelope: decodeBase64(carrier!.envelope), installationXWing: installationXWingFixture(keys.secretKey).recipient,
+                recipient: { ...guestRuntime, accountId: custodian.id },
+                scope: { purpose: 'session-follow-source', requesterAccountId: accountId, sourceSessionId,
+                    destinationSessionId, attachedAt: carrier!.attachedAt },
+            });
+            expect(dataKey).toEqual(sourceDataKey);
+            return { projection, dataKey: dataKey! };
+        });
+        const material = createSessionFollowSourceMaterialResolver();
+        const hydrate = createSessionFollowSourceHydrator({
+            session: { sessionId: destinationSessionId, runSessionFollowSourceRequest: async () => {
+                throw new Error('Expected the guest transport');
+            } },
+            credentials: { token: 'guest-session-bearer', encryption: null },
+            sourceMaterialResolver: material,
+            readGuestSourceProjection: readGuestProjection,
+        });
+        const hydrateReport = () => hydrate({ observation: report, signal: new AbortController().signal });
+        const prepareKey = async (relation: 'manager' | 'follower') => {
+            const preparation = { ...edge, relation };
+            expect(await prepareSessionFollowGuestSourceKeyV1({ ...preparation, requesterAccountId: accountId, homeId, machineId: machine.id,
+                sourceDataKey, randomBytes: nacl.randomBytes, request: async request => {
+                    const answer = request.method === 'GET' ? await readSessionFollowGuestSourceKeyRecipient(preparation)
+                        : await installSessionFollowGuestSourceKey({ ...preparation, write: request.body });
+                    return answer.ok ? answer.value : answer;
+                } })).toEqual({ kind: 'prepared' });
+        };
+        try {
+            if (encryptionMode === 'e2ee') {
+                expect(await hydrateReport()).toBeNull();
+                await prepareKey('manager');
+            }
+            expect(await hydrateReport()).toMatchObject({
+                workerUpdate: { workerKind: 'session', workerId: sourceSessionId, ownerState: 'failed', wake: 'needs_you', result,
+                    transcriptPointer: { kind: 'session', sessionId: sourceSessionId, seq: 1 } },
+            });
+            const { projection: request } = readGuestProjection.mock.calls.at(-1)![0];
+            expect(request).toMatchObject({ sourceSessionId, relation: 'follower', localInputId });
+            expect(request).not.toHaveProperty('attachedAt');
+            expect(await project(request, { ...guestRuntime, installationId: randomUUID() })).toBeNull();
+            expect(await setManager(null, destinationSessionId)).toMatchObject({ ok: true });
+            expect(await project(request)).toBeNull();
+            expect(await setManager(destinationSessionId, null)).toMatchObject({ ok: true });
+            if (encryptionMode === 'e2ee') await prepareKey('manager');
+            expect(await project(request)).toBeNull();
+            if (alsoFollows) {
+                await prepareKey('follower');
+                expect(await project(request)).toMatchObject({ messages: [{ seq: 1 }] });
+            }
+        } finally {
+            material.dispose();
+        }
     });
 
     it('authenticates the cold guest carrier and requires a prepared edge even on a warm projection', async () => {
