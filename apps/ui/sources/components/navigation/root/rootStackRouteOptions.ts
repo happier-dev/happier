@@ -5,7 +5,7 @@ import type { WebRouteModalOptions } from './routeModal/WebRouteModalPresenter';
 import { t } from '@/text';
 import type { NewSessionPresentationModeV1 } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
 import { createFriendsStackScreenOptions, createInboxStackScreenOptions } from '@/utils/navigation/createSocialStackScreenOptions';
-import { resolveNewSessionPickerRoutePresentation, resolveNewSessionPickerWebModalStyle, resolveNewSessionSecretRequirementRoutePresentation } from '@/components/sessions/new/navigation/newSessionPresentation';
+import { resolveNewSessionRoutePresentation, resolveNewSessionWebModalStyle, type NewSessionScreenVariant, resolveNewSessionPickerRoutePresentation, resolveNewSessionPickerWebModalStyle, resolveNewSessionSecretRequirementRoutePresentation } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { createSessionPageScreenOptions } from '@/components/navigation/sessionRouteScreenOptions';
 import type { Href } from '@/components/appShell/workspace/destinationRoute';
 import type { DestinationScreenOptions } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -29,6 +29,57 @@ const TAB_DESTINATION_ROUTES: ReadonlySet<string> = new Set([
     'reviews/index', 'plugins/index', 'machines/index', 'monitoring/index',
     ...PROJECT_PAGE_ROUTE_NAMES,
 ]);
+
+export function createNewSessionStackScreenOptions({ mode, variant, platformOs, floating }: Readonly<{
+    mode: NewSessionPresentationModeV1;
+    variant: NewSessionScreenVariant;
+    platformOs: string;
+    floating: boolean;
+}>): StackScreenOptions {
+    const presentation = resolveNewSessionRoutePresentation({
+        mode: mode,
+        variant: variant,
+        platformOs: platformOs,
+    });
+    if (floating) {
+        return {
+            // The composer paints its own backdrop and owns its own close control, so the
+            // navigator contributes no chrome at all.
+            headerShown: false,
+            title: t('newSession.title'),
+            presentation,
+            // Required on BOTH platforms. The entrance is owned in Reanimated inside the
+            // screen because a native-stack transition moves the WHOLE view — the backdrop
+            // would slide up with the card instead of fading in place. On iOS every value
+            // except `fade`/`flip` leaves UIKit's CoverVertical anyway, and on Android the
+            // default would otherwise animate the screen BELOW, which is visible through a
+            // transparent presentation.
+            animation: 'none',
+            // native-stack already omits its own opaque background for the transparent
+            // presentations, but `createAppStackScreenOptions` supplies `surface.base` for
+            // every screen and is applied after it.
+            contentStyle: { backgroundColor: 'transparent' },
+            // `UIModalPresentationOverFullScreen` has no sheet presentation controller, so
+            // there is no interactive pull-to-dismiss to enable.
+            gestureEnabled: false,
+            fullScreenGestureEnabled: false,
+        };
+    }
+    return {
+        headerTitle: t('newSession.title'),
+        headerShown: true,
+        headerBackTitle: t('common.cancel'),
+        presentation,
+        // Swipe-to-dismiss is not consistently available across platforms; always provide a close button.
+        headerBackVisible: false,
+        headerLeft: () => null,
+        webModalStyle: resolveNewSessionWebModalStyle({
+            mode: mode,
+            variant: variant,
+            platformOs: platformOs,
+        }),
+    };
+}
 
 /** Canonical root declarations, consumed by Expo and retained workspace destinations. */
 export function createRootStackRouteOptions(newSessionPresentationMode: NewSessionPresentationModeV1): Readonly<Record<string, StackScreenOptions>> {
@@ -71,6 +122,12 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 ...createFriendsStackScreenOptions(t),
             },
             hiddenHeader,
+            'all-tabs': {
+                headerShown: false,
+                title: t('phoneNav.allTabs.title'),
+                presentation: 'fullScreenModal',
+                animation: 'fade',
+            },
             // Presentation belongs to the declaration: clearing a mounted
             // screen's options must not move it between Expo's card/modal trees.
             newPicker: {
@@ -260,6 +317,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'oauth/[provider]': options.hiddenHeader,
         'oauth/mcp/callback': options.hiddenHeader,
         'oauth/connected-account/callback': options.hiddenHeader,
+        'all-tabs': options['all-tabs'],
         'settings': options.settings,
         'dev': options.hiddenHeader,
         'plugins/index': options.pluginsIndex,

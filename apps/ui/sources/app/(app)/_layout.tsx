@@ -13,7 +13,7 @@ import { t, usePreferredLanguage } from '@/text';
 import { createAppStackScreenOptions, useAppStackUsesCustomHeader } from '@/components/navigation/createAppStackScreenOptions';
 import { useAuth } from '@/auth/context/AuthContext';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
-import { createRootStackRouteOptions, type StackScreenOptions } from '@/components/navigation/root/rootStackRouteOptions';
+import { createNewSessionStackScreenOptions, createRootStackRouteOptions, type StackScreenOptions } from '@/components/navigation/root/rootStackRouteOptions';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButton';
@@ -31,8 +31,6 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useAccountInventoryDemand, useSetting } from '@/sync/domains/state/storage';
 import {
     isNewSessionFloatingComposerPresentation,
-    resolveNewSessionRoutePresentation,
-    resolveNewSessionWebModalStyle,
 } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { RootLayoutNavigationEffects } from '@/components/navigation/root/RootLayoutNavigationEffects';
 import { renderRootLayoutRedirectGate } from '@/components/navigation/root/RootLayoutRedirectGate';
@@ -209,50 +207,12 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
         ),
         }),
     }), [appShellPresent, rootStackRouteOptions['workflows/[id]/index'], router]);
-    const newSessionScreenOptions = React.useMemo<StackScreenOptions>(() => {
-        const presentation = resolveNewSessionRoutePresentation({
-            mode: newSessionPresentationMode,
-            variant: newSessionVariant,
-            platformOs: Platform.OS,
-        });
-        if (newSessionRendersFloatingComposer) {
-            return {
-                // The composer paints its own backdrop and owns its own close control, so the
-                // navigator contributes no chrome at all.
-                headerShown: false,
-                presentation,
-                // Required on BOTH platforms. The entrance is owned in Reanimated inside the
-                // screen because a native-stack transition moves the WHOLE view — the backdrop
-                // would slide up with the card instead of fading in place. On iOS every value
-                // except `fade`/`flip` leaves UIKit's CoverVertical anyway, and on Android the
-                // default would otherwise animate the screen BELOW, which is visible through a
-                // transparent presentation.
-                animation: 'none',
-                // native-stack already omits its own opaque background for the transparent
-                // presentations, but `createAppStackScreenOptions` supplies `surface.base` for
-                // every screen and is applied after it.
-                contentStyle: NEW_SESSION_TRANSPARENT_CONTENT_STYLE,
-                // `UIModalPresentationOverFullScreen` has no sheet presentation controller, so
-                // there is no interactive pull-to-dismiss to enable.
-                gestureEnabled: false,
-                fullScreenGestureEnabled: false,
-            };
-        }
-        return {
-            headerTitle: t('newSession.title'),
-            headerShown: true,
-            headerBackTitle: t('common.cancel'),
-            presentation,
-            // Swipe-to-dismiss is not consistently available across platforms; always provide a close button.
-            headerBackVisible: false,
-            headerLeft: () => null,
-            webModalStyle: resolveNewSessionWebModalStyle({
-                mode: newSessionPresentationMode,
-                variant: newSessionVariant,
-                platformOs: Platform.OS,
-            }),
-        };
-    }, [newSessionPresentationMode, newSessionRendersFloatingComposer, newSessionVariant, preferredLanguage]);
+    const newSessionScreenOptions = React.useMemo(() => createNewSessionStackScreenOptions({
+        mode: newSessionPresentationMode,
+        variant: newSessionVariant,
+        platformOs: Platform.OS,
+        floating: newSessionRendersFloatingComposer,
+    }), [newSessionPresentationMode, newSessionRendersFloatingComposer, newSessionVariant, preferredLanguage]);
     const externalSessionBrowseScreenOptions = React.useMemo<StackScreenOptions>(() => ({
         headerTitle: t('externalSessions.browseTitle'),
         // An unhosted web route opens in the command-surface card, which draws its own band
@@ -335,7 +295,7 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                 {/* All tabs (phone): a full page over the session, reached by pulling the session title down. */}
                 <Stack.Screen
                     name="all-tabs"
-                    options={{ headerShown: false, presentation: 'fullScreenModal', animation: 'fade' }}
+                    options={rootStackRouteOptions['all-tabs']}
                 />
                 <Stack.Screen
                     name="settings"

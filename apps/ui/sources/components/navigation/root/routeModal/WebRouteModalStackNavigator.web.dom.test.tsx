@@ -46,7 +46,8 @@ const { WebRouteModalStack } = await import('./WebRouteModalStack');
 import type { WebRouteModalOptions } from './WebRouteModalPresenter';
 import type { Href } from 'expo-router';
 import type { NativeStackNavigationProp } from 'expo-router/build/react-navigation/native-stack/index';
-const { createRootStackRouteOptions } = await import('../rootStackRouteOptions');
+const { WebRouteModalPresenter } = await import('./WebRouteModalPresenter');
+const { createNewSessionStackScreenOptions, createRootStackRouteOptions } = await import('../rootStackRouteOptions');
 const { useMachinePickerRouteOptions } = await import('@/components/sessions/new/navigation/machinePickerRouteOptions');
 const { t } = await import('@/text');
 
@@ -301,6 +302,18 @@ describe('web route-modal stack', () => {
     await pressEscape();
     expect(currentRoute()?.name).toBe('home');
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it.each([
+    ['all-tabs', createRootStackRouteOptions('modal')['all-tabs'], t('phoneNav.allTabs.title')],
+    ['new', createNewSessionStackScreenOptions({ mode: 'modal', variant: 'simple', platformOs: 'web', floating: true }), t('newSession.title')],
+  ] as const)('names the headerless %s dialog', async (route, options, name) => {
+    installViewport(1440);
+    await act(async () => root.render(<WebRouteModalPresenter
+      routeKey={route} options={options} background="white"
+      renderScreen={() => <button>Close</button>} onDismiss={() => {}}
+    />));
+    expectNamedDialogWithValidReferences(name);
   });
 
   it('names the real machine picker from its mounted route options and keeps aria references valid', async () => {
