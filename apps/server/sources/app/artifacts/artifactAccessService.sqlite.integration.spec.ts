@@ -36,6 +36,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 describe("Artifact document grants (real SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -1238,7 +1239,12 @@ describe("Artifact document grants (real SQLite)", () => {
             dataEncryptionKey: new Uint8Array(ownerEnvelope), headerVersion: 1, bodyVersion: 1,
         } })));
         const copies = new Map<string, string>();
-        const rotated = await createRotatedE2eeAccount({ beforeRotation: async accountId => {
+        let openPredecessorCopy: ((wire: string) => Uint8Array | null) | undefined;
+        const rotated = await createRotatedE2eeAccount({ beforeRotation: async (accountId, _legacyKey, recipient) => {
+            const kem = await loadXWingDraft11();
+            openPredecessorCopy = wire => openEncryptedDataKeyEnvelopeV1({
+                envelope: privacyKit.decodeBase64(wire), purpose: 'artifact', recipient, kem,
+            });
             const current = await inTx(async tx => (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId));
             if (!current) throw new Error('Expected the signed binding before rotation');
             const [direct, viaTeam] = artifacts;
@@ -1261,22 +1267,32 @@ describe("Artifact document grants (real SQLite)", () => {
             for (const artifact of artifacts) {
                 const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers });
                 expect(response.statusCode, response.body).toBe(200);
-                expect(ArtifactHttpReadV1Schema.parse(response.json()).dataEncryptionKey === copies.get(artifact.id)).toBe(true);
+                const wire = ArtifactHttpReadV1Schema.parse(response.json());
+                expect(wire.dataEncryptionKey === copies.get(artifact.id)).toBe(true);
+                const key = openPredecessorCopy?.(wire.dataEncryptionKey);
+                if (!key) throw new Error('Expected the retained Artifact key to open');
+                try {
+                    expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(wire.body), key))
+                        .toEqual({ status: 'authenticated', value: { body: 'Shared content' } });
+                } finally { key.fill(0); }
             }
             const payload = { artifactIds: artifacts.map(artifact => artifact.id) };
             const incumbent = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers, payload });
-            expect(incumbent.statusCode).toBe(200);
-            expect(ArtifactReadBatchResponseV1Schema.parse(incumbent.json()).items.every(item => !item.ok)).toBe(true);
+            expect(incumbent.statusCode, incumbent.body).toBe(200);
+            const batch = ArtifactReadBatchResponseV1Schema.parse(incumbent.json());
+            expect(batch.items.map(item => item.artifactId)).toEqual(payload.artifactIds);
+            for (const item of batch.items) {
+                if (!item.ok) throw new Error(item.error);
+                expect(item.artifact.dataEncryptionKey === copies.get(item.artifactId)).toBe(true);
+                expect(item.recipientCensus?.callerDataEncryptionKey === copies.get(item.artifactId)).toBe(true);
+                expect(item.recipientCensus?.recipients.find(row => row.recipientAccountId === rotated.accountId))
+                    .toMatchObject({ encryptedDataKey: null });
+            }
             const { headerName, headerValue } = artifactReadWithoutCurrentCensusV1;
             const response = await app.inject({ method: 'POST', url: '/v1/artifacts/read',
                 headers: { ...headers, [headerName]: headerValue }, payload });
             expect(response.statusCode, response.body).toBe(200);
-            for (const item of ArtifactReadBatchResponseV1Schema.parse(response.json()).items) {
-                expect(item.ok, item.ok ? undefined : item.error).toBe(true);
-                if (!item.ok) continue;
-                expect(item.artifact.dataEncryptionKey === copies.get(item.artifactId)).toBe(true);
-                expect(item.recipientCensus).toBeNull();
-            }
+            expect(ArtifactReadBatchResponseV1Schema.parse(response.json())).toEqual(batch);
         });
     });
 

@@ -21,7 +21,7 @@ import { buildDiscussionMutationRequestBodyV1, DISCUSSION_EXACT_MESSAGE_KEY_CONT
 import { DiscussionAttachmentReadResponseV1Schema } from '@happier-dev/protocol/discussions/attachments';
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { bindTaskResourcePathV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
@@ -559,7 +559,7 @@ describe('Account recovery key rotation', () => {
     it.each([
         'https://rotation.example.test',
         '',
-    ])('preserves admitted Task and Discussion reads after replacing a passwordless Account recovery key at the address "%s"', async (address) => {
+    ])('preserves admitted Task and Discussion reads and edits after replacing a passwordless Account recovery key at the address "%s"', async (address) => {
         harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: address, HAPPIER_FEATURE_TEAMS__ENABLED: '1' });
         const fixture = await createRotationAccountFixture(false);
         const { accountId, accountSigningPublicKey, token, enrollment, recoverySecret, contentRoot, legacySecret } = fixture;
@@ -671,7 +671,7 @@ describe('Account recovery key rotation', () => {
                         unreadMessageId = DiscussionPostResponseV1Schema.parse(response.json()).message.id;
                     }
                     promoted.push({ address, path, resource, envelope, discussionId: discussion.id,
-                        wrappedDiscussionKey: taskKey.wrappedDiscussionKey, firstMessage: request.firstMessage,
+                        wrappedDiscussionKey: taskKey.wrappedDiscussionKey,
                         messageId: createdMessage.id, sealedAttachment });
                 } finally { dataKey.fill(0); }
             }
@@ -807,17 +807,6 @@ describe('Account recovery key rotation', () => {
             expect(hiddenDiscussion.statusCode).toBe(404);
             expect(hiddenDiscussion.json()).toEqual({ error: 'discussion_not_found' });
 
-            const taskEdit = await app.inject({ method: 'PUT', url: first.path, headers: reopenedHeaders,
-                payload: { content: first.resource.content, expectedVersion: first.resource.version } });
-            expect(taskEdit.statusCode).toBe(409);
-            expect(taskEdit.json()).toEqual({ error: 'task_content_unavailable' });
-            const second = promoted[1]!;
-            const post = await app.inject({ method: 'POST', headers: reopenedHeaders,
-                url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', second.discussionId),
-                payload: { ...second.firstMessage, localId: randomUUID() } });
-            expect(post.statusCode).toBe(409);
-            expect(post.json()).toEqual({ error: 'discussion_content_unavailable' });
-
             expect.soft(await readInbox(reopenedHeaders)).toMatchObject({ incomplete: false, discussions: [unreadComment] });
 
             const oldRead = await app.inject({ method: 'GET',
@@ -867,6 +856,58 @@ describe('Account recovery key rotation', () => {
                 });
             }
             expect(queryCounts[1]).toEqual(queryCounts[0]);
+
+            const historyRead = await app.inject({ method: 'POST', url: ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+                headers: reopenedHeaders, payload: { homeId, accountId } });
+            expect(historyRead.statusCode, historyRead.body).toBe(200);
+            const { historyCapsule } = AccountRecoveryHistoryReadResponseV1Schema.parse(historyRead.json());
+            const retained = openAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator },
+                contentRoot: deriveAccountContentRootV2(replacement), capsule: decodeBase64(historyCapsule, 'base64url') });
+            const previousRoot = retained?.predecessorContentRoots[0];
+            if (!previousRoot) throw new Error('Expected the predecessor content root from recovery history');
+            const earlierRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(previousRoot));
+            const kem = await loadXWingDraft11();
+            const openTaskKey = (encryptedDataKey: string | null) => {
+                const key = encryptedDataKey && openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(encryptedDataKey), purpose: 'task', recipient: earlierRecipient, kem });
+                if (!key) throw new Error('Expected the retained Task key to open');
+                return key;
+            };
+
+            const resource = TaskResourceV1Schema.parse(taskRead.json());
+            const taskKey = openTaskKey(resource.encryptedDataKey);
+            try {
+                if (resource.content.t !== 'encrypted') throw new Error('Expected encrypted Task content');
+                expect(await open(resource.content.c, taskKey)).toEqual(prePromotion[0]);
+                const changedTask = { ...prePromotion[0], done: true };
+                const content = { t: 'encrypted', k: 'task', c: await seal(changedTask, taskKey) };
+                const taskEdit = await app.inject({ method: 'PUT', url: first.path, headers: reopenedHeaders,
+                    payload: { content, expectedVersion: resource.version } });
+                expect(taskEdit.statusCode, taskEdit.body).toBe(200);
+                expect(TaskResourceV1Schema.parse(taskEdit.json())).toMatchObject({ content, version: resource.version + 1 });
+                expect(TaskResourceV1Schema.parse(taskEdit.json()).encryptedDataKey === resource.encryptedDataKey).toBe(true);
+            } finally { taskKey.fill(0); }
+
+            const second = promoted[1]!;
+            const secondKey = openTaskKey(second.envelope);
+            const discussionKey = await openDiscussionTaskWrappedKeyV1(second.wrappedDiscussionKey, secondKey, open)
+                .finally(() => secondKey.fill(0));
+            if (!discussionKey) throw new Error('Expected the retained Discussion key to open');
+            try {
+                const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Comment after recovery' }] };
+                const reply = { localId: randomUUID(), content, mentionedAccountIds: [] };
+                const url = DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', second.discussionId);
+                const post = await app.inject({ method: 'POST', url, headers: reopenedHeaders, payload: {
+                    ...reply, content: { t: 'encrypted', c: await seal(content, discussionKey) },
+                    requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: deriveDiscussionMutationEqualityTagV1({
+                        dataKey: discussionKey, canonicalIntent: serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...reply }),
+                    }) },
+                } });
+                expect(post.statusCode, post.body).toBe(200);
+                const { message } = DiscussionPostResponseV1Schema.parse(post.json());
+                expect(message.content.t).toBe('encrypted');
+                if (message.content.t === 'encrypted') expect(await open(message.content.c, discussionKey)).toEqual(content);
+            } finally { discussionKey.fill(0); }
 
             const task = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId, key: `todo.${first.address.taskId}` } } });
             await db.taskKeyEnvelope.delete({ where: { taskId_recipientAccountId: { taskId: task.id, recipientAccountId: accountId } } });
