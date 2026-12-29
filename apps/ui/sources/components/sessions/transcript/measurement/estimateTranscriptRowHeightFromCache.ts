@@ -16,6 +16,7 @@ import {
     resolvePendingMessageGapPx,
     resolvePendingQueueScrollMaxHeightPx,
     resolvePendingMessageActionBandPx,
+    shouldClipPendingMessageText,
 } from '@/components/sessions/pending/pendingQueueContentClipping';
 import { resolveTranscriptUtteranceIdentity } from '@/components/sessions/transcript/motion/transcriptFreshnessGate';
 import { resolveMessageStructuredReferences } from '@/components/sessions/transcript/references/messageStructuredReferences';
@@ -363,15 +364,12 @@ const PENDING_QUEUE_SCROLL_MAX_HEIGHT_PX = PENDING_QUEUE_MAX_HEIGHT_PX;
 /** `transcriptPendingMessageCollapsedLines` account default — the clamp a tombstone always paints. */
 const PENDING_QUEUE_COLLAPSED_LINES = PENDING_MESSAGE_COLLAPSED_LINES;
 
-function estimatePendingQueueTextPx(
-    message: Pick<PendingMessage, 'id' | 'text' | 'displayText' | 'localId' | 'createdAt' | 'rawRecord' | 'accountActor'>,
-    textLineHeightPx: number,
-    maxLines?: number,
-): number {
-    // The string the block renders (`PendingMessagesTranscriptBlock`); a message with a distinct
-    // display form is otherwise sized from text it never paints.
-    const rendered = prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '';
-    const lines = estimateWrappedLineCount(rendered);
+function readEstimatedPendingText(message: PendingMessage): string {
+    return prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '';
+}
+
+function estimatePendingQueueTextPx(text: string, textLineHeightPx: number, maxLines?: number): number {
+    const lines = estimateWrappedLineCount(text);
     return (maxLines === undefined ? lines : Math.min(lines, maxLines)) * textLineHeightPx;
 }
 
@@ -409,7 +407,9 @@ function estimatePendingQueueRowPx(
             scrollContentPx += estimatePendingFollowNoticeHeightPx(row, platformIsWeb, row.queueLength > 1)
                 + (lines - 1) * HAPPIER_TYPE_SCALE.label.lineHeight;
         } else {
-            scrollContentPx += PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(pendingMessage, textLineHeightPx)
+            const text = readEstimatedPendingText(pendingMessage);
+            const maxLines = shouldClipPendingMessageText(row, index, text) ? PENDING_QUEUE_COLLAPSED_LINES : undefined;
+            scrollContentPx += PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(text, textLineHeightPx, maxLines)
                 + estimatePendingQueueMediaPx(pendingMessage);
         }
         // No delivery state adds height: a blocked reason reads on the row's one status line (CALM-1110),
@@ -425,7 +425,7 @@ function estimatePendingQueueRowPx(
             const content = resolvePendingMessageContentPresentation(discardedMessage);
             scrollContentPx += (content.isHostInput ? estimatePendingFollowNoticeBodyHeightPx(content.needsYou)
                 + (content.followInput ? 0 : (estimateWrappedLineCount((discardedMessage.displayText ?? discardedMessage.text) ?? '') - 1) * HAPPIER_TYPE_SCALE.label.lineHeight)
-                : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(discardedMessage, textLineHeightPx, PENDING_QUEUE_COLLAPSED_LINES)
+                : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(readEstimatedPendingText(discardedMessage), textLineHeightPx, PENDING_QUEUE_COLLAPSED_LINES)
                     + estimatePendingQueueMediaPx(discardedMessage))
                 + resolvePendingMessageGapPx({
                     isLastInScrollContent: discardedIndex === item.discardedMessages.length - 1,

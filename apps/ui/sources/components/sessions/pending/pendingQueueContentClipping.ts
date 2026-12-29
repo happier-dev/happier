@@ -54,6 +54,7 @@ import { paintsPendingMessageActionRow, type PendingMessagePresentation } from '
 
 export const PENDING_QUEUE_MAX_HEIGHT_PX = 80;
 export const PENDING_MESSAGE_COLLAPSED_LINES = 2;
+const PENDING_MESSAGE_COLLAPSE_THRESHOLD_CHARS = 160;
 
 
 export type PendingQueueMessagePresentation = 'head' | 'backlog';
@@ -121,6 +122,16 @@ export function resolvePendingQueueMessagePresentation(index: number): PendingQu
  */
 export function clampsPendingMessageLines(presentation: PendingQueueMessagePresentation): boolean {
     return presentation === 'backlog';
+}
+
+export function shouldClipPendingMessageText(
+    row: Pick<PendingMessagePresentation, 'isHostInput' | 'quotedAnswer'>,
+    index: number,
+    text: string,
+): boolean {
+    return !row.isHostInput && !row.quotedAnswer
+        && clampsPendingMessageLines(resolvePendingQueueMessagePresentation(index))
+        && text.trim().length >= PENDING_MESSAGE_COLLAPSE_THRESHOLD_CHARS;
 }
 
 /** `userMessageWrapper.paddingBottom` for one pending row: separation only when a row follows it. */

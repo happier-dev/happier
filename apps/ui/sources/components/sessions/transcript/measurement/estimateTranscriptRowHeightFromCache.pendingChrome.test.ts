@@ -81,17 +81,24 @@ describe('pending-queue estimate is chrome-aware', () => {
             .toBeCloseTo(ONE_SHORT_PENDING_MESSAGE_NATIVE_PX, 1);
     });
 
+    it('estimates long text in an unopened backlog at its clipped height', () => {
+        const head = pendingMessage({ id: 'head', text: 'next up' });
+        const backlog = pendingMessage({ id: 'backlog', text: 'b'.repeat(160) });
+        expect(estimatePendingQueue([head, { ...backlog, text: 'b'.repeat(900) }]))
+            .toBe(estimatePendingQueue([head, backlog]));
+    });
+
     it('never exceeds the block header plus its own scroll cap, however long the queue is', () => {
         const bounded = PENDING_QUEUE_HEADER_PX + PENDING_QUEUE_CAP_PX + PENDING_MESSAGE_ACTION_ROW_PX;
 
         expect(estimatePendingQueue([
-            pendingMessage({ id: 'p1', text: 'a'.repeat(300) }),
-            pendingMessage({ id: 'p2', text: 'b'.repeat(300) }),
+            pendingMessage({ id: 'p1', source: 'server_pending', text: 'a'.repeat(500) }),
+            pendingMessage({ id: 'p2', source: 'server_pending', text: 'b'.repeat(300) }),
         ])).toBeCloseTo(bounded, 1);
         expect(estimatePendingQueue([
-            pendingMessage({ id: 'p1', text: 'a'.repeat(300) }),
-            pendingMessage({ id: 'p2', text: 'b'.repeat(300) }),
-            pendingMessage({ id: 'p3', text: 'c'.repeat(300) }),
+            pendingMessage({ id: 'p1', source: 'server_pending', text: 'a'.repeat(500) }),
+            pendingMessage({ id: 'p2', source: 'server_pending', text: 'b'.repeat(300) }),
+            pendingMessage({ id: 'p3', source: 'server_pending', text: 'c'.repeat(300) }),
         ])).toBeCloseTo(bounded, 1);
     });
 

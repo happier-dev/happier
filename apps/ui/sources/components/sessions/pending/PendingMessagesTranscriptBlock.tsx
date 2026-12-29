@@ -76,7 +76,7 @@ import {
     type PendingMessagesPresentationByRecipient,
 } from './pendingMessageVisualState';
 import {
-    clampsPendingMessageLines,
+    shouldClipPendingMessageText,
     PENDING_QUEUE_TOP_INSET_PX,
     PENDING_QUEUE_SCROLL_PADDING_TOP_PX,
     PENDING_QUEUE_MESSAGE_GAP_PX,
@@ -374,7 +374,6 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 
     const maxHeightPx = PENDING_QUEUE_MAX_HEIGHT_PX;
     const expandedMaxHeightPx = 520;
-    const collapseThresholdChars = 160;
     const collapsedLines = PENDING_MESSAGE_COLLAPSED_LINES;
     const reorderEstimatedRowHeightPx = 72;
 
@@ -692,10 +691,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const { quotedAnswer } = presentation;
         // The head is the next message to be processed: it keeps the shape it will cross over in.
         const messagePresentation = resolvePendingQueueMessagePresentation(index);
-        // A quoted answer brings its own fold.
-        const isCollapsible = !presentation.isHostInput && !quotedAnswer && clampsPendingMessageLines(messagePresentation)
-            && collapseThresholdChars > 0
-            && text.length >= collapseThresholdChars;
+        const isCollapsible = shouldClipPendingMessageText(presentation, index, text);
         // No trailing gap under the last row in the scroll content: that 8px is separation from the
         // row BELOW, and carrying it made the crossover a DOWNWARD step (see the owner module).
         const messageGapPx = resolvePendingMessageGapPx({
@@ -1260,7 +1256,6 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         lastShownPendingIndex,
         props.onPaintedUtteranceBubbleMeasured,
         hoveredMessageId,
-        collapseThresholdChars,
         collapsedLines,
         expandedMessageIds,
         handleEdit,
