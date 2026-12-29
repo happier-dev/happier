@@ -281,17 +281,20 @@ describe('Machine access through the real Action front door', () => {
         } finally { socket.mockRestore(); await home.dispose(); }
     });
 
-    it("says a manager's change isn't finished when this sign-in has no keys to ask the computer with", async () => {
+    it.each([
+        ['a manager', 'alice'],
+        ['the owner', 'mona'],
+    ])("says a change by %s isn't finished when this sign-in has no keys", async (_who, custodianId) => {
         const accountId = 'mona';
         const machineId = 'machine';
         const principal = { kind: 'account', accountId: 'bob' } as const;
         const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://keyless-manager.test', accountId,
-            serverIdentityId: 'srv_keyless_manager' }],
+            serverIdentityId: 'srv_keyless_manager', credentials: { token: createAccountTokenForTests(accountId) } }],
             route: request => {
                 if (request.path === '/v1/machines/machine') return Response.json({ machine: { id: machineId, installationId: 'installation',
                     metadata: 'sealed', metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, storageMode: 'e2ee',
-                    access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'e2ee',
-                        accessState: 'key_pending', reason: 'encryption_setup_required' },
+                    access: { custodian: { accountId: custodianId, displayName: 'Alice' }, role: 'manage', resourceMode: 'e2ee',
+                        accessState: 'key_pending', reason: 'recipient_key_pending' },
                 } });
                 if (request.path !== '/v1/machines/machine/access') return undefined;
                 return Response.json({ kind: 'saved', grant: { machineId, principal, level: 'view' }, readiness: 'key_pending', canPrepareKeys: false });

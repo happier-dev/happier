@@ -623,9 +623,14 @@ describe('Machine access headless Action transport', () => {
           error: 'Sharing is incomplete. Retry the same operation.', effectAttempted: true });
       expect((await read())?.use?.accountIds).toEqual(['bob']);
       metadataWriteAvailable = true;
+      // Without the owner's keys the computer keeps the older share, so the answer can't be "saved".
+      const keyless = createAccountServerActionDeps({ token, credentials: { token, encryption: null },
+        serverId: 'home', serverIdentityId, serverHttpBaseUrl });
+      expect(await keyless.machineAccessAction!({ actionId: 'machines.access.grant.set', input: { ...target, principal, level: 'admin' }, context }))
+        .toMatchObject({ ok: false, errorCode: 'machine_owner_share_write_incomplete', effectAttempted: true });
       expect(await deps.machineAccessAction!({ actionId: 'machines.access.grant.remove', input: { ...target, principal }, context })).toMatchObject({ kind: 'removed' });
       expect(await read()).toBeNull();
-      expect(state).toEqual(['admin', 'view', 'admin', 'removed']);
+      expect(state).toEqual(['admin', 'view', 'admin', 'admin', 'removed']);
     } finally { await socket.close(); }
   });
 

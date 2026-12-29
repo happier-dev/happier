@@ -62,7 +62,8 @@ export async function publishMachineOwnerShareChange(params: Readonly<{
             serverId: scope.serverId, accountId: scope.accountId, machineId, method: RPC_METHODS.MACHINES_OWNER_SHARE_CHANGE, payload, signal,
         })).status;
     }
-    if (!encryption || !homeId) return 'not_required';
+    // The computer keeps deciding by the older record, so this isn't finished.
+    if (!encryption || !homeId) return 'locked';
     if (!observed.installationId || observed.access.accessState !== 'ready') return 'unavailable';
     const identity = { homeId, machineId, installationId: observed.installationId, accountId: scope.accountId };
     const owner = await resolveScopedMachineContentKeyPreparation({ serverId: scope.serverId,

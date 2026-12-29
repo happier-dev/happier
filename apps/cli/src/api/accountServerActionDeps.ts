@@ -1625,7 +1625,8 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
         const { readCliMachineOwnerShareMaterial } = await import('@/api/machine/machineOwnerShareMaterial');
         const material = readCliMachineOwnerShareMaterial(credentials, serverHttpBaseUrl, signal);
-        if (!material || !serverIdentityId) return;
+        // The computer keeps deciding by the older record, so this isn't finished.
+        if (!material || !serverIdentityId) return 'locked';
         const { installationId } = machine;
         if (!installationId) return 'unavailable';
         const { createAccountServerMachineMetadataClient } = await import('@/api/machine/accountServerMachineMetadata');
