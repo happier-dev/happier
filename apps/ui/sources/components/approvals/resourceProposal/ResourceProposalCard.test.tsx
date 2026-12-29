@@ -1528,6 +1528,71 @@ describe('resource proposal card', () => {
     expect(reopened.findByTestId('resource-proposal-retry-receipt-batch-retry')).toBeTruthy();
   });
 
+  it('updates Undo on mounted original and retry receipts after Storage puts entries back', async () => {
+    const { machineStorageStore } = await import('@/sync/domains/machines/storage/machineStorageStore');
+    const result = (batchId: string, entryIds: string[], itemIds: string[]) => PileApplyResultV1Schema.parse({
+      batchId, mode: 'trash', inTrashBytes: GB, freedBytes: 0, trashEntryIds: entryIds,
+      outcomes: itemIds.map(itemId => ({ itemId, status: 'moved' })),
+    });
+    const first = result('original-batch', ['first', 'second'], ['wt-merged', 'node-modules']);
+    const retry = result('retried-batch', ['retried'], ['old-wt']);
+    const restoredIds = new Set<string>();
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) {
+        return MachineStorageCategoryListResultV1Schema.parse({
+          revision: restoredIds.size + 1, sizedAt: 1, categoryId: 'trash', items: [],
+          trashEntries: [first, retry].flatMap(batch => batch.trashEntryIds!
+            .filter(entryId => !restoredIds.has(entryId)).map(entryId => ({
+              entryId, batchId: batch.batchId, volumeId: 'disk', originalPath: `/cache/${entryId}`,
+              title: entryId, size: size(GB), movedAt: 1, movedBy: { accountId: 'account-1', kind: 'person' },
+              emptiesAt: null, restorable: true,
+            }))),
+        });
+      }
+      if (isActivitySnapshot(call)) return activitySnapshot({
+        entries: [...restoredIds].map(entryId => ({
+          v: 1, id: `${entryId}-trash_moved`, kind: 'trash_moved', at: 1, undoneAt: 5,
+          rule: 'approved_proposal', outcome: 'done', attribution: { kind: 'unknown' },
+        })),
+        counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: restoredIds.size + 1,
+      });
+      if (call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE) {
+        const { entryIds } = call.payload as { entryIds: string[] };
+        for (const entryId of entryIds) restoredIds.add(entryId);
+        return { outcomes: entryIds.map(entryId => ({ entryId, status: 'restored' })) };
+      }
+      return boundary(call);
+    });
+    const request = proposal({ status: 'executed', updatedAtMs: 3,
+      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+      execution: { executedAtMs: 3, ok: true, result: {
+        ...first, outcomes: [...first.outcomes, { itemId: 'old-wt', status: 'failed', reason: { code: 'operation_failed' } }],
+      } },
+      storageRetryResults: [retry] });
+    const screen = await render(request);
+    const undoButtons = () => screen.findAllHostsByTestId('machine-storage-pile-undo');
+    const putBackFromStorage = async (entryId: string) => {
+      await act(async () => {
+        expect(await machineStorageStore.restoreTrash({
+          serverId: PROPOSAL_HOME_SCOPE, machineId: MACHINE, expectedAccountId: 'account-1', entryIds: [entryId],
+        })).toMatchObject({ ok: true });
+      });
+    };
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain('machineStorage.pile.inTrash(count=2)');
+      expect(undoButtons()).toHaveLength(2);
+    });
+    await putBackFromStorage('first');
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('machineStorage.pile.inTrash(count=2)'));
+    await putBackFromStorage('retried');
+    await vi.waitFor(() => expect(undoButtons()).toHaveLength(1));
+    await pressTestInstanceAsync(undoButtons()[0]!, 'remaining original entry Undo');
+    await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-restored')).toBeTruthy());
+    expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE).at(-1)?.payload).toMatchObject({ entryIds: ['second'] });
+    expect(undoButtons()).toHaveLength(0);
+  });
+
   it('keeps the retry receipt and the unresolved rows when Undo puts the original batch back (RV-A2-F2)', async () => {
     const result = PileApplyResultV1Schema.parse({ batchId: 'batch-1', mode: 'trash', inTrashBytes: GB, freedBytes: 0,
       trashEntryIds: ['entry-wt-merged'],

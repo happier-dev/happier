@@ -9,6 +9,7 @@ import { resolveApprovalReplayRoute } from '@/sync/ops/actions/approvalReplayRou
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { executeMachineProcessesActionV1 } from '@/sync/domains/machines/processes/machineProcessesActions';
 import { fetchMachineGuardViewViaAction } from '@/sync/domains/machines/guard/machineGuardRpc';
+import { isStorageTrashReceiptSettled } from '@/sync/domains/machines/storage/trashReceipt';
 import { useTrashReceiptSources } from '@/sync/domains/machines/storage/useTrashReceiptSources';
 import type { StoragePileBar } from '@/components/machines/storage/storagePileModel';
 import { checkMachineStorageItemsViaAction } from '@/sync/domains/machines/storage/machineRpc';
@@ -378,26 +379,26 @@ export function useResourceProposalCheck(
   const [trashReceipts, setTrashReceipts] = React.useState<ReadonlyMap<string, ResourceProposalTrashReceipt>>(() => new Map());
   const trashActions = useResourceProposalTrashActions(receiptSources.scope, trashReceipts, setTrashReceipts);
   React.useEffect(() => {
-    if (!model || receiptResults.length === 0) return;
-    // Reopening refreshes the approval snapshot: retry failed reads, not settled outcomes.
-    // A retry also adds its own receipt without overwriting earlier settled batches.
-    const pendingResults = receiptResults.filter(result => !trashReceipts.has(result.batchId)
-      || trashReceipts.get(result.batchId)?.kind === 'checking'
-      || trashReceipts.get(result.batchId)?.kind === 'unavailable');
-    if (pendingResults.length === 0) return;
-    if (receiptScope && !receiptSources.unavailable && !receiptSources.ready) {
-      const missing = pendingResults.filter(result => !trashReceipts.has(result.batchId));
-      if (missing.length) setTrashReceipts(current => new Map([...current,
-        ...missing.map(result => [result.batchId, { kind: 'checking' } as ResourceProposalTrashReceipt] as const)]));
-      return;
-    }
-    const { entries, activity } = receiptSources;
-    setTrashReceipts(current => new Map([...current, ...pendingResults.map(result => [result.batchId,
-      receiptScope && !receiptSources.unavailable && entries && activity
-        ? deriveResourceProposalTrashReceipt(result, entries, activity)
-        : { kind: 'unavailable' } as ResourceProposalTrashReceipt] as const)]));
-  }, [model?.machineId, serverId, receiptResults, receiptScope, receiptSources.ready,
-    receiptSources.unavailable, receiptSources.entries, receiptSources.activity]);
+    if (receiptResults.length === 0) return;
+    const { entries, activity, ready, unavailable } = receiptSources;
+    const waiting = receiptScope && !unavailable && !ready;
+    setTrashReceipts(current => {
+      let updated: Map<string, ResourceProposalTrashReceipt> | undefined;
+      for (const result of receiptResults) {
+        const previous = current.get(result.batchId);
+        if (previous?.kind === 'ready' && (isStorageTrashReceiptSettled(previous) || waiting || !entries || !activity || unavailable)) continue;
+        const next: ResourceProposalTrashReceipt = waiting
+          ? { kind: 'checking' }
+          : receiptScope && !unavailable && entries && activity
+            ? deriveResourceProposalTrashReceipt(result, entries, activity, previous?.kind === 'ready' ? previous : undefined)
+            : { kind: 'unavailable' };
+        if (next === previous || (next.kind !== 'ready' && next.kind === previous?.kind)) continue;
+        updated ??= new Map(current);
+        updated.set(result.batchId, next);
+      }
+      return updated ?? current;
+    });
+  }, [receiptResults, receiptScope, receiptSources.ready, receiptSources.unavailable, receiptSources.entries, receiptSources.activity]);
 
   const runCheck = React.useCallback(
     (acknowledged: boolean) => {
