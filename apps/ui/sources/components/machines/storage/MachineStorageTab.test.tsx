@@ -413,7 +413,9 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(title));
         unavailable = false;
         const errorCard = screen.root.findAllByType(SurfaceStateCard).find(card => card.props.title === title);
-        await act(async () => { errorCard!.props.action.onPress(); });
+        const retry = errorCard?.props.action;
+        if (!retry) throw new Error('Expected the local history retry action');
+        await act(async () => { retry.onPress(); });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(row.title));
         expect(screen.getTextContent()).not.toContain(title);
     });
