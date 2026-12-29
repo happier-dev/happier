@@ -265,7 +265,7 @@ function sectionTitle(section: ServiceRowSection, machineName: string | null): s
         case 'running':
             return t('localServices.pane.sectionRunning');
         case 'failed':
-            return t('localServices.pane.sectionFailed');
+            return t('localServices.rowStatus.failed');
         case 'ready':
             return t('localServices.pane.sectionReady');
         case 'elsewhere':

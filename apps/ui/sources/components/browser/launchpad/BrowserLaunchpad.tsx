@@ -178,7 +178,7 @@ function titleForSection(section: BrowserLaunchpadSection): string {
             return t('browserLaunchpad.sections.running');
         // The workspace's declared Services that are not running: Local services' own section names.
         case 'failed':
-            return t('localServices.pane.sectionFailed');
+            return t('localServices.rowStatus.failed');
         case 'ready':
             return t('localServices.pane.sectionReady');
         case 'plugin':

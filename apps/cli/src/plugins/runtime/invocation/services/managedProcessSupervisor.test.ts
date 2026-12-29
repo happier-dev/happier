@@ -985,6 +985,60 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         },
     );
 
+    it.skipIf(process.platform === 'win32').each([
+        ['exit zero', 'stopped'],
+        ['signal', 'failed'],
+    ] as const)('settles an established Project dev server after %s', async (termination, expectedState) => {
+        await withTempDir('project-dev-server-exit-', async (directory) => {
+            const finish = join(directory, 'finish');
+            const workspace = { id: 'dev-workspace', serverId: 'server-one', machineId: 'machine-one',
+                rootPath: directory, createdAtMs: 1 };
+            const owner = createManagedServicesOwner({
+                processSupervisorHost: createProductionManagedServiceProcessSupervisorHost({}),
+                projectServiceStateDirectory: directory,
+                dependencies: () => { throw new Error('Project final tuples do not resolve managed dependencies'); },
+                resolveScope: () => null,
+            });
+            const service = await owner.superviseProject({
+                kind: 'workspace',
+                workspace, declaration: { workspaceRefId: workspace.id, selection: { kind: 'manifest', name: 'dev' } },
+                cwd: directory, requester: { serverId: workspace.serverId, accountId: 'requester-one',
+                    machineId: workspace.machineId, installationId: 'installation-one' },
+                serviceId: 'project-dev-server-exit', specIdentity: 'reviewed-service-effect', isCurrent: () => true,
+                processSpec: { mode: { kind: 'managedSpawn', endpointNone: true,
+                    endpointDetection: { kind: 'detectAfterLaunch', minimumConfidence: 'high' } },
+                watchdog: { intervalMs: 500, missedIntervals: 2 } },
+                authorizeLaunch: async () => ({
+                    command: process.execPath,
+                    args: ['-e', `
+                        const fs = require('node:fs');
+                        const server = require('node:http').createServer((_request, response) => response.end('ready'));
+                        server.listen(0, '127.0.0.1');
+                        const trigger = setInterval(() => {
+                            if (!fs.existsSync(process.argv[1])) return;
+                            clearInterval(trigger);
+                            if (process.argv[2] === 'signal') process.kill(process.pid, 'SIGTERM');
+                            else server.close();
+                        }, 20);
+                    `, finish, termination],
+                    env: {}, release: async () => undefined,
+                }),
+            });
+            try {
+                await vi.waitFor(() => expect(service.snapshot()).toMatchObject({
+                    state: 'running', baseUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/u),
+                }), { timeout: 10_000 });
+                await filesystemBoundary.writeFile(finish, '');
+                await vi.waitFor(() => expect(service.snapshot().state).toBe(expectedState));
+                expect(service.snapshot().diagnostics.some(diagnostic =>
+                    diagnostic.details && 'establishmentFailure' in diagnostic.details,
+                )).toBe(false);
+            } finally {
+                await service.dispose();
+            }
+        });
+    });
+
     it.skipIf(process.platform === 'win32')('preserves observed failure facts when a URL-less managed service target cannot start', async () => {
         const supervisor = createProductionManagedServiceProcessSupervisorHost({}).bind({ kind: 'project', isOccurrenceCurrent: () => true });
         const outcome = await supervisor.supervise({ id: 'missing-managed-executable',

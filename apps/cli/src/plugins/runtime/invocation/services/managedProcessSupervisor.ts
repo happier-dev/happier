@@ -1333,11 +1333,18 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 }
                 if (observesRequestOutages && snapshot.state === 'unhealthy') return;
                 const observed = result.termination.observed;
+                // A Project dev server can publish an observed endpoint without a health probe.
+                const established = scope.kind === 'project' && snapshot.state !== 'starting'
+                    && (snapshot.baseUrl !== null || snapshot.lastHealthyAtMs !== null);
+                if (established && observed.kind === 'exit' && observed.exitCode === 0) {
+                    void cleanup().catch(() => setUnhealthy('plugin_managed_server_termination_incomplete'));
+                    return;
+                }
                 const message = processFailureMessage(result);
                 setUnhealthy('plugin_managed_server_process_exited', {
                     ...(observed.kind === 'failed' ? observed.diagnostic
                         : { details: { spawnFailure: classifySpawnFailure(undefined),
-                            ...(scope.kind === 'project' && snapshot.state !== 'starting'
+                            ...(scope.kind === 'project' && snapshot.state !== 'starting' && !established
                                 ? { establishmentFailure: { cause: 'process_exited', ...processExitEvidence(observed) } }
                                 : {}) } }),
                     ...(message ? { message } : {}),
