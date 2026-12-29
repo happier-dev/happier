@@ -17118,13 +17118,17 @@ class Sync {
             if (id !== scope.scope.sessionId) return;
         }
         if (parseSessionDraftSocketWake(update)) {
-            const capturedScope = getActiveServerAccountScope();
-            if (!capturedScope) return;
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) return;
             fireAndForget(materializeSessionDraftSocketWake({
                 payload: update,
-                capturedScope,
+                capturedScope: accountLifetime.scope,
                 readActiveScope: getActiveServerAccountScope,
                 materializeExact: materializeExactSessionDraft,
+            }).catch(error => {
+                // Both wakes can share the failed read. Let the durable cursor replay it.
+                if (accountLifetime.isCurrent()) this.requestChangesCatchUp();
+                throw error;
             }), { tag: 'Sync.handleSessionDraftSocketWake' });
             return;
         }
