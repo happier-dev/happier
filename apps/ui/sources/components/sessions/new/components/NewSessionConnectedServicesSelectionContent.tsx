@@ -159,7 +159,7 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
     }, [profileOptionsByServiceId, props.supportedServiceIds]);
 
     const { snapshotsByKey: quotaSnapshotsByKey, errorsByKey: quotaErrorsByKey, usageRecordIdsByKey } =
-        useConnectedServiceQuotaBadgeState(requestedProfiles, { fetchPolicy: 'cache_only' });
+        useConnectedServiceQuotaBadgeState(requestedProfiles, { fetchPolicy: 'once' });
     const quotaPaceReadingsByKey = React.useMemo(() => Object.fromEntries(
         Object.entries(usageRecordIdsByKey).map(([key, recordId]) =>
             [key, readUsagePaceReading(quotaSnapshotsByKey[key], recordId, Boolean(quotaErrorsByKey[key]))]),

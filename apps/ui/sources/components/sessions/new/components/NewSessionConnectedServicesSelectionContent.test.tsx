@@ -49,7 +49,7 @@ describe('NewSessionConnectedServicesSelectionContent', () => {
         expect(screen.findByType(SelectionList).props.heightBehavior).toBe('measuredToMaxHeight');
     });
 
-    it('keeps a novel qualified service key intact for cache-only quota rows', async () => {
+    it('keeps a novel qualified service key intact and reads its stored usage once on opening', async () => {
         useConnectedServiceQuotaBadgesMock.mockClear();
 
         await renderScreen(<NewSessionConnectedServicesSelectionContent
@@ -74,6 +74,6 @@ describe('NewSessionConnectedServicesSelectionContent', () => {
                 service: { pluginId: 'acme.review', localId: 'reviewer-service' }, accountId: 'work',
             } }),
         ]);
-        expect(options).toEqual({ fetchPolicy: 'cache_only' });
+        expect(options).toEqual({ fetchPolicy: 'once' });
     });
 });
