@@ -37,7 +37,7 @@ describe('scoped managed preflight service', () => {
   it.skipIf(process.platform !== 'linux').for([
     ['Session host', { kind: 'happier' }],
     ['Session runner', { kind: 'session', sessionId: 'running-session' }],
-  ] as const)('keeps the server of a %s when the daemon dies and ends it when that process dies', async ([, owner], context) => {
+  ] as const)('keeps the server of a %s when the daemon dies and ends it when that process dies', { timeout: 70_000 }, async ([, owner], context) => {
     const { systemdRun, systemctl } = userScopeTools(context);
 
     await withTempDir('happier-service-runner-death-', async directory => {
@@ -115,12 +115,12 @@ describe('scoped managed preflight service', () => {
         }
       }
     });
-  }, 70_000);
+  });
 
   it.skipIf(process.platform !== 'linux').for([
     ['a Happier scope', true],
     ['another user unit', false],
-  ] as const)('ends an active preflight server and the server of a Run when the daemon in %s dies', async ([, happierScope], context) => {
+  ] as const)('ends an active preflight server and the server of a Run when the daemon in %s dies', { timeout: 70_000 }, async ([, happierScope], context) => {
     const { systemdRun, systemctl } = userScopeTools(context);
 
     await withTempDir('happier-preflight-daemon-death-', async directory => {
@@ -186,7 +186,7 @@ describe('scoped managed preflight service', () => {
         }
       }
     });
-  }, 70_000);
+  });
 
   it('leaves zero live children after three catalog probes and daemon-owner disposal', async () => {
     const f = await fixture();

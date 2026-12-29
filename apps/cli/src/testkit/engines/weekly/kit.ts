@@ -174,7 +174,7 @@ export async function withReal(kind: Kind, name: string, act: (real: Real) => Pr
       if (kind === 'grok') return await (await import('../../../../../../packages/plugins/grok/src/agent/runtime/factory.ts')).createGrokAgentRuntime(identity);
       if (kind === 'fx') return await (await import('../../../../../../packages/plugins/fx/src/agent/runtime/factory.ts')).createFxAgentRuntime(identity);
       if (kind === 'codebuddy') return await (await import('../../../../../../packages/plugins/codebuddy/src/agent/runtime/factory.ts')).createCodeBuddyAgentRuntime(identity);
-      if (kind === 'goose') return await (await import('../../../../../../packages/plugins/custom-acp/src/agent/runtime/factory.ts')).createCustomAcpAgentRuntime(identity);
+      if (kind === 'goose') return await (await import('../../../../../../packages/plugins/custom-acp/src/agent/runtime/factory.ts')).createCustomAcpAgentRuntime();
       if (kind === 'gemini') return await (await import('../../../../../../packages/plugins/gemini/src/agent/runtime/factory.ts')).createGeminiAgentRuntime(identity);
       if (kind === 'codex') return await (await import('../../../../../../packages/plugins/codex/src/agent/runtime/engine.ts')).createCodexAgentRuntime(identity);
       if (kind === 'pi') return await (await import('../../../../../../packages/plugins/pi/src/agent/runtime/engine.ts')).createPiAgentRuntime(identity);
@@ -190,14 +190,16 @@ export async function withReal(kind: Kind, name: string, act: (real: Real) => Pr
     const raw: any[] = []; const opens: any[] = []; const asFork: { source: null | object } = { source: null };
     const inputFiles = { readVerifiedImage: async () => ({ url: `data:image/png;base64,${picture.next!.base64}`, mimeType: 'image/png', filename: 'dot.png' }) };
     const bound = (target: any, change: Record<string, any>): any => new Proxy({}, { has: (_, k) => k in target, get(_, k) { const v = Reflect.get(target, k, target); return k in change ? change[k as string](v) : typeof v === 'function' ? v.bind(target) : v; } });
-    { const inner = runtime.sessions.open; (engine as any).runtime = { ...runtime, sessions: { ...runtime.sessions, open: async (request: any, context: any) => {
+    const { sessions } = runtime;
+    if (!sessions) throw new Error(`${kind} opens no Session`);
+    { const inner = sessions.open; (engine as any).runtime = { ...runtime, sessions: { ...sessions, open: async (request: any, context: any) => {
       let q = request; if (asFork.source && 'sessionId' in request) { const { providerSessionId: _p, strictNativeResumeIdentity: _s, startupInstructions: _i, ...rest } = request; q = { ...rest, kind: 'fork', source: asFork.source }; asFork.source = null; }
       if (setup.mcpServers) q = { ...q, mcpToolPolicy: { ...q.mcpToolPolicy, ...Object.fromEntries(Object.keys(setup.mcpServers).map(n => [n, { unlisted: 'ask', tools: {} }])) }, mcpServers: { ...q.mcpServers, ...setup.mcpServers } };
-      opens.push(q); const session = await inner.call(runtime.sessions, q, context); raw.push(session);
+      opens.push(q); const session = await inner.call(sessions, q, context); raw.push(session);
       // Home says of a person's own message in their own Session that it is the present owner's; the fixture leaves that out.
       if (!('sessionId' in request)) return session; const send = session.send.bind(session); return bound(session, { send: () => async (m: any, ...rest: any[]) => { return send({ ...m, verifiedPresentOwner: true }, ...rest); } }); } } }; }
-    if (setup.pictures) (engine as any).runtime = { ...runtime, sessions: { ...runtime.sessions, open: async (request: any, context: any) => {
-      const session = await runtime.sessions.open(request, context.session ? { ...context, session: { ...context.session, services: { ...context.session.services, inputFiles } } } : context);
+    if (setup.pictures) (engine as any).runtime = { ...runtime, sessions: { ...sessions, open: async (request: any, context: any) => {
+      const session = await sessions.open(request, context.session ? { ...context, session: { ...context.session, services: { ...context.session.services, inputFiles } } } : context);
       return bound(session, { send: (send: any) => (q: any, ...rest: any[]) => send.call(session, picture.next ? { ...q, input: { ...q.input, structuredInput: { v: 1, imageInputs: [ACP.includes(kind) ? { id: 'p1', kind: 'image', url: `data:image/png;base64,${picture.next.base64}`, mimeType: 'image/png', provenance: { kind: 'sessionAttachmentUpload' } } : kind === 'codex' ? { id: 'p1', kind: 'image', url: 'https://picture.invalid/dot.png', mimeType: 'image/png' } : { id: 'p1', kind: 'localImage', path: 'dot.png', mimeType: 'image/png' }] } } } : q, ...rest) });
     } } };
     // The App's status line comes from progress events, which are no transcript rows.
@@ -287,7 +289,7 @@ export function view(c: EngineConversation): string[] {
   const asks = Object.values(agentState.requests ?? {}).map((r: any) => `ASK ${r.tool} ${JSON.stringify(r.arguments)?.slice(0, 200)}`);
   return [...out, ...asks];
 }
-export const names = (frames: any[]) => { const out: string[] = []; for (const f of frames) { const n = f.type ? `${f.type}${f.subtype ? `/${f.subtype}` : ''}` : f.method ?? (f.id !== undefined ? `reply#${f.id}${f.error ? '!' : ''}` : '?'); const last = out.at(-1); if (last?.split(' x')[0] === n) out[out.length - 1] = `${n} x${Number(last.split(' x')[1] ?? 1) + 1}`; else out.push(n); } return out.join(', '); };
+export const names = (frames: any[]) => { const out: string[] = []; for (const f of frames) { const n = f.type ? `${f.type}${f.subtype ? `/${f.subtype}` : ''}` : f.method ?? (f.id !== undefined ? `reply#${f.id}${f.error ? '!' : ''}` : '?'); const last = out.at(-1); if (last !== undefined && last.split(' x')[0] === n) out[out.length - 1] = `${n} x${Number(last.split(' x')[1] ?? 1) + 1}`; else out.push(n); } return out.join(', '); };
 
 /** Prints every change of what the person sees, with its time, until stopped. */
 export function follow(r: Real, c: EngineConversation & { readOutcomes?(): readonly unknown[] }) {
@@ -304,8 +306,9 @@ export function follow(r: Real, c: EngineConversation & { readOutcomes?(): reado
 /** The messages as the App reduces them, in its order. */
 export async function app(c: EngineConversation) {
   const { createReducer, projectSidechainMessages, reducer } = await import('@happier-dev/session-core/reducer');
+  const { AgentStateSchema } = await import('@happier-dev/session-core/state');
   const { rows, agentState, sidechainId } = c.readAppTranscriptSources(); const state = createReducer();
-  const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+  const { messages } = reducer(state, rows, AgentStateSchema.parse(agentState), [], { mainHistoryStartLoaded: true });
   const { compareTranscriptMessagesOldestFirst } = await import('../../../../../../packages/session-core/src/messages/transcriptOrdering');
   return [...(sidechainId ? projectSidechainMessages(state, sidechainId) : messages)].sort(compareTranscriptMessagesOldestFirst as never).map((m: any) => `${m.kind}: ${m.kind === 'tool-call' ? `${m.tool.name} ${m.tool.state} ${JSON.stringify(m.tool.input)?.slice(0, 120)} -> ${JSON.stringify(m.tool.result)?.slice(0, 160)}${m.children?.length ? ` children ${m.children.length}` : ''}` : (m.text ?? JSON.stringify(m.event ?? m)).slice(0, 300)}${m.meta?.happier ? ` META ${JSON.stringify(m.meta.happier).slice(0, 300)}` : ''}`);
 }

@@ -1400,7 +1400,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const parsed = ExecutionRunCancelTurnRequestSchema.parse(turn);
       const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
       if (!run) return executionRunNotFound();
-      const caller = actionOptions?.runtimeAccountContext;
+      const caller: RpcActionExecutorContext | undefined = actionOptions?.runtimeAccountContext;
       const signedSideQuestion = sessionId !== null && caller?.callerInputAuthorization?.binding.actionId === 'execution.run.cancel_turn';
       if ((run.intent === 'side_question' || signedSideQuestion) && !canControlSideQuestion(run, sessionId, caller)) {
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Only the person who asked can cancel this side question response' };
