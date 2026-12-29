@@ -1081,6 +1081,27 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
         }, { authentication: 'real' });
     }
 
+    function stubBrokerlessVercelFetch(providerFetch: typeof fetch) {
+        const fetchWithProjectTraffic: typeof fetch = async (input, init) => {
+            const url = new URL(String(input));
+            if ((init?.method ?? 'GET') === 'GET' && url.origin === 'https://api.vercel.com'
+                && url.pathname.startsWith('/v9/projects/prj_env-')
+                && url.searchParams.get('teamId') === 'team_exact'
+                && url.searchParams.get('rollbackInfo') === 'true') {
+                return Response.json({
+                    id: decodeURIComponent(url.pathname.slice('/v9/projects/'.length)),
+                    accountId: 'team_exact',
+                    autoAssignCustomDomains: true,
+                });
+            }
+            if (url.origin !== 'https://api.vercel.com' || !/^\/v(?:12|13)\/deployments(?:\/|$)/u.test(url.pathname)) {
+                throw new Error(`Unexpected provider request: ${init?.method ?? 'GET'} ${url.pathname}`);
+            }
+            return providerFetch(input, init);
+        };
+        vi.stubGlobal('fetch', fetchWithProjectTraffic);
+    }
+
     it('settles non-Broker thrown typed pre-submit refusals as failed with exact typed code preserved', async () => {
         await withBrokerlessHostedEnvironments(async ({ createBrokerlessEnv }) => {
             const envForbidden = await createBrokerlessEnv('env-refusal-403');
@@ -1095,7 +1116,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                     { error: { code: 'repo_not_found', action: 'Install GitHub App', message: 'Missing repo grant' } },
                     { status: 400 },
                 ));
-            vi.stubGlobal('fetch', providerFetch);
+            stubBrokerlessVercelFetch(providerFetch);
 
             const worker = startDeploymentWorker({ concurrency: 1 });
             try {
@@ -1131,7 +1152,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                     { error: { code: 'internal_server_error', message: 'Upstream failure' } },
                     { status: 500 },
                 ));
-            vi.stubGlobal('fetch', providerFetch);
+            stubBrokerlessVercelFetch(providerFetch);
 
             const worker = startDeploymentWorker({ concurrency: 1 });
             try {
@@ -1270,7 +1291,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 }
                 throw new Error(`Unexpected provider request: ${init?.method ?? 'GET'} ${pathname}`);
             });
-            vi.stubGlobal('fetch', providerFetch);
+            stubBrokerlessVercelFetch(providerFetch);
 
             const worker = startDeploymentWorker({ concurrency: 1 });
             try {
@@ -1497,7 +1518,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 }
                 throw new Error(`Unexpected provider request: ${method} ${urlString}`);
             });
-            vi.stubGlobal('fetch', providerFetch);
+            stubBrokerlessVercelFetch(providerFetch);
 
             const worker = startDeploymentWorker({ concurrency: 2 });
             try {
