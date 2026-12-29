@@ -9345,7 +9345,7 @@ and Agent work retain their lifetime. Reading continues through transcript navig
 with Stop available in the global Voice control.
 
 Field Dictation has separate `ui.voice_global.dictation.start`, `.finish`,
-`.cancel` and `.dismiss` operations. Focus the actual editable field or its
+`.cancel`, `.dismiss` and `.retry` operations. Focus the actual editable field or its
 Dictation control, then read its opaque commands with `ui.current_context.read`.
 `ui.current_context.command.invoke` delegates each command to the same typed
 Dictation Action; direct calls use that command's `commandId`. Start requires
@@ -9359,6 +9359,18 @@ focusing or retiring that field preserves the mounted page's entity and commands
 Another field's focus retires the preceding field's command addresses. The existing
 Dictation controller retains capture ownership; no draft or recorder is created
 by the Action adapter.
+
+In 0.3 development, the CLI sends Dictation Actions to the signed-in App that
+owns the focused field. From a terminal, invoke the Dictation Action directly with the field's `commandId` using `happier actions invoke`.
+The App reviews Start before opening the microphone and the CLI tells you when
+the App is unavailable.
+
+From a signed-in terminal, `happier actions invoke ui.voice_global.conversations.list --input-json '{}'`
+lists owned active and archived Voice conversations on the selected Home with
+the App closed. Pass `conversationSessionAddress` to read one conversation and
+its blocked Pending inputs. A caller scoped to one Session may only address
+that Session. The CLI uses the ordinary Session list, Session metadata and
+Pending reads.
 
 In 0.3 development source, `ui.voice_global.history.search`, `.load_older`,
 `.export` and `.clear` use the answering client's existing History consumer.

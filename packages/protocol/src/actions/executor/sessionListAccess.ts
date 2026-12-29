@@ -18,6 +18,7 @@ import { SessionInputSourceSessionV1Schema } from '../../sessions/messages/sessi
 import { DiscussionDetailsResultV1Schema, DiscussionReadResultV1Schema } from '../../discussions/actions.js';
 import { isSessionBoardActionIdV1 } from '../../sessions/board/actionIds.js';
 import { isHeadlessSessionOpenResumeInputV1 } from '../sessionOpenDestination.js';
+import { VOICE_CONVERSATION_LIST_ACTION_ID_V1 } from '../voiceConversationActionIdsV1.js';
 
 /** An addressed source read consumes current Discussion disclosure admission, never its anchor alone. */
 async function admitsAddressedDiscussionSourceRead(
@@ -174,6 +175,22 @@ function hasMountedUiPluginOrigin(context: ActionExecutorContext | undefined): b
   const caller = context.actionCaller;
   return caller?.kind === 'plugin'
     && (caller.contributionLocalId?.trim() ?? '').length > 0;
+}
+
+export function resolveVoiceConversationListSessionScopeFailure(
+  actionId: string,
+  input: unknown,
+  context: Pick<ActionExecutorContext, 'sessionListAccess' | 'defaultSessionId' | 'actionCaller'> | undefined,
+): ActionExecuteFailure | null {
+  if (actionId !== VOICE_CONVERSATION_LIST_ACTION_ID_V1) return null;
+  const sessionId = readRecord(readRecord(input).conversationSessionAddress).sessionId;
+  const callerSessionId = context?.actionCaller?.kind === 'session' ? context.actionCaller.sessionId : context?.defaultSessionId;
+  if (context?.sessionListAccess === 'unavailable'
+    || ((context?.sessionListAccess === 'current_session' || context?.sessionListAccess === 'led_subtree')
+      && (!callerSessionId || sessionId !== callerSessionId))) {
+    return { ok: false, errorCode: 'session_unavailable', error: 'session_unavailable' };
+  }
+  return null;
 }
 
 /** Shared admission for hosts that cannot supply an authorized Session-list corpus. */

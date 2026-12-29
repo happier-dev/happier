@@ -903,6 +903,24 @@ Go to **Settings → Voice → Privacy & data → Voice history**. That covers c
 that had no target session; anything voice wrote into a real session lives in that
 session.
 
+### I want to list Voice conversations from the terminal
+
+In 0.3 development, run this from a terminal signed in to the Home that owns the
+conversations. It works with the app closed.
+
+```bash
+happier actions invoke ui.voice_global.conversations.list --input-json '{}'
+```
+
+Use `--server-id` to choose between signed-in Homes. To read one conversation
+and any blocked inputs, pass its returned address as `conversationSessionAddress`.
+
+Terminal Dictation controls need the signed-in app open. Focus the field and
+run `happier actions invoke ui.current_context.read --input-json '{}'` to get its
+command IDs. Invoke `ui.voice_global.dictation.cancel`, `.finish`, `.dismiss` or
+`.retry` with the matching `commandId`. Starting Dictation from the terminal
+asks you to review it in the app before the microphone opens.
+
 ## Troubleshooting
 
 ### Voice is connected, but nothing is spoken back

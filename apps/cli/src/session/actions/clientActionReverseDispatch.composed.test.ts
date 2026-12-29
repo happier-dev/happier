@@ -43,6 +43,42 @@ const disconnectedClient: ClientActionMachineRpc = {
 };
 
 describe('client Action reverse delivery', () => {
+  it.each([
+    'ui.voice_global.dictation.finish', 'ui.voice_global.dictation.cancel',
+    'ui.voice_global.dictation.dismiss', 'ui.voice_global.dictation.retry',
+  ] as const)('delivers %s to the mounted Dictation field and reports an absent App', async actionId => {
+    const input = { commandId: 'mounted-field' };
+    const result = { status: 'completed', dictationStatus: 'idle', inserted: false };
+    const context: ActionExecutorContext = {
+      surface: 'cli', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'alice',
+    };
+    const client: ClientActionMachineRpc = {
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (method, raw, options) => {
+        expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+        expect(options.principalAccountId).toBe('alice');
+        expect(options.answeringClient).toEqual({ requireSingle: true });
+        expect(UiActionDispatchRequestV1Schema.parse(raw)).toMatchObject({ actionId, input, context: { surface: 'cli' } });
+        options.onIssued();
+        return { ok: true, result: { v: 1, execution: { ok: true, result } } };
+      },
+    };
+    await expect(executor(client).execute(actionId, input, context)).resolves.toEqual({ ok: true, result });
+    const unavailable = {
+      ok: false, errorCode: 'unavailable', error: 'noClient',
+      details: { reason: 'client_unavailable', recovery: { kind: 'connect_client' } },
+    };
+    const absent = await executor(null).execute(actionId, input, context);
+    expect(absent).toMatchObject(unavailable);
+    const projected = projectExternalActionExecutionResultV1(absent);
+    if (!projected) throw new Error('Expected a public Action failure');
+    const failure = normalizeActionExecuteResult(projected);
+    if (failure.ok) throw new Error('Expected a CLI Action failure');
+    expect(projectCliActionFailure(failure).message).toContain('Open a signed-in Happier client');
+    await expect(executor(disconnectedClient).execute(actionId, input, context)).resolves.toMatchObject(unavailable);
+    await expect(createActionExecutor(createUnavailableActionTransportDeps()).execute(actionId, input, context)).resolves.toMatchObject(unavailable);
+  });
+
   const iconSessionId = 'background-session';
   const iconRequester = (accountId: string) => ActionRequestAttributionV1Schema.parse({
     requestRef: 'admitted-icon-turn', requester: { serverId: 'home', accountId },

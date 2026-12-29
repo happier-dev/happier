@@ -1,6 +1,7 @@
 
 /** Action identity leaf: schema modules and the registry share these constants. */
 export const VOICE_BRIEF_REQUEST_ACTION_ID_V1 = 'ui.voice_global.brief.request' as const;
+export const VOICE_CONVERSATION_LIST_ACTION_ID_V1 = 'ui.voice_global.conversations.list' as const;
 
 export const VOICE_WATCH_START_ACTION_ID_V1 = 'ui.voice_global.watch.start' as const;
 
@@ -8,7 +9,7 @@ export const VOICE_CONVERSATION_ACTION_IDS = [
   'ui.voice_global.say.start', 'ui.voice_global.say.stop',
   'ui.voice_global.get', 'ui.voice_global.start', 'ui.voice_global.end', 'ui.voice_global.set_muted',
   'ui.voice_global.new_conversation', 'ui.voice_global.continue_conversation',
-  'ui.voice_global.conversations.list', 'ui.voice_global.conversations.open',
+  VOICE_CONVERSATION_LIST_ACTION_ID_V1, 'ui.voice_global.conversations.open',
   'ui.voice_global.recover', 'ui.voice_global.dismiss', 'ui.voice_global.turn_control',
   'ui.voice_global.hold_begin', 'ui.voice_global.hold_release', 'ui.voice_global.hold_cancel',
   VOICE_WATCH_START_ACTION_ID_V1,

@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
-import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS } from './voiceConversationActionIdsV1.js';
+import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_LIST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS } from './voiceConversationActionIdsV1.js';
 export { VOICE_CONVERSATION_ACTION_IDS } from './voiceConversationActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -266,7 +266,9 @@ function createVoiceConversationActionSpecs() {
   id, approval: { result: 'required' },
   // The person's own words in the call start a watch; anyone else asks them first.
   approvalPolicy: id === 'ui.voice_global.watch.start'
-    ? { uiConfirmation: 'direct', agentDefault: 'egress', requiredSurfaces: ['voice', 'agent', 'plugin'], directSurfaces: ['mcp'] } : { uiConfirmation: 'direct' },
+    ? { uiConfirmation: 'direct', agentDefault: 'egress', requiredSurfaces: ['voice', 'agent', 'plugin'], directSurfaces: ['mcp'] }
+    : { uiConfirmation: 'direct', ...(id === 'ui.voice_global.dictation.start'
+      ? { requesterAppReview: (_input, _caller, surface) => surface === 'cli' } : {}) },
   ...(id === 'ui.voice_global.history.clear' ? {
     hostReviewedChildren: [{ action: 'session.delete', role: 'delete' }],
   } : {}),
@@ -315,6 +317,11 @@ function createVoiceConversationActionSpecs() {
   returnsContent: 'none',
   sideEffectClass: id === 'ui.voice_global.get' || id === 'ui.voice_global.conversations.list' || (isVoiceHistoryActionId(id) && id !== 'ui.voice_global.history.clear') ? 'read' : 'write',
   requiredAuthority: 'account_automation', executionPlacement: 'client',
+  ...(id === VOICE_CONVERSATION_LIST_ACTION_ID_V1 ? {
+    executionPlacements: ['client', 'account'],
+    executionPlacementForInput: (input, _caller, surface) => surface === 'cli'
+      && !(input && typeof input === 'object' && typeof Reflect.get(input, 'clientId') === 'string') ? 'account' : 'client',
+  } : {}),
   placements: VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS.includes(id) ? ['command_palette'] : [],
   bindings: { mcpToolName: id.replaceAll('.', '_'),
     ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { voiceClientToolName: 'requestVoiceBrief' } : {}),
@@ -331,7 +338,10 @@ function createVoiceConversationActionSpecs() {
     } },
   } : {}),
   surfaces: { ui: true, voice: id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
-    || id.startsWith('ui.voice_global.conversations.'), agent: true, mcp: true, cli: false, rpc: false },
+    || id.startsWith('ui.voice_global.conversations.'), agent: true, mcp: true,
+    cli: isVoiceDictationActionId(id) || id === VOICE_CONVERSATION_LIST_ACTION_ID_V1, rpc: false },
+  ...(isVoiceDictationActionId(id) || id === VOICE_CONVERSATION_LIST_ACTION_ID_V1
+    ? { cli: { acceptsServerId: true, commands: [] } } : {}),
   inputSchema: VoiceConversationActionInputSchemas[id], outputSchema: VoiceConversationActionOutputSchemas[id],
   inputHints: { description: VOICE_CONVERSATION_ACTION_SUMMARIES[id], fields: isVoiceHistoryActionId(id)
     ? id === 'ui.voice_global.history.clear' ? [] : [

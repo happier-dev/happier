@@ -209,6 +209,8 @@ import type { createSessionFollowSourceKeyPreparationAfterSet } from '@/agent/ru
 import type { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createSessionListActionDeps } from './sessionListActionDependency';
+import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
+import { VOICE_CONVERSATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { requiresManagedSessionWorkspace } from '@/session/machineControlLocality';
 import { createCliBoundSessionMetadataReader, readCliActionBoundSessionId, resolveCliActionCallerSession } from './resolveCliActionCallerSession';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
@@ -2839,6 +2841,110 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionList,
     sessionRead,
     sessionFollowPreview,
+    voiceConversationAction: async ({ actionId, input, context }) => {
+      if (actionId !== VOICE_CONVERSATION_LIST_ACTION_ID_V1) {
+        const { clientActionUnavailable } = await import('@happier-dev/protocol/actions/clientDispatchV1');
+        return clientActionUnavailable(actionId);
+      }
+      const { VoiceConversationActionInputSchemas } = await import('@happier-dev/protocol/actions/voiceConversationActionFamily');
+      const { conversationSessionAddress: address, cursor } = VoiceConversationActionInputSchemas[actionId].parse(input);
+      const denied = await admitAccountStorage(address?.serverId ?? projectHomeId, context);
+      if (denied) return denied;
+
+      const authorization = context.externalActionExecutionAuthorization;
+      const signedContent = authorization ? requireSignedRequesterAccountContentCredentials(authorization) : null;
+      if (signedContent && !signedContent.ok) return signedContent;
+      const credentials = signedContent ? signedContent.credentials : params.credentials;
+      if (!credentials || (authorization && !authorization.requesterHttpProjection)) {
+        return executionRunActionFailure('requester_account_context_unavailable');
+      }
+
+      const [
+        { fetchSessionRecordsBatch, fetchSessionsPage },
+        { readAccountEncryptionCurrentnessForRead },
+        { withCliReadRecoveryHistory },
+        { openSessionForRead },
+        { isVoiceConversationHistorySessionMetadata, isVoiceConversationSystemSessionMetadata },
+        { readNonAuthoritativeLinkedExternalSessionV1FromMetadata },
+      ] = await Promise.all([
+        import('@/session/transport/http/sessionsHttp'),
+        import('@/api/client/accountEncryptionCurrentnessObservation'),
+        import('@/api/client/accountKvJsonTransport'),
+        import('@/session/transport/encryption/sessionEncryptionContext'),
+        import('@happier-dev/protocol/voice/sessionBinding'),
+        import('@happier-dev/protocol/sessions/external/linked-metadata'),
+      ]);
+
+      type Conversation = PublicActionResultById[typeof actionId]['conversations'][number];
+      const result = await withProjectHome(async (): Promise<PublicActionResultById[typeof actionId]
+        | ReturnType<typeof executionRunActionFailure>> => {
+        const request = {
+          token: credentials.token,
+          signal: context.signal,
+          resolveAuthorizationHeaders: (http: Parameters<NonNullable<Parameters<typeof fetchSessionsPage>[0]['resolveAuthorizationHeaders']>>[0]) =>
+            resolveServerRequestHeaders(context, actionId, http),
+        };
+        const authorizationHeaders = request.resolveAuthorizationHeaders({ method: 'GET', path: '/v1/account/encryption/currentness' });
+        const admittedCurrentness = await readAccountEncryptionCurrentnessForRead({ ...request, credentials, authorizationHeaders });
+        return withCliReadRecoveryHistory({
+          credentials, admittedCurrentness, allowUnavailableHistory: true, signal: context.signal, authorizationHeaders,
+        }, async history => {
+          let readable = true;
+          let openedMetadata = false;
+          const project = async (raw: Awaited<ReturnType<typeof fetchSessionsPage>>['sessions'][number]): Promise<Conversation | null> => {
+            if (readSessionAccessProjectionRoleV1(raw) !== 'owner') return null;
+            const { ownerMetadata } = await openSessionForRead({
+              credentials, accountEncryptionMode: admittedCurrentness.mode,
+              recipientEnvelopeReadiness: admittedCurrentness.recipientEnvelopeReadiness, rawSession: raw, history,
+            });
+            context.signal?.throwIfAborted();
+            if (!ownerMetadata) {
+              readable = false;
+              return null;
+            }
+            openedMetadata = true;
+            if (!isVoiceConversationHistorySessionMetadata(ownerMetadata)) return null;
+            return {
+              address: { serverId: actionHomeId, sessionId: raw.id },
+              title: typeof ownerMetadata.name === 'string' && ownerMetadata.name.trim() ? ownerMetadata.name : 'Untitled conversation',
+              lastActivityAt: raw.meaningfulActivityAt ?? raw.createdAt,
+              canContinue: isVoiceConversationSystemSessionMetadata(ownerMetadata)
+                && !readNonAuthoritativeLinkedExternalSessionV1FromMetadata(ownerMetadata),
+              hasBlockedInputs: (raw.pendingBlockedCount ?? 0) > 0,
+              pendingInputs: [],
+            };
+          };
+
+          if (address) {
+            const records = await fetchSessionRecordsBatch({ ...request, sessionIds: [address.sessionId] });
+            const raw = records.get(address.sessionId);
+            const conversation = raw && await project(raw);
+            if (!conversation) return executionRunActionFailure(readable ? 'session_unavailable' : 'session_metadata_unavailable');
+            const { listPendingQueueV2DeliveryStatusesFromServer } = await import('@/api/session/pendingQueueV2Transport');
+            const pending = await listPendingQueueV2DeliveryStatusesFromServer({ ...request, sessionId: address.sessionId });
+            const pendingInputs = pending.flatMap(({ localId, deliveryStatus }) => deliveryStatus.status === 'blocked'
+              ? [{ localId, reason: deliveryStatus.reason ?? null }] : []);
+            return { coverage: 'loaded', coverageComplete: false, conversations: [{
+              ...conversation, hasBlockedInputs: conversation.hasBlockedInputs || pendingInputs.length > 0, pendingInputs,
+            }] };
+          }
+
+          const readPage = (archivedOnly: boolean, after: string | null | undefined) => after === null
+            ? null : fetchSessionsPage({ ...request, archivedOnly, includePinned: false, ...(after ? { cursor: after } : {}) });
+          const [active, archived] = await Promise.all([readPage(false, cursor?.active), readPage(true, cursor?.archived)]);
+          const nextCursor = active?.hasNext || archived?.hasNext ? {
+            active: active?.hasNext ? active.nextCursor : null, archived: archived?.hasNext ? archived.nextCursor : null,
+          } : null;
+          const rows = new Map([...(active?.sessions ?? []), ...(archived?.sessions ?? [])].map(row => [row.id, row]));
+          const conversations = (await Promise.all([...rows.values()].map(project))).filter(row => row !== null);
+          if (!readable && !openedMetadata) return executionRunActionFailure('session_metadata_unavailable');
+          conversations.sort((a, b) => b.lastActivityAt - a.lastActivityAt || a.address.sessionId.localeCompare(b.address.sessionId));
+          return { coverage: 'loaded', nextCursor, conversations,
+            coverageComplete: nextCursor === null && readable && !active?.metadataUpgradeRequiredCount && !archived?.metadataUpgradeRequiredCount };
+        });
+      });
+      return result;
+    },
 
     resolveSessionReference: async ({ sessionId, context, actionId, exact, signal }) => {
       const operationSignal = signal ?? context.signal;

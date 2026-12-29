@@ -218,9 +218,10 @@ export function matchesRequesterAppReview(
   spec: Pick<ActionSpec, 'approvalPolicy'>,
   input: unknown,
   caller: Readonly<{ kind: string }> | undefined,
+  surface?: keyof ActionSurfaces | null,
 ): boolean {
   const review = spec.approvalPolicy?.requesterAppReview;
-  return review === true || review?.(input, caller) === true;
+  return review === true || review?.(input, caller, surface) === true;
 }
 
 export function canRouteRequesterAppReview(
@@ -236,7 +237,7 @@ export function requiresRequesterAppReview(
   caller: Readonly<{ kind: string }> | undefined,
   surface: keyof ActionSurfaces | null | undefined,
 ): boolean {
-  return canRouteRequesterAppReview(spec, surface) && matchesRequesterAppReview(spec, input, caller);
+  return canRouteRequesterAppReview(spec, surface) && matchesRequesterAppReview(spec, input, caller, surface);
 }
 
 export function isSignedRootActionSpec<TSpec extends Pick<NormalizedActionSpec, 'id' | 'outputSchema'>>(

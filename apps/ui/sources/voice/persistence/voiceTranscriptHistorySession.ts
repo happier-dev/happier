@@ -1,9 +1,10 @@
-import { buildSystemSessionMetadataV1, readSystemSessionMetadataFromMetadata } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
-import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY, VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/voice/sessionBinding';
+import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
+import { isVoiceTranscriptHistorySessionMetadata, VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY, VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/voice/sessionBinding';
 
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 export {
+    isVoiceTranscriptHistorySessionMetadata,
     VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY,
     VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG,
 };
@@ -63,13 +64,6 @@ export function isVoiceTranscriptHistorySession(session: Readonly<{
         metadataLayoutVersion: session.metadataLayoutVersion,
         ownerMetadataView: session.ownerMetadataView,
     }));
-}
-
-export function isVoiceTranscriptHistorySessionMetadata(metadata: unknown): boolean {
-    const marker = readSystemSessionMetadataFromMetadata({ metadata });
-    return marker?.v === 1
-        && marker.key === VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_KEY
-        && marker.hidden === true;
 }
 
 export type DirectMediaTranscriptSessionResolutionDeps = Readonly<{

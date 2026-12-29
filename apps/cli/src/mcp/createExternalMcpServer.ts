@@ -2,6 +2,7 @@ import type { McpServer } from "@/mcp/sdk/server";
 import { randomUUID } from 'node:crypto';
 
 import { asksAgentButNotConnectedAssistantByDefaultV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { resolveVoiceConversationListSessionScopeFailure } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 import { getActionSpec, hasDeclaredActionDaemonIngress, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -390,6 +391,10 @@ export function createExternalMcpServer(params: Readonly<{
                   ? { externalActionTarget: requestedTarget } : {}),
               });
             }
+            // The local MCP Session scope ends at the daemon relay.
+            const scopeRefusal = resolveVoiceConversationListSessionScopeFailure(actionId, input, startupSessionAddress
+              ? { sessionListAccess: 'current_session', defaultSessionId: startupSessionAddress.sessionId } : context);
+            if (scopeRefusal) return scopeRefusal;
             // Delegate before local admission: this exact Home's daemon owns
             // client delivery and the admitted plugin registry occurrence.
             if (daemonControlTarget === null) return daemonRelayUnavailable(actionId, 'target_absent');

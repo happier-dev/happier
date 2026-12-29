@@ -1,14 +1,15 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
-import { ActionSurfaceSchema } from './metadata.js';
+import { ActionSurfaceSchema, type ActionSurfaces } from './metadata.js';
 import { ApprovalProfileResolutionV1Schema } from './approvalProfileIdV1.js';
 
 /** Host-only confirmation ownership; result custody remains in ActionApproval. */
 export const ActionApprovalPolicySchema = lazyZodSchema(() => z.strictObject({
-  /** Agent/MCP proposals that need the requester's own App to confirm and originate the effect. */
+  /** Proposals that need the requester's own App to confirm and originate the effect. */
   requesterAppReview: z.optional(z.union([z.literal(true),
-    z.custom<(input: unknown, caller: Readonly<{ kind: string }> | undefined) => boolean>(value => typeof value === 'function')])),
+    z.custom<(input: unknown, caller: Readonly<{ kind: string }> | undefined,
+      surface: keyof ActionSurfaces | null | undefined) => boolean>(value => typeof value === 'function')])),
   uiConfirmation: z.optional(z.enum(['policy', 'direct'])),
   uiConfirmationForInput: z.optional(z.custom<(input: unknown) => boolean>((value) => typeof value === 'function')),
   /** Skip default approval for a host-admitted effect of the plugin's own mounted UI. */

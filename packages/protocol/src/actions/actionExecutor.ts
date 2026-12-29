@@ -446,6 +446,7 @@ import {
   resolveActionCurrentSessionScopeFailure,
   resolveActionSessionListAccessFailure,
   resolveOtherPersonSessionScopeFailure,
+  resolveVoiceConversationListSessionScopeFailure,
 } from './executor/sessionListAccess.js';
 import { resolveActionWorkflowSessionScopeV1 } from './executor/workflowSessionScope.js';
 import { parseSessionFollowActionResponse } from '../sessions/follow/actionTransport.js';
@@ -594,7 +595,7 @@ import { DiagnosticsActionIdSchema } from './diagnosticsActionFamily.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1, ConnectedServiceConfigurationActionIdV1Schema } from '../connect/configurationActionsV1.js';
 import { isSettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
 import { isActionPolicyActionId } from './actionPolicyActionFamily.js';
-import { isVoiceConversationActionId } from './voiceConversationActionFamily.js';
+import { isVoiceConversationActionId, isVoiceDictationActionId } from './voiceConversationActionFamily.js';
 import { isAppShellActionId, readNoticeInboxAccountIdV1 } from './appShellActionFamily.js';
 import { isScreenCaptureActionId } from './screenCaptureActionIds.js';
 import { isNotificationConfigurationActionId } from './notificationConfigurationActionFamily.js';
@@ -4298,6 +4299,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return actionId === 'execution.run.start'
         ? classifyExecutionRunStartFailure(invalid, 'noRunCreated')
         : invalid;
+    }
+    if (!existingAdmission) {
+      const refusal = resolveVoiceConversationListSessionScopeFailure(actionId, parsed.data, ctx);
+      if (refusal) return refusal;
     }
     const estimatingBoardDigest = actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
       && readRecord(readRecord(parsed.data).pricing).kind === 'estimate';
@@ -8495,7 +8500,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
       if (isVoiceConversationActionId(actionId)) {
         if (!deps.voiceConversationAction) {
-          return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          return isVoiceDictationActionId(actionId) ? clientActionUnavailable(actionId)
+            : { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
         const result = await deps.voiceConversationAction({ actionId, input: parsed.data, context: ctx });
         return readActionFailureEnvelope(result) ?? { ok: true, result };

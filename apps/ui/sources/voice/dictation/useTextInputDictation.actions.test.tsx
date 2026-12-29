@@ -260,6 +260,43 @@ describe('mounted field Dictation Actions', () => {
         expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
         recording.starts = 0; recording.stops = 0;
         permission = 'granted';
+        const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
+        const receive = createUiClientActionReverseHandler({ serverId, accountId: 'alice', isCurrent: () => true });
+        const cliContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
+        const reviewCliStart = async (decision: 'reject' | 'approve') => {
+            const cliReview = new AbortController();
+            let earlyStartResult: Awaited<ReturnType<typeof receive>> | undefined;
+            const cliStart = receive({ v: 1, actionId: 'ui.voice_global.dictation.start',
+                input: { commandId: start }, context: cliContext }, { signal: cliReview.signal })
+                .then(result => (earlyStartResult = result));
+            try {
+                const decisionButton = `actions.confirmation-review.decision-${decision}`;
+                await waitForHomeGovernance(() => {
+                    expect(earlyStartResult, JSON.stringify(earlyStartResult)).toBeUndefined();
+                    expect(modalScreen.findByTestId(decisionButton)).not.toBeNull();
+                });
+                expect(recording.starts).toBe(0);
+                await modalScreen.pressByTestIdAsync(decisionButton);
+                await waitForHomeGovernance(() => {
+                    expect(earlyStartResult, modalScreen.getTextContent()).toBeDefined();
+                });
+                return await cliStart;
+            } finally {
+                cliReview.abort();
+                await cliStart;
+            }
+        };
+        expect(await reviewCliStart('reject')).toMatchObject({ execution: { ok: false, errorCode: 'approval_canceled' } });
+        expect(recording.starts).toBe(0);
+        await waitForHomeGovernance(() => {
+            expect(modalScreen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
+        });
+        expect(await reviewCliStart('approve')).toMatchObject({ execution: { ok: true,
+            result: { status: 'completed', dictationStatus: 'listening', inserted: false } } });
+        expect(recording.starts).toBe(1);
+        await act(async () => { await field.getCurrent().onDiscard(); });
+        expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
+        recording.starts = 0; recording.stops = 0;
         const approvalWait = new AbortController();
         const requested = executor.execute('ui.current_context.command.invoke', { commandId: start }, { ...agent, signal: approvalWait.signal });
         try {
@@ -329,10 +366,13 @@ describe('mounted field Dictation Actions', () => {
         transcriptionFails = true;
         await execute('ui.current_context.command.invoke', { commandId: finish }, agent);
         expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { canRetry: true } });
-        let discarded: Awaited<ReturnType<typeof execute>> | undefined;
-        await act(async () => { discarded = await field.getCurrent().onDiscard(); });
+        let discarded: Awaited<ReturnType<typeof receive>> | undefined;
+        await act(async () => {
+            discarded = await receive({ v: 1, actionId: 'ui.voice_global.dictation.cancel',
+                input: { commandId: commands[2]!.id }, context: cliContext }, { signal: new AbortController().signal });
+        });
         expect(discarded)
-            .toMatchObject({ ok: true, result: { status: 'completed', dictationStatus: 'idle', inserted: false } });
+            .toMatchObject({ execution: { ok: true, result: { status: 'completed', dictationStatus: 'idle', inserted: false } } });
         expect(voiceDictationController.getSnapshot()).toEqual({ sessionId: null, status: 'idle' });
         expect(words === `draft ${dictatedWords}`).toBe(true);
         await act(async () => { await field.getCurrent().onPress(); });

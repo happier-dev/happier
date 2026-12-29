@@ -180,7 +180,7 @@ export function createClientActionReverseDispatcher(
       : address?.success ? workflowDraftClientRpcMethod(address.data)
       : !clientId && !originInput && !listsThemeDevices && !accountClientAction && targetSessionId ? sessionUiActionClientRpcMethod()
       : RPC_METHODS.UI_ACTION_EXECUTE;
-    if (!client) return exactUiRoute ? clientNotAvailable() : machineTransportUnavailable();
+    if (!client) return exactUiRoute || isVoiceConversationActionId(actionId) ? unavailable() : machineTransportUnavailable();
     // Advertisements are hints, not receiver authority: reconnect/withdrawal can
     // race them. The server selects current handlers and returns typed absence
     // or ambiguity before any client executes the Action.
