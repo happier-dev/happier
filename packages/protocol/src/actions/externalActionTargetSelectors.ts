@@ -1,5 +1,6 @@
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
+import { readSessionFollowReadSessionIdV1 } from '../sessions/follow/actions.js';
 import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from './sessionCapabilitiesActionIdsV1.js';
 import { resolveSpawnCapabilitiesPreviewPlacementV1 } from './specs/sessionCapabilities.js';
 import type { ExternalActionTargetV1 } from './externalActionApi.js';
@@ -63,7 +64,9 @@ export function readExternalActionSessionSelectionV1(
     return { kind: 'none' };
   }
 
+  const followSessionId = readSessionFollowReadSessionIdV1(actionId, input);
   const selectors = [
+    followSessionId,
     readNonEmptyString(input.sessionId),
     readNonEmptyString(input.parentSessionId),
   ];
@@ -79,7 +82,7 @@ export function readExternalActionSessionSelectionV1(
     kind: 'exact',
     target: { kind: 'session', sessionId },
     // A Session metadata effect or composer read can bind a Session from another placement.
-    bindsEnvelopeSession: isSessionStateFieldActionId(actionId)
+    bindsEnvelopeSession: followSessionId !== null || isSessionStateFieldActionId(actionId)
       || actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && isSessionComposerOptionsRequestV1(input),
   };
 }

@@ -1,3 +1,4 @@
+import { SESSION_FOLLOW_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { GetOtherSessionFollowSourceResponseSchema, ListSessionFollowSourcesQuerySchema, ListSessionFollowSourcesRecoveryResponseSchema, ListSessionFollowSourcesResponseSchema, RemoveSessionFollowSourceResponseSchema, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceRequestSchema, SetSessionFollowSourceResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, SessionFollowGuestSourceKeyRecipientResponseV1Schema,
     SessionFollowGuestSourceKeyWriteV1Schema, SessionFollowSourceKeyPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
@@ -164,8 +165,8 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
 
     app.get(SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.followers, {
         preHandler: [app.authenticate, requireFeature],
-        config: { apiTokenSessionAction: 'follow.list', restrictedCredentialBinding: {
-            scope: 'session', session: 'params.sourceSessionId', allowSessionRuntime: false,
+        config: { apiTokenSessionAction: SESSION_FOLLOW_LIST_ACTION_ID_V1, allowAdmittedRemoteMcpAction: SESSION_FOLLOW_LIST_ACTION_ID_V1,
+            restrictedCredentialBinding: { scope: 'session', session: 'params.sourceSessionId', allowSessionRuntime: false,
         } },
         schema: { params: occurrenceParamsSchema, querystring: FollowListPageQueryV1Schema,
             response: { 200: FollowListActionOutputV1Schema, ...errorResponses } },
@@ -401,7 +402,7 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
 
     app.get("/v2/sessions/:destinationSessionId/follows/sessions", {
         preHandler: [app.authenticate, requireFeature],
-        config: { apiTokenSessionAction: 'follow.list',
+        config: { apiTokenSessionAction: SESSION_FOLLOW_LIST_ACTION_ID_V1, allowAdmittedRemoteMcpAction: SESSION_FOLLOW_LIST_ACTION_ID_V1,
             restrictedCredentialBinding: { scope: 'session', session: 'params.destinationSessionId', allowSessionRuntime: false } },
         schema: {
             params: destinationParamsSchema,

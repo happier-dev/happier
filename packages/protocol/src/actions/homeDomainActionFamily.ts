@@ -35,7 +35,7 @@ import {
   ManagedGitHubAppsListInputV1Schema,
 } from '../identity/githubApps.js';
 import { getActionSpec } from './actionSpecs.js';
-import { isSessionFollowActionIdV1, SessionFollowActionInputSchemasV1, type SessionFollowActionIdV1 } from '../sessions/follow/actions.js';
+import { isSessionFollowActionIdV1, readSessionFollowReadSessionIdV1, SessionFollowActionInputSchemasV1, type SessionFollowActionIdV1 } from '../sessions/follow/actions.js';
 import { resolveSessionFollowActionRequest } from '../sessions/follow/actionTransport.js';
 import { followListIncludesRulesV1 } from '../sessions/follow/sessionFollowListV1.js';
 import {
@@ -178,10 +178,11 @@ export function isHomeSessionFollowActionIdV1(id: string): id is HomeSessionFoll
   return isSessionFollowActionIdV1(id) && id !== 'follow.preview';
 }
 
-/** The Follow catalog also has private rule and Session-receiver operands. Home binds only the personal metadata forms. */
+/** Home binds Follow metadata; private rule content stays with its existing reader. */
 export function isHomeDomainActionInputV1(id: string, input: unknown): boolean {
   if (!isHomeSessionFollowActionIdV1(id)) return isHomeDomainActionIdV1(id);
   if (id === 'follow.preferences.get' || id === 'follow.preferences.set') return true;
+  if (readSessionFollowReadSessionIdV1(id, input) !== null) return true;
   if (id === 'follow.list') {
     const list = SessionFollowActionInputSchemasV1[id].safeParse(input);
     return list.success && list.data.direction === 'following' && list.data.receiver.kind === 'account'

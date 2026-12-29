@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { ACTION_ID_FAMILIES_V1 } from '../../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1, SESSION_FOLLOW_LIST_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { GetSessionFollowResponseSchema, SetSessionFollowResponseSchema, RemoveSessionFollowResponseSchema, GetOtherAccountFollowResponseV1Schema, SetOtherAccountFollowResponseV1Schema, GetSessionAutoFollowPreferencesRequestSchema, SetSessionAutoFollowPreferencesRequestSchema, SessionAutoFollowPreferencesResponseSchema } from './api.js';
 import { SetSessionFollowSourceResponseSchema } from './sessionFollowSourcesApi.js';
 import { FollowReceiverRefV1Schema, ChangeDeliveryMuteRequestV1Schema, ChangeDeliveryMuteResponseV1Schema, ListDeliveryMutesResponseV1Schema } from './sessionDeliveryMuteV1.js';
@@ -107,6 +107,18 @@ export const SessionFollowActionInputSchemasV1 = Object.freeze({
   'session.delivery.mute.remove': z.extend(muteReceiver, ChangeDeliveryMuteRequestV1Schema.shape),
   'session.delivery.mute.list': muteReceiver,
 });
+/** The authorized Session is the receiver, except when listing followers of a source Session. */
+export function readSessionFollowReadSessionIdV1(actionId: string, input: unknown): string | null {
+  const follow = actionId === SESSION_FOLLOW_LIST_ACTION_ID_V1
+    ? SessionFollowActionInputSchemasV1[actionId].safeParse(input) : null;
+  const mute = actionId === SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1
+    ? SessionFollowActionInputSchemasV1[actionId].safeParse(input) : null;
+  const operand = follow?.success
+    ? (follow.data.direction === 'followers' ? follow.data.source : follow.data.receiver)
+    : mute?.success ? mute.data.receiver : null;
+  return operand?.kind === 'session' && typeof operand.sessionId === 'string' ? operand.sessionId : null;
+}
+
 export const SessionFollowActionOutputSchemasV1 = Object.freeze({
   'follow.get': z.union([GetSessionFollowResponseSchema, GetOtherAccountFollowResponseV1Schema, z.strictObject({ source: z.nullable(FollowSourceRelationV1Schema) }), FollowRuleGetActionOutputV1Schema]),
   'follow.set': z.union([SetSessionFollowResponseSchema, SetOtherAccountFollowResponseV1Schema, SetSessionFollowSourceResponseSchema, FollowRuleSetActionOutputV1Schema]),

@@ -32,3 +32,16 @@ it('routes composer choices only to the exact Session addressed by the request',
     expect(reconcileExternalActionTarget({ ...request, target: { ...target, sessionId: 'other-session' } }))
         .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
 });
+
+it.each([
+    { actionId: 'follow.list', rawInput: { direction: 'following', receiver: { kind: 'session', sessionId: 'named-session' } } },
+    { actionId: 'follow.list', rawInput: { direction: 'followers', source: { kind: 'session', sessionId: 'named-session' } } },
+    { actionId: 'session.delivery.mute.list', rawInput: { receiver: { kind: 'session', sessionId: 'named-session' } } },
+] as const)('keeps $actionId bound to the named Session', ({ actionId, rawInput }) => {
+    const request = { actionId, rawInput, currentMachineId: 'owned-machine' };
+    const target = { kind: 'session', sessionId: 'named-session' } as const;
+
+    expect(reconcileExternalActionTarget({ ...request, target })).toMatchObject({ kind: 'ready', target });
+    expect(reconcileExternalActionTarget({ ...request, target: { ...target, sessionId: 'other-session' } }))
+        .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
+});

@@ -1,3 +1,4 @@
+import { decodeBase64 as decodeProtocolBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
@@ -21,7 +22,7 @@ import { openSessionFollowRuleContentV1, sealSessionFollowRuleContentV1 } from '
 import { buildSessionFollowRulePhysicalKeyV1,
     SessionFollowRuleDefinitionV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { auth } from '@/app/auth/auth';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
@@ -46,12 +47,14 @@ describe('Account Session Follow HTTP resource', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-account-follow-', initAuth: true, initEncrypt: true,
-            env: { HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' } });
+            env: { HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true', HAPPIER_SERVER_IDENTITY_ID: 'srv_follow_test' } });
     }, 180_000);
     afterEach(async () => {
         harness.restoreEnv();
         await db.sessionGrant.deleteMany({ where: { principalKind: 'account' } });
+        await db.accessKey.deleteMany();
         await db.session.deleteMany();
+        await db.machine.deleteMany();
         await db.account.deleteMany();
     });
     afterAll(async () => { await harness?.close(); });
@@ -404,6 +407,64 @@ describe('Account Session Follow HTTP resource', () => {
             expect([removed.statusCode, removed.json()]).toEqual([200, { changed: true, disposition: 'unmuted' }]);
             expect((await app.inject({ method: 'GET', url: personal })).json()).toEqual({ scopes: [] });
         } finally { await app.close(); await otherApp.close(); }
+    });
+
+    it('lists delivery mutes for a Machine-scoped PAT only on its granted Machine', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const scope = { kind: 'sender_session', sessionId: 'muted-sender' } as const;
+        const hosts = await Promise.all(['granted', 'other'].map(async host => {
+            const installationId = randomUUID();
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: owner.id, installationId, metadataVersion: 1,
+                metadata: encodePlainMachineStoredContent({ host, platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
+                dataEncryptionKey: decodeProtocolBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            } });
+            const id = randomUUID();
+            const session = await db.session.create({ data: {
+                id, accountId: owner.id, tag: id, metadata: '{}', encryptionMode: 'plain',
+                runtimeMachineTarget: { homeId: 'srv_follow_test', accountId: owner.id, sessionId: id,
+                    machineId: machine.id, installationId },
+                deliveryMutes: JSON.stringify([scope]),
+            } });
+            await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: id, data: 'opaque' } });
+            return { machine, session };
+        }));
+        const [granted, other] = hosts;
+        const { token } = await auth.createApiToken({
+            accountId: owner.id, tokenId: randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(owner.id, 'Machine mute reader'),
+            grant: ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1,
+                actions: { families: [], ids: ['session.delivery.mute.list', 'session.message.send'] },
+                targets: { sessions: [], machines: [granted!.machine.id] },
+            }),
+        });
+        const receiver = (sessionId: string) => ({ kind: 'session' as const, sessionId });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        sessionRoutes(app);
+        try {
+            const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+            const get = (sessionId: string) => app.inject({ method: 'GET',
+                url: resolveSessionFollowActionRequest('session.delivery.mute.list', { receiver: receiver(sessionId) }).path,
+                headers: { authorization: `Bearer ${token}` } });
+            const allowed = await get(granted!.session.id);
+            expect.soft([allowed.statusCode, allowed.json()]).toEqual([200, { scopes: [scope] }]);
+            const denied = await get(other!.session.id);
+            expect.soft([denied.statusCode, denied.json()]).toEqual([403, { error: 'credential_scope_denied' }]);
+
+            // The computer-side reader uses this same admitted Home GET.
+            const cliReaderModuleId = '../../../../../../cli/src/api/sessionDeliveryMuteTransport';
+            const { readSessionDeliveryMutedScopes } = await vi.importActual<{
+                readSessionDeliveryMutedScopes(input: Readonly<{
+                    serverHttpBaseUrl: string; token: string; receiver: ReturnType<typeof receiver>;
+                }>): Promise<readonly FollowDeliveryMuteScopeV1[] | null>;
+            }>(cliReaderModuleId);
+            expect.soft(await readSessionDeliveryMutedScopes({ token, serverHttpBaseUrl, receiver: receiver(granted!.session.id) }))
+                .toEqual([scope]);
+            expect.soft(await readSessionDeliveryMutedScopes({ token, serverHttpBaseUrl, receiver: receiver(other!.session.id) }))
+                .toBeNull();
+        } finally { await app.close(); }
     });
 
     it('reads Account mutes through the public client at its exact authenticated Home and fails closed', async () => {

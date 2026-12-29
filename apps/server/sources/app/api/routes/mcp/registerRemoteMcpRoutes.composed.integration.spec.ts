@@ -39,6 +39,7 @@ import { registerSessionArchiveRoutes } from "@/app/api/routes/session/registerS
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { registerDeploymentRoutes } from "@/app/api/routes/deployments/deploymentRoutes";
 import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
+import { registerSessionFollowSourceRoutes } from "@/app/api/routes/session/registerSessionFollowSourceRoutes";
 import { registerSessionFollowRoutes } from "@/app/api/routes/session/registerSessionFollowRoutes";
 import { registerSessionDeleteRoute } from "@/app/api/routes/session/registerSessionDeleteRoute";
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
@@ -217,6 +218,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             io.attach(app.server);
             registerSessionDeleteRoute(app);
             registerSessionFollowRoutes(app);
+            registerSessionFollowSourceRoutes(app);
             registerSessionListingRoutes(app);
             registerDiscussionRoutes(app);
             artifactsRoutes(app);
@@ -448,6 +450,43 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 expect(await call("session.delivery.mute.list", { receiver })).toMatchObject({ isError: undefined, value: { scopes: [scope] } });
                 expect(await call("session.delivery.mute.remove", { receiver, scope })).toMatchObject({ isError: undefined, value: { changed: true } });
                 expect(await call("follow.get", { receiver, source: { kind: "session", sessionId: session.id } })).toMatchObject({ isError: true });
+                expect(dispatch).not.toHaveBeenCalled();
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        });
+
+        it("reads Follow and delivery mutes only for the PAT's granted Session", async () => {
+            vi.stubEnv("HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED", "1");
+            try {
+                const session = await db.session.create({
+                    data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" },
+                });
+                const other = await db.session.create({
+                    data: { accountId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" },
+                });
+                token = (await auth.createApiToken({
+                    accountId, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(accountId, "One Session Follow"),
+                    grant: ApiTokenGrantV1Schema.parse({
+                        ...API_TOKEN_FULL_GRANT_V1,
+                        targets: { sessions: [session.id], machines: [] },
+                        actions: { families: [], ids: ["follow.list", "session.delivery.mute.list"] },
+                    }),
+                })).token;
+                const receiver = (sessionId: string) => ({ kind: "session", sessionId });
+                expect.soft(await call("follow.list", { direction: "following", receiver: receiver(session.id) }))
+                    .toMatchObject({ isError: undefined, value: { follows: [], sources: [], rules: [], coverage: "partial" } });
+                expect.soft(await call("follow.list", { direction: "followers", source: receiver(session.id) }))
+                    .toMatchObject({ isError: undefined, value: { peopleCount: 0 } });
+                expect.soft(await call("session.delivery.mute.list", { receiver: receiver(session.id) }))
+                    .toMatchObject({ isError: undefined, value: { scopes: [] } });
+                const denied = (reason: string) => ({ isError: true, value: { errorCode: "credential_scope_denied", reason } });
+                expect.soft(await call("follow.list", { direction: "following", receiver: receiver(other.id) })).toMatchObject(denied("target_not_granted"));
+                expect.soft(await call("follow.list", { direction: "followers", source: receiver(other.id) })).toMatchObject(denied("target_not_granted"));
+                expect.soft(await call("session.delivery.mute.list", { receiver: receiver(other.id) })).toMatchObject(denied("target_not_granted"));
+                expect.soft(await call("follow.list", { direction: "following", receiver: { kind: "account" } })).toMatchObject(denied("target_required"));
+                expect.soft(await call("session.delivery.mute.list", { receiver: { kind: "account" } })).toMatchObject(denied("target_required"));
                 expect(dispatch).not.toHaveBeenCalled();
             } finally {
                 vi.unstubAllEnvs();

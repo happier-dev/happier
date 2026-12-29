@@ -53,6 +53,8 @@ export const CONVERSATION_SEARCH_ACTION_ID_V1 = 'search.conversations' as const;
 export const APP_ICON_LIST_ACTION_ID_V1 = 'app.icon.list' as const;
 export const APP_ICON_SET_ACTION_ID_V1 = 'app.icon.set' as const;
 export const SESSION_FOLLOW_SET_ACTION_ID_V1 = 'follow.set' as const;
+export const SESSION_FOLLOW_LIST_ACTION_ID_V1 = 'follow.list' as const;
+export const SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1 = 'session.delivery.mute.list' as const;
 export const SESSION_FOLLOW_PREFERENCES_GET_ACTION_ID_V1 = 'follow.preferences.get' as const;
 export const SESSION_FOLLOW_PREFERENCES_SET_ACTION_ID_V1 = 'follow.preferences.set' as const;
 export const SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 = 'session.retention.leaving.dismiss' as const;
@@ -1192,13 +1194,13 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'follow.get',
     SESSION_FOLLOW_SET_ACTION_ID_V1,
     'follow.remove',
-    'follow.list',
+    SESSION_FOLLOW_LIST_ACTION_ID_V1,
     'follow.preview',
     SESSION_FOLLOW_PREFERENCES_GET_ACTION_ID_V1,
     SESSION_FOLLOW_PREFERENCES_SET_ACTION_ID_V1,
     'session.delivery.mute.set',
     'session.delivery.mute.remove',
-    'session.delivery.mute.list',
+    SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1,
   ],
   session_transcripts: [
     SESSION_INPUT_RESULT_GET_ACTION_ID_V1,

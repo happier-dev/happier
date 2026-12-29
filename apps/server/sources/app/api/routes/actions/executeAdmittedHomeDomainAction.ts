@@ -1,7 +1,11 @@
+import { SESSION_FOLLOW_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import type { FastifyRequest } from "fastify";
 import { isSessionOrganizationTagDisplayActionIdV1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from "@happier-dev/protocol/actions/actionIdsReviewHumanV1";
+import { FollowListActionInputV1Schema } from "@happier-dev/protocol/sessions/follow/actions";
+import { followListIncludesRulesV1 } from "@happier-dev/protocol/sessions/follow/sessionFollowListV1";
+import { ListSessionFollowSourcesResponseSchema } from "@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi";
 import { ListAccountSessionFollowsResponseV1Schema } from "@happier-dev/protocol/sessions/follow/api";
 import { parseSessionFollowActionResponse } from "@happier-dev/protocol/sessions/follow/actionTransport";
 import type { SessionArchiveActionResultV1 } from "@happier-dev/protocol/sessions/control/contract";
@@ -124,15 +128,21 @@ export async function executeAdmittedHomeDomainAction(
         return { ok: true, result };
     }
     const effect = await executeBoundHomeDomainAction(app, request, actionId, bound, execution?.namedToken);
-    if (effect?.ok && actionId === "follow.list") {
-        const rows = ListAccountSessionFollowsResponseV1Schema.safeParse(effect.result);
-        if (!rows.success) return { ok: false, errorCode: "outcome_unknown", error: "outcome_unknown" };
-        return {
-            ok: true,
-            result: parseSessionFollowActionResponse(actionId, input, {
-                ...rows.data, sources: [], rules: [], coverage: rows.data.continuation ? "partial" : "complete",
-            }),
-        };
+    if (effect?.ok && actionId === SESSION_FOLLOW_LIST_ACTION_ID_V1) {
+        try {
+            const list = FollowListActionInputV1Schema.parse(input);
+            if (list.direction === "followers") {
+                return { ok: true, result: parseSessionFollowActionResponse(actionId, list, effect.result) };
+            }
+            const rows = list.receiver.kind === "account"
+                ? { sources: [], ...ListAccountSessionFollowsResponseV1Schema.parse(effect.result) }
+                : { follows: [], ...ListSessionFollowSourcesResponseSchema.parse(effect.result) };
+            return { ok: true, result: parseSessionFollowActionResponse(actionId, list, {
+                ...rows, rules: [], coverage: rows.continuation || followListIncludesRulesV1(list) ? "partial" : "complete",
+            }) };
+        } catch {
+            return { ok: false, errorCode: "outcome_unknown", error: "outcome_unknown" };
+        }
     }
     if (!effect?.ok || (actionId !== REVIEW_HUMAN_ACTION_IDS_V1.get && actionId !== REVIEW_HUMAN_ACTION_IDS_V1.setReviewers)) {
         return effect;

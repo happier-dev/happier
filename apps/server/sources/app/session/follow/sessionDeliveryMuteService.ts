@@ -9,7 +9,7 @@ import {
 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 
-import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
+import { resolveSessionAccessForOperation, type SessionAccessOperationInput } from '@/app/session/access/sessionAccess';
 import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublication } from '@/app/changes/markAccountChanged';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
@@ -25,14 +25,17 @@ async function readAdmittedReceiverInTx(tx: Tx, input: Readonly<{
     accountId: string;
     receiver: FollowReceiverRefV1;
     authentication: SessionAccessAuthentication;
+    apiTokenAction?: SessionAccessOperationInput['apiTokenAction'];
 }>) {
     const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { status: true, deliveryMutes: true } });
     if (!account || !isActiveHomeAccountStatus(account.status)) return { ok: false as const, error: 'account_inactive' as const };
     if (input.receiver.kind === 'account') return { ok: true as const, stored: account.deliveryMutes };
-    const access = await resolveEffectiveSessionAccess(tx, {
+    const access = await resolveSessionAccessForOperation(tx, {
         accountId: input.accountId, sessionId: input.receiver.sessionId, authentication: input.authentication,
+        capability: 'submitAgentInput',
+        apiTokenAction: input.apiTokenAction,
     });
-    if (access?.capabilities.submitAgentInput !== true) return { ok: false as const, error: 'session_not_found' as const };
+    if (access.status !== 'allowed') return { ok: false as const, error: 'session_not_found' as const };
     const session = await tx.session.findUnique({
         where: { id: input.receiver.sessionId }, select: { deliveryMutes: true },
     });
@@ -104,6 +107,7 @@ export async function listDeliveryMutes(input: Readonly<{
     accountId: string;
     receiver: FollowReceiverRefV1;
     authentication: SessionAccessAuthentication;
+    apiTokenAction?: SessionAccessOperationInput['apiTokenAction'];
 }>): Promise<DeliveryMuteResult<Readonly<{ scopes: FollowDeliveryMuteScopeV1[] }>>> {
     return await inReadSnapshot(async tx => {
         const receiver = await readAdmittedReceiverInTx(tx, input);
