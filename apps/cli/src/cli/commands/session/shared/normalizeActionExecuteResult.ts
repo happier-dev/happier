@@ -99,7 +99,9 @@ export function formatCliActionFailureText(
   const projected = projectCliActionFailure(failure, options?.requestId, options);
   const heading = projected.code === 'invalid_request' && projected.message === 'session_is_not_external'
     ? 'This Session already runs in Happier and you can continue it there.'
-    : message ?? (projected.code === 'server_unreachable' && /^Home identity probe failed: (?:network|timeout)$/u.test(projected.message ?? '')
+    : projected.code === 'not_a_supporter'
+      ? 'You need to be a Supporter to use the Supporter profile.'
+      : message ?? (projected.code === 'server_unreachable' && /^Home identity probe failed: (?:network|timeout)$/u.test(projected.message ?? '')
       ? "Couldn't reach your Home. Make sure it is running and reachable, then try again."
       : projected.message ?? projected.code);
   const summary = options?.suffix ? `${heading} ${options.suffix}` : heading;
