@@ -99,6 +99,10 @@ export const resolveThemeProfileEditorDraft = (
     const baseCanvas = parseThemeColorValue(getBaseTheme(mode).colors.background.canvas);
     const authoredCanvas = parseThemeColorValue(theme.colors.background.canvas);
     const canvas = baseCanvas && authoredCanvas ? compositeThemeColor(authoredCanvas, baseCanvas.rgb) : null;
+    const authoredSeedCanvas = profile.seeds ? parseThemeColorValue(profile.seeds.canvas) : authoredCanvas;
+    const seedCanvas = profile.seeds
+        ? baseCanvas && authoredSeedCanvas ? compositeThemeColor(authoredSeedCanvas, baseCanvas.rgb) : null
+        : canvas;
     return {
         theme,
         tokens: Object.fromEntries(THEME_PROFILE_TOKEN_DEFINITIONS.map(token => [token.id, {
@@ -108,7 +112,7 @@ export const resolveThemeProfileEditorDraft = (
         }])),
         seeds: {
             canvas: emptyContrast,
-            accent: getSeedContrastAnalysis(theme.colors.button.primary.background, canvas),
+            accent: getSeedContrastAnalysis(profile.seeds?.accent ?? theme.colors.button.primary.background, seedCanvas),
         },
     };
 };
