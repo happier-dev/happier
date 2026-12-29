@@ -112,6 +112,36 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         }
     });
 
+    it('shows the next pool check after the reported reset on a stopped Session', () => {
+        const resetAtMs = usageLimitIssue.usageLimit.resetAtMs;
+        const nowMs = resetAtMs + 3_000;
+        const nextCheckAtMs = resetAtMs + 4_000;
+        const recoveryState = readSessionUsageLimitRecoveryFromMetadata({
+            sessionUsageLimitRecoveryV1: {
+                v: 1, status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(switchAccountUsageLimitIssue),
+                armedAtMs: switchAccountUsageLimitIssue.occurredAt, runtimeAuthRecoveryAttemptId: 'pool-wait',
+                resetAtMs, nextCheckAtMs, attemptCount: 1, maxAttempts: 3,
+                lastProbeError: 'no_eligible_member',
+                selectedAuth: { kind: 'group', serviceId: 'openai-codex', groupId: 'team', profileId: 'primary' },
+            },
+        });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: switchAccountUsageLimitIssue, latestTurnStatus: 'failed',
+            recoveryState, hasInterruptedWorkToResume: true, settings: { v: 1, mode: 'ask' },
+            nowMs, translate: translateUsageLimitRecoveryPresentationKey,
+        });
+
+        expect(presentation).toMatchObject({
+            waiting: true,
+            banner: { mode: 'cancel', resetAtMs },
+            statusBadge: { label: t('connectedServices.diagnostics.status.recovery_retry_scheduled') },
+        });
+        expect(presentation?.banner.body).toContain(t('multiProviderPools.exhausted'));
+        expect(presentation?.banner.body).toContain(t('session.usageLimitRecovery.banner.retryAt', {
+            time: formatMoment(nextCheckAtMs, nowMs),
+        }));
+    });
+
     it('identifies a blocked target that never reached account selection', () => {
         const recovery = { v: 1 as const, poolId: 'work', legs: [],
             targetLegIndex: 2, targetServiceId: 'test.provider/blocked-provider' };

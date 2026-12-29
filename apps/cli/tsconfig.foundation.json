@@ -335,6 +335,7 @@
     "src/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryProjection.ts",
     "src/daemon/connectedServices/runtimeAuth/resolveConnectedServiceRuntimeAuthFailureStatusMessage.ts",
     "src/daemon/connectedServices/runtimeAuth/runtimeAuthFailureReportIdentity.ts",
+    "src/daemon/connectedServices/runtimeAuth/runtimeAuthRecoveryBackoff.ts",
     "src/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString.ts",
     "src/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification.ts",
     "src/daemon/connectedServices/runtimeAuth/sensitiveConnectedServiceDiagnosticFields.ts",

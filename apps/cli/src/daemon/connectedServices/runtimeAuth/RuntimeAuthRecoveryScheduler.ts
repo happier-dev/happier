@@ -34,6 +34,7 @@ import {
   resolveRuntimeAuthRecoveryProviderFloorMs,
   resolveRuntimeAuthRecoveryResultDisposition,
 } from './resolveRuntimeAuthRecoveryResultDisposition';
+import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS } from './runtimeAuthRecoveryBackoff';
 import { sanitizeConnectedServiceDiagnosticString } from './sanitizeConnectedServiceDiagnosticString';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailureReportIdentity';
@@ -257,7 +258,6 @@ export type RuntimeAuthRecoveryProofByIdentityInput = Readonly<{
   observedAtMs?: number;
 }>;
 
-const DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS = 1_000;
 const DEFAULT_RUNTIME_AUTH_RECOVERY_MAX_BACKOFF_MS = 60_000;
 const DEFAULT_RUNTIME_AUTH_RECOVERY_DEGRADED_BACKOFF_MS = 60_000;
 

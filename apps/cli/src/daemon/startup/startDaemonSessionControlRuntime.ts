@@ -806,6 +806,7 @@ import {
   type RuntimeAuthRecoveryVisibleEventDelivery,
 } from '../connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '../connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
+import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS } from '../connectedServices/runtimeAuth/runtimeAuthRecoveryBackoff';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from '../connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { readTemporaryThrottleUsageLimitReadiness } from '../connectedServices/runtimeAuth/readTemporaryThrottleUsageLimitReadiness';
 import { recoverConnectedServiceRuntimeFailure, readConnectedServiceRuntimeAuthFailureSourceBinding } from '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
@@ -10180,7 +10181,7 @@ export async function startDaemonSessionControlRuntime(
       baseBackoffMs: resolvePositiveIntEnv(
         params.processEnv
           .HAPPIER_CONNECTED_SERVICES_RUNTIME_AUTH_RECOVERY_BASE_DELAY_MS,
-        1_000,
+        DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS,
         { min: 1, max: 24 * 60 * 60_000 },
       ),
       maxBackoffMs: resolvePositiveIntEnv(

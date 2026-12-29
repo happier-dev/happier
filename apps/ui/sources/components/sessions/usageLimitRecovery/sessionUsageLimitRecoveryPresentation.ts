@@ -450,17 +450,16 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     const resetsNever = lastRuntimeIssue.usageLimit?.recoveryDecision === 'manual_intervention';
     const resetAtMs = resetsNever ? null : readUsageLimitResetAtMs(lastRuntimeIssue, params.recoveryState);
     const resetElapsed = hasSessionUsageLimitResetElapsed(resetAtMs, params.nowMs);
-    const ready = params.operationStatus === 'ready'
-        || (
-            params.hasInterruptedWorkToResume === true
-            && resetElapsed
-        );
-    const checking = !ready && params.operationStatus === 'checking';
-    const waiting = checking || (!ready && (params.operationStatus === 'waiting' || isActiveRecoveryStatus(params.recoveryState?.status)));
-    const exhaustedPoolWait = waiting && !checking && !creditExhausted
+    const recoveryActive = isActiveRecoveryStatus(params.recoveryState?.status);
+    const exhaustedPoolRecovery = !creditExhausted
         && params.recoveryState?.selectedAuth?.kind === 'group'
         && params.recoveryState.lastProbeError === 'no_eligible_member'
         ? params.recoveryState : null;
+    const ready = params.operationStatus === 'ready'
+        || (params.hasInterruptedWorkToResume === true && resetElapsed && !(recoveryActive && exhaustedPoolRecovery));
+    const checking = !ready && params.operationStatus === 'checking';
+    const waiting = checking || (!ready && (params.operationStatus === 'waiting' || recoveryActive));
+    const exhaustedPoolWait = waiting && !checking ? exhaustedPoolRecovery : null;
     const poolWaitTitle = exhaustedPoolWait
         ? params.translate(exhaustedPoolWait.nextCheckAtMs === null
             ? 'session.usageLimitRecovery.banner.title'

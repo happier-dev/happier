@@ -521,13 +521,19 @@ function isReasonEnabled(policy: ConnectedServiceAuthGroupPolicyV2, reason: stri
     }
 }
 
-export function resolveEarliestRetryAtMs(excluded: ReadonlyArray<Readonly<{ retryAtMs?: number | null }>>): number | null {
-    let earliest: number | null = null;
+export function resolveEarliestRetryAtMs(
+    excluded: ReadonlyArray<Readonly<{ retryAtMs?: number | null }>>,
+    nowMs = -Infinity,
+): number | null {
+    let earliest = Infinity;
+    let earliestFuture = Infinity;
     for (const item of excluded) {
         if (typeof item.retryAtMs !== 'number' || !Number.isFinite(item.retryAtMs)) continue;
-        earliest = earliest === null ? item.retryAtMs : Math.min(earliest, item.retryAtMs);
+        earliest = Math.min(earliest, item.retryAtMs);
+        if (item.retryAtMs > nowMs) earliestFuture = Math.min(earliestFuture, item.retryAtMs);
     }
-    return earliest;
+    if (Number.isFinite(earliestFuture)) return earliestFuture;
+    return Number.isFinite(earliest) ? earliest : null;
 }
 
 function buildSwitchDecisionDiagnostics(input: Readonly<{
@@ -1119,6 +1125,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             serviceId: TServiceIdentity;
             groupId: string;
             reason: string;
+            modelId?: string | null;
             allowUnprovenUsageLimitRetry?: boolean;
         }>;
         loaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>;
@@ -1142,6 +1149,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 : input.loaded.policy,
             nowMs: this.deps.nowMs(),
             allowCurrentProfileRetry: input.allowCurrentProfileRetry,
+            modelId: input.request.modelId,
         });
         if (profileIds.length === 0) return { loaded: input.loaded };
         const probeRequest = {
@@ -1746,7 +1754,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 ...wait, diagnostics };
         } else if (!loaded.activeProfileId || !(quotaRecovery || replacementCanProceed)) {
             result = { status: 'no_eligible_member', generation: loaded.generation, groupExhausted: true,
-                activeProfileId: loaded.activeProfileId, retryAtMs: resolveEarliestRetryAtMs(selected.excluded), excluded: selected.excluded, diagnostics };
+                activeProfileId: loaded.activeProfileId, retryAtMs: resolveEarliestRetryAtMs(selected.excluded, this.deps.nowMs()), excluded: selected.excluded, diagnostics };
         } else {
             result = { status: 'observed_generation', activeProfileId: loaded.activeProfileId, generation: loaded.generation,
                 credentialRevision: loaded.credentialRevision ?? null,
@@ -2176,8 +2184,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     startedAtMs,
                     decisionTrace: selected.decisionTrace,
                 });
-                const retryAtMs = resolveEarliestRetryAtMs(selected.excluded);
                 const nowMs = this.deps.nowMs();
+                const retryAtMs = resolveEarliestRetryAtMs(selected.excluded, nowMs);
                 const result = {
                     status: 'no_eligible_member',
                     generation: loaded.generation,
@@ -2373,7 +2381,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                                 status: 'no_eligible_member',
                                 generation: commitLoaded.generation,
                                 groupExhausted: true,
-                                retryAtMs: resolveEarliestRetryAtMs(retrySelected.excluded),
+                                retryAtMs: resolveEarliestRetryAtMs(retrySelected.excluded, this.deps.nowMs()),
                                 ...(retrySelected.nextQuotaResetAtMs === undefined ? {} : { resetsAtMs: retrySelected.nextQuotaResetAtMs }),
                                 excluded: retrySelected.excluded,
                                 diagnostics: buildSwitchDecisionDiagnostics({ decisionTrace: retrySelected.decisionTrace }),

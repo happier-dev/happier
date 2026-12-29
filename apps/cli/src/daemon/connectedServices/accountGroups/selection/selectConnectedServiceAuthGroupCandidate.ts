@@ -5,6 +5,8 @@ import { isConnectedServiceQuotaMeterApplicableToModel } from '@happier-dev/prot
 import { resolveConnectedAccountUsageModelFamily } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { ConnectedServiceAuthGroupPolicyV2, ConnectedServiceCredentialHealthStatusV1, ConnectedServiceLimitCategoryV1, ConnectedServiceQuotaMeterV1, PluginConnectedAccountDescriptorContributionV2, ProviderAccountSubscriptionV1 } from '@happier-dev/protocol';
 
+import { DEFAULT_CONNECTED_SERVICE_QUOTA_PROBE_INTERVAL_MS } from '../../quotas/resolveConnectedServiceQuotasDaemonOptions';
+import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS } from '../../runtimeAuth/runtimeAuthRecoveryBackoff';
 import {
   reconcileMemberRuntimeStateWithFreshQuotaEvidence,
 } from '../state/memberRuntimeState';
@@ -429,16 +431,20 @@ export function resolveConnectedServiceAuthGroupQuotaResetCandidates(
   return params.members.filter((member) => resettable.has(member.profileId)).sort(comparePriority);
 }
 
-function resolveQuotaSnapshotExhaustionRetryAtMs(
+export function resolveQuotaSnapshotExhaustionRetryAtMs(
   snapshot: ConnectedServiceAuthGroupQuotaSnapshot,
   state: ConnectedServiceAuthGroupMemberRuntimeState | null,
   nowMs: number,
   policy: ConnectedServiceAuthGroupPolicyV2,
-): Readonly<{ retryAtMs: number | null; hasFutureReset: boolean }> {
+): Readonly<{ retryAtMs: number | null; hasFutureReset: boolean; postResetLook: Readonly<{ atMs: number; resetAtMs: number }> | null }> {
   let latestReset: number | null = null;
   let missingReset = false;
+  let usageExhausted = false;
+  let rateExhausted = false;
   for (const meter of snapshot.meters ?? []) {
     if (!(isRateLimitMeter(meter) || (isQuotaMeter(meter) && !snapshot.creditsAvailable)) || !meterIsExhausted(meter)) continue;
+    usageExhausted ||= isQuotaMeter(meter) && meter.reliable !== false;
+    rateExhausted ||= isRateLimitMeter(meter);
     const reset = numberOrNull(meter.resetAtMs);
     if (reset === null) missingReset = true;
     else if (latestReset === null || reset > latestReset) latestReset = reset;
@@ -447,7 +453,18 @@ function resolveQuotaSnapshotExhaustionRetryAtMs(
   const retryAtMs = missingReset ? null
     : hasFutureReset || (state && latestReset !== null) ? latestReset
     : selectedProviderLimitIds(policy) ? null : numberOrNull(state?.providerResetsAtMs);
-  return { retryAtMs, hasFutureReset };
+  const reportedReset = state?.lastFailureKind === 'usage_limit' && !selectedProviderLimitIds(policy)
+    ? numberOrNull(state.providerResetsAtMs) : null;
+  const knownReset = latestReset === null ? reportedReset
+    : reportedReset === null ? latestReset : Math.max(latestReset, reportedReset);
+  // Anchor the retry to the observation so every waiter sharing it also shares its next look.
+  const capturedAtMs = snapshot.capturedAtMs;
+  const postResetLook = usageExhausted && !rateExhausted && knownReset !== null
+    && capturedAtMs >= knownReset && capturedAtMs <= nowMs
+    ? { atMs: capturedAtMs + Math.min(DEFAULT_CONNECTED_SERVICE_QUOTA_PROBE_INTERVAL_MS,
+      Math.max(DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS, capturedAtMs - knownReset)), resetAtMs: knownReset }
+    : null;
+  return { retryAtMs, hasFutureReset, postResetLook };
 }
 
 function resolveLeastLimitedScore(snapshot: ConnectedServiceAuthGroupQuotaSnapshot | null): number | null {
@@ -760,6 +777,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
   const decisionTraceCandidates: ConnectedServiceAuthGroupCandidateDecisionTraceEntry[] = [];
 
   let nextQuotaResetAtMs: number | undefined;
+  let nextPostResetLook: Readonly<{ atMs: number; resetAtMs: number }> | undefined;
   const requiredModelIds = new Set([...(params.requiredModelIds ?? []), params.providerLimitId]);
   // A person's retry starts a new usage-limit attempt. A reading or refusal
   // from that attempt can close the window again.
@@ -782,7 +800,11 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       reason: ConnectedServiceAuthGroupCandidateExclusion['reason'],
       retryAtMs?: number | null,
       confirmedResetAtMs?: number | null,
+      postResetLook?: Readonly<{ atMs: number; resetAtMs: number }>,
     ): void => {
+      if (postResetLook && (!nextPostResetLook || postResetLook.atMs < nextPostResetLook.atMs)) {
+        nextPostResetLook = postResetLook;
+      }
       if (confirmedResetAtMs != null && confirmedResetAtMs > params.nowMs
         && (nextQuotaResetAtMs === undefined || confirmedResetAtMs < nextQuotaResetAtMs)) {
         nextQuotaResetAtMs = confirmedResetAtMs;
@@ -806,12 +828,15 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
     const readQuotaExhaustion = () => {
       if (projectedQuotaSnapshot && isQuotaExhausted(projectedQuotaSnapshot)
         && (manualRetryStartedAtMs === undefined || projectedQuotaSnapshot.capturedAtMs >= manualRetryStartedAtMs)) {
-        const { retryAtMs, hasFutureReset } = resolveQuotaSnapshotExhaustionRetryAtMs(
+        const { retryAtMs, hasFutureReset, postResetLook } = resolveQuotaSnapshotExhaustionRetryAtMs(
           projectedQuotaSnapshot,
           quotaSnapshot ? state : null,
           params.nowMs,
           params.policy,
         );
+        if (quotaSnapshot && postResetLook && postResetLook.atMs > params.nowMs) {
+          return { retryAtMs: postResetLook.atMs, postResetLook, confirmedResetAtMs: undefined };
+        }
         // Freshness ages out measured headroom. A witnessed future reset still bounds the exhausted window.
         if (quotaSnapshot || (projectedQuotaSnapshot.capturedAtMs <= params.nowMs && hasFutureReset)) {
           return { retryAtMs, confirmedResetAtMs: retryAtMs };
@@ -829,7 +854,10 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       const retryAtMs = limiterFailure
         ? resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs) : null;
       // The refused account is ineligible for this request, but its next reset can reopen the pool.
-      exclude('current_active', retryAtMs ?? undefined, limiterFailure ? readQuotaExhaustion()?.confirmedResetAtMs : undefined);
+      const exhaustion = limiterFailure ? readQuotaExhaustion() : null;
+      const postResetLook = params.reason === 'usage_limit' ? exhaustion?.postResetLook : undefined;
+      exclude('current_active', retryAtMs ?? postResetLook?.atMs, exhaustion?.confirmedResetAtMs,
+        retryAtMs == null ? postResetLook : undefined);
       continue;
     }
     const probeRetryAtMs = params.quotaProbeDeferredUntilMsByProfileId?.get(member.profileId);
@@ -866,7 +894,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
     }
     const exhaustion = readQuotaExhaustion();
     if (exhaustion) {
-      exclude('quota_exhausted', exhaustion.retryAtMs, exhaustion.confirmedResetAtMs);
+      exclude('quota_exhausted', exhaustion.retryAtMs, exhaustion.confirmedResetAtMs, exhaustion.postResetLook);
       continue;
     }
 
@@ -999,7 +1027,10 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
     reason,
     excluded,
     ...(nextQuotaRetry ? { nextQuotaRetry } : {}),
-    ...(!selected && nextQuotaResetAtMs !== undefined ? { nextQuotaResetAtMs } : {}),
+    ...(!selected && (nextQuotaResetAtMs !== undefined || nextPostResetLook) ? {
+      nextQuotaResetAtMs: nextPostResetLook && (nextQuotaResetAtMs === undefined || nextPostResetLook.atMs < nextQuotaResetAtMs)
+        ? nextPostResetLook.resetAtMs : nextQuotaResetAtMs,
+    } : {}),
     decisionTrace: {
       activeProfileId: params.activeProfileId,
       reason,
