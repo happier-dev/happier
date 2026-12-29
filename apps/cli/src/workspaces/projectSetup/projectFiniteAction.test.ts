@@ -1981,6 +1981,65 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
     });
 
+    it.each([false, true])('runs a saved Agent setup approval against the reviewed effect when the setup changed: %s', async changed => {
+        const manifest = (command: string) => ({ version: 1, workspace: { setup: [{ kind: 'command', command }] } });
+        const h = await harness(manifest('echo original'));
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const actor = { runtimeAccountId: 'owner', serverId: h.address.serverId, serverIdentityId: h.address.serverId };
+        const projectDefinitionAction = createProjectDefinitionAction({
+            serverId: h.address.serverId, machineId: h.address.machineId, workingDirectory: h.root,
+            accessPolicy: { kind: 'restrictedRoots', roots: [h.root] }, nativeIo: h.runtime.nativeIo,
+            inspectSetup: input => inspectProjectSetupFromRuntime({ ...input, runtime: h.runtime, ingress: h.context }),
+        });
+        let saved: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
+        let requests = 0;
+        const executor = createActionExecutor({
+            projectDefinitionAction,
+            projectAction: createFiniteActionWithCapturedRequester(h.runtime, h.context),
+            approvalsCreate: async ({ request }) => {
+                requests++;
+                saved = ApprovalRequestV2Schema.parse(request);
+                return { artifactId: 'setup-ask' };
+            },
+            approvalsGet: async () => saved,
+            approvalsUpdate: async ({ request }) => { saved = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+            isApprovalExecutionOriginCurrent: async () => true,
+            sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
+        });
+        try {
+            const proposed = await executor.execute('projects.prepare', { workspace: h.address, phase: 'setup' }, {
+                ...actor, surface: 'agent', authority: 'account_automation', actionRequestId: 'agent-setup',
+                defaultSessionId: 'origin-session', defaultSessionMachineId: h.address.machineId,
+                actionCaller: { kind: 'session', sessionId: 'origin-session', starterDepth: 0, turnDepth: 0 },
+                actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {
+                    'projects.prepare': { approvalRequiredSurfaces: ['agent'] },
+                } }),
+            });
+            expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            expect(saved).toMatchObject({ preview: { setupReview: { reviewedEffectDigest: expect.any(String) } } });
+            if (changed) await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo changed')));
+
+            const decision = await executor.execute('approval.request.decide', { artifactId: 'setup-ask', decision: 'approve' }, {
+                ...actor, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            });
+            expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
+            await expect.poll(() => {
+                const operation = h.operationRuntime.store.get(scope, 'operation');
+                return operation?.setupReview?.code ?? operation?.error?.errorCode ?? (h.spawned.length ? 'launched' : null);
+            }).toBe(changed ? 'project_setup_effect_changed' : 'launched');
+            expect(requests).toBe(1);
+            expect(h.spawned).toHaveLength(changed ? 0 : 1);
+            if (!changed) {
+                h.spawned[0]!.pty.exit(0);
+                await h.operationRuntime.runner.waitForTerminal(scope, 'operation');
+                expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({ state: 'succeeded' });
+            }
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
+    });
+
     it.each([
         ['confirm', 'here'], ['cancel', 'here'], ['change', 'here'],
         ['confirm', 'on the computer'], ['cancel', 'on the computer'], ['change', 'on the computer'],

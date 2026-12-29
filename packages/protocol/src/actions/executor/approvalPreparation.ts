@@ -957,11 +957,11 @@ export async function prepareApprovalRequest(params: Readonly<{
 
   if (setupReview && setupInput?.success && setupInput.data.phase === 'setup'
     && !setupInput.data.expectedEffectDigest && !setupInput.data.skipForInvocation) {
-    // When the person confirms this exact review, the Machine can consume it
-    // directly. An explicit digest already carries the caller's own setup choice.
-    return { actionArgs: params.actionArgs, preview, confirmedSetupInput: {
+    // Both inline confirmation and saved approval carry the exact review to the Machine.
+    const confirmedSetupInput = {
       ...setupInput.data, expectedEffectDigest: setupReview.reviewedEffectDigest, consentScope: 'thisTime',
-    } };
+    } satisfies ProjectPrepareInputV1;
+    return { actionArgs: confirmedSetupInput, preview, confirmedSetupInput };
   }
 
   if (params.actionId !== 'teams.invitations.accept' || !params.deps.homeDomainAction) {
