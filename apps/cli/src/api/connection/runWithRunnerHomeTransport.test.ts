@@ -413,7 +413,7 @@ describe('runWithRunnerHomeTransport', () => {
       const written = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       try {
         await dispatchCli({ args: ['session', 'list'], rawArgv: ['happier', 'session', 'list'], terminalRuntime: null });
-        expect(written.mock.calls.flat().join('\n')).toContain('Make sure it is running and reachable');
+        expect(written.mock.calls.flat().join('\n')).toContain(`Home ${new URL(listener.origin).host} could not be reached`);
       } finally {
         written.mockRestore();
         process.exitCode = exitCode;
