@@ -23,7 +23,7 @@ import {
     type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
 } from './designRepoContracts.js';
 import { DesignPreferencesSchema, readOpenedDesignBaseWidths, readOpenedDesignBreakpoints, type OpenedDesignBreakpointBasis } from './designWorkBreakpoints.js';
-import { designId } from '../artifacts/designMarkup.js';
+import { designId, sameDesignLayerTree } from '../artifacts/designMarkup.js';
 import { decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema, type DesignPickedImageV1 } from '../artifacts/designMediaImport.js';
 import { designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
@@ -1063,6 +1063,12 @@ export const designActions = {
     ]), true, async (input, context) => {
         if ('draft' in input) {
             const basis = await readMutation(context, input);
+            for (const [id, { layerTree }] of Object.entries(input.draft.frames)) {
+                const current = basis.work.frames[id]?.layerTree;
+                if (current && !sameDesignLayerTree(current, layerTree)) {
+                    assertDesignFrameReplacementPreservesLocks(current, layerTree);
+                }
+            }
             const media = input.media && decodeDesignRepoActionMedia(input.media);
             return save(context, basis, input.draft, undefined, media);
         }

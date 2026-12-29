@@ -1143,7 +1143,8 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(repoHeadline(studio.root).textContent).toBe('Edit five');
 });
 
-it.each(['save the draft', 'type twice while saving the restored draft', 'delete after Undo', 'undo and redo after Refresh on touch',
+it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling of a draft under a new full lock',
+  'save text under a new style lock', 'save a draft after an ordinary unlock', 'type twice while saving the restored draft', 'delete after Undo', 'undo and redo after Refresh on touch',
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
@@ -1156,12 +1157,17 @@ it.each(['save the draft', 'type twice while saving the restored draft', 'delete
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
   if (!disk) throw new Error('Temporary checkout could not be opened.');
   const readPaths: string[] = [];
+  let rejectNextFrameWrite = false;
   let beforeManifestReplace: (() => Promise<void>) | undefined;
   const checkout = { ...disk, async readFiles(paths: readonly string[]) {
     readPaths.push(...paths);
     // The test hosts share a process, so project Node Buffers into this realm at the transport boundary.
     return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
   }, async replaceFile(request: Parameters<NonNullable<typeof disk.replaceFile>>[0]) {
+    if (rejectNextFrameWrite && request.path.endsWith('.html')) {
+      rejectNextFrameWrite = false;
+      return disk.replaceFile!({ ...request, expectedHash: '0'.repeat(64) });
+    }
     if (request.path === REPO.path && beforeManifestReplace) {
       const interveningChange = beforeManifestReplace;
       beforeManifestReplace = undefined;
@@ -1179,6 +1185,13 @@ it.each(['save the draft', 'type twice while saving the restored draft', 'delete
   const replacementPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
   const originalAsset = createDesignPackageAssetV1('image/png', decodeBase64(originalPhoto));
   const initialWork = repoWork('From Git', 58, '<span data-node-id="subtitle">In the checkout</span>' + extraLayer);
+  const unlockRecovery = recovery === 'save a draft after an ordinary unlock';
+  if (unlockRecovery) {
+    const headline = initialWork.frames[FRAME]!.layerTree.nodes.headline;
+    if (headline?.kind !== 'element') throw new Error('Expected the checkout headline.');
+    headline.attributes['data-name'] = 'Headline';
+    headline.attributes['data-design-lock'] = 'full';
+  }
   const cssRecovery = recovery === 'checkout reorders CSS' || recovery === 'draft reorders CSS';
   if (cssRecovery) {
     const headline = initialWork.frames[FRAME]!.layerTree.nodes.headline;
@@ -1540,6 +1553,41 @@ it.each(['save the draft', 'type twice while saving the restored draft', 'delete
     });
     observeRead = undefined;
   };
+  if (unlockRecovery) {
+    holdReceipt = false;
+    const row = () => [...studio.root.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+      .find(item => item.textContent?.includes('Headline'));
+    expect(row()).toBeDefined();
+    await expect(readFile(framePath, 'utf8')).resolves.toContain('data-design-lock="full"');
+    await act(async () => row()!.click());
+
+    const unlocked = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeLayerWrite = unlocked.resolve;
+    await act(async () => {
+      button(studio.root, 'Unlock').click();
+      await expect((await unlocked.promise).result).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    });
+    observeLayerWrite = undefined;
+    const afterUnlock = await readFile(framePath, 'utf8');
+    expect(afterUnlock).not.toContain('data-design-lock');
+
+    // Refuse the next filesystem compare-and-swap without changing what the editor just saved.
+    rejectNextFrameWrite = true;
+    await setRepoHeadline(studio.root, 'Unsaved after unlock');
+    await act(async () => { await expect(written).rejects.toMatchObject({ code: 'version_mismatch' }); });
+    await act(async () => hostNotice.resolve(presentation));
+    await expect(readFile(framePath, 'utf8')).resolves.toBe(afterUnlock);
+    await refreshCheckout('Refresh');
+    await act(async () => button(studio.root, 'Undo').click());
+    expect(repoHeadline(studio.root).textContent).toBe('Unsaved after unlock');
+
+    const beforeSave = written;
+    await act(async () => button(studio.root, 'Save draft').click());
+    expect(written).not.toBe(beforeSave);
+    await act(async () => { await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
+    await expect(readFile(framePath, 'utf8')).resolves.toBe(afterUnlock.replace('From Git', 'Unsaved after unlock'));
+    return;
+  }
   if (cssRecovery) {
     holdReceipt = false;
     const externalOrder = recovery === 'checkout reorders CSS';
@@ -1752,6 +1800,12 @@ it.each(['save the draft', 'type twice while saving the restored draft', 'delete
     external = external.replace(/(<div\b[^>]*\bdata-node-id="headline"[^>]*>[\s\S]*?<\/div>)(\s*)(<span\b[^>]*\bdata-node-id="subtitle"[^>]*>[\s\S]*?<\/span>)/u, '$3$2$1');
     expect(external.indexOf('data-node-id="subtitle"')).toBeLessThan(external.indexOf('data-node-id="headline"'));
   }
+  const fullLock = recovery === 'save a draft under a new full lock'
+    || recovery === 'edit a sibling of a draft under a new full lock';
+  const styleLock = recovery === 'save text under a new style lock';
+  if (fullLock || styleLock) {
+    external = external.replace('data-node-id="headline"', `data-design-lock="${fullLock ? 'full' : 'content'}" data-node-id="headline"`);
+  }
   await writeFile(framePath, external);
   await setRepoHeadline(studio.root, 'Unsaved draft');
   if (conflictingOrder) {
@@ -1910,6 +1964,39 @@ it.each(['save the draft', 'type twice while saving the restored draft', 'delete
   expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
   expect(pending).toBe(afterRefresh);
   expect(await readFile(framePath, 'utf8')).toBe(external);
+  if (fullLock || styleLock) {
+    if (fullLock) {
+      const current = await readCheckout();
+      const frame = current.work.frames[FRAME]!;
+      const headline = frame.layerTree.nodes.headline;
+      if (headline?.kind !== 'element') throw new Error('Expected the checkout headline.');
+      await expect(account.invokeAction(DESIGN_ACTION_IDS.edit, {
+        ref: REPO, frameId: FRAME, expectedFrameRevision: frame.frameRevision, repoSaveBasis: current.repoSaveBasis,
+        mutationId: 'direct-edit-under-lock', operations: [{ op: 'set_text', nodeId: headline.children[0]!, text: 'Direct edit' }],
+      }, { surface: 'ui', accountScope })).rejects.toMatchObject({ code: 'design_layer_locked' });
+    }
+    const beforeSave = written;
+    if (recovery === 'edit a sibling of a draft under a new full lock') {
+      const subtitle = studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)!.shadowRoot!
+        .querySelector<HTMLElement>('[data-sc-layer="subtitle"]')!;
+      await setRepoLayerText(subtitle, 'Unsaved sibling edit');
+    } else await act(async () => button(studio.root, 'Save draft').click());
+    expect(written).not.toBe(beforeSave);
+    if (fullLock) {
+      await act(async () => { await expect.soft(written).rejects.toMatchObject({ code: 'design_layer_locked' }); });
+      expect.soft(await readFile(framePath, 'utf8')).toBe(external);
+      expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
+      expect(button(studio.root, 'Save copy to Happier Home').disabled).toBe(false);
+      if (recovery === 'edit a sibling of a draft under a new full lock') {
+        expect(studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot
+          ?.querySelector('[data-sc-layer="subtitle"]')?.textContent).toBe('Unsaved sibling edit');
+      }
+    } else {
+      await act(async () => { await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
+      expect(await readFile(framePath, 'utf8')).toBe(external.replace('External edit', 'Unsaved draft'));
+    }
+    return;
+  }
   if (recovery === 'type twice while saving the restored draft') {
     const held = Promise.withResolvers<void>();
     holdWrite = held.promise;
