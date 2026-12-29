@@ -85,7 +85,7 @@ const ignoreClose = () => {};
  * announcement for it).
  */
 /** A failure the form shows: the sentence, and the typed code when a Sync refusal carried one. */
-type AddMachineFailure = Readonly<{ message: string; code?: string; technicalDetails?: WorkspaceSyncFailurePresentation['technicalDetails'] }>;
+type AddMachineFailure = Readonly<{ message: string; reason?: string; code?: string; technicalDetails?: WorkspaceSyncFailurePresentation['technicalDetails'] }>;
 
 function readWorkerCopyEndpoint(machine: Machine | undefined) {
     return readCurrentMachineIrohEndpoint({
@@ -116,17 +116,18 @@ function readAddMachineFailure(caught: unknown, placement?: Parameters<typeof pr
  */
 function readProjectOpenRefusal(refusal: Extract<OpenProjectResultV1, { kind: 'refused' }>, failure?: ActionExecuteFailure | null): AddMachineFailure {
     const envelope = { ...projectOpenProjectRefusalV1(refusal), ...failure };
-    const { title } = projectOpenRefusalPresentation(refusal.code, null, refusal.remediation, null, envelope.failureCause, null, undefined, refusal.message);
+    const { title, description } = projectOpenRefusalPresentation(refusal.code, null, refusal.remediation, null, envelope.failureCause, null, undefined, refusal.message);
     const { technicalDetails } = presentActionExecutionFailure(envelope, title, { closedCodesOnly: true });
-    return { message: title, technicalDetails };
+    return { message: title, ...(description ? { reason: description } : {}), technicalDetails };
 }
 
 function resolveStatusLine(input: Readonly<{
     error: string | null;
+    reason?: string | null;
     phase: 'idle' | 'submitting' | 'approval_pending' | 'approving' | 'linked';
     linkedConflictCount: number | null;
-}>): Readonly<{ kind: SurfaceStateKind; title: string; announce: 'status' | 'alert' }> | null {
-    if (input.error) return { kind: 'error', title: input.error, announce: 'alert' };
+}>): Readonly<{ kind: SurfaceStateKind; title: string; reason?: string; announce: 'status' | 'alert' }> | null {
+    if (input.error) return { kind: 'error', title: input.error, ...(input.reason ? { reason: input.reason } : {}), announce: 'alert' };
     if (input.phase === 'approval_pending') {
         return { kind: 'warning', title: t('workspaceSync.addMachine.awaitingApproval'), announce: 'status' };
     }
@@ -287,7 +288,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             ? t('workspaceSync.start.blocked.destinationFolder')
             : null;
     const busy = phase === 'submitting' || phase === 'approving';
-    const statusLine = resolveStatusLine({ error: error?.message ?? null, phase, linkedConflictCount });
+    const statusLine = resolveStatusLine({ error: error?.message ?? null, reason: error?.reason ?? null, phase, linkedConflictCount });
 
     const confirmAndApprove = React.useCallback(async (artifactId: string, signal: AbortSignal) => {
         if (signal.aborted) {
@@ -596,6 +597,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                     size="line"
                     kind={statusLine.kind}
                     title={statusLine.title}
+                    reason={statusLine.reason}
                     accessibilitySemantics={statusLine.announce}
                 />
             ) : null}

@@ -71,7 +71,26 @@ describe('useWorkspaceFileQuery', () => {
         expect(hook.getCurrent().error).toMatchObject({ errorCode: 'ripgrep_failed' });
         expect(hook.getCurrent().coverage).toBe('unavailable');
         expect(hook.getCurrent().items.some((item) => item.fullPath === 'stale.ts')).toBe(false);
+        expect(hook.getCurrent().resultQuery).toBe('third');
         expect(hook.getCurrent().isSearching).toBe(false);
+    });
+
+    it('reports the retained empty result as searching while a new query starts', async () => {
+        transport.list.mockResolvedValue({ ok: true, paths: [], truncated: false });
+        const renders: Array<Readonly<{ inputQuery: string; resultQuery: string | undefined; isSearching: boolean }>> = [];
+        const hook = await renderHook((query: string) => {
+            const result = useWorkspaceFileQuery({ scope, query, mode: 'glob', accountLifetime });
+            renders.push({ inputQuery: query, resultQuery: result.resultQuery, isSearching: result.isSearching });
+            return result;
+        }, { initialProps: 'no-results' });
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(hook.getCurrent().resultQuery).toBe('no-results');
+        expect(hook.getCurrent().isSearching).toBe(false);
+
+        await hook.rerender('new-query');
+
+        expect(renders.find((render) => render.inputQuery === 'new-query' && render.resultQuery === 'no-results')?.isSearching).toBe(true);
     });
 
     it('does no work for a closed query and clears results at a scope change', async () => {

@@ -15,7 +15,7 @@ type ProjectOpenRefusalPresentation = Readonly<{ title: string; description?: st
 
 /**
  * The refusal in the person's terms: what went wrong, then what to do next. Codes stay behind Details:
- * the refusal code, then the failed step's own code or error class and its native reason when supplied.
+ * the refusal code, then the failed step's own code or error class, its native reason, and target phase when supplied.
  */
 export function projectOpenRefusalPresentation(code: string, gitRef: string | null,
     remediation?: Extract<OpenProjectResultV1, { kind: 'refused' }>['remediation'],
@@ -27,11 +27,19 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     unavailableMachine?: Readonly<{ reason: MachineAvailabilityDiagnosticV1['reason']; name: string }>, message?: string, sshUrl?: string): ProjectOpenRefusalPresentation {
     const failed = failureCause?.errorCode ?? failureCause?.errorClass;
     const nativeReason = failureCause && 'nativeErrorReason' in failureCause ? failureCause.nativeErrorReason : undefined;
+    const targetPhase = failureCause?.phase;
     const details = [code];
     if (failed && failed !== code) details.push(failed);
     if (nativeReason && !details.includes(nativeReason)) details.push(nativeReason);
+    if (targetPhase === 'projects.open.target_profile' || targetPhase === 'projects.open.target_currentness') {
+        details.push(targetPhase);
+    }
     const shown = (title: string, description?: string): ProjectOpenRefusalPresentation =>
         ({ title, ...(description ? { description } : {}), details });
+    if (targetPhase === 'projects.open.target_profile') return shown(t('newApp.machineHomeMismatch'));
+    if (targetPhase === 'projects.open.target_currentness') {
+        return shown(t('projects.open.targetMismatch'), t('projects.open.targetMismatchHint'));
+    }
     if (message) return shown(message);
     if (code === 'invalid_materialization') {
         const guidance = readProjectOpenRefusalGuidanceV1(code);

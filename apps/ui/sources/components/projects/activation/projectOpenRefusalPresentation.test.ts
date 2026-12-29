@@ -138,6 +138,18 @@ describe('Project Open refusal presentation', () => {
         expect(projectOpenRefusalPresentation('machine_access_denied', null).title)
             .not.toBe(projectOpenRefusalPresentation('requester_authority_unavailable', null).title);
     });
+    it('says the computer joined another Home when the selected profile no longer matches, retaining the phase for support', () => {
+        expect(projectOpenRefusalPresentation('project_open_unavailable', null, undefined, null,
+            { phase: 'projects.open.target_profile', errorClass: 'Error', errorCode: 'project_open_unavailable', httpStatus: null }))
+            .toEqual({ title: t('newApp.machineHomeMismatch'),
+                details: ['project_open_unavailable', 'projects.open.target_profile'] });
+    });
+    it('asks the person to choose the Machine again when its selected target is no longer current, retaining the phase for support', () => {
+        expect(projectOpenRefusalPresentation('project_open_unavailable', null, undefined, null,
+            { phase: 'projects.open.target_currentness', errorClass: 'Error', errorCode: 'project_open_unavailable', httpStatus: null }))
+            .toEqual({ title: t('projects.open.targetMismatch'), description: t('projects.open.targetMismatchHint'),
+                details: ['project_open_unavailable', 'projects.open.target_currentness'] });
+    });
     it('says an unclassified failure honestly and keeps what failed behind Details, never the Action id', () => {
         const cause: ActionFailureCauseV1 = { phase: 'projects.open', errorClass: 'TypeError', errorCode: null, httpStatus: null };
         const shown = projectOpenRefusalPresentation('project_open_unavailable', null, undefined, null, cause);

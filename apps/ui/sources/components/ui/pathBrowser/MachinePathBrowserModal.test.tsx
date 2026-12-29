@@ -358,6 +358,7 @@ const realModalPrompt = actualModal.prompt.bind(actualModal);
 const realModalAlert = actualModal.alert.bind(actualModal);
 let restoreModalBoundary = () => {};
 const { MachinePathBrowserModal, MachinePathBrowserView } = await import('./MachinePathBrowserModal');
+const { ServerCredentialAccountScopeBindingProvider } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { openMachinePathBrowserModal } = await import('./openMachinePathBrowserModal');
 
@@ -1282,6 +1283,40 @@ describe('MachinePathBrowserModal', () => {
         expect(screen.getTextContent()).toContain('externalSessions.browseContentStopped');
         expect(screen.findByTestId(getPathBrowserRowTestId('/repo/src/needle.ts'))).toBeTruthy();
         vi.useRealTimers();
+    });
+
+    it('keeps a deep folder search loading until its credential Account binds', async () => {
+        const targetHome = await addPathHome({ serverUrl: 'https://path-browser-binding.example.test', name: 'Binding Home', serverIdentityId: 'srv_path_search_binding' });
+        const screen = await renderScreen(
+            <ServerCredentialAccountScopeBindingProvider serverId={targetHome.id} state={{ resolution: { kind: 'resolving' }, binding: null }}>
+                <MachinePathBrowserView machineId="machine-1" serverId={targetHome.id}
+                    rootDirectoryPath="/repo" selectionMode="directory" variant="popover" onPickPath={vi.fn()} />
+            </ServerCredentialAccountScopeBindingProvider>,
+        );
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', 'folder'); });
+
+        expect(machineWorkspaceFileListMock).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain('common.loading');
+        expect(screen.getTextContent()).not.toContain('newSession.pathPicker.emptySuggested');
+    });
+
+    it('shows the existing retryable search error when its credential Account is unavailable', async () => {
+        const targetHome = await addPathHome({ serverUrl: 'https://path-browser-unavailable.example.test', name: 'Unavailable Home', serverIdentityId: 'srv_path_search_unavailable' });
+        const screen = await renderScreen(
+            <ServerCredentialAccountScopeBindingProvider serverId={targetHome.id} state={{ resolution: { kind: 'unavailable' }, binding: null }}>
+                <MachinePathBrowserView machineId="machine-1" serverId={targetHome.id}
+                    rootDirectoryPath="/repo" selectionMode="directory" variant="popover" onPickPath={vi.fn()} />
+            </ServerCredentialAccountScopeBindingProvider>,
+        );
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', 'folder'); });
+        await waitForTestId(screen, `${PATH_BROWSER_ROOT_ERROR_TEST_ID}-action`);
+
+        expect(machineWorkspaceFileListMock).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).not.toContain('newSession.pathPicker.emptySuggested');
+        await screen.pressByTestIdAsync(`${PATH_BROWSER_ROOT_ERROR_TEST_ID}-action`);
+        expect(machineWorkspaceFileListMock).not.toHaveBeenCalled();
     });
 
     it('can search deep paths on the machine within the selected directory when not scoped', async () => {

@@ -80,7 +80,7 @@ export function useWorkspaceFileQuery(input: Omit<WorkspaceFileSearchInput, 'sco
                     if (!controller.signal.aborted) setState({ scope, lifetime: accountLifetime, query, page, isSearching: false, error: null });
                 } catch (error) {
                     if (!controller.signal.aborted) setState((previous) => ({
-                        scope, lifetime: accountLifetime, query: previous?.query ?? query,
+                        scope, lifetime: accountLifetime, query,
                         page: previous?.scope === scope && previous.lifetime === accountLifetime ? previous.page : null,
                         isSearching: false, error: error instanceof WorkspaceFileSearchUnavailableError
                             ? error : new WorkspaceFileSearchUnavailableError(),
@@ -102,7 +102,7 @@ export function useWorkspaceFileQuery(input: Omit<WorkspaceFileSearchInput, 'sco
     return {
         items,
         resultQuery: current?.query,
-        isSearching: enabled && (current?.isSearching ?? true),
+        isSearching: enabled && (current?.query !== query || current?.isSearching === true),
         error: current?.error ?? null,
         coverage: current?.error ? 'unavailable' as const : current?.page?.corpusTruncated ? 'partial' as const
             : current?.page ? 'complete' as const : 'unavailable' as const,

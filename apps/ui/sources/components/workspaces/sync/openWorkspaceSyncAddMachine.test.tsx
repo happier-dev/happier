@@ -15,6 +15,7 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createWorkspaceSyncHarness, type WorkspaceSyncRpcRequest } from '@/dev/testkit/harness/workspaceSyncHarness';
 import { projectWorkspaceSyncRelationshipSummaries, projectWorkspaceSyncRelationships, resolveWorkspaceSyncEndpointRefs } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
+import { t } from '@/text';
 
 const shownModal = vi.hoisted(() => vi.fn());
 const confirmModal = vi.hoisted(() => vi.fn(async () => false));
@@ -1083,6 +1084,19 @@ describe('Project Add machine modal', () => {
             await act(async () => { modal.submit().props.onPress(); });
             await vi.waitFor(() => expect(modal.screen.getTextContent()).toContain(key));
             expect(statusLine(modal.screen)?.props).toMatchObject({ kind: 'error' });
+            expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toEqual([]);
+        });
+
+        it('keeps Project Open target-currentness recovery visible in the Add machine status', async () => {
+            await answerOpen({ kind: 'refused', code: 'project_open_unavailable', effectAttempted: false, failureCause: {
+                phase: 'projects.open.target_currentness', errorClass: 'Error', errorCode: 'project_open_unavailable', httpStatus: null,
+            } });
+            const modal = await openUseDestination();
+            await vi.waitFor(() => expect(modal.submit().props.disabled).toBe(false));
+            await act(async () => { modal.submit().props.onPress(); });
+            await vi.waitFor(() => expect(modal.screen.getTextContent()).toContain(t('projects.open.targetMismatchHint')));
+            expect(statusLine(modal.screen)?.props).toMatchObject({ kind: 'error', title: t('projects.open.targetMismatch'),
+                reason: t('projects.open.targetMismatchHint') });
             expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toEqual([]);
         });
 

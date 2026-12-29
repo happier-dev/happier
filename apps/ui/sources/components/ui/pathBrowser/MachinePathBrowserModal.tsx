@@ -629,16 +629,18 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         machineId: props.machineId, serverId: deepSearchServerId, rootPath: queryRootDirectoryPath,
     }), [props.machineId, deepSearchServerId, queryRootDirectoryPath]);
     const { binding: deepSearchAccountLifetime } = useServerCredentialAccountScopeBinding(deepSearchServerId);
+    const deepSearchQuery = (typedLookupDirectory !== null ? typedPath?.prefix ?? '' : searchQuery).trim();
     const deepSearch = useWorkspaceFileQuery({
-        scope: deepSearchScope, query: typedLookupDirectory !== null ? typedPath?.prefix ?? '' : searchQuery,
+        scope: deepSearchScope, query: deepSearchQuery,
         ...(typedLookupDirectory !== null ? { maxDepth: 1 } : {}),
-        enabled: (deepSearchEnabled || typedLookupDirectory !== null) && deepSearchAccountLifetime?.isCurrent() === true, mode: 'glob',
+        enabled: deepSearchEnabled || typedLookupDirectory !== null, mode: 'glob',
         accountLifetime: deepSearchAccountLifetime ?? undefined,
         includeHidden: showHidden, resultType: selectionMode === 'file' ? 'file' : 'folder',
         reloadToken: queryRead.nonce,
         callerContext: queryRead.callerContext,
     });
     const deepSearchLoading = deepSearch.isSearching;
+    const deepSearchErrorCode = deepSearch.error?.errorCode ?? deepSearch.error?.code ?? null;
     const deepSearchError = deepSearch.error
         ? deepSearch.error.errorCode === 'root_not_found' ? t('errors.workspaceFolderMissing')
             : deepSearch.error.errorCode === 'path_not_allowed' ? t('errors.permissionDenied')
@@ -1072,7 +1074,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         scope: props.currentUiContextCommandScope, nodes, selectedPath, searchQuery, showHidden, selectionMode, interaction, modal: useCardChrome,
         canConfirm: interaction === 'confirm' && !confirmDisabled, canCreateFolder, canClearSearch,
         canCollapse, contextMenuDirectoryPath,
-        rootError: deepSearchEnabled ? deepSearch.error?.errorCode ?? null : rootError,
+        rootError: deepSearchEnabled ? deepSearchErrorCode : rootError,
         searchError: typedFolderError !== null || searchStatusError !== null,
         onSelectPath: selectPath, onPickPathImmediately: pickPathImmediately, onToggleDirectory: toggleDirectoryPath,
         onOpenContextMenu: path => openContextMenu(path, props.currentUiContextCommandScope === undefined
@@ -1322,7 +1324,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                     errorTestID={PATH_BROWSER_ROOT_ERROR_TEST_ID}
                     listHeaderTestID={PATH_BROWSER_ROOT_ERROR_TEST_ID}
                     rootLoading={deepSearchEnabled ? deepSearchLoading : rootLoading}
-                    rootError={deepSearchEnabled ? deepSearch.error?.errorCode ?? null : rootError}
+                    rootError={deepSearchEnabled ? deepSearchErrorCode : rootError}
                     rootErrorReason={deepSearchEnabled ? deepSearchError : undefined}
                     retryRoot={async () => { await invokeBrowserCommand('retryRoot'); }}
                     loadingLabel={t('common.loading')}
