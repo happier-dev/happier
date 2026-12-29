@@ -1772,6 +1772,7 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     saveActorConsent: (input, caller) => withOperationHistory(owner => owner.saveActorConsent(input, caller)),
     readWorkflowTriggerEvents: input => readWithAccountWitness(owner => owner.readWorkflowTriggerEvents(input)),
     runNow: (input, caller) => withOperationHistory(owner => owner.runNow(input, caller)),
+    readScheduledRepositoryFiles: (refs, signal) => readWithAccountWitness(owner => owner.readScheduledRepositoryFiles(refs, signal)),
     readWorkflowSummaries: ids => readWithAccountWitness(owner => owner.readWorkflowSummaries(ids)),
     removeForWorkflow: (workflow, caller) => writeWithAccountWitness(owner => owner.removeForWorkflow(workflow, caller)),
     turnOffPrivateProvisionWorkflows: caller => withOperationHistory(owner => owner.turnOffPrivateProvisionWorkflows(caller)),

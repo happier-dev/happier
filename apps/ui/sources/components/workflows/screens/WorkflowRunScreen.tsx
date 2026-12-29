@@ -139,6 +139,7 @@ import {
     type WorkflowRunComposerModalProps,
 } from '../run/useWorkflowRunComposerModal';
 import { projectAcceptedWorkflowRunTarget } from '../run/projectAcceptedWorkflowRunTarget';
+import { describeScheduledRepositoryRunRefusal } from '../presentation/repositoryWorkflowPresentation';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '../run/WorkflowRunAgentOverrideField';
@@ -1203,9 +1204,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const runMachineLabel = useServerScopedMachineLabelState(runMachineServerId, summary?.machineId);
     const runMachineName = runMachineNeedsManagedName && managedInventory.firstAnswerPending ? undefined : runMachineLabel;
     // Home answers with the reason it stored for a Run that ended before anything was sealed: reading it again changes nothing.
-    const isStoredOutcome = readProblem !== null && summary !== null && cachedRow?.metadata === null
+    const isStoredOutcome = readProblem !== null && summary !== null && (cachedRow?.metadata === null || cachedRow?.metadata?.kind === 'repository_source_refusal')
         && isTerminalWorkflowRunState(summary.state) && summary.errorCode === readProblem.code;
-    const loadProblem = nameMissingAgentProblem(isStoredOutcome && readProblem.repair === 'retry'
+    const repositoryRefusal = describeScheduledRepositoryRunRefusal(cachedRow?.metadata, summary?.errorCode);
+    const loadProblem = repositoryRefusal ?? nameMissingAgentProblem(isStoredOutcome && readProblem.repair === 'retry'
         ? { ...readProblem, repair: 'none' as const, repairLabel: null } : readProblem,
     { name: runMachineName ?? null, canManage: runMachineManaged });
     const runMachineStatus = runMachineId !== null && activeAccountScope ? resolveManagedMachineWorkStatus({
@@ -1386,7 +1388,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         && sourceReadIdentity !== sourceIdentity;
     const sourceActionPending = props.workflowsEnabled && sourceAction === null && activelyViewed && sourceHeaderPending;
     // A Run of an inline Workflow has no source page; the Run list's reader names it.
-    const inlineSourceSummary = sourceRef === null && cachedRow?.metadata?.kind !== 'available' ? cachedRow?.summary : undefined;
+    const hasRepositoryFileName = cachedRow?.metadata?.kind === 'repository_source_refusal' && cachedRow.metadata.file !== null;
+    const inlineSourceSummary = sourceRef === null && cachedRow?.metadata?.kind !== 'available' && !hasRepositoryFileName
+        ? cachedRow?.summary : undefined;
     const inlineSources = React.useMemo(() => inlineSourceSummary ? [{ summary: inlineSourceSummary }] : [], [inlineSourceSummary]);
     const readInlineSourceTitle = useWorkflowRunSourceTitles(inlineSources, true, accountLifetime);
     const inlineSourceTitle = inlineSources[0] ? readInlineSourceTitle(inlineSources[0]) : null;

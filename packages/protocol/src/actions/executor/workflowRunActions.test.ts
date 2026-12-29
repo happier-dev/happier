@@ -334,6 +334,42 @@ it.each([
   else expect(outcome).not.toHaveProperty('details');
 });
 
+it.each([
+  { errorCode: 'source_unavailable', file: 'nightly.yaml' },
+  { errorCode: 'approval_required', file: 'nightly.yaml' },
+  { errorCode: 'invalid_input', file: 'nightly.yaml' },
+  { errorCode: 'source_unavailable', file: null },
+] as const)('names the refused schedule Run from its exact source, when still saved (%j)', async ({ errorCode, file }) => {
+  const { run: base, keyCensus } = runSnapshot();
+  const automationId = 'automation-1';
+  const triggerId = 'schedule-1';
+  const at = Date.parse(base.createdAt);
+  const origin = WorkflowRunSummaryV1Schema.shape.origin.parse({
+    kind: 'automation', automationId,
+    cause: { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
+      occurredAt: at, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: at } },
+  });
+  const deps = ownerDeps({ execute: async operation => {
+    if (operation.operation === 'list') return {
+      runs: [{ ...base, origin, state: 'failed', workflowCustodyState: 'settled', errorCode }],
+      acceptedEnvelopesByRunId: {}, keyCensusByRunId: { [runId]: keyCensus },
+    };
+    throw Object.assign(new Error('HTTP 422'), { code: 'content_unavailable', status: 422 });
+  } });
+  const readScheduledRepositoryFiles = vi.fn(async () => file ? [{ automationId, triggerId, file }] : []);
+  const owner = createWorkflowAccountRunActionOwner({ ...deps, readScheduledRepositoryFiles });
+  const action = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner });
+  const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+  const page = await action({ actionId: 'workflow.run.list', input: { runId }, context });
+  expect(page).toMatchObject({ runs: [{ id: runId, errorCode }], metadataByRunId: {
+    [runId]: { kind: 'repository_source_refusal', file },
+  } });
+  expect(readScheduledRepositoryFiles).toHaveBeenCalledExactlyOnceWith([{ automationId, triggerId }], undefined);
+  const detail = await action({ actionId: 'workflow.run.get', input: { runId }, context });
+  expect(detail).toMatchObject({ ok: false, details: { reason: 'ended_before_start', errorCode } });
+});
+
 const definition = validateWorkflowDefinition({
   version: 1,
   defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },

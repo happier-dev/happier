@@ -30,6 +30,7 @@ import { t, usePreferredLanguage } from '@/text';
 
 import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
+import { describeScheduledRepositoryRunRefusal } from '../presentation/repositoryWorkflowPresentation';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '../presentation/workflowRunDisplayName';
 import { readWorkflowRunSourceId, useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
@@ -218,7 +219,8 @@ export function useWorkflowRunCollection(presented: boolean, focused = presented
                     ? `${t('workflows.destination.display.workflow')} · ${workflowId.slice(-8)}`
                     : t('workflows.destination.display.noWorkflow')) },
                 result: result === undefined ? null : readWorkflowRunWorkStatusFacts({ state: result }).word,
-                quietOutcome: readQuietWorkflowRunRowSubtitle(summary, summary?.where?.machineId ? quietMachineNames[summary.where.machineId] : undefined),
+                quietOutcome: describeScheduledRepositoryRunRefusal(run.metadata, summary?.errorCode)?.title
+                    ?? readQuietWorkflowRunRowSubtitle(summary, summary?.where?.machineId ? quietMachineNames[summary.where.machineId] : undefined),
                 status: summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }) : null,
                 startedBy: startedByLabel,
                 setUpBy: resolveEditedByLabel({ savedBy: summary?.sourceSavedBy, viewerAccountId, viewerOwnSave: 'omit', wording: 'setUp',

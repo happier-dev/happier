@@ -34,7 +34,7 @@ import { isKeepGoingTriggerTargetV1, readRepositoryWorkflowTriggerKindRefusalV1,
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import { formatWorkflowDefinitionRefV1, isRepositoryWorkflowBindingV1, parseWorkflowDefinitionRefV1,
   PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, projectWorkflowAutomationDefinitionBindingV1,
-  WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '../../workflows/workflowDefinitionRefV1.js';
+  isWorkflowRepositorySourceRefusalCodeV1, workflowRepositoryFileNameV1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
@@ -342,7 +342,12 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   }>;
 }>;
 
+export type ScheduledRepositoryFileReference = Readonly<{ automationId: string; triggerId: string }>;
+
 export interface WorkflowTriggerActions {
+  /** Account-private projection from the saved schedule, including offline or unreadable files. */
+  readScheduledRepositoryFiles: (references: readonly ScheduledRepositoryFileReference[], signal?: AbortSignal)
+    => Promise<readonly (ScheduledRepositoryFileReference & Readonly<{ file: string }>)[]>;
   /** Host-private selected envelope reader; no editor projection or Workflow resolution. */
   prepareActionMatching(accountId: string): ActionAutomationPrepareMatchingV1;
   /** This Account's own rules opened for a computer that can't open them. One that doesn't open is left out. */
@@ -1738,12 +1743,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         : code === 'encryption_mode_mismatch' ? 'migration_required' as const
         : code === 'invalid_template' ? 'decryption_failed' as const : undefined;
       if (base.legacy && lockedReason) return { set: { ...base, health: 'source_unavailable', legacy: { ...base.legacy, lockedReason } } };
+      if (repositorySource && isWorkflowRepositorySourceRefusalCodeV1(code)) {
+        return { set: { ...base, ...turnOffPending, health: 'source_unavailable', sourceUnavailableCode: code, ...repositorySource } };
+      }
       // A retained existing-Session target may have lost its Session. It does not block listing or removal.
       if (code !== 'source_unavailable' && code !== 'invalid_input' && !(signed && code === 'content_unavailable')
         && !(base.legacy && (code === 'target_unavailable' || code === 'legacy_conversion_unsupported'))) throw error;
-      if (repositorySource && (code === 'source_unavailable' || code === 'invalid_input')) {
-        return { set: { ...base, ...turnOffPending, health: 'source_unavailable', ...repositorySource } };
-      }
       return { set: await unreadableSet(base, turnOffPending, code === 'content_unavailable') };
     }
   };
@@ -2109,6 +2114,34 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const saved = storedById.get(JSON.stringify([input.automationId, input.triggerId]));
         return saved ? [{ event: saved.event, payloadSchema: saved.payloadSchema }] : [];
       }));
+    },
+    readScheduledRepositoryFiles: async (references: readonly ScheduledRepositoryFileReference[], signal?: AbortSignal) => {
+      const byAutomation = new Map<string, Set<string>>();
+      for (const { automationId, triggerId } of references) {
+        const ids = byAutomation.get(automationId) ?? new Set<string>();
+        ids.add(triggerId);
+        byAutomation.set(automationId, ids);
+      }
+      const rows = await selectedAutomationRows(deps.automations.listDetails, [...byAutomation.keys()]);
+      signal?.throwIfAborted();
+      const uniqueRows = new Map(rows.map(row => [row.id, row]));
+      const files = await Promise.all([...uniqueRows.values()].map(async row => {
+        if (row.scopeSessionId != null || row.executionRecipe?.v !== 2 || !isRepositoryWorkflowBindingV1(row.workflowDefinitionId)) return [];
+        const selected = byAutomation.get(row.id);
+        const triggers = row.triggers.filter(trigger => trigger.kind === 'schedule' && selected?.has(trigger.id));
+        if (triggers.length === 0) return [];
+        const value = await opened(row, true).catch(error => {
+          const code = readActionErrorCodeV1(error);
+          if (code === 'source_unavailable' || code === 'content_unavailable') return null;
+          throw error;
+        });
+        const ref = value?.target.kind === 'workflow' && parseWorkflowDefinitionRefV1(value.target.ref);
+        if (!ref || ref.kind !== 'repo') return [];
+        const file = workflowRepositoryFileNameV1(ref.path);
+        return triggers.map(trigger => ({ automationId: row.id, triggerId: trigger.id, file }));
+      }));
+      signal?.throwIfAborted();
+      return files.flat();
     },
     readWorkflowSummaries: async (workflowDefinitionIds: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ triggers: readonly WorkflowTriggerSummaryInputV1[]; nextRunAt: number | null }>>> => {
       const summaries = new Map<string, { triggers: WorkflowTriggerSummaryInputV1[]; nextRunAt: number | null }>();

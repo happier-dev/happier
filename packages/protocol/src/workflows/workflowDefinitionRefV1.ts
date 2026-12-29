@@ -15,6 +15,18 @@ export const WorkflowDefinitionContentUnavailableReasonV1Schema = lazyZodSchema(
   'invalid_header', 'revision_mismatch', 'missing_body', 'invalid_body', 'not_found', 'history_not_readable',
 ]));
 export type WorkflowDefinitionContentUnavailableReasonV1 = z.infer<typeof WorkflowDefinitionContentUnavailableReasonV1Schema>;
+/** Source refusals from reading and checking a repository Workflow before it starts. */
+export const WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1 = ['source_unavailable', 'approval_required', 'invalid_input'] as const;
+export type WorkflowRepositorySourceRefusalCodeV1 = typeof WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1[number];
+
+export function isWorkflowRepositorySourceRefusalCodeV1(code: unknown): code is WorkflowRepositorySourceRefusalCodeV1 {
+  return WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1.some(current => current === code);
+}
+
+export function workflowRepositoryFileNameV1(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1);
+}
+
 const REPOSITORY_REF_PREFIX = 'repo:';
 /** A canonical cross-platform file name within the checkout's Workflow directory. */
 const repositoryWorkflowPath = String.raw`\.happier/workflows/[^/\\:\x00-\x1f]+\.ya?ml$(?![\s\S])`;

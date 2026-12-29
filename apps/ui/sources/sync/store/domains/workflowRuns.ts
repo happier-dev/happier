@@ -789,7 +789,12 @@ function selectCurrentSummaryProjection(
     // Opening private content can recover without advancing the server-owned
     // Run revision. At the same accepted revision an available projection is
     // strictly more informative than unavailable, regardless of read order.
-    const metadata = incoming.summary.revision > stored.summary.revision
+    const repositoryRefusal = incoming.summary.revision >= stored.summary.revision
+        && incoming.metadata?.kind === 'repository_source_refusal' && stored.metadata?.kind !== 'available'
+        ? (stored.metadata?.kind === 'repository_source_refusal' && stored.metadata.file === incoming.metadata.file
+            ? stored.metadata : incoming.metadata)
+        : undefined;
+    const metadata = repositoryRefusal ?? (incoming.summary.revision > stored.summary.revision
         ? incoming.metadata ?? stored.metadata
         : stored.metadata?.kind === 'available'
         ? stored.metadata
@@ -797,7 +802,7 @@ function selectCurrentSummaryProjection(
             ? incoming.metadata
             : summary === incoming.summary
                 ? incoming.metadata ?? stored.metadata
-                : stored.metadata ?? incoming.metadata;
+                : stored.metadata ?? incoming.metadata);
     return { summary, metadata };
 }
 

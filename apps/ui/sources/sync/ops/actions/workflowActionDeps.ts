@@ -646,6 +646,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const prefetchedRunGets = new WeakMap<AbortSignal, Promise<unknown>>();
     const runs = createWorkflowAccountRunActionOwner({
         definitions,
+        readScheduledRepositoryFiles: (refs, signal) => triggers.readScheduledRepositoryFiles(refs, signal),
         signWorkflowActionApproval: async (message, signal) => {
             throwIfAborted(signal);
             return await withInstalledAccountRecoverySigningSeed({

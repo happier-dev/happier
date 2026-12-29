@@ -102,7 +102,8 @@ import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurren
 import { readWorkflowStepResult, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
-import type { WorkflowTriggerActionsDependencies } from './workflowTriggerActions.js';
+import { isWorkflowRepositorySourceRefusalCodeV1 } from '../../workflows/workflowDefinitionRefV1.js';
+import type { WorkflowTriggerActions, WorkflowTriggerActionsDependencies } from './workflowTriggerActions.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { readWorkflowActionOutputSchemaV1 } from '../actionCatalog.js';
 import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.js';
@@ -804,6 +805,7 @@ export type WorkflowMissingAgentsV1 = Readonly<{
 }>;
 
 export type WorkflowAccountRunActionDeps = Readonly<{
+  readScheduledRepositoryFiles?: WorkflowTriggerActions['readScheduledRepositoryFiles'];
   readCombinedRunHost?: ReadCombinedRunHostV1;
   approveRepositoryReview?: (review: WorkflowRepositoryRunReviewCustodyV1, context: ActionExecutorContext) => Promise<void>;
   signWorkflowActionApproval?: (message: Uint8Array, signal?: AbortSignal) => Promise<string | null>;
@@ -4914,7 +4916,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return output.parse({ writes, rerun: await startRerun().catch(failure) });
   }
 
-  function execute(args: Parameters<WorkflowRunActionOwner['execute']>[0],
+  type RunActionArgs = Parameters<WorkflowRunActionOwner['execute']>[0] & Readonly<{ omitScheduleFileNames?: true }>;
+  function execute(args: RunActionArgs,
     ingressContext?: WorkflowIngressContextV1): ReturnType<WorkflowRunActionOwner['execute']>;
   function execute(args: WorkflowActionExecuteArgs<'workflow.run.wait'>,
     ingressContext: WorkflowIngressContextV1 | undefined, combined: WorkflowCombinedRunStartV1): Promise<ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse>>;
@@ -4924,7 +4927,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     ingressContext: undefined, combined: undefined, automaticCheck: Parameters<ActionAutomationWaitV1>[0]['run']): Promise<ActionAutomationRunObservationV1>;
   function execute(args: WorkflowActionExecuteArgs<'workflow.run.cancel'>,
     ingressContext: undefined, combined: undefined, automaticCheck: Parameters<ActionAutomationWaitV1>[0]['run']): ReturnType<WorkflowRunActionOwner['execute']>;
-  async function execute(args: Parameters<WorkflowRunActionOwner['execute']>[0],
+  async function execute(args: RunActionArgs,
     ingressContext?: WorkflowIngressContextV1, combined?: WorkflowCombinedRunStartV1,
     automaticCheck?: Parameters<ActionAutomationWaitV1>[0]['run']): Promise<Awaited<ReturnType<WorkflowRunActionOwner['execute']>> | ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse> | ActionAutomationRunObservationV1> {
     let preopenedSnapshot: ReturnType<typeof parseSnapshot> | undefined;
@@ -5272,6 +5275,31 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             if (entry.kind === 'filtered') continue;
             if (entry.projected) metadataByRunId[entry.runId] = entry.projected;
             runs.push(entry.row);
+          }
+          if (!args.omitScheduleFileNames && deps.readScheduledRepositoryFiles && canRequestWorkflowRunRetainedHistoryV1(args.context)) {
+            const refused = runs.flatMap(run => {
+              const { origin } = run;
+              const census = keyCensusByRunId[run.id];
+              const cause = origin.kind === 'automation' ? origin.cause : undefined;
+              if (run.state !== 'failed' || !isWorkflowRepositorySourceRefusalCodeV1(run.errorCode)
+                || hasContentSlot(run.id) || origin.kind !== 'automation' || cause?.kind !== 'trigger'
+                || cause.triggerKind !== 'schedule' || !census || callerAccessByRunId[run.id]?.historyOnly) return [];
+              const parsed = WorkflowRunRecipientCensusResponseV1Schema.safeParse(census);
+              if (!parsed.success || parsed.data.access !== 'owner') return [];
+              return [{ runId: run.id, automationId: origin.automationId, triggerId: cause.triggerId }];
+            });
+            if (refused.length > 0) {
+              const files = await deps.readScheduledRepositoryFiles(refused.map(({ automationId, triggerId }) => ({ automationId, triggerId })),
+                args.context.signal).catch(() => {
+                args.context.signal?.throwIfAborted();
+                return [];
+              });
+              const fileByTrigger = new Map(files.map(file => [JSON.stringify([file.automationId, file.triggerId]), file.file]));
+              for (const { runId, automationId, triggerId } of refused) {
+                metadataByRunId[runId] = { kind: 'repository_source_refusal',
+                  file: fileByTrigger.get(JSON.stringify([automationId, triggerId])) ?? null };
+              }
+            }
           }
           const visibleRunIds = new Set(runs.map(run => run.id));
           return WorkflowActionOutputSchemasV1[args.actionId].parse({
@@ -5764,7 +5792,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if ((args.actionId !== 'workflow.run.get' && args.actionId !== 'workflow.run.wait')
       || (error as { code?: unknown } | null)?.code !== 'content_unavailable') throw error;
     const { runId } = args.input;
-    const listed = await execute({ actionId: 'workflow.run.list', input: { runId }, context: args.context }).catch(() => null);
+    const listed = await execute({ actionId: 'workflow.run.list', input: { runId }, context: args.context, omitScheduleFileNames: true }).catch(() => null);
     const page = WorkflowRunListResultV1Schema.safeParse(listed);
     const run = page.success ? page.data.runs.find(row => row.id === runId) : undefined;
     if (!page.success || !run || page.data.metadataByRunId[runId]

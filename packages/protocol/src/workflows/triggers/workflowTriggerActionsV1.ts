@@ -1,3 +1,4 @@
+import { WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1 } from '../workflowDefinitionRefV1.js';
 import { MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1 } from '../../machines/machineReachabilityV1.js';
 import { arePluginMachineMaterializationRefsEqual } from '../../machines/administration/pluginMachineExecutionOriginV1.js';
 import type { PluginMachineMaterializationRefV1 } from '../../plugins/availability/materializationRefV1.js';
@@ -537,7 +538,10 @@ const OpenedActionTriggerDetailSchema = lazyZodSchema(() => z.extend(AutomationA
   z.pick(AutomationActionTriggerProjectionSchema, {
     id: true, revision: true, enabled: true, createdAt: true, updatedAt: true, reachesOthers: true,
   }).shape));
-const sourceUnavailableCodeSchema = () => zMini.enum(MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1);
+const sourceUnavailableCodeSchema = () => zMini.enum([
+  ...MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1,
+  ...WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1,
+] as const);
 
 export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   name: z.ZodMiniOptional<z.ZodMiniString<string>>;

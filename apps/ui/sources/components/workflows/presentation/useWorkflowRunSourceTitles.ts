@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { WorkflowRunPrivateMetadataV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
@@ -8,6 +9,7 @@ import { useWorkflowReferenceTitles } from './workflowReferenceOptions';
 
 type WorkflowRunSource = Readonly<{
     summary?: Pick<WorkflowRunSummaryV1, 'sourceArtifactId' | 'origin'> | null;
+    metadata?: WorkflowRunPrivateMetadataV1 | null;
     automation?: Readonly<{ automationId: string }> | null;
 }>;
 
@@ -31,6 +33,7 @@ export function useWorkflowRunSourceTitles(
         const saved = new Set<string>();
         const inline = new Set<string>();
         for (const row of rows) {
+            if (row.metadata?.kind === 'repository_source_refusal' && row.metadata.file !== null) continue;
             const id = readWorkflowRunSourceId(row);
             if (id) (row.summary?.sourceArtifactId ? saved : inline).add(id);
         }

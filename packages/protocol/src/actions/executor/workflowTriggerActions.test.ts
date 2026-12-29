@@ -60,7 +60,7 @@ import { SessionInitialTriggerAdmissionV1Schema } from '../../sessions/creation/
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { projectMachineActionRpcFailure, readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { requireMachineRequesterCustodyAccessV1 } from '../../sessions/creation/requesterCustodyAccessV1.js';
-import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '../../workflows/workflowDefinitionRefV1.js';
+import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1, WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { createAccountHealthCheckSourceReaderV1, createAccountWorkflowTriggerActions, readAccountStoredPluginEventTriggerV1 } from './workflowTriggerAccountHost.js';
 import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
@@ -1388,8 +1388,13 @@ it.each([
   } else expect(row.workflowDefinitionId).toBe(nightly);
   expect((await host.list({ workflow: nightly })).sets.map(set => set.target)).toEqual([{ kind: 'workflow', ref: nightly }]);
   expect((await host.readWorkflowSummaries([nightly])).get(nightly)?.triggers).toHaveLength(1);
+  const reference = { automationId: first.set.automationId, triggerId: first.triggerId! };
+  await expect(host.readScheduledRepositoryFiles([
+    reference, { automationId: first.set.automationId, triggerId: second.triggerId! },
+  ])).resolves.toEqual(kind === 'schedule' ? [{ ...reference, file: 'private-nightly.yaml' }] : []);
   await host.removeForWorkflow(nightly, caller);
   expect([...f.rows.keys()]).toEqual([second.set.automationId]);
+  await expect(host.readScheduledRepositoryFiles([reference])).resolves.toEqual([]);
 });
 
 it('hands an encrypted person’s schedule on another person’s computer the Workflow it runs, and says when that copy is old', async () => {
@@ -6626,7 +6631,7 @@ describe('workflow trigger Automation composition', () => {
     expect(reopened.sets).toMatchObject([{ automationId: saved.set.automationId, health: 'available' }]);
     expect(reopened.sets[0]).not.toHaveProperty('sourceUnavailableCode');
   });
-  it.each(['machine_offline', 'target_unavailable', 'source_unavailable', 'invalid_input'] as const)(
+  it.each(['machine_offline', 'target_unavailable', ...WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1] as const)(
     'lists and manages a repository schedule whose source reports %s', async code => {
       const { deps, rows } = fixture();
       const repository = 'repo:.happier/workflows/nightly.yaml';
@@ -6642,15 +6647,20 @@ describe('workflow trigger Automation composition', () => {
       const saved = await actions.add({ workflow: repository, project: checkout, trigger }, caller);
       available = false;
 
+      const triggerId = saved.triggerId!;
+      await expect(actions.readScheduledRepositoryFiles([
+        { automationId: saved.set.automationId, triggerId },
+        { automationId: saved.set.automationId, triggerId: 'other-trigger' },
+        { automationId: 'deleted-schedule', triggerId },
+      ])).resolves.toEqual([{ automationId: saved.set.automationId, triggerId, file: 'nightly.yaml' }]);
       const unavailable = { automationId: saved.set.automationId, health: 'source_unavailable',
-        target: { kind: 'workflow', ref: repository }, project: checkout,
-        ...(code === 'source_unavailable' || code === 'invalid_input' ? {} : { sourceUnavailableCode: code }) };
+        target: { kind: 'workflow', ref: repository }, project: checkout, sourceUnavailableCode: code };
       await expect(actions.list({ scope: 'account_all' }, caller)).resolves.toMatchObject({ sets: expect.arrayContaining([
         expect.objectContaining({ automationId: ordinary.set.automationId, health: 'available' }),
         expect.objectContaining(unavailable),
       ]) });
-      await expect(actions.list({ scope: 'account_source_unavailable' }, caller))
-        .resolves.toMatchObject({ sets: [unavailable] });
+      expect(WorkflowTriggerListResultV1Schema.parse(await actions.list({ scope: 'account_source_unavailable' }, caller)))
+        .toMatchObject({ sets: [unavailable] });
       const renamed = await actions.update({ automationId: saved.set.automationId, expectedRevision: saved.set.revision,
         patch: { display: { name: 'Renamed nightly', description: null } } }, caller);
       expect(renamed.set.project).toEqual(checkout);

@@ -4027,11 +4027,12 @@ describe('Account Workflow Library and settings', () => {
     it.each([
         ['machine_offline', 'workflows.triggers.row.sourceComputerOff'],
         ['invalid_input', 'workflows.triggers.row.sourceFileMistake'],
-    ])('says why a repository schedule cannot start, and still lets it be turned off or removed: %s', async (code, reason) => {
+        ['source_unavailable', 'workflows.triggers.row.sourceFileMissing'],
+        ['approval_required', 'workflows.destination.repository.scheduleReview'],
+    ] as const)('says why a repository schedule cannot start, and still lets it be turned off or removed: %s', async (code, reason) => {
         const { AccountTriggersReadContent } = await import('./AccountTriggersSection');
         const workflow = 'repo:.happier/workflows/nightly.yaml';
-        // The read gives this shape; only the machine codes are in the stored contract today.
-        const sets = [{ ...fixture(), health: 'source_unavailable', sourceUnavailableCode: code, target: { kind: 'workflow', ref: workflow } } as never];
+        const sets = [WorkflowTriggerSetV1Schema.parse({ ...fixture(), health: 'source_unavailable', sourceUnavailableCode: code, target: { kind: 'workflow', ref: workflow } })];
         const screen = await renderAccountScreen(<AccountTriggersReadContent first
             read={{ sets, focused: true, readCurrentSets: () => sets, healthSources: [], attachedPage: undefined,
                 loadMore: () => {}, status: 'ready', retry: () => {}, acknowledge: () => {} }} />);

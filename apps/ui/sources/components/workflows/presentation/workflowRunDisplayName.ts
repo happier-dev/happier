@@ -34,6 +34,7 @@ export function resolveWorkflowRunDisplayName(
     if (metadata?.kind === 'available') return { kind: 'name', value: metadata.value.title };
     if (metadata?.kind === 'unavailable') return sourceWorkflowTitle
         ? { kind: 'unavailable', reason: metadata.reason, sourceWorkflowTitle } : { kind: 'unavailable', reason: metadata.reason };
+    if (metadata?.kind === 'repository_source_refusal' && metadata.file !== null) return { kind: 'name', value: metadata.file };
     const displayMetadata = acceptedContext ? readWorkflowRunDisplayMetadataV1(acceptedContext) : null;
     if (displayMetadata) return { kind: 'name', value: displayMetadata.title };
     return sourceWorkflowTitle ? { kind: 'name', value: sourceWorkflowTitle } : { kind: 'unknown' };

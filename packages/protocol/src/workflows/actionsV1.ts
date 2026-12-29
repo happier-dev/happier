@@ -417,6 +417,7 @@ export function workflowRunListRequiresAcceptedProgramV1(request: Readonly<{
 }
 export const WorkflowRunPrivateMetadataV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('available'), value: WorkflowDefinitionMetadataV1Schema }),
+  z.strictObject({ kind: z.literal('repository_source_refusal'), file: z.nullable(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowOperationErrorCodeV1Schema }),
 ]));
 export type WorkflowRunPrivateMetadataV1 = z.infer<typeof WorkflowRunPrivateMetadataV1Schema>;
