@@ -2101,6 +2101,36 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             .toMatchObject({ deliveredTranscriptSeq: 1, deliveredTurnId: 'worker-turn', deliveredTurnStatus: 'completed' });
     });
 
+    it('keeps the settled worker result for a Manager whose publisher went away', async () => {
+        const f = await fixture('in_progress', { preset: 'important' });
+        const original = await f.originals(true, 'source');
+        await original.stopPublisher();
+        const finalText = 'The worker finished while the Manager was away.';
+        const resultSeq = await f.appendReply(finalText, 'away-manager-turn');
+        const readySeq = resultSeq + 1;
+        const readyLocalId = randomUUID();
+        await db.sessionMessage.create({ data: {
+            sessionId: f.source.id, seq: readySeq, localId: readyLocalId, messageRole: 'event',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: readyLocalId,
+                data: TranscriptRawAgentEventV1Schema.parse({ type: 'ready', completedTurnId: 'away-manager-turn' }),
+            } } }, transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' },
+        } });
+        await db.session.update({ where: { id: f.source.id }, data: { seq: readySeq, latestReadyEventSeq: readySeq } });
+        await original.dispatchPending();
+        const held = await db.sessionPendingMessage.findMany({ where: { sessionId: f.destination.id, status: 'queued' } });
+        expect(held.map(row => readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1))
+            .toEqual([expect.objectContaining({ event: { kind: 'finished' },
+                original: { sourceSessionId: f.source.id, sourceTurn: { id: 'away-manager-turn', status: 'completed' } } })]);
+
+        await original.replacePublisher();
+        original.restart();
+        const prepared = await original.prepare('natural', undefined, true, 'admitted');
+        expect(prepared?.representedFollowLocalInputIds).toEqual([held[0]!.localId]);
+        expect(prepared?.workerUpdates).toMatchObject([{ ownerState: 'settled', result: finalText }]);
+        await original.accept(prepared!);
+        expect(await original.prepare('natural', undefined, true, 'admitted')).toBeNull();
+    });
+
     it('recovers CONT29 completion past a host-admitted quiet original without a foreground input', async () => {
         const f = await fixture('in_progress', { preset: 'important' });
         await f.follow({ preset: 'everything' });

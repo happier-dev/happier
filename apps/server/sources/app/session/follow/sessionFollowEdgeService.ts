@@ -107,7 +107,6 @@ import type { SessionFollowSelectedDeliveryV1 } from '@happier-dev/protocol/sess
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { readSessionFollowRouteDestinationsInTx } from './sessionFollowRouteAdmission';
 import { readSessionFinishedTurnInTx, SESSION_FINISHED_TURN_SELECT } from '@/app/session/awareness/sessionManagerProjection';
-import { readSessionManagerFinishedReceiverInTx } from './sessionManagerService';
 import { projectSessionFollowDefaultRelationshipsV1, type SessionFollowCurrentAccountFactsV1, type SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveSessionFollowFactsInTx } from '@/app/session/personal/followFacts';
 import { readOtherPersonalFollowerCensusInTx, readSessionPersonalFollowerCensusInTx, readAccountRunFollowDeliveryInTx } from './accountFollowService';
@@ -650,18 +649,12 @@ export async function observeSessionFollowSourceRoutes(
         const edges = await readAdmittedSessionFollowSourceEdgesInTx(tx, { accountId: input.accountId,
             authentication: input.authentication, sourceSessionId: source.id,
             destinationSessionId: request.destinationSessionId, recoveryDestinationId });
-        let managerCanReceiveFinished = true;
-        if (request.sourceTurn?.status === 'completed' && edges.some(edge => edge.relation === 'manager')) {
-            const manager = await readSessionManagerFinishedReceiverInTx(tx, source.id);
-            managerCanReceiveFinished = manager === 'assigned';
-            if (managerCanReceiveFinished && !await isSettledManagedSessionTurnInTx(tx, source.id, request.sourceTurn.id)) {
-                // A raw successful Turn must stay pending until Home publishes its settled marker.
-                return denied;
-            }
-        }
+        // A raw successful Turn must wait for Home's settled marker. An
+        // admitted Manager can keep that report in Pending while it is away.
+        if (request.sourceTurn?.status === 'completed' && edges.some(edge => edge.relation === 'manager')
+            && !await isSettledManagedSessionTurnInTx(tx, source.id, request.sourceTurn.id)) return denied;
         const routes: SessionFollowSessionPendingObservationV1[] = [];
         for (const edge of edges) {
-            if (edge.relation === 'manager' && !managerCanReceiveFinished) continue;
             // Routes are demand for the Pending owner's final decision. A muted
             // original must reach that owner to settle as suppressed, not replay
             // when the receiver later removes its mute.
@@ -2091,11 +2084,8 @@ export async function admitSessionFollowRelationsForInputInTx(tx: Tx, input: Rea
         const edge = edgesByRelation.get(relation.relation);
         if (!edge || relation.relation === 'manager' && edge.attachedAt.getTime() !== relation.attachedAt) return null;
         if (!input.admittedOriginal && relation.relation === 'manager' && 'sourceTurn' in input.delivery.original
-            && input.delivery.original.sourceTurn.status === 'completed') {
-            const manager = await readSessionManagerFinishedReceiverInTx(tx, source.id);
-            if (manager !== 'assigned'
-                || !await isSettledManagedSessionTurnInTx(tx, source.id, input.delivery.original.sourceTurn.id)) continue;
-        }
+            && input.delivery.original.sourceTurn.status === 'completed'
+            && !await isSettledManagedSessionTurnInTx(tx, source.id, input.delivery.original.sourceTurn.id)) continue;
         if (!resolveSessionFollowInputSelectedDelivery(input.delivery, [edge], [])) continue;
         relations.push(edge);
     }
