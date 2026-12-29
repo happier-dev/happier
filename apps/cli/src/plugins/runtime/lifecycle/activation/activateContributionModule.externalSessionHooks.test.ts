@@ -471,7 +471,12 @@ describe('real-loader External Session hook aggregate conformance', () => {
         },
     );
 
-    it('collects the retained runner locator alongside an External Sessions companion', async () => {
+    it.each([
+        { exportsCompanion: true, expectedStatus: 'active' },
+        { exportsCompanion: false, expectedStatus: 'unavailable' },
+    ])('activates the retained runner as $expectedStatus when exportsCompanion is $exportsCompanion', async ({
+        exportsCompanion, expectedStatus,
+    }) => {
         const locator = {
             module: './agent-runtime.js',
             export: 'agentRuntimeFactory',
@@ -479,7 +484,7 @@ describe('real-loader External Session hook aggregate conformance', () => {
             externalSessionsExport: 'externalSessions',
         };
         const resolveRelativeModule = vi.fn(async () => ({
-            module: { agentRuntimeFactory, externalSessions },
+            module: { agentRuntimeFactory, ...(exportsCompanion ? { externalSessions } : {}) },
             normalizedModulePath: 'agent-runtime.js',
             loadMode: 'immutable-js' as const,
         }));
@@ -505,18 +510,32 @@ describe('real-loader External Session hook aggregate conformance', () => {
             persistValidatedAgentSessionRunnerFactories,
         });
 
-        expect(result.status, JSON.stringify(result.diagnostics)).toBe('active');
-        expect(resolveRelativeModule).toHaveBeenCalledTimes(1);
-        expect(result.validatedAgentSessionRunnerFactories).toEqual([{
-            localAgentId: AGENT_ID,
-            locator,
-            normalizedModulePath: 'agent-runtime.js',
-            loadMode: 'immutable-js',
-        }]);
-        expect(persistValidatedAgentSessionRunnerFactories).toHaveBeenCalledWith(
-            result.validatedAgentSessionRunnerFactories,
-            { assertCurrent: expect.any(Function) },
-        );
+        try {
+            expect(result.status, JSON.stringify(result.diagnostics)).toBe(expectedStatus);
+            if (!exportsCompanion) {
+                expect(result.diagnostics).toMatchObject([{
+                    code: 'plugin_activation_failed',
+                    details: { cause: { code: 'PLUGIN_ACTIVATION_EXPORT_MISSING' } },
+                }]);
+                expect(result.registrations).toEqual([]);
+                expect(result.validatedAgentSessionRunnerFactories).toEqual([]);
+                expect(persistValidatedAgentSessionRunnerFactories).not.toHaveBeenCalled();
+                return;
+            }
+
+            expect(result.validatedAgentSessionRunnerFactories).toEqual([{
+                localAgentId: AGENT_ID,
+                locator,
+                normalizedModulePath: 'agent-runtime.js',
+                loadMode: 'immutable-js',
+            }]);
+            expect(persistValidatedAgentSessionRunnerFactories).toHaveBeenCalledWith(
+                result.validatedAgentSessionRunnerFactories,
+                { assertCurrent: expect.any(Function) },
+            );
+        } finally {
+            await result.dispose();
+        }
     });
 
     it.each([

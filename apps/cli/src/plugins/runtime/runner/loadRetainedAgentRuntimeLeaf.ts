@@ -50,7 +50,10 @@ import { assertValidAgentRuntime } from '../lifecycle/contributions/targetAgents
 import {
     createHostDeclarativeAcpAgentRuntimeFactory,
 } from './createHostDeclarativeAcpAgentRuntimeFactory';
-import { resolveAgentSessionRunnerFactoryExport } from './resolveAgentSessionRunnerFactoryExport';
+import {
+    resolveAgentSessionRunnerExternalSessionsExport,
+    resolveAgentSessionRunnerFactoryExport,
+} from './resolveAgentSessionRunnerFactoryExport';
 import {
     attestRetainedPluginSource,
     isRunnerPinnedDevelopmentAgentSource,
@@ -205,17 +208,7 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
     const moduleNamespace = await loadModule(modulePath);
     const moduleLoadMs = checkpoint();
     const pluginFactory = resolveAgentSessionRunnerFactoryExport(moduleNamespace, fact.locator.export);
-    let externalSessions: AgentExternalSessionsContribution | undefined;
-    if (fact.locator.externalSessionsExport !== undefined) {
-        const companion = Object.prototype.hasOwnProperty.call(
-            moduleNamespace,
-            fact.locator.externalSessionsExport,
-        ) ? moduleNamespace[fact.locator.externalSessionsExport] : undefined;
-        if (companion === undefined) {
-            throw new Error('External Sessions companion export is missing');
-        }
-        externalSessions = companion as AgentExternalSessionsContribution;
-    }
+    const externalSessions = resolveAgentSessionRunnerExternalSessionsExport(moduleNamespace, fact.locator.externalSessionsExport);
     const catalog = await projectRetainedAgentCatalogEntry({
         attested, declaredEntry, runtimeSpec, loadModule,
     });
