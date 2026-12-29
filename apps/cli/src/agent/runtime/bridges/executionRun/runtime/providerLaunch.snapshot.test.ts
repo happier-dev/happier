@@ -342,7 +342,8 @@ describe('execution-run pinned Provider preparation', () => {
             if (origin === 'explicit') {
                 expect(endpoints).toBe(0);
                 expect(manager.getPublic(started.runId)).toMatchObject({ status: 'failed',
-                    error: { code: 'provider_model_config_option_unsupported' } });
+                    error: { code: 'provider_model_config_option_unsupported',
+                        message: expect.stringContaining('The selected Provider model or Agent does not support the requested reasoning effort.') } });
             } else {
                 const completed = manager.getPublic(started.runId);
                 expect(completed?.status, JSON.stringify(completed?.error)).toBe('succeeded');
