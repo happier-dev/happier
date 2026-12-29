@@ -243,9 +243,10 @@ function PlacementLock(props: Readonly<{ testID: string }>) {
 function PlacementRows(props: PlacementRowsProps) {
     const { theme } = useUnistyles();
     const testID = props.testID;
-    const activeGroupRef = useRevealActiveGroup(props.activeGroup);
     const placements = resolveNavigationPlacements(props.items, props.preferences);
     const sections = groupPlacementSections(props.items, placements.ordered);
+    const revealGroup = props.activeGroup === sections[0]?.title ? undefined : props.activeGroup;
+    const activeGroupRef = useRevealActiveGroup(revealGroup);
     const offered = offeredPlacements(props.items);
     // Reading order, one reorder list: a move stays inside its own group, so the page shows what the row does.
     const items = sections.flatMap(section => section.items);
@@ -279,7 +280,7 @@ function PlacementRows(props: PlacementRowsProps) {
             const heading = index === 0 ? props.heading : undefined;
             const groupTitle = section.title === undefined ? undefined : props.groupTitles?.[section.title] ?? (props.groupTitles ? undefined : section.title);
             const title = heading?.title ?? groupTitle;
-            return <View key={section.title ?? ''} ref={section.title !== undefined && section.title === props.activeGroup ? activeGroupRef : undefined}>
+            return <View key={section.title ?? ''} ref={section.title !== undefined && section.title === revealGroup ? activeGroupRef : undefined}>
             <ItemGroup testID={section.title === undefined ? undefined : `${testID}.group:${section.title}`} title={title}
                 description={heading?.description} action={heading?.action}
                 // A group heading sits on the card's text edge, where the description and the preview start.

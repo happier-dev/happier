@@ -75,6 +75,40 @@ it('gives a phone sheet placement list a measured height and reaches its last co
     }
 });
 
+it('leaves the composer preview in view for the first group and reveals a later group', async () => {
+    viewport.width = 390;
+    viewport.height = 844;
+    const groups = items.map((item, index) => ({ ...item, group: index < 20 ? 'Session' : 'New session' }));
+    const revealedGroups: string[] = [];
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+        configurable: true,
+        value(this: HTMLElement) {
+            const group = this.querySelector('[data-testid^="placements.group:"]')?.getAttribute('data-testid');
+            if (group) revealedGroups.push(group);
+        },
+    });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        for (const activeGroup of ['Session', 'New session']) {
+            await act(async () => root.render(<NavigationPlacementCustomizerView key={activeGroup}
+                surfaceId="composer" items={groups} activeGroup={activeGroup} scrollsInBody showHeader={false}
+                preferences={{ orderedIds: [], placements: {} }} onChange={() => {}} testID="placements"
+                renderPreview={() => <Text>Composer preview</Text>} />));
+            await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+            expect(host.querySelector('[data-testid="placements.preview"]')?.textContent).toBe('Composer preview');
+            expect(revealedGroups.splice(0)).toEqual(activeGroup === 'Session' ? [] : ['placements.group:New session']);
+        }
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        if (previous) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', previous);
+        else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+});
+
 it('fits a desktop single-row customizer to its content within the modal bound', async () => {
     viewport.width = 1440;
     viewport.height = 900;
