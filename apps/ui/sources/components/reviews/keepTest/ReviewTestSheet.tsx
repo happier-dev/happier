@@ -1,0 +1,545 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HAPPIER_CHOICE_ROW_METRICS, HappierField, HappierPressable, HappierRadioChoiceList, joinHappierFacts, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { formatWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_DIRECTORY_V1, WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import type { ReviewTryItRecordingV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
+import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { useReviewWorkflowCapture } from '@/components/workflows/authoring/useReviewWorkflowCapture';
+import { WorkflowRepositoryTarget } from '@/components/workflows/library/WorkflowRepositorySection';
+import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { useWorkflowComposerStart } from '@/components/workflows/run/useWorkflowComposerStart';
+import { useWorkflowRunComposerModal } from '@/components/workflows/run/useWorkflowRunComposerModal';
+import { Typography } from '@/constants/Typography';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { CustomModalChromeCardConfig } from '@/modal/types';
+import { randomUUID } from '@/platform/randomUUID';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { workflowRepositoryFileName } from '@/sync/domains/workflows/workflowRepositoryFileName';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { isWorkflowProjectTarget, resolveWorkflowProjectWorkspaceRefId, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { useMachineDisplayNamesById } from '@/sync/store/hooks';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { t } from '@/text';
+import { leafFolderName } from '@/utils/path/pathUtils';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+
+import { readAppAddress } from '../start/ReviewTryItApp';
+import { readAttempt, tryItExpectationTitle, useTryItPictures } from '../tryIt/ReviewTryItOutline';
+import { useTryItRecordingMedia } from '../tryIt/ReviewTryItPlayer';
+import { projectTryItExpectations, readTryItMoment, TRY_IT_VERDICT_ORDER, type TryItExpectation, type TryItResult, type TryItTester } from '../tryIt/reviewTryItReport';
+import { TryItVerdictGlyph } from '../tryIt/tryItVerdict';
+import {
+  buildReviewTestDefinition, canKeepReviewTest, readReviewTestAddress, readReviewTestSteps,
+  type ReviewTestDecision, type ReviewTestDecisions, type ReviewTestStep,
+} from './reviewTestDraft';
+import { ReviewTestPicture, ReviewTestSteps } from './ReviewTestSteps';
+
+type Capture = NonNullable<Awaited<ReturnType<ReturnType<typeof useReviewWorkflowCapture>>>>;
+type Place = 'repository' | 'account';
+type SavedTest = Readonly<{ kind: 'repository'; workflow: string; path: string; project: WorkflowProjectTargetV1 }>
+  | Readonly<{ kind: 'account'; definitionId: string; revision: Awaited<ReturnType<typeof createWorkflowDefinition>>['revision'] }>;
+
+/** One expectation of the report as the test it can become. */
+type TestDraft = Readonly<{
+  /** The scenario's id where one tester tried it on one target; otherwise the expectation's whole key. */
+  id: string;
+  expectation: TryItExpectation;
+  result: TryItResult;
+  captured: Capture['drafts'][number];
+  openEditor: Capture['prepareEditorEntry'];
+  editorIndex: number;
+  steps: readonly ReviewTestStep[];
+  keepable: boolean;
+  /** The same Home definition however often Save is pressed. */
+  definitionId: string;
+  selected: boolean;
+  name: string;
+  address: string;
+  fileName: string;
+  decisions: ReviewTestDecisions;
+  nameTaken: boolean;
+  saved: SavedTest | null;
+}>;
+
+export type ReviewTestSheetProps = Readonly<{
+  reviewId: string;
+  roundOrdinal: number;
+  testers: readonly TryItTester[];
+  /** The tester on screen; a test is made of what this one did when it tried it. */
+  preferredReviewerId?: string;
+  /** The one expectation to keep: its key, or its scenario's id. Absent keeps several. */
+  onlyKey?: string;
+  /** The attempt on screen, when only one is kept. Absent keeps the latest. */
+  attempt?: number;
+  /** Where the Review's code is checked out. */
+  checkout: Readonly<{ machineId: string; directory: string }> | null;
+  lifetime: ServerAccountScopeLifetime;
+}>;
+
+type SheetProps = ReviewTestSheetProps & Partial<CustomModalInjectedProps> & Readonly<{
+  onClose: () => void;
+  onSaving?: (saving: boolean) => void;
+}>;
+
+/** Where one test goes: a new file of a checkout, or a Workflow of the Home. */
+export type ReviewTestDestination = Readonly<{ kind: 'repository'; project: WorkflowProjectTargetV1; path: string }>
+  | Readonly<{ kind: 'account'; definitionId: string }>;
+/** What the sheet asks of the Home and the Machine. */
+export type ReviewTestClient = Readonly<{
+  capture: ReturnType<typeof useReviewWorkflowCapture>;
+  save: (test: Readonly<{ title: string; definition: WorkflowDefinitionV1; to: ReviewTestDestination }>, signal: AbortSignal) => Promise<SavedTest>;
+}>;
+
+function useReviewTestClient(lifetime: ServerAccountScopeLifetime): ReviewTestClient {
+  const capture = useReviewWorkflowCapture(lifetime.scope.serverId);
+  return React.useMemo((): ReviewTestClient => ({ capture, save: async ({ definition, title, to }, signal) => {
+    if (to.kind === 'account') {
+      const { definitionId, revision } = await createWorkflowDefinition({ definitionId: to.definitionId, definition, metadata: { title }, accountLifetime: lifetime, signal });
+      return { kind: 'account', definitionId, revision };
+    }
+    const receipt = await updateRepositoryWorkflow({ project: to.project, accountLifetime: lifetime, signal, expectedHash: null,
+      workflow: formatWorkflowDefinitionRefV1({ kind: 'repo', path: WorkflowRepositoryPathV1Schema.parse(to.path) }), content: { title, definition } });
+    return { kind: 'repository', workflow: receipt.workflow, path: receipt.path, project: to.project };
+  } }), [capture, lifetime]);
+}
+
+export const momentKey = (recordingId: string, atMs: number) => `${recordingId}@${atMs}`;
+const undecidedSteps = (draft: TestDraft) => draft.steps.filter(step => step.open !== null && draft.decisions[step.key] === undefined).length;
+const addressUrl = (draft: TestDraft) => readAppAddress(draft.address)?.replace(/\/$/, '') ?? null;
+const addressWrong = (draft: TestDraft) => draft.address.trim() !== '' && addressUrl(draft) === null;
+const keptSteps = (draft: TestDraft) => draft.steps.filter(step => draft.decisions[step.key] !== 'leave_out');
+/** What each run of the test measures: the recorded checks it replays. */
+const recordedChecks = (draft: TestDraft) => keptSteps(draft).reduce((total, step) => total + (step.open ? 0 : step.checks), 0);
+const filePath = (draft: TestDraft) => `${WORKFLOW_REPOSITORY_DIRECTORY_V1}/${draft.fileName}`;
+const definitionOf = (draft: TestDraft): WorkflowDefinitionV1 => buildReviewTestDefinition({ definition: draft.captured.definition!, steps: draft.steps,
+  decisions: draft.decisions, address: addressUrl(draft) ?? '', agentId: draft.result.tester.agentId });
+const agentSteps = (draft: TestDraft) => Object.values(draft.decisions).filter(decision => decision === 'agent' || decision === 'secret').length;
+
+/** The tester whose steps become the test: the one on screen, else one for whom it worked. */
+function testedBy(expectation: TryItExpectation, props: Pick<ReviewTestSheetProps, 'attempt' | 'onlyKey' | 'preferredReviewerId'>): TryItResult {
+  const result = expectation.results.find(item => item.tester.rowId === props.preferredReviewerId) ?? expectation.results.find(item => item.verdict === 'passed') ?? expectation.results[0]!;
+  const steps = props.onlyKey && props.attempt !== undefined && props.attempt !== result.attempts.at(-1) ? readAttempt(result, props.attempt) : [];
+  return steps.length === 0 ? result : { ...result, steps, verdict: TRY_IT_VERDICT_ORDER.find(verdict => steps.some(step => step.verdict === verdict)) ?? result.verdict };
+}
+
+/** Reads what the testers' steps replay as, once per tester. */
+function useTestDrafts(props: ReviewTestSheetProps, capture: ReviewTestClient['capture']) {
+  const { onlyKey, reviewId, roundOrdinal, testers } = props;
+  const [drafts, setDrafts] = React.useState<readonly TestDraft[] | null>(null);
+  const [problem, setProblem] = React.useState<WorkflowProblemPresentation | null>(null);
+  const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
+  // The report as it stood when the sheet opened: a later push never replaces what the person is deciding.
+  const [chosen] = React.useState(() => projectTryItExpectations(testers).filter(item => !onlyKey || item.key === onlyKey || item.scenarioId === onlyKey)
+    .map(expectation => ({ expectation, result: testedBy(expectation, props) })));
+  React.useEffect(() => {
+    const controller = new AbortController();
+    setProblem(null);
+    const byTester = groupByTester(chosen);
+    void Promise.all([...byTester].map(async ([reviewerId, items]) => {
+      const captured = await capture({ reviewId, roundOrdinal, reviewerId, scenarios: items.map(({ expectation, result }) => ({
+        scenarioId: expectation.scenarioId, targetId: expectation.targetId, ...(expectation.row === undefined ? {} : { row: expectation.row }),
+        attempt: result.steps[0]!.attempt })) }, controller.signal);
+      return captured ? items.map((item, index) => ({ ...item, captured, index })) : [];
+    })).then(results => {
+      if (controller.signal.aborted) return;
+      const read = new Map(results.flat().map(item => [item.expectation, item]));
+      const files = new Set<string>();
+      const ids = new Set<string>();
+      setDrafts(chosen.flatMap(({ expectation, result }): TestDraft[] => {
+        const item = read.get(expectation);
+        const captured = item?.captured.drafts[item.index];
+        if (!item || !captured) return [];
+        const name = tryItExpectationTitle(expectation);
+        const fileName = workflowRepositoryFileName(name, files);
+        files.add(fileName);
+        const id = ids.has(expectation.scenarioId) ? expectation.key : expectation.scenarioId;
+        ids.add(id);
+        const keepable = canKeepReviewTest(captured);
+        return [{ id, expectation, result, captured, openEditor: item.captured.prepareEditorEntry, editorIndex: item.index, keepable,
+          steps: readReviewTestSteps(captured, result.steps), definitionId: randomUUID(), name, fileName, address: readReviewTestAddress(result.steps),
+          selected: keepable && (chosen.length === 1 || result.verdict === 'passed'), decisions: {}, nameTaken: false, saved: null }];
+      }));
+    }, error => { if (!controller.signal.aborted) setProblem(resolveWorkflowProblemPresentation(error)); });
+    return () => controller.abort();
+  }, [attempt, capture, chosen, reviewId, roundOrdinal]);
+  const update = React.useCallback((id: string, change: Partial<TestDraft>) =>
+    setDrafts(current => current?.map(draft => draft.id === id ? { ...draft, ...change } : draft) ?? null), []);
+  return { drafts, problem, retry, update, single: chosen.length === 1 };
+}
+
+function groupByTester<T extends Readonly<{ result: TryItResult }>>(items: readonly T[]): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) groups.set(item.result.tester.rowId, [...(groups.get(item.result.tester.rowId) ?? []), item]);
+  return groups;
+}
+
+/** The checkout the files go to, with the Project that keeps which of its files are trusted. */
+function useTestProject(checkout: ReviewTestSheetProps['checkout'], scope: ServerAccountScopeLifetime['scope']) {
+  const [target, setTarget] = React.useState<WorkflowAuthoringTarget | null>(checkout);
+  const folder = target && isWorkflowProjectTarget(target) && target.directory ? target : null;
+  const workspaceRefId = useProjectAccountRows(rows => {
+    if (!folder || folder.workspaceRefId || !rows || !areServerAccountScopesEqual(rows.scope, scope)) return folder?.workspaceRefId;
+    return resolveWorkflowProjectWorkspaceRefId({ ...folder, serverId: scope.serverId, workspaceRefs: rows.workspaceRefs }) ?? null;
+  }, folder !== null);
+  const project = React.useMemo(() => folder && workspaceRefId ? { ...folder, workspaceRefId } : null, [folder, workspaceRefId]);
+  return { target, setTarget, folder, project, needsProject: folder !== null && workspaceRefId === null };
+}
+
+/**
+ * What a tester did becomes a test (QA lab `qsave`): the person reads what each will do and check, decides the steps that
+ * can't be replayed, says where it is kept and saves. The result stays in the sheet, with the way to open and run it.
+ */
+export function ReviewTestSheetView(props: SheetProps & Readonly<{
+  client: ReviewTestClient;
+  /** Frames of the recordings by `momentKey`. */
+  pictures: ReadonlyMap<string, string>;
+}>) {
+  const { client, lifetime, onClose, onSaving, pictures } = props;
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const gutter = useFlowSheetGutterPx();
+  const router = useRouter();
+  const navigateToProjectOpen = useNavigateToProjectOpen();
+  const { drafts, problem: readProblem, retry, single, update } = useTestDrafts(props, client.capture);
+  const { folder, needsProject, project, setTarget, target } = useTestProject(props.checkout, lifetime.scope);
+  const [chosenPlace, setPlace] = React.useState<Place | null>(null);
+  const place: Place = chosenPlace ?? (props.checkout && !needsProject ? 'repository' : 'account');
+  const [opened, setOpened] = React.useState<string | null>(null);
+  const [choosingCheckout, setChoosingCheckout] = React.useState(false);
+  const machineNames = useMachineDisplayNamesById([project?.machineId], { serverId: lifetime.scope.serverId });
+  const [saving, setSaving] = React.useState(false);
+  const [problem, setProblem] = React.useState<WorkflowProblemPresentation | null>(null);
+  const operation = React.useRef<AbortController | null>(null);
+  React.useEffect(() => {
+    const retirement = lifetime.onRetire(() => { operation.current?.abort(); onClose(); });
+    return () => { retirement.dispose(); operation.current?.abort(); };
+  }, [lifetime, onClose]);
+
+  const keepable = React.useMemo(() => drafts?.filter(draft => draft.keepable) ?? [], [drafts]);
+  const selected = React.useMemo(() => keepable.filter(draft => draft.selected), [keepable]);
+  const pending = selected.filter(draft => draft.saved === null);
+  const done = selected.length > 0 && pending.length === 0;
+  const undecided = pending.reduce((count, draft) => count + undecidedSteps(draft), 0);
+  const nothingLeft = (draft: TestDraft) => draft.steps.every(step => step.open ? draft.decisions[step.key] === 'leave_out' : step.leaves.length === 0);
+  const blocked = undecided > 0 ? t('reviewTests.needsDecision', { count: undecided })
+    : selected.length === 0 ? t('reviewTests.chooseTest')
+      : pending.some(nothingLeft) ? t('reviewTests.noSteps')
+        : pending.some(addressWrong) ? t('reviewWalkthrough.start.tryIt.addressInvalid') : null;
+  const ready = blocked === null && pending.length > 0 && pending.every(draft => draft.name.trim() !== '')
+    && (place === 'account' || (project !== null && pending.every(draft => WorkflowRepositoryPathV1Schema.safeParse(filePath(draft)).success)));
+
+  const save = useEventCallback(async () => {
+    if (!ready || operation.current || !lifetime.isCurrent()) return;
+    const controller = new AbortController();
+    operation.current = controller;
+    const current = () => !controller.signal.aborted && lifetime.isCurrent();
+    setSaving(true);
+    onSaving?.(true);
+    setProblem(null);
+    try {
+      for (const draft of pending) {
+        const title = draft.name.trim();
+        const definition = definitionOf(draft);
+        try {
+          const saved = await client.save({ title, definition, to: place === 'repository' && project ? { kind: 'repository', project, path: filePath(draft) }
+            : { kind: 'account', definitionId: draft.definitionId } }, controller.signal);
+          if (!current()) return;
+          update(draft.id, { saved });
+        } catch (error) {
+          if (!current()) return;
+          if (isNameTaken(error)) { update(draft.id, { nameTaken: true }); setOpened(draft.id); continue; }
+          // The owner's refusal holds for the next test too; what is saved stays saved.
+          setProblem(resolveWorkflowProblemPresentation(error));
+          return;
+        }
+      }
+    } finally {
+      operation.current = null;
+      onSaving?.(false);
+      if (current()) setSaving(false);
+    }
+  });
+  const onSave = useEventCallback(() => { void save(); });
+
+  const goTo = (route: unknown) => { onClose(); router.push(route as never); };
+  const openTest = (saved: SavedTest) => {
+    if (!lifetime.isCurrent()) return;
+    goTo(saved.kind === 'repository' ? createRepositoryWorkflowEditorRoute({ project: saved.project, workflow: saved.workflow }, lifetime)
+      : { pathname: '/workflows/[id]', params: { id: saved.definitionId, serverId: lifetime.scope.serverId } });
+  };
+  const editDraft = (draft: TestDraft) => {
+    const route = draft.openEditor(draft.editorIndex, { name: draft.name.trim(), definition: definitionOf(draft) });
+    if (route) goTo(route);
+  };
+  const runner = useWorkflowComposerStart({ project: project ?? folder ?? undefined, accountLifetime: lifetime,
+    onStarted: result => goTo(createWorkflowRunRoute(result.run.id, lifetime.scope.serverId)) });
+  useWorkflowRunComposerModal({ open: runner.composerProps !== null, props: runner.composerProps, accountLifetime: lifetime, waitForStart: true });
+  const runTest = (draft: TestDraft) => {
+    const saved = draft.saved;
+    if (!saved) return;
+    runner.start({ id: saved.kind === 'repository' ? saved.workflow : saved.definitionId, name: draft.name.trim(), description: '', definition: definitionOf(draft),
+      source: saved.kind === 'repository' ? { kind: 'repo', workflow: saved.workflow } : { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision } });
+  };
+
+  const onlySaved = done && selected.length === 1 ? selected[0]! : null;
+  const openOnly = useEventCallback(() => { if (onlySaved?.saved) openTest(onlySaved.saved); });
+  const runOnly = useEventCallback(() => { if (onlySaved) runTest(onlySaved); });
+  const savedCount = selected.length - pending.length;
+  const canSave = keepable.length > 0;
+  const status = !canSave || done || saving ? null : savedCount > 0 ? t('reviewTests.savedSome', { saved: savedCount, total: selected.length }) : blocked;
+  const footer = React.useMemo(() => done
+    ? <ModalCardFooterActions cancel={{ onPress: onClose, title: t('common.done'), testID: 'review-test:done' }}>
+      {onlySaved ? <RoundButton display="secondary" testID={`review-test:open:${onlySaved.id}`} title={t('reviewTests.openTest')} onPress={openOnly} /> : null}
+      {onlySaved ? <RoundButton testID="review-test:run" title={t('reviewTests.runTest')} onPress={runOnly} /> : null}
+    </ModalCardFooterActions>
+    : <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'review-test:cancel', disabled: saving, ...(canSave || !drafts ? {} : { title: t('common.close') }) }}
+      status={status} statusTestID="review-test:status">
+      {canSave ? <RoundButton testID="review-test:save" title={t('reviewTests.save', { count: Math.max(1, pending.length) })} loading={saving} disabled={!ready} onPress={onSave} /> : null}
+    </ModalCardFooterActions>, [canSave, done, drafts, onClose, onSave, onlySaved, openOnly, pending.length, ready, runOnly, saving, status]);
+  const agents = selected.reduce((count, draft) => count + agentSteps(draft), 0);
+  const unchecked = selected.length > 0 && selected.every(draft => recordedChecks(draft) === 0);
+  const chrome = React.useMemo(() => sheetChrome(done ? 'saved' : 'draft', done ? t('reviewTests.saved', { count: selected.length }) : t('reviewTests.title', { count: single ? 1 : 2 }),
+    canSave && undecided === 0 ? joinHappierFacts(t('reviewTests.subtitle', { agents }), unchecked ? t('reviewTests.noChecks') : null) : null, footer), [agents, canSave, done, footer, selected.length, single, unchecked, undecided]);
+  useModalCardChrome(props.setChrome, chrome);
+
+  const pictureOf = (draft: TestDraft) => (item: ReviewTestStep) => {
+    const moment = readTryItMoment(draft.result.tester.report, item.step);
+    return moment ? pictures.get(momentKey(moment.recording.recordingId, moment.atMs)) : undefined;
+  };
+  const body = (draft: TestDraft) => <ReviewTestSteps steps={draft.steps} decisions={draft.decisions} disabled={saving || draft.saved !== null}
+    address={draft.address} onAddress={address => update(draft.id, { address })} pictureOf={pictureOf(draft)}
+    onDecide={(stepKey, decision: ReviewTestDecision | undefined) => update(draft.id, { decisions: { ...draft.decisions, [stepKey]: decision } })} />;
+  const nameField = (draft: TestDraft) => <HappierField label={t('common.name')} theme={pluginTheme}>
+    <FieldTextInput testID="review-test:name" accessibilityLabel={t('common.name')} value={draft.name} editable={!saving && draft.saved === null}
+      onChangeText={name => update(draft.id, { name })} />
+  </HappierField>;
+  const fileField = (draft: TestDraft) => <HappierField label={t('reviewTests.fileName')} aside={`${WORKFLOW_REPOSITORY_DIRECTORY_V1}/`} theme={pluginTheme} issue={draft.nameTaken ? t('reviewTests.nameTaken') : undefined}>
+    <FieldTextInput testID={`review-test:file:${draft.id}`} accessibilityLabel={`${t('reviewTests.fileName')}: ${draft.name}`} monospace autoCapitalize="none"
+      value={draft.fileName} editable={!saving && draft.saved === null}
+      onChangeText={fileName => update(draft.id, { fileName, nameTaken: false })} />
+  </HappierField>;
+  const editorLink = (draft: TestDraft) => draft.saved || saving ? null : <View style={styles.link}><TextLinkButton testID={`review-test:edit:${draft.id}`} size="body"
+    label={t('reviewTests.openInEditor')} onPress={() => editDraft(draft)} /></View>;
+
+  let content: React.ReactNode;
+  if (readProblem) {
+    content = <SurfaceStateCard testID="review-test:read-problem" kind="error" title={readProblem.title} reason={readProblem.message}
+      action={readProblem.repair === 'none' ? undefined : { label: t('common.retry'), onPress: retry }} />;
+  } else if (!drafts) {
+    content = <SurfaceStateCard testID="review-test:loading" size="line" kind="loading" title={t('reviewTests.loading')} />;
+  } else if (keepable.length === 0) {
+    content = <SurfaceStateCard testID="review-test:nothing" kind="empty" title={t('reviewTests.nothing')} reason={drafts[0] ? whyNot(drafts[0]) : undefined} />;
+  } else if (done) {
+    content = <View style={styles.list} testID="review-test:saved">{selected.map((draft, index) => <View key={draft.id} style={[styles.savedRow, index > 0 ? styles.ruled : null]}>
+      <ReviewTestPicture uri={lastPicture(draft, pictureOf(draft))} />
+      <View style={styles.savedLine}><View style={styles.savedWords}>
+        <Text variant="body" emphasis="semiBold" style={styles.primary}>{draft.name}</Text>
+        {draft.saved!.kind === 'repository' ? <Text variant="meta" selectable style={styles.path}>{draft.saved!.path}</Text> : null}
+        <Text variant="meta" style={styles.quiet}>{joinHappierFacts(t(draft.saved!.kind === 'repository' ? 'reviewTests.notCommitted' : 'reviewTests.inWorkflows'),
+          !unchecked && recordedChecks(draft) === 0 ? t('reviewTests.noChecks') : null)}</Text>
+      </View>
+      {onlySaved ? null : <View style={styles.rowActions}>
+        <View><TextLinkButton testID={`review-test:open:${draft.id}`} size="row" label={t('reviewTests.openTest')} accessibilityLabel={`${t('reviewTests.openTest')}: ${draft.name}`}
+          onPress={() => openTest(draft.saved!)} /></View>
+        <View><TextLinkButton testID={`review-test:run:${draft.id}`} size="row" tone="strong" label={t('reviewTests.runTest')} accessibilityLabel={`${t('reviewTests.runTest')}: ${draft.name}`} onPress={() => runTest(draft)} /></View>
+      </View>}</View>
+    </View>)}</View>;
+  } else {
+    const placeDetail = <View style={styles.detail}>
+      {project && !choosingCheckout ? <View style={styles.checkout} testID="review-test:checkout">
+        <Icon name="folder" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+        <Text variant="body" style={[styles.words, styles.primary]}>{joinHappierFacts(leafFolderName(project.directory) ?? project.directory, machineNames[project.machineId])}</Text>
+        <View><TextLinkButton testID="review-test:change-checkout" size="row" label={t('reviewTests.changeDecision')} disabled={saving}
+          accessibilityLabel={`${t('reviewTests.changeDecision')}: ${t('workflows.destination.repository.checkout')}`} onPress={() => setChoosingCheckout(true)} /></View>
+      </View> : <WorkflowRepositoryTarget testID="review-test:project" target={target} lifetime={lifetime} onLeave={onClose} onChange={next => { if (!saving) setTarget(next); }} />}
+      {needsProject ? <SurfaceStateCard testID="review-test:needs-project" size="line" kind="empty" title={t('projects.scripts.editor.target.personalUnavailable')}
+        action={{ label: t('projects.actions.addProject'), onPress: addProject }} /> : null}
+      {single && selected[0] ? fileField(selected[0]) : null}
+    </View>;
+    const places: readonly HappierRadioChoiceOption<Place>[] = [
+      { id: 'repository', title: t('reviewTests.repository'), description: t('reviewTests.repositoryLine'), testID: 'review-test:place:repository',
+        ...(place === 'repository' ? { detail: placeDetail } : {}) },
+      { id: 'account', title: t('reviewTests.account'), description: t('reviewTests.accountLine'), testID: 'review-test:place:account' },
+    ];
+    const only = single ? keepable[0]! : null;
+    content = <>
+      {only ? <>
+        {only.result.verdict === 'failed' ? <Text variant="body" style={styles.fails}>{t('reviewTests.failsNow')}</Text> : null}
+        {nameField(only)}
+        <HappierField label={t('reviewTests.steps')} theme={pluginTheme}><View style={styles.list}>{body(only)}</View></HappierField>
+        {editorLink(only)}
+      </> : <HappierField label={t('reviewTests.tests')} theme={pluginTheme}><View style={styles.list}>
+        {drafts.map((draft, index) => <TestRow key={draft.id} draft={draft} ruled={index > 0} open={opened === draft.id} disabled={saving} picture={lastPicture(draft, pictureOf(draft))}
+          onSelect={() => update(draft.id, { selected: !draft.selected })} onOpen={() => setOpened(opened === draft.id ? null : draft.id)}>
+          <View style={styles.opened}>{nameField(draft)}{place === 'repository' ? fileField(draft) : null}<View style={styles.list}>{body(draft)}</View>{editorLink(draft)}</View>
+        </TestRow>)}
+      </View></HappierField>}
+      {selected.length > 0 ? <HappierField label={t('reviewTests.keepIn', { count: selected.length })} theme={pluginTheme}>
+        <HappierRadioChoiceList<Place> presentation="rows" theme={pluginTheme} accessibilityLabel={t('reviewTests.keepIn', { count: selected.length })} value={place}
+          options={places} disabled={saving} onChange={setPlace} />
+      </HappierField> : null}
+      {problem ? <SurfaceStateCard testID="review-test:problem" size="line" kind="error" accessibilitySemantics="alert" title={problem.title} reason={problem.message} /> : null}
+    </>;
+  }
+
+  function addProject() {
+    if (!folder || !lifetime.isCurrent()) return;
+    onClose();
+    fireAndForget(seedAndOpenProjectDraft({ lifetime, navigate: navigateToProjectOpen, selection: { serverId: lifetime.scope.serverId, machineId: folder.machineId,
+      source: { kind: 'folder', path: folder.directory }, materialization: { kind: 'attach' } } }), { tag: 'reviews.keepTest.addProject' });
+  }
+  return <CorePluginUiPresentationScope>
+    <View testID="review-test:body" style={[styles.body, { paddingHorizontal: gutter }]}>
+      {content}
+      {/* Without card chrome (an embedding host), the footer ends the body. */}
+      {props.setChrome ? null : footer}
+    </View>
+  </CorePluginUiPresentationScope>;
+}
+
+function isNameTaken(error: unknown): boolean {
+  const details = error instanceof WorkflowActionError && error.code === 'currentness_conflict' ? error.rawDetails : null;
+  return details !== null && typeof details === 'object' && 'errorCode' in details && details.errorCode === 'expected_file_absent';
+}
+
+const whyNot = (draft: TestDraft): string => t(draft.captured.unresolved.some(item => item.reason === 'unsupported_target') ? 'reviewTests.onlyBrowser' : 'reviewTests.noSteps');
+
+/** The moment a test ends at says what it is about. */
+const lastPicture = (draft: TestDraft, pictureOf: (step: ReviewTestStep) => string | undefined): string | undefined =>
+  [...draft.steps].reverse().map(pictureOf).find(uri => uri !== undefined);
+
+/** One of several: whether it is kept, and what it would do. */
+function TestRow(props: Readonly<{ draft: TestDraft; ruled: boolean; open: boolean; disabled: boolean; picture: string | undefined;
+  onSelect: () => void; onOpen: () => void; children: React.ReactNode }>) {
+  const { draft, open } = props;
+  const { theme } = useUnistyles();
+  const count = undecidedSteps(draft);
+  const kept = keptSteps(draft);
+  const checks = recordedChecks(draft);
+  const locked = props.disabled || draft.saved !== null;
+  return <View style={props.ruled ? styles.ruled : null} testID={`review-test:row:${draft.id}`}>
+    <View style={styles.testRow}>
+      <HappierPressable testID={`review-test:select:${draft.id}`} accessibilityRole="checkbox" checked={draft.selected} disabled={!draft.keepable || locked}
+        accessibilityLabel={t('reviewTests.select', { name: draft.name })} onPress={props.onSelect}
+        style={({ focused }) => [styles.check, draft.keepable ? null : styles.off, focusRingStyle({ focused, color: theme.colors.border.focus })]}>
+        <SelectionCheckGlyph state={draft.selected ? 'checked' : 'unchecked'} />
+      </HappierPressable>
+      <HappierPressable testID={`review-test:expand:${draft.id}`} expanded={open} disabled={!draft.keepable} accessibilityLabel={draft.name} onPress={props.onOpen}
+        style={({ focused }) => [styles.testOpen, focusRingStyle({ focused, color: theme.colors.border.focus })]}>
+        <ReviewTestPicture uri={props.picture} />
+        <View style={styles.words}>
+          <Text variant="body" emphasis="medium" style={draft.keepable ? styles.primary : styles.quiet}>{draft.name}</Text>
+          {!draft.keepable ? <Text variant="meta" style={styles.quiet}>{whyNot(draft)}</Text>
+            : draft.nameTaken ? <Text variant="meta" style={styles.attention}>{t('reviewTests.nameTaken')}</Text>
+            : count > 0 ? <Text variant="meta" style={styles.attention}>{t('reviewTests.needsDecision', { count })}</Text>
+              : <Text variant="meta" style={styles.quiet}>{t('reviewTests.summary', { steps: kept.length, checks })}</Text>}
+          {draft.keepable && draft.result.verdict === 'failed' ? <Text variant="meta" style={styles.quiet}>{t('reviewTests.failsNow')}</Text> : null}
+        </View>
+        <TryItVerdictGlyph verdict={draft.result.verdict} />
+        {draft.keepable ? <DisclosureCaret expanded={open} density="row" /> : null}
+      </HappierPressable>
+    </View>
+    {open ? props.children : null}
+  </View>;
+}
+
+/** The frames of one recording, read by one decoder of their own. */
+function RecordingPictures(props: Readonly<{ recording: ReviewTryItRecordingV1; times: string; lifetime: ServerAccountScopeLifetime;
+  onPictures: (recordingId: string, pictures: ReadonlyMap<number, string>) => void }>) {
+  const { onPictures, recording } = props;
+  const media = useTryItRecordingMedia(recording, props.lifetime, true);
+  const pictures = useTryItPictures(media.uri, props.times);
+  React.useEffect(() => onPictures(recording.recordingId, pictures), [onPictures, pictures, recording.recordingId]);
+  return null;
+}
+
+/** The sheet on the open Account, with the recordings' own frames. */
+export function ReviewTestSheet(props: SheetProps) {
+  const client = useReviewTestClient(props.lifetime);
+  const [byRecording, setByRecording] = React.useState<Readonly<Record<string, ReadonlyMap<number, string>>>>({});
+  const [recordings] = React.useState(() => {
+    const times = new Map<string, { recording: ReviewTryItRecordingV1; times: Set<number> }>();
+    for (const expectation of projectTryItExpectations(props.testers)) {
+      if (props.onlyKey && expectation.key !== props.onlyKey && expectation.scenarioId !== props.onlyKey) continue;
+      const result = testedBy(expectation, props);
+      for (const step of result.steps) {
+        const moment = readTryItMoment(result.tester.report, step);
+        if (!moment) continue;
+        const entry = times.get(moment.recording.recordingId) ?? { recording: moment.recording, times: new Set<number>() };
+        entry.times.add(moment.atMs);
+        times.set(moment.recording.recordingId, entry);
+      }
+    }
+    return [...times.values()].map(entry => ({ recording: entry.recording, times: [...entry.times].sort((a, b) => a - b).join(',') }));
+  });
+  const onPictures = React.useCallback((recordingId: string, pictures: ReadonlyMap<number, string>) =>
+    setByRecording(current => current[recordingId] === pictures ? current : { ...current, [recordingId]: pictures }), []);
+  const pictures = React.useMemo(() => new Map(Object.entries(byRecording).flatMap(([id, frames]) => [...frames].map(([atMs, uri]) => [momentKey(id, atMs), uri] as const))), [byRecording]);
+  return <>
+    {recordings.map(entry => <RecordingPictures key={entry.recording.recordingId} {...entry} lifetime={props.lifetime} onPictures={onPictures} />)}
+    <ReviewTestSheetView {...props} client={client} pictures={pictures} />
+  </>;
+}
+
+/** The sheet keeps a part it isn't given, so a line that no longer holds is taken away with `null`. */
+const sheetChrome = (screenKey: 'draft' | 'saved', title: string, subtitle: string | null, footer?: React.ReactNode): CustomModalChromeCardConfig => ({ kind: 'card', header: 'question', title,
+  subtitle, screenKey, phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' }, testID: 'review-test-sheet', ...(footer ? { footer } : {}) });
+
+/** Opens "Save as test" for one expectation of the report, or for several. */
+export function showReviewTestSheet(props: ReviewTestSheetProps): void {
+  if (!props.lifetime.isCurrent()) return;
+  let saving = false;
+  Modal.show({ component: ReviewTestSheet, chrome: sheetChrome('draft', t('reviewTests.title', { count: props.onlyKey ? 1 : 2 }), null),
+    props: { ...props, onSaving: (next: boolean) => { saving = next; } }, onDismissRequest: () => !saving });
+}
+
+const styles = StyleSheet.create(theme => ({
+  body: { gap: theme.space.s16 },
+  list: { borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx, overflow: 'hidden' },
+  ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+  testRow: { flexDirection: 'row', alignItems: 'stretch' },
+  check: { justifyContent: 'center', paddingLeft: theme.space.s14, paddingRight: theme.space.s6 },
+  off: { opacity: 0.4 },
+  testOpen: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingLeft: theme.space.s6, paddingRight: theme.space.s14,
+    paddingVertical: theme.space.s10, minHeight: 56 },
+  opened: { gap: theme.space.s12, paddingHorizontal: theme.space.s14, paddingBottom: theme.space.s14, paddingTop: theme.space.s4 },
+  savedRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s12 },
+  rowActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s14 },
+  // Two buttons stand beside the words where both fit, and below them on a phone.
+  savedLine: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s8 },
+  savedWords: { flexGrow: 1, flexShrink: 1, flexBasis: 200, minWidth: 0, gap: theme.space.s2 },
+  words: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+  primary: { color: theme.colors.text.primary },
+  quiet: { color: theme.colors.text.secondary },
+  attention: { color: theme.colors.state.attention.textForeground },
+  fails: { color: theme.colors.text.secondary, textAlign: 'center' },
+  path: { ...Typography.mono(), color: theme.colors.text.secondary },
+  detail: { gap: theme.space.s12 },
+  checkout: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  link: { alignSelf: 'flex-start' },
+}));

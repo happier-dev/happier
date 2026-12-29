@@ -713,6 +713,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'version_mismatch' || code === 'version-mismatch') return t('artifacts.browser.conflict.title');
     if (code === ARTIFACT_VIEW_ONLY_V1) return t('session.sharing.viewOnly');
     if (code === 'artifact_not_found' || code === 'not_found') return t('artifacts.notFound');
+    // Not found and not shared read alike, unless the Home names the Team whose sign-in opens the Review.
+    if (code === 'review_not_found') return typeof asRecord(record.details)?.signInTeamId === 'string'
+        ? resolveTeamAuthenticationRefusalCopy('team_authentication_required') : t('artifacts.notFoundReason');
     if (code === 'artifact_content_unavailable') {
         return t((record.status ?? cause?.httpStatus) === 503 ? 'common.unavailable' : 'artifacts.contentUnavailable');
     }

@@ -27,7 +27,7 @@ import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
 import { nudgeTryIt, ReviewTryItPlayer, tryItTargetLabel, useTryItRecordingMedia, type TryItTrackPart } from './ReviewTryItPlayer';
-import { readAttempt, ReviewTryItOutline, tryItExpectationTitle } from './ReviewTryItOutline';
+import { readAttempt, ReviewTryItOutline, tryItExpectationTitle, type KeepTest } from './ReviewTryItOutline';
 import {
   countTryIt, findTryItFinding, firstTryItSelection, isTryItOnlyTold, projectTryItExpectations, readTryItAddress, readTryItDuration, readTryItMoment,
   readTryItRecordingEnd, readTryItSelection, sameTryItStep,
@@ -57,6 +57,7 @@ export type ReviewTryItReportProps = Readonly<{
   onDecide: (findingId: string, decision: ReviewFindingDecision) => void;
   onOpenFinding: (findingId: string) => void;
   onClose: () => void;
+  onKeepTest?: KeepTest;
 }>;
 
 /**
@@ -204,7 +205,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const hasToldStep = expectations.some(item => item.results.some(result => result.steps.some(isTryItOnlyTold)));
   const canDecide = React.useMemo(() => findings.some(item => item.decision !== null && item.steps.length > 0), [findings]);
   const outline = <ReviewTryItOutline expectations={targetExpectations} reviewerId={tester.rowId} openKey={expectation.key} step={step}
-    recordingId={recordingId} mediaUri={media.uri} onSelectExpectation={goToExpectation} onSelectStep={goToStep} onSelectAttempt={goToAttempt}
+    recordingId={recordingId} mediaUri={media.uri} onSelectExpectation={goToExpectation} onSelectStep={goToStep} onSelectAttempt={goToAttempt} onKeepTest={props.onKeepTest}
     reveals={!stacked && recording !== null} />;
   return <View onLayout={measure} style={styles.report} testID="review-try-it">
     <View style={styles.lead}><Text variant="heading" accessibilityRole="header" testID="review-try-it:lead" style={styles.primary}>

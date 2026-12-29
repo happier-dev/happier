@@ -40,6 +40,7 @@ vi.mock('@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource', asy
 }));
 
 const { ReviewTryItReport } = await import('./ReviewTryItReport');
+const { projectTryItExpectations } = await import('./reviewTryItReport');
 type Props = React.ComponentProps<typeof ReviewTryItReport>;
 
 const lifetime = { scope: { serverId: 'home', accountId: 'alice' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) } as unknown as ServerAccountScopeLifetime;
@@ -233,4 +234,15 @@ it('moves through steps and time with the keys, opens the finding and closes', a
     await press('Escape');
     expect(onClose).toHaveBeenCalledTimes(1);
   } finally { storage.setState({ settings }); }
+});
+
+it('hands over the expectation, tester and attempt on screen to be kept as a test', async () => {
+  const onKeepTest = vi.fn();
+  const testers = [tester('qa', 'QA', buildReviewTryItReportFixture())];
+  const screen = await renderScreen(<ReviewTryItReport {...props(testers, { onKeepTest })} />);
+  await layout(screen);
+  await screen.pressByTestIdAsync('review-try-it:expectation:save');
+  await screen.pressByTestIdAsync('review-try-it:keep-test');
+  expect(onKeepTest).toHaveBeenCalledWith(projectTryItExpectations(testers).find(item => item.scenarioId === 'save')!.key, 'qa', 1);
+  await screen.unmount();
 });

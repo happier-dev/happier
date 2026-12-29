@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts, type HappierPressableStyleState } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -52,6 +53,9 @@ export function useTryItPictures(uri: string | null, timesKey: string): Readonly
 }
 const NO_PICTURES: ReadonlyMap<number, string> = new Map();
 
+/** Turns what one tester did for an expectation, in the attempt on screen, into a saved test. */
+export type KeepTest = (expectationKey: string, reviewerId: string, attempt: number) => void;
+
 /** What was tried and where the person stands: expectations, what needs them first; the open one shows its steps. */
 export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: Readonly<{
   expectations: readonly TryItExpectation[];
@@ -65,6 +69,7 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
   onSelectExpectation: (key: string) => void;
   onSelectStep: (step: ReviewTryItStepResultV1) => void;
   onSelectAttempt: (attempt: number) => void;
+  onKeepTest?: KeepTest;
   /** The outline scrolls on its own, so the current step is brought into view. */
   reveals: boolean;
 }>) {
@@ -91,7 +96,7 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
             <ExpectationRow expectation={expectation} open={open} timeMs={timeMs} picture={timeMs === undefined ? undefined : pictures.get(timeMs)}
               pictured={props.mediaUri !== null} onPress={props.onSelectExpectation} />
             {open ? <Steps expectation={expectation} reviewerId={reviewerId} step={props.step} onSelectStep={props.onSelectStep}
-              onSelectAttempt={props.onSelectAttempt} reveals={props.reveals} /> : null}
+              onSelectAttempt={props.onSelectAttempt} onKeepTest={props.onKeepTest} reveals={props.reveals} /> : null}
           </React.Fragment>;
         })}
       </View>;
@@ -127,8 +132,9 @@ const ExpectationRow = React.memo(function ExpectationRow(props: Readonly<{
 function Steps(props: Readonly<{
   expectation: TryItExpectation; reviewerId: string; step: ReviewTryItStepResultV1;
   onSelectStep: (step: ReviewTryItStepResultV1) => void; onSelectAttempt: (attempt: number) => void;
-  reveals: boolean;
+  onKeepTest?: KeepTest; reveals: boolean;
 }>) {
+  const { onKeepTest } = props;
   const result = props.expectation.results.find(item => item.tester.rowId === props.reviewerId);
   const attempt = props.step.attempt;
   const steps = React.useMemo(() => result ? attempt === result.attempts.at(-1) ? result.steps : readAttempt(result, attempt) : [], [attempt, result]);
@@ -139,6 +145,8 @@ function Steps(props: Readonly<{
       tabs={result.attempts.map(number => ({ id: String(number), label: t('reviewWalkthrough.detail.tryIt.attempt', { number }) }))} /></View> : null}
     {steps.map(step => <StepRow key={`${step.stepId}:${step.occurrence}`} step={step} current={sameTryItStep(step, props.step)}
       atMs={readTryItMoment(result.tester.report, step)?.atMs} reveals={props.reveals} onPress={props.onSelectStep} />)}
+    {onKeepTest ? <View style={styles.keep}><TextLinkButton testID="review-try-it:keep-test" size="row" label={t('reviewTests.open', { count: 1 })}
+      accessibilityLabel={`${t('reviewTests.open', { count: 1 })} ${tryItExpectationTitle(props.expectation)}`} onPress={() => onKeepTest(props.expectation.key, props.reviewerId, attempt)} /></View> : null}
   </View>;
 }
 
@@ -187,6 +195,7 @@ const styles = StyleSheet.create(theme => ({
   time: { color: theme.colors.text.tertiary, fontVariant: ['tabular-nums'], lineHeight: 20 },
   steps: { paddingBottom: theme.space.s8 },
   attempts: { paddingLeft: GLYPH_COLUMN + theme.space.s20, paddingBottom: theme.space.s4 },
+  keep: { alignSelf: 'flex-start', paddingLeft: GLYPH_COLUMN + theme.space.s20, paddingTop: theme.space.s4 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   dotFailed: { backgroundColor: theme.colors.state.danger.foreground },
   dotBlocked: { backgroundColor: theme.colors.state.attention.foreground },

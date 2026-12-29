@@ -34,6 +34,7 @@ import { machineSharing } from './features/machineSharing.it';
 import { approvalProfileConnections } from './features/approvalProfileConnections.it';
 import { sideQuestion } from './features/sideQuestion.it';
 import { workflowSuites } from './features/workflowSuites.it';
+import { reviewTests } from './features/reviewTests.it';
 import { bundledContentIt } from './bundledContent/it';
 import { sessionHooks } from './features/sessionHooks.it';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.it';
@@ -23476,6 +23477,7 @@ settingsSession: {
    ...approvalProfileConnections,
    ...sideQuestion,
    ...workflowSuites,
+   ...reviewTests,
    ...bundledContentIt,
    sessionHooks,
    ...mcpOAuthConsent,
