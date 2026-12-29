@@ -1456,7 +1456,9 @@ describe(
             for (const [account, key] of [[owner, ownerKey], [reader, readerKey]] as const) {
                 const [material] = await inTx(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, account.id));
                 expect(material).toMatchObject({ resourceId, encryptionMode: "e2ee", entry: { materialStatus: "ready" } });
-                if (!material?.storedContent || !("encryptedDataKey" in material) || !material.encryptedDataKey) throw new Error("Missing recipient envelope");
+                if (!material || !("resourceId" in material) || !material.storedContent || !material.encryptedDataKey) {
+                    throw new Error("Missing recipient envelope");
+                }
                 const openedKey = await key.openDataKey(privacyKit.encodeBase64(material.encryptedDataKey), "saved-secret");
                 if (!openedKey) throw new Error("Recipient could not open its envelope");
                 expect(openSavedSecretResourceStoredContentV1({

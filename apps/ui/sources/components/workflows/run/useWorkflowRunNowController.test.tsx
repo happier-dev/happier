@@ -977,7 +977,7 @@ describe('useWorkflowRunNowController', () => {
     homes.answer(homeA, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [] } });
     homes.answer(homeA, '/v2/account/settings', { body: { content: null, version: 7 } });
     homes.answer(homeA, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
-    const workflowSource = { kind: 'inline' as const, definition: { version: 1, inputs: [], defaults: {
+    const workflowSource = { kind: 'inline', definition: { version: 1, inputs: [], defaults: {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       teamCredentialBindings: [{
         v: 1, slot: { kind: 'provider_model' }, teamId: 'team-1', resourceId: 'team-resource',
@@ -986,7 +986,7 @@ describe('useWorkflowRunNowController', () => {
       }],
     }, blocks: [
       { kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
-    ] } };
+    ] } } satisfies WorkflowRunNowRequest['source'];
     let mintIssue: unknown;
     homes.answer(homeA, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
       const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);

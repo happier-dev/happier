@@ -1981,7 +1981,7 @@ it('preserves direct and Team Saved Secret shares when switching Account encrypt
         const team = await db.team.create({ data: { name: 'Secret Team', memberships: { create: [
             { accountId, role: 'owner' }, { accountId: teamReader.accountId, role: 'member' },
         ] } } });
-        const secrets = [];
+        const secrets: Array<{ name: string; resourceRef: string; resourceId: string }> = [];
         for (const [name, accountGrants, teamGrants] of [
             ['Direct token', [reader.accountId], []],
             ['Team token', [], [team.id]],
@@ -2036,7 +2036,7 @@ it('preserves direct and Team Saved Secret shares when switching Account encrypt
                 const resource = await db.savedSecretResource.findUniqueOrThrow({ where: { id: secret.resourceId },
                     select: { encryptionMode: true, keyEnvelopes: { select: { recipientAccountId: true } } } });
                 expect(resource.encryptionMode).toBe('e2ee');
-                expect(resource.keyEnvelopes.map(envelope => envelope.recipientAccountId).sort()).toEqual(recipients.sort());
+                expect(resource.keyEnvelopes.map(envelope => envelope.recipientAccountId).sort()).toEqual([...recipients].sort());
             }
             await readOwnerSecrets();
             await toggle(false);

@@ -11,7 +11,10 @@ const desktopRunner = vi.hoisted(() => ({
     reply: { ok: true, data: { outcome: 'removed' } } as { ok: true; data: Record<string, unknown> } | { ok: false; code: string },
     subscribeError: null as string | null,
 }));
-const modalSpies = vi.hoisted(() => ({ alerts: [] as string[], confirmAnswers: [] as boolean[], confirmMessages: [] as string[], confirms: 0 }));
+const modalSpies = vi.hoisted(() => {
+    const confirmMessages: Array<string | undefined> = [];
+    return { alerts: [] as string[], confirmAnswers: [] as boolean[], confirmMessages, confirms: 0 };
+});
 vi.mock('@/components/systemTasks/systemTasksRuntime', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/components/systemTasks/systemTasksRuntime')>();
     return { ...actual, getSystemTasksRunner: () => (desktopRunner.runner ?? actual.getSystemTasksRunner()) as never };
