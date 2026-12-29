@@ -193,7 +193,6 @@ function MachineWorktreesWidgetBody(
       target={props.target}
       rows={counts.deletable}
       open={open}
-      note={size !== 'wide'}
       testID={props.testID}
     />
   );
@@ -282,15 +281,13 @@ function MachineWorktreesWidgetBody(
 }
 
 /**
- * Review: the deletable worktrees go into the machine's one pile (add only, through the pile's own
- * collect owner) and the Worktrees page opens with them collected. Mounted only where it is offered.
+ * Review adds the pile’s default selection, then opens Worktrees for individual choices.
  */
 function WorktreesReviewAction(
   props: Readonly<{
     target: MachineWidgetTarget;
     rows: readonly StorageItemV1[];
     open: (tab?: MachinePageTabParams) => void;
-    note: boolean;
     testID: string;
   }>,
 ) {
@@ -299,11 +296,14 @@ function WorktreesReviewAction(
     machineId: props.target.machineId,
   });
   const { rows, open } = props;
+  const count = collect.groupOf(rows)?.availableCount ?? 0;
   const review = React.useCallback(() => {
-    if (collect.groupOf(rows)?.state !== 'checked') collect.collectAll(rows);
+    if (count > 0) collect.collectAll(rows);
     open(WORKTREES_TAB);
-  }, [collect, open, rows]);
-  const note = props.note ? t('machines.widgets.body.storage.trashFirst') : null;
+  }, [collect, count, open, rows]);
+  const note = count > 0
+    ? t('machines.widgets.body.worktrees.reviewPreselect', { count })
+    : t('machines.widgets.body.worktrees.reviewManual');
   return (
     <View style={styles.actions}>
       <RoundButton
@@ -313,11 +313,7 @@ function WorktreesReviewAction(
         title={t('machines.widgets.body.worktrees.review')}
         onPress={review}
       />
-      {note ? (
-        <Text style={styles.caption} numberOfLines={1}>
-          {note}
-        </Text>
-      ) : null}
+      <Text style={styles.caption}>{note}</Text>
     </View>
   );
 }

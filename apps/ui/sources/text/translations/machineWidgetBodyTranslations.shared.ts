@@ -164,6 +164,8 @@ const en = {
       `A worktree can go when its branch is merged, or it has no changes and nobody has touched it for a while. The other ${kept} are kept and say why.`,
     measuredAt: ({ time }: { time: string }) => `Sizes measured at ${time}`,
     review: 'Review',
+    reviewPreselect: ({ count }: { count: number }) => `Review preselects ${count} safe ${count === 1 ? 'worktree' : 'worktrees'}.`,
+    reviewManual: 'Choose worktrees in Review.',
   },
   suggestion: {
     canGo: ({ unit }: { unit: string }) => `${unit} can go`,
@@ -406,6 +408,8 @@ const ca: MachineWidgetBodyTranslations = {
       `Un arbre de treball es pot eliminar quan la seva branca està fusionada, o no té canvis i fa temps que ningú el toca. Els altres ${kept} es conserven i expliquen per què.`,
     measuredAt: ({ time }) => `Mides mesurades a les ${time}`,
     review: 'Revisa',
+    reviewPreselect: ({ count }) => `La revisió preselecciona ${count} ${count === 1 ? 'arbre de treball segur' : 'arbres de treball segurs'}.`,
+    reviewManual: 'Tria els arbres de treball durant la revisió.',
   },
   suggestion: {
     canGo: ({ unit }) => `${unit} es poden esborrar`,
@@ -647,6 +651,8 @@ const de: MachineWidgetBodyTranslations = {
       `Ein Worktree kann weg, wenn sein Branch gemergt ist oder er keine Änderungen hat und eine Weile niemand daran gearbeitet hat. Die anderen ${kept} bleiben erhalten und nennen den Grund.`,
     measuredAt: ({ time }) => `Größen gemessen um ${time}`,
     review: 'Prüfen',
+    reviewPreselect: ({ count }) => `Für die Prüfung sind ${count} sichere ${count === 1 ? 'Worktree' : 'Worktrees'} vorausgewählt.`,
+    reviewManual: 'Wähle die Worktrees bei der Prüfung aus.',
   },
   suggestion: {
     canGo: ({ unit }) => `${unit} können weg`,
@@ -887,6 +893,8 @@ const es: MachineWidgetBodyTranslations = {
       `Un árbol de trabajo se puede eliminar cuando su rama está fusionada, o no tiene cambios y hace tiempo que nadie lo toca. Los otros ${kept} se conservan y explican por qué.`,
     measuredAt: ({ time }) => `Tamaños medidos a las ${time}`,
     review: 'Revisar',
+    reviewPreselect: ({ count }) => `La revisión preselecciona ${count} ${count === 1 ? 'árbol de trabajo seguro' : 'árboles de trabajo seguros'}.`,
+    reviewManual: 'Elige los árboles de trabajo durante la revisión.',
   },
   suggestion: {
     canGo: ({ unit }) => `${unit} se pueden borrar`,
@@ -1127,6 +1135,8 @@ const fr: MachineWidgetBodyTranslations = {
       `Un worktree peut partir lorsque sa branche est fusionnée, ou qu’il n’a aucune modification et que personne n’y a touché depuis un moment. Les ${kept} autres sont conservés et expliquent pourquoi.`,
     measuredAt: ({ time }) => `Tailles mesurées à ${time}`,
     review: 'Examiner',
+    reviewPreselect: ({ count }) => `${count} ${count === 1 ? 'worktree sûr est présélectionné' : 'worktrees sûrs sont présélectionnés'} pour la vérification.`,
+    reviewManual: 'Choisis les worktrees lors de la vérification.',
   },
   suggestion: {
     canGo: ({ unit }) => `${unit} peuvent partir`,
@@ -1367,6 +1377,8 @@ const it: MachineWidgetBodyTranslations = {
       `Un worktree può andare via quando il suo branch è unito, oppure non ha modifiche e nessuno lo tocca da un po’. Gli altri ${kept} vengono mantenuti e dicono perché.`,
     measuredAt: ({ time }) => `Dimensioni misurate alle ${time}`,
     review: 'Rivedi',
+    reviewPreselect: ({ count }) => `La revisione preseleziona ${count} ${count === 1 ? 'worktree sicuro' : 'worktree sicuri'}.`,
+    reviewManual: 'Scegli i worktree durante la revisione.',
   },
   suggestion: {
     canGo: ({ unit }) => `${unit} possono andare via`,
@@ -1607,6 +1619,8 @@ const ja: MachineWidgetBodyTranslations = {
       `ブランチがマージ済み、または変更がなくしばらく誰も触れていないワークツリーは削除できます。残りの ${kept} 件は保持され、その理由が表示されます。`,
     measuredAt: ({ time }) => `サイズの測定時刻: ${time}`,
     review: '確認',
+    reviewPreselect: ({ count }) => `レビューでは安全なワークツリーが ${count} 件選択されます。`,
+    reviewManual: 'レビューでワークツリーを選択してください。',
   },
   suggestion: {
     canGo: ({ unit }) => `${unit} を削除可能`,
@@ -1856,6 +1870,8 @@ const pl: MachineWidgetBodyTranslations = {
       `Drzewo robocze można usunąć, gdy jego gałąź jest scalona albo nie ma zmian i od dawna nikt go nie dotykał. Pozostałe (${kept}) zostają i podają powód.`,
     measuredAt: ({ time }) => `Rozmiary zmierzone o ${time}`,
     review: 'Przejrzyj',
+    reviewPreselect: ({ count }) => `Wstępny wybór obejmuje bezpieczne drzewa robocze (${count}).`,
+    reviewManual: 'Wybierz drzewa robocze podczas przeglądu.',
   },
   suggestion: {
     canGo: ({ unit }) => `${unit} można usunąć`,
@@ -2098,6 +2114,8 @@ const pt: MachineWidgetBodyTranslations = {
       `Um worktree pode sair quando a branch dele está mesclada, ou quando não tem alterações e ninguém mexe nele há algum tempo. Os outros ${kept} são mantidos e dizem por quê.`,
     measuredAt: ({ time }) => `Tamanhos medidos às ${time}`,
     review: 'Revisar',
+    reviewPreselect: ({ count }) => `A revisão pré-seleciona ${count} ${count === 1 ? 'worktree seguro' : 'worktrees seguros'}.`,
+    reviewManual: 'Escolha os worktrees durante a revisão.',
   },
   suggestion: {
     canGo: ({ unit }) => `${unit} podem sair`,
@@ -2348,6 +2366,8 @@ const ru: MachineWidgetBodyTranslations = {
       `Рабочее дерево можно удалить, когда его ветка слита либо в нём нет изменений и к нему давно никто не прикасался. Остальные (${kept}) сохраняются и объясняют почему.`,
     measuredAt: ({ time }) => `Размеры измерены в ${time}`,
     review: 'Проверить',
+    reviewPreselect: ({ count }) => `Для проверки предварительно выбраны безопасные рабочие деревья (${count}).`,
+    reviewManual: 'Выберите рабочие деревья при проверке.',
   },
   suggestion: {
     canGo: ({ unit }) => `${unit} можно убрать`,
@@ -2590,6 +2610,8 @@ const zhHans: MachineWidgetBodyTranslations = {
       `当工作树的分支已合并，或没有更改且已有一段时间无人动过时，就可以删除。其余 ${kept} 个会保留，并说明原因。`,
     measuredAt: ({ time }) => `大小测量于 ${time}`,
     review: '查看',
+    reviewPreselect: ({ count }) => `审查会预选 ${count} 个安全的工作树。`,
+    reviewManual: '请在审查时选择工作树。',
   },
   suggestion: {
     canGo: ({ unit }) => `可清理 ${unit}`,
@@ -2829,6 +2851,8 @@ const zhHant: MachineWidgetBodyTranslations = {
       `當工作樹的分支已合併，或沒有變更且已有一段時間無人動過時，就可以刪除。其餘 ${kept} 個會保留，並說明原因。`,
     measuredAt: ({ time }) => `大小測量於 ${time}`,
     review: '檢視',
+    reviewPreselect: ({ count }) => `檢閱會預先選取 ${count} 個安全的工作樹。`,
+    reviewManual: '請在檢閱時選取工作樹。',
   },
   suggestion: {
     canGo: ({ unit }) => `可清除 ${unit}`,
