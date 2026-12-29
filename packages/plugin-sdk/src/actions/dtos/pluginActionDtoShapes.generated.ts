@@ -1737,6 +1737,9 @@ export type ActionDtoShape_062ac3e8fd958d9c = [
         theme: ActionDtoShape_37f723d085ee5fe7;
     }
 ][0];
+export type ActionDtoShape_0632db211dc9cfcf = [
+    undefined | ActionDtoShape_25cf4cfbd7d048a4 | ActionDtoShape_f24787ac80c5a326 | ActionDtoShape_e5f1ed98586ccb99 | ActionDtoShape_ea38c3219864e703 | ActionDtoShape_95c97a6d37f632ed
+][0];
 export type ActionDtoShape_063df5e63437c074 = [
     undefined | ActionDtoShape_bd092b4961a232b9[]
 ][0];
@@ -9186,6 +9189,14 @@ export type ActionDtoShape_23613814defc828f = [
 export type ActionDtoShape_236525988116b03d = [
     ActionDtoShape_9b3525ee274cb63d | ActionDtoShape_1eff6d163a23750a | ActionDtoShape_d9ee2ebcbb5adb9e | ActionDtoShape_e99b3cbe6ff78910 | ActionDtoShape_da1aa2da40db92fd
 ][0];
+export type ActionDtoShape_23680c132ebd7f8a = [
+    {
+        chatId: string;
+        messageThreadId: null | string;
+        kind: 'telegramSenderAllowListV1';
+        allowedSenderIds: readonly string[];
+    }
+][0];
 export type ActionDtoShape_236f1955737f4d7a = [
     {
         slotId: 'apiKey';
@@ -9783,6 +9794,12 @@ export type ActionDtoShape_2584519c0eb77bef = [
         field: ActionDtoShape_71e714a6a520a19c;
         priority?: 'primary' | 'secondary' | undefined;
         proportion?: boolean | undefined;
+    }
+][0];
+export type ActionDtoShape_258731fb845d14d5 = [
+    {
+        kind: 'telegramSenderPairingV1';
+        code?: ActionDtoShape_91594b754adf6161;
     }
 ][0];
 export type ActionDtoShape_258962c627cf7054 = [
@@ -15768,6 +15785,14 @@ export type ActionDtoShape_3ddeeb019666b74c = [
         outcome: 'already_delivered' | 'delivery_unknown' | 'removed';
     }
 ][0];
+export type ActionDtoShape_3de1c391dc0f8e6f = [
+    {
+        kind: 'telegramSenderPairingV1';
+        pairedChatId: string;
+        pairedMessageThreadId: null | string;
+        pairedSenderId: string;
+    }
+][0];
 export type ActionDtoShape_3de214d22fde2746 = [
     undefined | ActionDtoShape_0de4312406cee5b3
 ][0];
@@ -19319,14 +19344,6 @@ export type ActionDtoShape_4c3e994ae2f547d2 = [
     {
         ref: ActionDtoShape_9b9f60af09b99657;
         expectedRevision: ActionDtoShape_968a7793d24a089b;
-    }
-][0];
-export type ActionDtoShape_4c44c8bfa81012bf = [
-    {
-        kind: 'telegramSenderAllowListV1';
-        chatId: string;
-        messageThreadId: null | string;
-        allowedSenderIds: readonly string[];
     }
 ][0];
 export type ActionDtoShape_4c48bb84a76fd60b = [
@@ -24377,14 +24394,6 @@ export type ActionDtoShape_5fd47565fd995c7b = [
 ][0];
 export type ActionDtoShape_5fdc65587b800014 = [
     undefined | ActionDtoShape_aca369a20532e99c
-][0];
-export type ActionDtoShape_5fdd3cbd024e3f75 = [
-    {
-        telegramStatusNoticeBinding?: ActionDtoShape_2399d548bf9f7757;
-        routingPolicy?: ActionDtoShape_777f32f06cc714ea;
-        kind: 'accountEndpointV1';
-        credential: 'serverGenerated';
-    }
 ][0];
 export type ActionDtoShape_5ff0a803dc95dcac = [
     ActionDtoShape_5612887830d048cb | {
@@ -30304,9 +30313,6 @@ export type ActionDtoShape_777d3bdcf16bcecf = [
 ][0];
 export type ActionDtoShape_777f079280abd79c = [
     undefined | ActionDtoShape_7c1272cfa04a974c
-][0];
-export type ActionDtoShape_777f32f06cc714ea = [
-    ActionDtoShape_96c5f6ecf9e4d188 | ActionDtoShape_224ecc09295e441a | ActionDtoShape_4c44c8bfa81012bf | ActionDtoShape_1bb604d9bdd98b76
 ][0];
 export type ActionDtoShape_77863d1a8d469188 = [
     {
@@ -37116,6 +37122,13 @@ export type ActionDtoShape_9151b932b054cda7 = [
 export type ActionDtoShape_91575ef96ee5a92b = [
     ActionDtoShape_f1a916105bb54cdb | ActionDtoShape_1b3061afd2549fe0
 ][0];
+export type ActionDtoShape_91594b754adf6161 = [
+    {
+        digest: string;
+        expiresAtMs: number;
+        botUsername?: string;
+    }
+][0];
 export type ActionDtoShape_915abda942c642fb = [
     (ActionDtoShape_50ad9d2089570b05) | ActionDtoShape_3a9c554648efa35b | ActionDtoShape_f4b70cd239d85dc4 | ActionDtoShape_ad2d538677cc8c60 | ActionDtoShape_6ba9dd8888ac9f39
 ][0];
@@ -38106,6 +38119,14 @@ export type ActionDtoShape_95bb5a5bca55ec8f = [
 ][0];
 export type ActionDtoShape_95bd7b629d37c7c5 = [
     ActionDtoShape_fb1a0d9d948df2a6 | ActionDtoShape_814e84e42d0e4e57 | ActionDtoShape_27003f8342a284ff
+][0];
+export type ActionDtoShape_95c97a6d37f632ed = [
+    {
+        telegramStatusNoticeBinding?: ActionDtoShape_2399d548bf9f7757;
+        routingPolicy?: ActionDtoShape_b59c9adf1da783e4;
+        kind: 'accountEndpointV1';
+        credential: 'serverGenerated';
+    }
 ][0];
 export type ActionDtoShape_95cefd9e07f105ef = [
     ActionDtoShape_5150670929f993fc | ActionDtoShape_5eb4c71b759e190d
@@ -40841,12 +40862,6 @@ export type ActionDtoShape_a120d029233cef74 = [
         source: 'connected';
         profileId: string;
         selection?: 'profile' | undefined;
-    }
-][0];
-export type ActionDtoShape_a12f4004db5af1a9 = [
-    {
-        digest: string;
-        expiresAtMs: number;
     }
 ][0];
 export type ActionDtoShape_a1315aab3328e159 = [
@@ -46116,6 +46131,9 @@ export type ActionDtoShape_b59b8689831db151 = [
         maxTtlMs?: number | undefined;
         maxConcurrentExposures?: number | undefined;
     }
+][0];
+export type ActionDtoShape_b59c9adf1da783e4 = [
+    ActionDtoShape_23680c132ebd7f8a | ActionDtoShape_96c5f6ecf9e4d188 | ActionDtoShape_224ecc09295e441a | ActionDtoShape_1bb604d9bdd98b76
 ][0];
 export type ActionDtoShape_b5a86c3e7f253873 = [
     {
@@ -58695,12 +58713,6 @@ export type ActionDtoShape_e82635303b4a2d75 = [
         input: ActionDtoShape_f633363f68839f17;
     }
 ][0];
-export type ActionDtoShape_e82669fa5f64d7c8 = [
-    {
-        kind: 'telegramSenderPairingV1';
-        code?: ActionDtoShape_a12f4004db5af1a9;
-    }
-][0];
 export type ActionDtoShape_e82a2c90a7087d45 = [
     {
         id: string;
@@ -63244,9 +63256,6 @@ export type ActionDtoShape_fa80aa04a1300969 = [
         observation: ActionDtoShape_d9ba3f35790fb646;
         plan?: ActionDtoShape_861a139ead04bc52;
     }
-][0];
-export type ActionDtoShape_fa82b0932fc64a87 = [
-    undefined | ActionDtoShape_25cf4cfbd7d048a4 | ActionDtoShape_f24787ac80c5a326 | ActionDtoShape_e5f1ed98586ccb99 | ActionDtoShape_ea38c3219864e703 | ActionDtoShape_5fdd3cbd024e3f75
 ][0];
 export type ActionDtoShape_fa873995dc991281 = [
     {

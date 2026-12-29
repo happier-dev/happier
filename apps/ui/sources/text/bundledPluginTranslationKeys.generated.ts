@@ -87,8 +87,8 @@ export type BundledPluginTranslationKey =
     | 'channels.telegram.setup.submit'
     | 'channels.telegram.setup.title'
     | 'channels.telegram.setup.transport'
-    | 'channels.telegram.setup.transport.description'
     | 'channels.telegram.setup.transport.poll'
+    | 'channels.telegram.setup.transport.wakeDescription'
     | 'channels.telegram.setup.transport.webhooks'
     | 'connectedServices.accountStatusConsent.devinNoticeBody'
     | 'connectedServices.accountStatusConsent.githubCopilotNotice'
@@ -1425,6 +1425,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateAllowBotsAllowed'
     | 'plugins.channels.surface.bindingCreateAllowBotsBlocked'
     | 'plugins.channels.surface.bindingCreateAllowedSender'
+    | 'plugins.channels.surface.bindingCreateAnyPlace'
     | 'plugins.channels.surface.bindingCreateApprovals'
     | 'plugins.channels.surface.bindingCreateApprovalsAudience'
     | 'plugins.channels.surface.bindingCreateApprovalsAudienceAll'
@@ -1466,6 +1467,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateEndpointSearch'
     | 'plugins.channels.surface.bindingCreateFailedDescription'
     | 'plugins.channels.surface.bindingCreateFailedTitle'
+    | 'plugins.channels.surface.bindingCreateGroup'
     | 'plugins.channels.surface.bindingCreateInputAddressed'
     | 'plugins.channels.surface.bindingCreateInputAll'
     | 'plugins.channels.surface.bindingCreateInputDirect'
@@ -1475,6 +1477,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateLinkPreviewSuppress'
     | 'plugins.channels.surface.bindingCreateMachineNotReceiving'
     | 'plugins.channels.surface.bindingCreateMachineNotReceivingOne'
+    | 'plugins.channels.surface.bindingCreateMessagesMissed'
+    | 'plugins.channels.surface.bindingCreateMessagesWait'
     | 'plugins.channels.surface.bindingCreateMirrorSession'
     | 'plugins.channels.surface.bindingCreateNewSessionCommand'
     | 'plugins.channels.surface.bindingCreateNewSessionCommandDescription'
@@ -1517,6 +1521,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePairingOfferFailedTitle'
     | 'plugins.channels.surface.bindingCreatePairingOffering'
     | 'plugins.channels.surface.bindingCreatePairingOpenLink'
+    | 'plugins.channels.surface.bindingCreatePairingOthersLater'
     | 'plugins.channels.surface.bindingCreatePairingProofMismatchDescription'
     | 'plugins.channels.surface.bindingCreatePairingProofMismatchTitle'
     | 'plugins.channels.surface.bindingCreatePairingProofUnavailableDescription'
@@ -1555,7 +1560,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePermissionYolo'
     | 'plugins.channels.surface.bindingCreatePolicies'
     | 'plugins.channels.surface.bindingCreatePolicySummary'
-    | 'plugins.channels.surface.bindingCreatePollingNoWake'
     | 'plugins.channels.surface.bindingCreatePrincipal'
     | 'plugins.channels.surface.bindingCreatePrincipalCandidates'
     | 'plugins.channels.surface.bindingCreatePrincipalFallback'
@@ -1567,7 +1571,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePrivacyPlain'
     | 'plugins.channels.surface.bindingCreatePrivacyTransit'
     | 'plugins.channels.surface.bindingCreatePrivateChat'
-    | 'plugins.channels.surface.bindingCreatePrivateChatOnly'
     | 'plugins.channels.surface.bindingCreatePrivateChatSubtitle'
     | 'plugins.channels.surface.bindingCreateProofChoiceDescription'
     | 'plugins.channels.surface.bindingCreateProofDestination'
@@ -1605,6 +1608,17 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateTargetNotVerifiedTitle'
     | 'plugins.channels.surface.bindingCreateTargetSearch'
     | 'plugins.channels.surface.bindingCreateTargetSearchPlaceholder'
+    | 'plugins.channels.surface.bindingCreateTelegramAddToGroup'
+    | 'plugins.channels.surface.bindingCreateTelegramDescription'
+    | 'plugins.channels.surface.bindingCreateTelegramGroupHint'
+    | 'plugins.channels.surface.bindingCreateTelegramGroups'
+    | 'plugins.channels.surface.bindingCreateTelegramLimits'
+    | 'plugins.channels.surface.bindingCreateTelegramOpen'
+    | 'plugins.channels.surface.bindingCreateTelegramPrivateHint'
+    | 'plugins.channels.surface.bindingCreateTelegramScan'
+    | 'plugins.channels.surface.bindingCreateTelegramTitle'
+    | 'plugins.channels.surface.bindingCreateTelegramTopic'
+    | 'plugins.channels.surface.bindingCreateTelegramTopicHint'
     | 'plugins.channels.surface.bindingCreateUnavailableBotDescription'
     | 'plugins.channels.surface.bindingCreateUnavailableDescription'
     | 'plugins.channels.surface.bindingCreateUnavailableTitle'
@@ -12084,8 +12098,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.telegram.setup.submit",
   "channels.telegram.setup.title",
   "channels.telegram.setup.transport",
-  "channels.telegram.setup.transport.description",
   "channels.telegram.setup.transport.poll",
+  "channels.telegram.setup.transport.wakeDescription",
   "channels.telegram.setup.transport.webhooks",
   "connectedServices.accountStatusConsent.devinNoticeBody",
   "connectedServices.accountStatusConsent.githubCopilotNotice",
@@ -13422,6 +13436,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateAllowBotsAllowed",
   "plugins.channels.surface.bindingCreateAllowBotsBlocked",
   "plugins.channels.surface.bindingCreateAllowedSender",
+  "plugins.channels.surface.bindingCreateAnyPlace",
   "plugins.channels.surface.bindingCreateApprovals",
   "plugins.channels.surface.bindingCreateApprovalsAudience",
   "plugins.channels.surface.bindingCreateApprovalsAudienceAll",
@@ -13463,6 +13478,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateEndpointSearch",
   "plugins.channels.surface.bindingCreateFailedDescription",
   "plugins.channels.surface.bindingCreateFailedTitle",
+  "plugins.channels.surface.bindingCreateGroup",
   "plugins.channels.surface.bindingCreateInputAddressed",
   "plugins.channels.surface.bindingCreateInputAll",
   "plugins.channels.surface.bindingCreateInputDirect",
@@ -13472,6 +13488,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateLinkPreviewSuppress",
   "plugins.channels.surface.bindingCreateMachineNotReceiving",
   "plugins.channels.surface.bindingCreateMachineNotReceivingOne",
+  "plugins.channels.surface.bindingCreateMessagesMissed",
+  "plugins.channels.surface.bindingCreateMessagesWait",
   "plugins.channels.surface.bindingCreateMirrorSession",
   "plugins.channels.surface.bindingCreateNewSessionCommand",
   "plugins.channels.surface.bindingCreateNewSessionCommandDescription",
@@ -13514,6 +13532,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePairingOfferFailedTitle",
   "plugins.channels.surface.bindingCreatePairingOffering",
   "plugins.channels.surface.bindingCreatePairingOpenLink",
+  "plugins.channels.surface.bindingCreatePairingOthersLater",
   "plugins.channels.surface.bindingCreatePairingProofMismatchDescription",
   "plugins.channels.surface.bindingCreatePairingProofMismatchTitle",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableDescription",
@@ -13552,7 +13571,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePermissionYolo",
   "plugins.channels.surface.bindingCreatePolicies",
   "plugins.channels.surface.bindingCreatePolicySummary",
-  "plugins.channels.surface.bindingCreatePollingNoWake",
   "plugins.channels.surface.bindingCreatePrincipal",
   "plugins.channels.surface.bindingCreatePrincipalCandidates",
   "plugins.channels.surface.bindingCreatePrincipalFallback",
@@ -13564,7 +13582,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePrivacyPlain",
   "plugins.channels.surface.bindingCreatePrivacyTransit",
   "plugins.channels.surface.bindingCreatePrivateChat",
-  "plugins.channels.surface.bindingCreatePrivateChatOnly",
   "plugins.channels.surface.bindingCreatePrivateChatSubtitle",
   "plugins.channels.surface.bindingCreateProofChoiceDescription",
   "plugins.channels.surface.bindingCreateProofDestination",
@@ -13602,6 +13619,17 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateTargetNotVerifiedTitle",
   "plugins.channels.surface.bindingCreateTargetSearch",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder",
+  "plugins.channels.surface.bindingCreateTelegramAddToGroup",
+  "plugins.channels.surface.bindingCreateTelegramDescription",
+  "plugins.channels.surface.bindingCreateTelegramGroupHint",
+  "plugins.channels.surface.bindingCreateTelegramGroups",
+  "plugins.channels.surface.bindingCreateTelegramLimits",
+  "plugins.channels.surface.bindingCreateTelegramOpen",
+  "plugins.channels.surface.bindingCreateTelegramPrivateHint",
+  "plugins.channels.surface.bindingCreateTelegramScan",
+  "plugins.channels.surface.bindingCreateTelegramTitle",
+  "plugins.channels.surface.bindingCreateTelegramTopic",
+  "plugins.channels.surface.bindingCreateTelegramTopicHint",
   "plugins.channels.surface.bindingCreateUnavailableBotDescription",
   "plugins.channels.surface.bindingCreateUnavailableDescription",
   "plugins.channels.surface.bindingCreateUnavailableTitle",

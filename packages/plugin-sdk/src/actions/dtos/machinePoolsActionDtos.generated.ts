@@ -52,7 +52,7 @@ export type MachinePoolsActionInputById = {
     } | {
         poolId: string;
         requestKey: string;
-        purpose?: 'session' | undefined;
+        purpose?: 'review' | 'run' | 'session' | 'workflow' | undefined;
         repository?: ActionDtoShape_49531d7a13e3a6bb;
         localRepositoryMachineIds?: string[] | undefined;
     };
