@@ -146,6 +146,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   const [expectedRevision] = useState(post.revision);
   const when = useSocialScheduleTime(post.scheduledAt, proposedLocalDay);
   const [settlement, setSettlement] = useState<'idle' | 'saving' | 'approval_declined'>('idle');
+  const saving = settlement === 'saving';
   const date = mode === 'time' ? when.instant : null;
   const needsMediaReview = mode === 'parts' && findUnboundMedia(parts) !== undefined;
   return <ItemGroup title={mode === 'time' ? t('plugins.social.edit.time', 'Schedule') : t('plugins.social.edit.parts', 'Edit post')}>
@@ -154,7 +155,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
     {mode === 'time' && rescheduleAccounts && rescheduleAccounts.length > 1
       ? <Text tone="secondary" testID="social.edit.sharedSchedule" value={t('plugins.social.edit.sharedSchedule',
         'Changes the scheduled time for {accounts}.', { accounts: rescheduleAccounts.join(', ') })} /> : null}
-    {mode === 'time' ? <SocialScheduleTime draft={when} testIDPrefix="social.edit.scheduledAt"
+    {mode === 'time' ? <SocialScheduleTime draft={when} testIDPrefix="social.edit.scheduledAt" disabled={saving}
       {...(nextSlot ? { nextSlot } : {})} /> :
       parts.map((part, index) => {
         const change = (next: SocialPartFacts) => setParts(parts => parts.map((part, at) => at === index ? next : part));
@@ -177,7 +178,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
     {settlement === 'approval_declined'
       ? <Text tone="warning" value={t('plugins.social.edit.notChanged', 'Not changed')} /> : null}
     <Row gap="small" justify="flex-end"><Button title={needsMediaReview ? t('plugins.social.edit.reviewWithAgent', 'Review with agent') : t('plugins.social.edit.save', 'Save changes')}
-      disabled={settlement === 'saving' || (mode === 'time' ? date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
+      disabled={saving || (mode === 'time' ? when.finding || date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
       onPress={async () => {
         setSettlement('saving');
         let result: ScheduledEditResult | undefined;

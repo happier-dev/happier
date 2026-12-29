@@ -1280,6 +1280,42 @@ describe('Social native surfaces', () => {
     );
   });
 
+  it('does not save the old scheduled time while looking up the requested slot', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const original = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
+    const suggested = original + 86_400_000;
+    const row = { id: 'release-schedule', account: nativeAccount, scheduledAt: original, revision: 1,
+      parts: [{ text: 'Release schedule' }], automation: { automationId: 'schedule', enabled: true }, outcome: null };
+    const slot = Promise.withResolvers<{ scheduledAt: number }>();
+    const save = vi.fn((_input: JsonValue | undefined) => ({ scheduledPostId: row.id }));
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [row], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.nextSlot) return slot.promise;
+        if (id === SOCIAL_ACTIONS.scheduledUpdate) return save(input);
+        return null;
+      },
+    }, { view: 'calendar' });
+
+    try {
+      await page.press(await buttonNamed(page, 'Release schedule'));
+      await page.press(await page.getByRole('button', { name: 'Reschedule…' }));
+      await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+      const saveButton = await page.getByRole('button', { name: 'Save changes' });
+      if (!saveButton.state?.disabled) await page.press(saveButton);
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => slot.resolve({ scheduledAt: suggested }));
+    }
+
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(save).toHaveBeenCalledExactlyOnceWith({
+      account: nativeAccount, scheduledPostId: row.id, expectedRevision: 1, scheduledAt: suggested,
+    });
+  });
+
   it('keeps the proposed slot editable and presents the typed Save refusal', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const original = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
