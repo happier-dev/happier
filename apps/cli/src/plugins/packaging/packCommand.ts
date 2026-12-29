@@ -1,26 +1,39 @@
 import { createOutputBuilder, dim, errorFrame, ok } from '@happier-dev/cli-common/output';
 
-import { readCommandPositionals, readFlagValue } from '@/cli/commands/shared/argvFlags';
+import { hasFlag, readCommandPositionals, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
+
+import type { PackLocalPluginResult } from './pack';
 
 export async function runPluginsPackCommand(args: readonly string[]): Promise<void> {
   const locator = readCommandPositionals(args, {
     startIndex: 1,
     valueFlags: ['--out', '--sdk-registry'],
   })[0] ?? null;
-  if (!locator || locator === 'help' || locator === '--help' || locator === '-h') {
+  if (locator === 'help' || hasFlag(args, '--help') || hasFlag(args, '-h')) {
     const { renderPluginHelp } = await import('@/cli/commands/pluginsHelp');
     console.log(renderPluginHelp());
     return;
   }
 
-  const sdkRegistryOrigin = readFlagValue(args, '--sdk-registry');
-  const { packLocalPlugin } = await import('@/plugins/packaging/pack');
-  const result = await packLocalPlugin({
-    locator,
-    outPath: readFlagValue(args, '--out'),
-    ...(sdkRegistryOrigin ? { sdkRegistryOrigin } : {}),
-  });
+  let result: PackLocalPluginResult;
+  if (locator) {
+    const sdkRegistryOrigin = readFlagValue(args, '--sdk-registry');
+    const { packLocalPlugin } = await import('./pack');
+    result = await packLocalPlugin({
+      locator,
+      outPath: readFlagValue(args, '--out'),
+      ...(sdkRegistryOrigin ? { sdkRegistryOrigin } : {}),
+    });
+  } else {
+    result = {
+      ok: false,
+      diagnostics: [{
+        code: 'plugin_source_missing',
+        message: 'Specify a plugin path, for example: happier plugins pack .',
+      }],
+    };
+  }
 
   if (wantsJson(args)) {
     if (!result.ok) {

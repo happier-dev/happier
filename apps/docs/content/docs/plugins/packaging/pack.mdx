@@ -9,6 +9,11 @@ Packing creates an installable archive from a local plugin directory.
 hdev plugins pack /absolute/path/to/plugin --out /absolute/path/to/plugin-output.happier-plugin.tgz
 ```
 
+Pass the plugin path explicitly. Use `.` from the plugin directory. In 0.3
+development builds, omitting the path exits with status 1. With `--json`, the
+command reports a `plugins_pack` failure with code `pack_failed`. Use
+`hdev plugins pack --help` to print usage.
+
 The package metadata identifies the generated cold manifest in `package.json`:
 
 ```json
