@@ -5522,6 +5522,54 @@ it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with
   }
 });
 
+it.each([
+  ['test', false, 'failed'],
+  ['test', true, 'succeeded'],
+  [undefined, false, 'succeeded'],
+] as const)('settles a browser check with purpose %s and expectation met %s', async (purpose, met, state) => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const actionId = 'browser.automation.check';
+  const request = {
+    v: 1, automationRequestId: 'check-request', browserSessionId: 'browser-session', viewId: 'view',
+    navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'workflow', id: runId },
+    actionKind: 'check', payload: { locator: 'text=Ready', expect: { kind: 'visible' } },
+  };
+  const check = { met, expected: 'visible', observed: met ? 'visible' : 'missing' };
+  const browserResult = {
+    v: 1, automationRequestId: request.automationRequestId, status: 'succeeded', durationMs: 1,
+    adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+    navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+    check,
+  };
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, ...(purpose ? { purpose } : {}), inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'action', id: 'check', actionId,
+      input: Object.fromEntries(Object.entries(request).map(([key, value]) => [key, { kind: 'literal', value }])) }],
+    alwaysAtEnd: [step('cleanup')],
+  };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+  const sessionInput = sessionInputBoundary();
+  const runtimeActionExecute = vi.fn(async () => browserResult);
+  const coordinate = workflowDaemonProcess({ directory, storage, sessionInput, action: {
+    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+    buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+    observeRun: async () => { throw new Error('A browser check does not launch a Run'); },
+  } });
+  const result = await coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision,
+    accountCurrentness: currentness, acceptedEnvelope });
+
+  expect(runtimeActionExecute).toHaveBeenCalledOnce();
+  expect(sessionInput.enqueue.mock.calls.map(([input]) => leafLabel(input.text))).toEqual(['cleanup']);
+  expect.soft(result).toMatchObject(state === 'failed' ? { state, reason: 'workflow_tests_failed' } : { state });
+  const row = rowFor(storage, 'check')!;
+  expect.soft(row.lifecycle).toBe(state === 'failed' ? 'failed' : 'completed');
+  const progress = openRowProgress(storage, row);
+  expect.soft(progress.result).toMatchObject({ check });
+  expect(progress.reason?.code).toBe(state === 'failed' ? 'browser_check_not_met' : undefined);
+});
+
 it.each(['mixed tests', 'shared setup', 'loop', 'cleanup only', 'inline cleanup only', 'empty selection', 'standalone', 'standalone empty'] as const)(
   'settles and reopens the authored QA result: %s', async scenario => {
     const directory = await projectDirectory();

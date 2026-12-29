@@ -71,6 +71,7 @@ const defaultWorkflowProblemCopy = {
     pullRequestHeadUnavailable,
     testNotSetUp: WORKFLOW_OPERATION_PROBLEM_COPY_V1.workflow_not_set_up.text as string,
     testsFailed: WORKFLOW_OPERATION_PROBLEM_COPY_V1.workflow_tests_failed.text as string,
+    browserCheckNotMet: WORKFLOW_OPERATION_PROBLEM_COPY_V1.browser_check_not_met.text as string,
     noMatchingTests: 'No tests matched.',
     interruptedSessionStartup: 'Happier stopped while starting the Session. Start a new run to try again.',
     interruptedSessionDiscoveryUnavailable: 'Happier couldn’t find the Session from the interrupted start.',

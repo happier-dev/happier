@@ -216,6 +216,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     hosted_sql_concurrency_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     workflow_not_set_up: { repair: 'none', accessibilitySemantics: 'alert' },
     workflow_tests_failed: { repair: 'none', accessibilitySemantics: 'alert' },
+    browser_check_not_met: { repair: 'none', accessibilitySemantics: 'alert' },
     legacy_conversion_unsupported: { repair: 'none', accessibilitySemantics: 'alert' },
     native_goal_owner: { repair: 'none', accessibilitySemantics: 'alert' },
     session_already_started: { repair: 'none', accessibilitySemantics: 'alert' },

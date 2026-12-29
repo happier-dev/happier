@@ -4328,7 +4328,7 @@ async function executeActionBlock(
   const dispatchedTarget = row.execution?.kind === 'action' ? readTarget(row.execution.input) : undefined;
   const refusal = validated.ok ? readWorkflowActionOutputRefusalV1(
     dispatchedTarget ? formatQualifiedPluginActionId(dispatchedTarget) : actionId, validated.value,
-    row.execution?.kind === 'action' ? row.execution.input : undefined) : null;
+    row.execution?.kind === 'action' ? row.execution.input : undefined, context.definition.purpose) : null;
   if (refusal && validated.ok) {
     if (refusal.lifecycle === 'outcome_uncertain') {
       return await fail(refusal.code, refusal.lifecycle, false, undefined, refusal.failureCause, refusal.message);
