@@ -53,7 +53,7 @@ describe('a failed turn in a visitor\'s frame', () => {
     it.each([
         ['unexplained', AGAIN], ['usageLimit', LATER], ['rateLimit', LATER], ['billing', LATER], ['signIn', LATER],
         ['providerGone', LATER], ['computer', LATER],
-        ['notAccepted', 'This message was not accepted. Change it, then send again.'],
+        ['notAccepted', 'This message was not accepted.'],
         ['lostHost', 'This answer was cut off because the session stopped unexpectedly.'],
     ] as const)('says that it failed and whether writing again can help, in the row and the status line (%s)', async (kind, words) => {
         const row: AgentTextMessage = { kind: 'agent-text', id: 'a', localId: null, createdAt: 1, text: `codex turn failed: ${OWNER_WORDS}`,
