@@ -88,6 +88,17 @@ describe('Start as in a new Session', () => {
         expect(facts ? screen.getTextContent(facts) : '').toMatch(/laptop[\s\S]*~\/work[\s\S]*Full access/);
         await screen.unmount();
     });
+
+    it('opens the page of one of Happier\u2019s own Presets from its details, where its variables are read', async () => {
+        const serverId = await home({});
+        const onEditProfile = vi.fn();
+        const screen = await renderScreen(<NewSessionStartAsContent maxHeight={640} presentation="sheet" requestClose={() => {}} serverId={serverId}
+            profilesListProps={{ ...profilesListProps, favoriteProfileIds: ['azure-openai'], onEditProfile }} />);
+        await screen.pressByTestIdAsync('start-as-row:preset:azure-openai:details');
+        await screen.pressByTestIdAsync('start-as-details.edit');
+        expect(onEditProfile).toHaveBeenCalledWith(expect.objectContaining({ id: 'azure-openai' }));
+        await screen.unmount();
+    });
 });
 
 describe('the Crew on the composer status line', () => {
