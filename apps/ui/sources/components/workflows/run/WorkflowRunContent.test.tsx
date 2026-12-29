@@ -2876,13 +2876,14 @@ describe('WorkflowRunContent', () => {
       await withSession('owner', async () => {
         const onSelectInvocation = vi.fn();
         const holds = ['first-hold', 'next-hold'] as const;
+        const contentRevision = '0';
         const progress = new Map(holds.map(id => [id, {
           ...sessionProgress('review-session'), logicalInvocationRecordId: id,
         }]));
         const renderReviewCard = (id: typeof holds[number]) => (onDiscuss?: () => void) => (
           <WorkflowReviewCard progress={progress.get(id)!} contract={{ kind: 'text' }}
-            waitForYou={false} onChangeDraft={() => {}} onComplete={async () => {}}
-            onDiscuss={onDiscuss} lifecycle="waiting_for_review" />
+            waitForYou={false} contentRevision={contentRevision} draft={undefined}
+            onChangeDraft={() => {}} onComplete={async () => {}} onDiscuss={onDiscuss} lifecycle="waiting_for_review" />
         );
         const screen = await renderContent({
           active: true,
@@ -2891,7 +2892,7 @@ describe('WorkflowRunContent', () => {
           selectedInvocationId: holds[0],
           selectedInvocationProgress: progress.get(holds[0]),
           invocationProgressById: progress,
-          invocations: holds.map(id => createWorkflowInvocationIndexFixture({ id, parentRecordId: 'root', lifecycle: 'waiting_for_review' })),
+          invocations: holds.map(id => createWorkflowInvocationIndexFixture({ id, parentRecordId: 'root', lifecycle: 'waiting_for_review', contentRevision })),
           onSelectInvocation,
           renderReviewCard: renderReviewCard(holds[0]),
         });

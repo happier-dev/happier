@@ -130,9 +130,10 @@ describe('AppPaneScopeHost action rail', () => {
     const screen = await renderScreen(<AppPaneProvider><Harness /></AppPaneProvider>);
     try {
       const host = screen.tree.root.findAllByType(View).find(node => typeof node.props.onLayout === 'function');
-      if (!host) throw new Error('Expected the pane host');
+      const onLayout = host?.props.onLayout;
+      if (!onLayout) throw new Error('Expected the pane host layout callback');
       await act(async () => {
-        host.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: 900, height: 900 }));
+        onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: 900, height: 900 }));
         pane.openRight({ tabId: 'files' });
         pane.openDetailsTab({ key: 'file:a.ts', kind: 'file', title: 'a.ts', resource: { path: 'a.ts' } }, { origin: 'main' });
       });

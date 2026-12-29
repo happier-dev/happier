@@ -324,7 +324,9 @@ it('explains why Move to More was refused and keeps Machines in place', async ()
     await act(async () => { notice!.action!.run(); });
     await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
     expect(alert.mock.calls[0]?.[1]).toBe('actionConfirmations.turnedOffMessage');
-    expect(savedRail().placements['app-rail-machines']).toBeUndefined();
+    const preferences = savedRail();
+    if (!preferences) throw new Error('Expected saved rail placement preferences');
+    expect(preferences.placements['app-rail-machines']).toBeUndefined();
   }, {
     settings: settingsParse({
       actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },

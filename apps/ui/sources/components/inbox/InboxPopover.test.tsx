@@ -50,7 +50,7 @@ describe('InboxPopoverContent (lab inbox-I2)', () => {
         seedAdmittedArtifactRows([notice], storage);
         const { InboxPopoverContent } = await import('./InboxPopover');
         const screen = await renderScreen(<InboxPopoverContent
-            close={() => navigation.order.push('close')} onOpenInbox={(href = '/inbox') => navigation.order.push(href)} />);
+            close={() => navigation.order.push('close')} onOpenInbox={href => navigation.order.push(href ?? '/inbox')} />);
 
         expect(screen.getTextContent()).toContain('tabs.inbox');
         expect(screen.findByTestId('inbox.popover.mark_all_read')).toBeNull();

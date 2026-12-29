@@ -357,6 +357,7 @@ it.each([false, true])('reads canonical Inbox rows with Voice approval delegatio
                 root: { kind: 'automation', serverId, automationId: run.automationId, runId: run.id },
                 items: [{ kind: 'automation_run', key: `automation-run:${run.id}`, runId: run.id },
                     { kind: 'approval', key: `approval:${approval.id}`, artifactId: approval.id }] }] });
+        if (result.status !== 'ready') throw new Error('Expected ready Inbox groups');
         expect(JSON.stringify(result)).not.toContain('Private approval content');
         expect(JSON.stringify(result)).not.toContain('actionArgs');
         expect(await invokeMountedWorkRead({ actionId: 'inbox.get', input: {},

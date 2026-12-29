@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import type { MessageReactionV1, ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 
 import {
@@ -193,8 +194,8 @@ describe('sessionMessageReactions (E-R-02)', () => {
         const a = fact(scope.accountId);
         const b = fact('acct-2');
         const both = [a, b];
-        const sent = Promise.withResolvers<void>();
-        const held = Promise.withResolvers<Response>();
+        const sent = createDeferred<void>();
+        const held = createDeferred<Response>();
         const accepted = mutateSessionMessageReaction({
             sessionId, messageId, actorId: scope.accountId, accountLifetime, encryptionMode: 'plain', encryption: null,
             change: { operation: 'add', reaction },

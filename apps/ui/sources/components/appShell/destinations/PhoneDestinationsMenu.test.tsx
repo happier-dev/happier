@@ -7,6 +7,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { createSessionListRenderableSessionFixture, createSessionViewerFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { act } from 'react-test-renderer';
 import { storage } from '@/sync/domains/state/storageStore';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -205,7 +206,8 @@ describe('PhoneDestinationsMenu', () => {
         setCatalog({ pages: [page('first', RAIL), page('second', RAIL)],
             navigationPlacements: { phoneLauncher: preferences } });
         const { Modal } = await import('@/modal');
-        const show = vi.spyOn(Modal, 'show').mockReturnValue('phone-placement-modal');
+        const { module: modal } = createModalModuleMock({ renderCustomModals: true });
+        const show = vi.spyOn(Modal, 'show').mockImplementation(modal.Modal.show);
         onTestFinished(() => { show.mockRestore(); });
         const menu = await renderMenu();
         await select(menu, 'phone-launcher-customize');
@@ -214,14 +216,14 @@ describe('PhoneDestinationsMenu', () => {
         const { CockpitTabBar } = await import('@/components/navigation/mobile/chrome/bars/CockpitTabBar');
         const shown = show.mock.calls.at(-1)?.[0];
         expect(shown?.component).toBe(NavigationPlacementCustomizer);
-        const props = shown?.props as Omit<React.ComponentProps<typeof NavigationPlacementCustomizer>, 'onClose'>;
         const { useSettingActionWriter } = await import('@/components/settings/catalog/useSettingActionWriter');
         const { View } = await import('react-native');
         function AccountReady() {
             const writer = useSettingActionWriter();
             return <View testID="phone-placement-account-ready" accessibilityState={{ busy: !writer.ready }} />;
         }
-        const screen = await render(<><NavigationPlacementCustomizer {...props} onClose={() => {}} /><AccountReady /></>);
+        const screen = await render(<><modal.ModalProvider /><AccountReady /></>);
+        const placementItems: readonly NavigationPlacementItem[] = screen.findByType(NavigationPlacementCustomizer).props.items;
         await vi.waitFor(() => expect(screen.findHostByTestId('phone-placement-account-ready')?.props.accessibilityState.busy).toBe(false));
         const pinnedOrder = () => (menu.findByType(CockpitTabBar).props.tabs as readonly { id: string }[])
             .map(tab => tab.id).filter(id => id === first || id === second);
@@ -237,7 +239,7 @@ describe('PhoneDestinationsMenu', () => {
         if (!move) throw new Error('Expected the pinned destination Move menu');
         const available = (move.props.items as readonly DropdownMenuItem[]).filter(item => !item.disabled);
         const above = (id: string) => {
-            const item = props.items.find(item => item.id === id);
+            const item = placementItems.find(item => item.id === id);
             if (!item) throw new Error(`Missing placement for ${id}`);
             return t('entityDragDrop.preview.moveAbove', { target: item.title });
         };

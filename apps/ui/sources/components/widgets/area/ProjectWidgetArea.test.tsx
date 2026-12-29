@@ -16,7 +16,9 @@ import {
   WidgetAreaLayoutV1Schema,
   WidgetSurfaceRefV1Schema,
   type WidgetAreaLayoutV1,
+  type WidgetInputBindingV1,
   type WidgetInputBindingsV1,
+  type WidgetLayoutWidgetV1,
   type WidgetSurfaceRefV1,
 } from '@happier-dev/protocol/widgets';
 import * as React from 'react';
@@ -278,7 +280,7 @@ it.each(['vitals', 'sessions', 'summary', 'changes', 'readme', 'usage', 'about',
     }
     if (flow === 'usage') {
       if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
-        return Response.json(createRootLayoutFeaturesResponse({ features: { usage: { enabled: true } } }));
+        return Response.json(createRootLayoutFeaturesResponse());
       }
       if (request.path === '/v2/usage/query') {
         const total = request.home === 'project' ? 123 : 456;
@@ -298,7 +300,7 @@ it.each(['vitals', 'sessions', 'summary', 'changes', 'readme', 'usage', 'about',
         const session = {
           ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, projectKey,
             metadata: { name: sessionNames[request.home], summary: { text: sessionNames[request.home], updatedAt: 1 },
-              path: '/repo', machineId } }),
+              path: '/repo', host: 'project-machine.local', machineId } }),
           viewer: createSessionOwnerViewerFixture(model),
         };
         if (request.path === `/v2/sessions/${sessionId}`) return Response.json({ session });
@@ -342,36 +344,37 @@ it.each(['vitals', 'sessions', 'summary', 'changes', 'readme', 'usage', 'about',
     }
     const usageBindings: WidgetInputBindingsV1 = flow === 'usage' ? await (async () => {
       const { normalizeUsageQuery } = await import('@happier-dev/protocol/inputs/usageQuery');
+      const { projectNativeJsonValueForTransport } = await import('@happier-dev/protocol/json/strictJsonValue');
       const { readBuiltinWidgetDescriptorV1 } = await import('@happier-dev/protocol/widgets');
       const fields = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_period_summary' })!.inputs!.fields;
       const query = normalizeUsageQuery({ period: { startMs: 1000, endMs: 2000 } });
-      return Object.fromEntries(fields.flatMap<[string, WidgetInputBindingsV1[string]]>(({ path }) => {
-        if (path === 'projects') return [[path, { kind: 'context' as const, slot: 'projects' }]];
+      return Object.fromEntries(fields.flatMap<[string, WidgetInputBindingV1]>(({ path }) => {
+        if (path === 'projects') return [[path, { kind: 'context', slot: 'projects' }]];
         const value = query[path as keyof typeof query];
-        return value === undefined ? [] : [[path, { kind: 'value' as const, value }]];
+        return value === undefined ? [] : [[path, { kind: 'value', value: projectNativeJsonValueForTransport(value) }]];
       }));
     })() : {};
     const surface: WidgetSurfaceRefV1 = { serverId, accountId: 'project-viewer',
       owner: { kind: 'project', projectId: projectRef.projectKey, layoutId: 'named' } };
+    const flowWidgets: WidgetLayoutWidgetV1[] = flow === 'vitals' ? [{
+      kind: 'widget', area: 'main', instance: { v: 1, id: 'vitals',
+        definition: { kind: 'builtin', id: 'machine_vitals' },
+        bindings: { machine: { kind: 'value', value: { serverId, machineId } } } },
+    }] : workspaceWidget ? [{
+      kind: 'widget', area: 'main', instance: { v: 1, id: flow,
+        definition: { kind: 'builtin', id: `project_${flow}` },
+        bindings: { checkout: { kind: 'context', slot: 'checkout' } } },
+    }] : flow === 'usage' ? [{
+      kind: 'widget', area: 'main', instance: { v: 1, id: 'usage',
+        definition: { kind: 'builtin', id: 'usage_period_summary' }, bindings: usageBindings },
+    }] : flow === 'summary' ? [{
+      kind: 'widget', area: 'main', instance: { v: 1, id: 'summary',
+        definition: { kind: 'builtin', id: 'session_summary' },
+        bindings: { session: { kind: 'value', value: { serverId, sessionId } } } },
+    }] : [];
     const layout: WidgetAreaLayoutV1 = { v: 1, surface, name: 'Addressed dashboard', items: [
       { kind: 'widget', area: 'main', instance: { v: 1, id: 'builtin-about', definition: { kind: 'builtin', id: 'project_about' }, bindings: {} } },
-      ...(flow === 'vitals' ? [{
-        kind: 'widget' as const, area: 'main', instance: { v: 1 as const, id: 'vitals',
-          definition: { kind: 'builtin' as const, id: 'machine_vitals' as const },
-          bindings: { machine: { kind: 'value' as const, value: { serverId, machineId } } } },
-      }] : workspaceWidget ? [{
-        kind: 'widget' as const, area: 'main', instance: { v: 1 as const, id: flow,
-          definition: { kind: 'builtin' as const, id: `project_${flow}` as const },
-          bindings: { checkout: { kind: 'context' as const, slot: 'checkout' } } },
-      }] : flow === 'usage' ? [{
-        kind: 'widget' as const, area: 'main', instance: { v: 1 as const, id: 'usage',
-          definition: { kind: 'builtin' as const, id: 'usage_period_summary' as const },
-          bindings: usageBindings },
-      }] : flow === 'summary' ? [{
-        kind: 'widget' as const, area: 'main', instance: { v: 1 as const, id: 'summary',
-          definition: { kind: 'builtin' as const, id: 'session_summary' as const },
-          bindings: { session: { kind: 'value' as const, value: { serverId, sessionId } } } },
-      }] : []),
+      ...flowWidgets,
       { kind: 'widget', area: 'main', instance: { v: 1, id: 'release', definition: flow === 'about' || flow === 'Home removal'
         ? { kind: 'inline', definition } : { kind: 'artifact', artifactId: definition.id }, bindings: {} } },
     ] };
