@@ -29,6 +29,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { MACHINE_PRESETS_ROUTE, machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { providerConnectionDetailRoute } from '@/components/settings/providers/collection/providerCollectionModel';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { SavedSecretReplaceButton } from '@/components/secrets/SavedSecretReplaceButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -494,11 +495,8 @@ function SecretValueRow(props: Readonly<{ replaceTestID: string; onReplace?: () 
             showChevron={false}
             showDivider={false}
             rightElement={props.onReplace ? (
-                <RoundButton
+                <SavedSecretReplaceButton
                     testID={props.replaceTestID}
-                    size="small"
-                    display="secondary"
-                    title={t('secrets.actions.replace')}
                     disabled={props.disabled}
                     onPress={props.onReplace}
                 />

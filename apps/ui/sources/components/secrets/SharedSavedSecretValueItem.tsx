@@ -6,7 +6,7 @@ import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 
 import { presentSavedSecretActionFailure } from '@/components/secrets/savedSecretFailureAlerts';
 import { useSharedSavedSecretReveal } from '@/components/secrets/useSharedSavedSecretReveal';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SavedSecretReplaceButton } from './SavedSecretReplaceButton';
 import {
   SecretValueControls,
   SecretValueText,
@@ -107,11 +107,8 @@ export const SharedSavedSecretValueItem = React.memo(
     }, [copyFeedback, disclosure]);
 
     const replace = props.onReplace ? (
-      <RoundButton
+      <SavedSecretReplaceButton
         testID={props.replaceTestID}
-        size="small"
-        display="secondary"
-        title={t('secrets.actions.replace')}
         disabled={props.disabled}
         onPress={props.onReplace}
       />
