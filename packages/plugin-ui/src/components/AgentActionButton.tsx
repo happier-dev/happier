@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { HappierChevron } from '../presentation/collection/DisclosureChevron.js';
-import { Button, PluginUiButtonFillContext } from './Button.js';
+import { HappierSpinner } from '../presentation/feedback/Spinner.js';
+import { Button, PluginUiBusyLabelContext, PluginUiButtonFillContext } from './Button.js';
 import { Row } from './Layout.js';
 import { Menu, type MenuGroup } from './Overlay.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
@@ -37,8 +38,8 @@ export type AgentActionButtonProps = Readonly<{
   onMenuOpenChange?: (open: boolean) => void;
   disabled?: boolean;
   /**
-   * The launch is not ready yet (its actions are still loading): the face shows the button's quiet ring and reads busy
-   * to assistive technology, and neither press runs until it settles, so the control never looks dead.
+   * The launch is not ready yet (its actions are still loading): the face keeps its words and reads busy to assistive
+   * technology, the caret shows the spinner, and neither press runs until it settles, so the control never looks dead.
    */
   pending?: boolean;
   /** A phone's band: the main face gives up width first and ends in "…". */
@@ -109,7 +110,9 @@ export function AgentActionButton(
     else if (id === EDIT_ID) props.onEdit?.();
     else props.onSelectDestination?.(id);
   };
+  const ink = face === 'primary' ? theme.colors.onAccent : theme.colors.text;
   const mainFace = (
+    <PluginUiBusyLabelContext.Provider value={props.pending === true}>
       <Button
         {...(props.titleKey === undefined ? {} : { titleKey: props.titleKey })}
         title={props.title}
@@ -123,6 +126,7 @@ export function AgentActionButton(
           props.onLaunch(props.launchMode);
         }}
       />
+    </PluginUiBusyLabelContext.Provider>
   );
   return (
     <Row
@@ -145,11 +149,7 @@ export function AgentActionButton(
         triggerSize="small"
         triggerJoinedEdge="start"
         triggerContent={
-          <HappierChevron
-            direction="down"
-            size={12}
-            color={face === 'primary' ? theme.colors.onAccent : theme.colors.text}
-          />
+          props.pending === true ? <HappierSpinner size={12} color={ink} /> : <HappierChevron direction="down" size={12} color={ink} />
         }
         disabled={props.disabled === true || props.pending === true}
         sheet={{ title: optionsLabel }}

@@ -98,6 +98,9 @@ const RUNTIME_ACTION_APPROVAL_POLICIES: NonNullable<RuntimeActionSpecFamily['app
 const RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS: NonNullable<RuntimeActionSpecFamily['approvalTechnicalInputPaths']> = Object.freeze(
   Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.approvalTechnicalInputPaths ?? {})),
 );
+const RUNTIME_ACTION_TECHNICAL_RESULT_PATHS: NonNullable<RuntimeActionSpecFamily['technicalResultPaths']> = Object.freeze(
+  Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.technicalResultPaths ?? {})),
+);
 const RUNTIME_ACTION_APPROVAL_SUMMARIES: NonNullable<RuntimeActionSpecFamily['approvalSummaries']> = Object.freeze(
   Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.approvalSummaries ?? {})),
 );
@@ -278,6 +281,7 @@ function createRuntimeActionSpecFor<
       || COMPUTER_TARGET_APPROVAL_REVIEWS[actionId] ? { approvalPresentation: {
       summary: RUNTIME_ACTION_APPROVAL_SUMMARIES[actionId] ?? (() => null),
       ...(RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] ? { technicalInputPaths: RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] } : {}),
+      ...(RUNTIME_ACTION_TECHNICAL_RESULT_PATHS[actionId] ? { technicalResultPaths: RUNTIME_ACTION_TECHNICAL_RESULT_PATHS[actionId] } : {}),
       ...(RUNTIME_ACTION_APPROVAL_INPUT_HINTS[actionId] ? { inputHints: RUNTIME_ACTION_APPROVAL_INPUT_HINTS[actionId] } : {}),
       ...(RUNTIME_ACTIONS_RETAINING_APPROVAL_INPUT.has(actionId) ? { retainInputOnSettlement: true as const } : {}),
       ...COMPUTER_TARGET_APPROVAL_REVIEWS[actionId] } } : {}),

@@ -73,6 +73,18 @@ describe('Action result presentation', () => {
     ]);
   });
 
+  it('keeps what the Browser reports about itself technical, and what the check found readable', () => {
+    const rows = describeActionResultFields({
+      actionId: 'browser.automation.check',
+      result: { v: 1, status: 'succeeded', durationMs: 3500, adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: true,
+        navigationGenerationBefore: 0, controlEpochAfter: 0, diagnostics: {},
+        check: { met: false, expected: 'text equals Ready', observed: 'Loading' } },
+    })?.rows;
+
+    expect(rows?.flatMap(row => row.kind === 'value' && !row.technical ? [row.path] : [])).toEqual(['check']);
+    expect(rows).toContainEqual(expect.objectContaining({ path: 'durationMs', value: '3500', technical: true }));
+  });
+
   it('reads a discriminator as words, like an argument does', () => {
     expect(describeActionResultFields({ result: { type: 'pending' } })?.rows).toEqual([
       { kind: 'value', path: 'type', title: 'Type', value: 'Pending' },

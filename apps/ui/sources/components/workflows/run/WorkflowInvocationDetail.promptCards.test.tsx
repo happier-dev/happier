@@ -424,6 +424,21 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.findByTestId('workflow-run-invocation-usage')).not.toBeNull();
         expect(screen.getTextContent()).toContain('0.50');
     });
+    it.each([['failed', false], ['completed', true]] as const)('leads a %s check with what was expected and what the page showed', async (lifecycle, met) => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'check', scope: [] }, attempt: '0', logicalInvocationRecordId: 'check',
+            execution: { kind: 'action', actionId: 'browser.automation.check', input: { v: 1, automationRequestId: 'request-1',
+                browserSessionId: 'browser-1', viewId: 'view-1', navigationGeneration: 0, requestedBy: 'system', actionKind: 'check',
+                payload: { locator: '#total', expect: { kind: 'text', match: 'equals', value: 'Paid in full' } } } },
+            result: { v: 1, status: 'succeeded', durationMs: 3500, adapterKind: 'chromiumSidecar', fidelity: 'cdp',
+                check: { met, expected: 'text equals Paid in full', observed: 'Still open' } } };
+        const screen = await renderDetail({ progress, lifecycle });
+        expect(screen.getTextContent(screen.findHostByTestId('workflow-run-check-expected')!)).toContain('workflowSuites.check.textIs');
+        expect(screen.getTextContent(screen.findHostByTestId('workflow-run-check-shown')!)).toContain('Still open');
+        for (const raw of ['invocation-result', 'invocation-input', 'recovery-what-went-wrong']) expect(screen.findByTestId(`workflow-run-${raw}`)).toBeNull();
+        expect(screen.getTextContent()).not.toContain('chromiumSidecar');
+        expect(screen.findByTestId('workflow-run-invocation-technical')).not.toBeNull();
+    });
     it('puts a structured result\'s Copy in the Result region\'s header, never as a row inside the value (FIN-DESIGN-ACCEPT-2 F6)', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'inspect', scope: [] }, attempt: '0', logicalInvocationRecordId: 'structured',

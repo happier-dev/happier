@@ -231,12 +231,14 @@ export function formatWorkflowSuiteCounts(counts: WorkflowSuiteCounts): string {
 
 /**
  * What a Run's step rows say instead of their lifecycle, by invocation: a reviewer its coverage, a test its outcome,
- * and a Setup that stopped its test "Not set up". The step that really stopped keeps its own state and cause.
+ * and a Setup that stopped its test "Not set up". The step that really stopped keeps its own state and cause, unless the
+ * app only missed a prepared answer: then the step that failed over it isn't the cause.
  */
 export function projectWorkflowRecordedStatuses(params: Readonly<{
     definition: WorkflowDefinitionV1 | null;
     reviewers: ReadonlyMap<string, WorkflowRecordedStatus>;
     tests: readonly WorkflowSuiteTest[];
+    runErrorCode: string | null | undefined;
     invocations: readonly WorkflowRunInvocationIndexV1[];
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
     progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1> | undefined;
@@ -244,12 +246,14 @@ export function projectWorkflowRecordedStatuses(params: Readonly<{
     const statuses = new Map<string, WorkflowRecordedStatus>();
     const testing = params.definition?.purpose !== undefined;
     if (!testing && params.reviewers.size === 0) return statuses;
+    const unanswered = params.runErrorCode === 'browser_request_unanswered';
+    const failedInItsTest = new Set(params.tests.flatMap((test) => test.status === 'failed' && test.stoppedInvocationId ? [test.stoppedInvocationId] : []));
     for (const invocation of params.invocations) {
         const blockId = params.structure.get(invocation.id)?.blockId;
         const reviewer = blockId == null ? undefined : params.reviewers.get(blockId);
         if (reviewer) statuses.set(invocation.id, reviewer);
         else if (testing && invocation.lifecycle === 'failed'
-            && isWorkflowNotSetUpCodeV1(params.progressById?.get(invocation.id)?.reason?.code)) {
+            && (unanswered && !failedInItsTest.has(invocation.id) || isWorkflowNotSetUpCodeV1(params.progressById?.get(invocation.id)?.reason?.code))) {
             statuses.set(invocation.id, describeWorkflowSuiteTestStatus('not_set_up'));
         }
     }

@@ -64,9 +64,18 @@ describe('the tests of a suite', () => {
     it('marks a test and its setup "Not set up" on their step rows, and leaves the step that stopped its own state', () => {
         const suite = project({ state: 'failed', errorCode: 'workflow_not_set_up', tests: [{ id: 'a', outcome: 'not_set_up' }] });
         const statuses = projectWorkflowRecordedStatuses({ definition: suite.definition, reviewers: new Map(), tests: suite.tests,
-            invocations: suite.invocations, structure: suite.structure, progressById: suite.progressById });
+            runErrorCode: 'workflow_not_set_up', invocations: suite.invocations, structure: suite.structure, progressById: suite.progressById });
         expect(statuses.get('test-a')).toMatchObject({ label: 'workflowSuites.word.notSetUp', variant: 'neutral', named: true });
         expect(statuses.get('test-a-setup')).toMatchObject({ label: 'workflowSuites.word.notSetUp' });
         expect(statuses.has('test-a-seed')).toBe(false);
+    });
+
+    it('gives the step that failed for want of a prepared answer the outcome the Run says', () => {
+        const suite = project({ state: 'failed', errorCode: 'browser_request_unanswered', tests: [{ id: 'a', outcome: 'not_set_up' }, { id: 'b', outcome: 'failed' }] });
+        const [notSetUp, failed] = suite.tests.map((test) => test.stoppedInvocationId!);
+        const statuses = projectWorkflowRecordedStatuses({ definition: suite.definition, reviewers: new Map(), tests: suite.tests,
+            runErrorCode: 'browser_request_unanswered', invocations: suite.invocations, structure: suite.structure, progressById: suite.progressById });
+        expect(statuses.get(notSetUp!)).toMatchObject({ label: 'workflowSuites.word.notSetUp', named: true });
+        expect(statuses.has(failed!)).toBe(false);
     });
 });

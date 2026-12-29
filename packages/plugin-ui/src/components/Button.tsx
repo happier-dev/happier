@@ -26,6 +26,8 @@ import { PluginUiLeadingGlyphInkContext } from './Icon.js';
 
 /** A phone state's action fills its column; set by the shared state owner, never a public Button prop. */
 export const PluginUiButtonFillContext = createContext(false);
+/** A split button that is still getting ready keeps its words; its caret carries the spinner. Never a public prop. */
+export const PluginUiBusyLabelContext = createContext(false);
 /**
  * A state's action in a container that never owns its page's primary (the host's `stateActions: 'quiet'`): a
  * primary Button there draws quiet. Set by the shared state owner around its action slots, never a public prop.
@@ -219,6 +221,7 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
   const palette = useOptionalHappierUiPalette(theme);
   const textEdge = useContext(HappierTextActionEdgeContext);
   const fill = useContext(PluginUiButtonFillContext);
+  const keepsBusyLabel = useContext(PluginUiBusyLabelContext);
   const { foreground } = resolveHappierButtonChrome({ theme, variant, disabled, focused: false, ...material });
   const labelColor = variant === 'destructive' ? theme.statusText?.danger ?? foreground : foreground;
   const style = (state: HappierPressableStyleState): HappierPortableStyle => {
@@ -258,6 +261,7 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
     content: Readonly<{ icon?: ReactNode; children: ReactNode; spinnerTestID?: string; singleLine?: boolean }>,
   ): ReactElement => {
     const surfaceState = resolveThemeSurfaceState('button', state);
+    const spinnerOver = state.busy && !keepsBusyLabel;
     const rootSurface = bindSurface({ surface: 'button', part: 'root', state: surfaceState });
     const labelSurface = bindSurface({ surface: 'button', part: 'label', state: surfaceState });
     const iconSurface = bindSurface({ surface: 'button', part: 'icon', state: surfaceState });
@@ -269,11 +273,11 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
         resizes under the pointer is the reason a second press lands somewhere else. Hidden, they stay named.
       */}
       {content.icon === undefined ? null : (
-        <View style={state.busy ? BUSY_HIDDEN_STYLE : undefined}>
+        <View style={spinnerOver ? BUSY_HIDDEN_STYLE : undefined}>
           <View {...{ dataSet: iconSurface.dataSet }} style={iconSurface.style}><PluginUiLeadingGlyphInkContext.Provider value={foreground}>{content.icon}</PluginUiLeadingGlyphInkContext.Provider></View>
         </View>
       )}
-      <View style={state.busy ? { opacity: 0, flexShrink: 1 } : { flexShrink: 1 }}>
+      <View style={spinnerOver ? { opacity: 0, flexShrink: 1 } : { flexShrink: 1 }}>
         {typeof content.children === 'string' || content.children === undefined ? (
           // One label for every labelled button, the host's inline actions included: the lab's `.btn`, whatever its size.
           <HappierText {...{ dataSet: labelSurface.dataSet }} variant="body" emphasis="semiBold" {...(content.singleLine === true ? { numberOfLines: 1 } : {})} style={[{ color: labelColor, textAlign: 'center' }, labelSurface.style]}>
@@ -281,7 +285,7 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
           </HappierText>
         ) : content.children}
       </View>
-      {state.busy ? (
+      {spinnerOver ? (
         <View style={BUSY_SPINNER_OVERLAY_STYLE}
           {...(content.spinnerTestID === undefined ? {} : { testID: `${content.spinnerTestID}-overlay` })}>
           <HappierSpinner

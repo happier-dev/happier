@@ -16,6 +16,7 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { LabelledWords } from '@/components/ui/text/LabelledWords';
 import { Text } from '@/components/ui/text/Text';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -343,10 +344,8 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
 
 function Answer(props: Readonly<{ label: string; words: string; verdict?: ReviewTryItStepResultV1['verdict']; wide?: boolean; stacked: boolean }>) {
   const ink = props.verdict ? tryItVerdictInk(props.verdict) : null;
-  return <View style={props.stacked ? null : props.wide ? styles.answerWide : styles.answer}>
-    <Text variant="meta" style={[styles.secondary, ink]}>{props.label}</Text>
-    <Text variant="body" selectable emphasis={props.verdict === 'failed' ? 'medium' : undefined} style={styles.primary}>{props.words}</Text>
-  </View>;
+  return <LabelledWords label={props.label} words={props.words} labelStyle={ink} emphasized={props.verdict === 'failed'}
+    style={props.stacked ? null : props.wide ? styles.answerWide : styles.answer} />;
 }
 
 /** What was tried, labelled. A fact nobody recorded isn't drawn. */

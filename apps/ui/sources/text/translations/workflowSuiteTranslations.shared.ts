@@ -1,4 +1,5 @@
 type Count = Readonly<{ count: number }>;
+type Value = Readonly<{ value: string }>;
 type Progress = Readonly<{ done: number; total: number }>;
 
 /** What a test or a suite of tests says about its Run (QA lab `qsetup`): "not set up" is never "failed". */
@@ -44,6 +45,19 @@ export type WorkflowSuiteCopy = Readonly<{
     /** `request` names the service, the method and the address the app asked for. */
     unanswered: (params: Readonly<{ request: string }>) => string;
     problem: Readonly<{ notSetUp: string; testsFailed: string }>;
+    /** What a check expected of the page and what the page showed, in the same words for both. */
+    check: Readonly<{
+        matched: string; notMatched: string; shown: string;
+        textIs: (params: Value) => string; textContains: (params: Value) => string;
+        addressIs: (params: Value) => string; addressContains: (params: Value) => string;
+        fieldHolds: (params: Value) => string;
+        ticked: string; notTicked: string;
+        visible: string; hidden: string;
+        /** `name` is the text or the accessible name the test looks for. */
+        namedVisible: (params: Readonly<{ name: string }>) => string; namedHidden: (params: Readonly<{ name: string }>) => string;
+        found: (params: Count) => string;
+        empty: string; missing: string; protectedField: string;
+    }>;
     basis: Readonly<{
         code: string; address: string; chosenTests: string;
         commit: (params: Readonly<{ commit: string }>) => string;

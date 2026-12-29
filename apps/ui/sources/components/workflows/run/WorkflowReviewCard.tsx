@@ -208,7 +208,9 @@ function WorkflowAuthoredInputReading({ authored, definition, testIDPrefix: pref
 const workflowResultRowKey = (row: Readonly<{ key: string }>) => row.key;
 const EMPTY_WORKFLOW_TECHNICAL_LINES: readonly TechnicalDetailsLine[] = Object.freeze([]);
 
-export function WorkflowReviewValue({ value, contract, blockKind, definition, testIDPrefix: prefix, scrollProps }: ReviewValueProps): React.ReactElement {
+/** The rows a structured value reads as, each at its own height in the page or sheet that scrolls it. */
+export function WorkflowResultRows({ rows, technical, testIDPrefix: prefix, scrollProps }: Readonly<{ rows: readonly WorkflowResultReadingRow[]; technical?: React.ReactElement | null }>
+    & Pick<ReviewValueProps, 'testIDPrefix' | 'scrollProps'>): React.ReactElement {
     const renderResultRow = React.useCallback(
         ({ item: { href, key, label, text } }: Readonly<{ item: WorkflowResultReadingRow }>) => (
             <Item key={key} title={label} showChevron={false} accessoryLayout="stacked"
@@ -219,6 +221,12 @@ export function WorkflowReviewValue({ value, contract, blockKind, definition, te
         ),
         [prefix],
     );
+    return <VirtualizedList data={rows} keyExtractor={workflowResultRowKey} {...scrollProps}
+        {...(technical ? { ListFooterComponent: technical } : {})}
+        renderItem={renderResultRow} />;
+}
+
+export function WorkflowReviewValue({ value, contract, blockKind, definition, testIDPrefix: prefix, scrollProps }: ReviewValueProps): React.ReactElement {
     // A step's authored input reads as the words it was given, never as its wire envelope (DESIGN-17 R1).
     const authored = React.useMemo(
         () => (contract === undefined ? WorkflowAuthoredInputV1Schema.safeParse(value) : null),
@@ -273,9 +281,7 @@ export function WorkflowReviewValue({ value, contract, blockKind, definition, te
     // Rows sit at their own height in the page or sheet that scrolls them (lab run-A_completed); only a caller
     // that bounds the reading (the review card's pane, with its edge fades) passes a viewport style.
     if (rows && rows.length === 0 && technical !== null) return technical;
-    return rows ? <VirtualizedList data={rows} keyExtractor={workflowResultRowKey} {...scrollProps}
-        {...(technical === null ? {} : { ListFooterComponent: technical })}
-        renderItem={renderResultRow} />
+    return rows ? <WorkflowResultRows rows={rows} technical={technical} testIDPrefix={prefix} scrollProps={scrollProps} />
         // Without rows (a scalar, an empty list or page) it reads as its one line: an empty list says "None".
         : reading(<SectionContentRow><Text selectable variant="reading" style={styles.primary} testID={`${prefix}-value`}>{readWorkflowValueText(value)}</Text></SectionContentRow>);
 }

@@ -80,7 +80,7 @@ function isFlatValue(value: JsonValue): boolean {
  * A value that cannot read as one line: a record holding another record or a list of records, or a list of
  * records. A flat record ("Fixed: 491 · Reopened: 9") still reads as its one line.
  */
-function holdsNestedRecord(input: JsonValue): boolean {
+export function holdsNestedRecord(input: JsonValue): boolean {
   const value = readListPage(input);
   if (Array.isArray(value)) return !isFlatValue(value);
   if (!isObject(value)) return false;
@@ -98,6 +98,12 @@ export function readWorkflowResultTechnicalLines(
 ): readonly TechnicalDetailsLine[] {
   const value = readListPage(input, fieldTitles);
   if (!isObject(value) || readKnownResultRows(value, fieldTitles) !== null) return [];
+  return Object.entries(value).flatMap(([name, field]) => holdsNestedRecord(field)
+    ? readWorkflowNestedValueLines(field, [fieldTitles?.[name] ?? formatWorkflowFieldLabel(name)]) : []);
+}
+
+/** One exact value per line under its path, however deep the record goes. */
+export function readWorkflowNestedValueLines(root: JsonValue, rootPath: readonly string[]): readonly TechnicalDetailsLine[] {
   const lines: TechnicalDetailsLine[] = [];
   const walk = (nested: JsonValue, path: readonly string[]): void => {
     const page = readListPage(nested);
@@ -114,9 +120,7 @@ export function readWorkflowResultTechnicalLines(
     if (entries.length === 0) lines.push({ key: path.join('\u0000'), label: path.join(' · '), value: readWorkflowValueText(page) });
     for (const [name, field] of entries) walk(field, [...path, formatWorkflowFieldLabel(name)]);
   };
-  for (const [name, field] of Object.entries(value)) {
-    if (holdsNestedRecord(field)) walk(field, [fieldTitles?.[name] ?? formatWorkflowFieldLabel(name)]);
-  }
+  walk(root, rootPath);
   return lines;
 }
 
@@ -211,6 +215,11 @@ function readKnownResultRows(
     }
   }
   return null;
+}
+
+/** Whether a result is one of the answers with rows of its own, which nothing else splits up. */
+export function isKnownWorkflowResult(value: JsonValue): boolean {
+  return isObject(value) && readKnownResultRows(value) !== null;
 }
 
 /**

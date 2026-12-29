@@ -3,7 +3,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import * as React from 'react';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveApprovalPresentationInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -25,6 +25,7 @@ import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { workStatusSurfaceStyle } from '@/components/work/status/workStatusTreatment';
+import { LabelledWords } from '@/components/ui/text/LabelledWords';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -43,7 +44,8 @@ import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/compone
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
-import { WorkflowReviewValue } from './WorkflowReviewCard';
+import { readWorkflowActionStep, type WorkflowCheckReading } from '../presentation/workflowActionStepReading';
+import { WorkflowResultRows, WorkflowReviewValue } from './WorkflowReviewCard';
 import { useAnsweredByLabel } from './workflowAnsweredBy';
 import { WorkflowRunFailureAgentActions, type WorkflowRunInvestigationSubject } from './WorkflowRunFailureAgentActions';
 
@@ -253,12 +255,30 @@ function prepareInvocationInput(progress: WorkflowProgressEnvelopeV1 | null, dis
     return onlyRepeatedPrompt ? undefined : input;
 }
 
+/** What a check expected and what the page showed, one under the other as in a tester's report. */
+function WorkflowCheckAnswers({ check, testIDPrefix }: Readonly<{ check: WorkflowCheckReading; testIDPrefix: string }>): React.ReactElement {
+    return (
+        <SectionContentRow testID={`${testIDPrefix}-check`}>
+            <View style={styles.section}>
+                <LabelledWords label={t('reviewWalkthrough.detail.tryIt.expected')} words={check.expected} testID={`${testIDPrefix}-check-expected`} />
+                <LabelledWords label={t('workflowSuites.check.shown')} words={check.observed} emphasized={!check.met} testID={`${testIDPrefix}-check-shown`} />
+            </View>
+        </SectionContentRow>
+    );
+}
+
 export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): React.ReactElement {
     const { theme } = useUnistyles();
     const { recovery, testIDPrefix } = props;
     const execution = props.progress?.execution;
     const answeredBy = useAnsweredByLabel(props.progress?.review?.resultSource);
-    const visibleResult = props.finalResult != null ? props.finalResult.value : props.progress?.result;
+    const recordedResult = props.finalResult != null ? props.finalResult.value : props.progress?.result;
+    // A Machine setup step shows its own software instead; a result shown above stays out of the pane altogether.
+    const actionStep = React.useMemo(() => props.machineSetupStep === true || props.progress === null || props.progress.input !== undefined ? null
+        : readWorkflowActionStep({ execution: props.progress.execution, result: props.resultShownAbove === true ? undefined : props.progress.result }),
+    [props.machineSetupStep, props.progress, props.resultShownAbove]);
+    const visibleResult = actionStep !== null && recordedResult !== undefined && props.progress?.result !== undefined
+        && sameStrictJsonValue(recordedResult, props.progress.result) ? actionStep.result : recordedResult;
     // Only a structured result offers Copy; the copy owner demands its Home only then (as an Item's copy does).
     const resultCopyable = visibleResult !== undefined && visibleResult !== null && typeof visibleResult === 'object';
     const writeClipboard = useClipboardWrite(undefined, { enabled: resultCopyable });
@@ -425,6 +445,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     // A failed step's own result is the detail of what went wrong; it waits one quiet tap away in its card.
     const failureDetails = props.lifecycle === 'failed' && props.finalResult == null && props.waitPrompt == null
         ? props.progress?.result : undefined;
+    const readableFailureDetails = actionStep === null ? failureDetails : failureDetails === undefined ? undefined : actionStep.result;
     // An interruption needs you; only a reported failure reads as failed (lab run-A_failed / _interrupted).
     // With nothing to choose yet nothing needs you, so the card stays quiet (DESIGN-18 R1b).
     const recoveryTone = !choiceOffered ? 'neutral' as const
@@ -467,12 +488,13 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
         if (setupDirectory !== null) {
             lines.push({ key: 'setup-directory', label: t('workflows.workspace.title'), value: setupDirectory });
         }
+        if (actionStep !== null) lines.push(...actionStep.technicalLines);
         return lines;
-    }, [causeHeadline, reportedFailure, setupDirectory, setupOperationId]);
+    }, [actionStep, causeHeadline, reportedFailure, setupDirectory, setupOperationId]);
     const showResult = props.resultShownAbove !== true && props.machineSetupStep !== true
         && !(failureDetails !== undefined && showRecoveryCard)
         && (visibleResult !== undefined || (props.waitPrompt != null && (stopped || props.lifecycle === 'completed')));
-    const visibleInput = prepareInvocationInput(props.progress, props.insideReviewCard === true || showResult ? props.waitPrompt : null,
+    const visibleInput = actionStep !== null ? undefined : prepareInvocationInput(props.progress, props.insideReviewCard === true || showResult ? props.waitPrompt : null,
         props.machineSetupStep === true);
     return (
         <View testID={`${testIDPrefix}-selected-detail`} style={styles.section}>
@@ -561,6 +583,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                             subtitleLines={0}
                             showChevron={false}
                         />
+                        {actionStep?.check == null ? null : <WorkflowCheckAnswers check={actionStep.check} testIDPrefix={testIDPrefix} />}
                         {failureCause?.kind === 'reported_failure' && failureCause.reset ? (
                             <SectionContentRow>
                                 <Text testID={`${testIDPrefix}-runtime-issue-reset`} style={styles.provenance}>
@@ -896,13 +919,13 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                         ) : recoveryActions !== null ? (
                             <SectionContentRow><View style={styles.actions}>{recoveryActions}</View></SectionContentRow>
                         ) : null}
-                        {failureDetails === undefined || !showRecoveryCard ? null : (
+                        {readableFailureDetails === undefined || !showRecoveryCard ? null : (
                             <CountedDisclosureItem
                                 testID={`${testIDPrefix}-recovery-what-went-wrong`}
                                 title={t('workflows.recovery.whatWentWrong')}
                                 showDivider
                             >
-                                <WorkflowReviewValue value={failureDetails} contract={resultContract}
+                                <WorkflowReviewValue value={readableFailureDetails} contract={resultContract}
                                     testIDPrefix={`${testIDPrefix}-invocation-result`} />
                                 {failureDetails === null || typeof failureDetails !== 'object' ? null : (
                                     <Item testID={`${testIDPrefix}-invocation-result-copy`} title={t('common.copy')}
@@ -956,6 +979,14 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     </ItemGroup>
                 </ListPresentationProvider></View>
             )}
+            {actionStep?.check == null || showRecoveryCard ? null : (
+                <View testID={`${testIDPrefix}-invocation-check`}><ListPresentationProvider value="page">
+                    <ItemGroup header="none">
+                        <Item title={t(actionStep.check.met ? 'workflowSuites.check.matched' : 'workflowSuites.check.notMatched')} titleLines={0} showChevron={false} />
+                        <WorkflowCheckAnswers check={actionStep.check} testIDPrefix={testIDPrefix} />
+                    </ItemGroup>
+                </ListPresentationProvider></View>
+            )}
             {showResult ? (
                 // The answer reads as the card it was typed in: the Wait's question heads it and the value
                 // sits in the review card's own rows (DESIGN-16 D4, D5). Any other step's own result heads
@@ -970,7 +1001,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                         {...(!resultCopyable ? {} : {
                             action: <IconButton testID={`${testIDPrefix}-invocation-result-copy`} variant="plain" iconName="copy"
                                 accessibilityLabel={t('common.copy')} tooltip={t('common.copy')}
-                                onPress={() => { void writeClipboard(JSON.stringify(visibleResult, null, 2)); }} />,
+                                onPress={() => { void writeClipboard(JSON.stringify(recordedResult, null, 2)); }} />,
                         })}>
                         {visibleResult !== undefined ? (
                             <>
@@ -1003,12 +1034,14 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 </ListPresentationProvider></View>
             ) : null}
             {/* What the step returned leads; what it was given follows it (FIN-DESIGN-REVIEW H4). */}
-            {visibleInput === undefined ? null : (
+            {visibleInput === undefined && !actionStep?.inputRows.length ? null : (
                 // What the step was given reads in the same card anatomy as what it returned.
                 <View testID={`${testIDPrefix}-invocation-input`}><ListPresentationProvider value="page" pageInsets={props.insideReviewCard === true ? 'contained' : 'standard'}>
                     <ItemGroup title={t('workflows.input.label')}>
-                        <WorkflowReviewValue value={visibleInput} contract={undefined} definition={props.definition}
-                            testIDPrefix={`${testIDPrefix}-invocation-input`} />
+                        {visibleInput === undefined
+                            ? <WorkflowResultRows rows={actionStep?.inputRows ?? []} testIDPrefix={`${testIDPrefix}-invocation-input`} />
+                            : <WorkflowReviewValue value={visibleInput} contract={undefined} definition={props.definition}
+                                testIDPrefix={`${testIDPrefix}-invocation-input`} />}
                     </ItemGroup>
                 </ListPresentationProvider></View>
             )}

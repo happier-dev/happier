@@ -18,6 +18,8 @@ export type RuntimeActionSpecFamily = Readonly<{
   approvalPolicies?: Readonly<Partial<Record<RuntimeActionIdV1, PreNormalizedActionSpec['approvalPolicy']>>>;
   /** Input paths the approval page reads under Technical details (see ActionSpec `approvalPresentation`). */
   approvalTechnicalInputPaths?: Readonly<Partial<Record<RuntimeActionIdV1, readonly ApprovalTechnicalInputPath[]>>>;
+  /** Result fields every reader keeps under Technical details (see ActionSpec `approvalPresentation`). */
+  technicalResultPaths?: Readonly<Partial<Record<RuntimeActionIdV1, readonly string[]>>>;
   /** What a reviewing person reads for each input, in words (see ActionSpec `approvalPresentation`). */
   approvalInputHints?: Readonly<Partial<Record<RuntimeActionIdV1, ActionInputHints>>>;
   /** Domain-written request summaries, for Actions whose spec description is agent-facing (see ActionSpec `approvalPresentation`). */

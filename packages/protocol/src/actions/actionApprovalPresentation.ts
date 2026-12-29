@@ -37,7 +37,7 @@ import type { JsonValue } from '../json/strictJsonValue.js';
 import { evaluateInputPredicate, InputPathSchema } from '../inputs/inputPredicates.js';
 import type { PluginActionConfirmationV2 } from '../plugins/actions/v2.js';
 import { resolvePluginLocalizedStringV2Text } from '../plugins/contributions/publicTypes.js';
-import { getActionSpec, type ActionSpec, type ApprovalPresentationContext } from './actionSpecs.js';
+import { findActionSpec, getActionSpec, type ActionSpec, type ApprovalPresentationContext } from './actionSpecs.js';
 import { PluginLocalInstallActionInputSchema } from './specs/pluginDevelopment.js';
 import type { ApprovalTechnicalInputPath } from './specs/definition.js';
 import { phrase } from './specs/approvalPhrase.js';
@@ -2038,6 +2038,7 @@ export function describeActionResultFields(input: Readonly<{
   const defaultsFields = input.actionId === 'projects.organization.update'
     ? new Map(getActionSpec(input.actionId).approvalPresentation?.inputHints?.fields.map(field => [field.path, field]))
     : undefined;
+  const declaredTechnical = findActionSpec(input.actionId ?? '')?.approvalPresentation?.technicalResultPaths;
   const rows: ApprovalActionFieldRow[] = [];
   for (const [key, value] of Object.entries(input.result)) {
     if (value === undefined || (key === 'success' || key === 'ok') && value === true) continue;
@@ -2048,7 +2049,7 @@ export function describeActionResultFields(input: Readonly<{
     const defaults = key === 'sessionDefaults' ? defaultsFields : undefined;
     const entries = reference ? undefined : describeApprovalStructuredValue([value], false,
       defaults && { path: key, fields: defaults, context: input.context });
-    const technical = !reference && (isTechnicalApprovalKey(key) || value === null || isEmptyApprovalValue(value)
+    const technical = declaredTechnical?.includes(key) || !reference && (isTechnicalApprovalKey(key) || value === null || isEmptyApprovalValue(value)
       || typeof value === 'string' && !value.trim());
     rows.push({
       kind: 'value', path: key, title: defaults?.get(key)?.title ?? humanizeApprovalKey(key),

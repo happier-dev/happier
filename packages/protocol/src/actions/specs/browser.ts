@@ -761,11 +761,16 @@ const BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS = {
   'browser.control.handBack': BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS,
 } as const satisfies Readonly<Partial<Record<BrowserRuntimeActionId, readonly string[]>>>;
 
+/** What the Browser that ran it reports about itself, beside what the Action found out. */
+const BROWSER_TECHNICAL_RESULT_PATHS = ['status', 'adapterKind', 'fidelity', 'trustedInput', 'durationMs', 'events', 'commandId',
+  'navigationGenerationBefore', 'navigationGenerationAfter', 'controlEpochBefore', 'controlEpochAfter', 'diagnostics'] as const;
+
 export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
   originalExecution: NonNullable<RuntimeActionSpecFamily['originalExecution']>;
   confirmationFacts: NonNullable<RuntimeActionSpecFamily['confirmationFacts']>;
   approvalPolicies: NonNullable<RuntimeActionSpecFamily['approvalPolicies']>;
   approvalTechnicalInputPaths: typeof BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS;
+  technicalResultPaths: NonNullable<RuntimeActionSpecFamily['technicalResultPaths']>;
   approvalSummaries: NonNullable<RuntimeActionSpecFamily['approvalSummaries']>;
   agentMachineReach: NonNullable<RuntimeActionSpecFamily['agentMachineReach']>;
   titles: typeof BROWSER_RUNTIME_ACTION_TITLES;
@@ -844,6 +849,7 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.context.attachToAgentTurn': { agentDefault: 'egress' },
   },
   approvalTechnicalInputPaths: BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS,
+  technicalResultPaths: Object.fromEntries(Object.keys(BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS).map(id => [id, BROWSER_TECHNICAL_RESULT_PATHS])),
   // Only the Actions an address decides; every other Browser Action keeps its title as its summary.
   approvalSummaries: {
     'browser.workspace.open': summarizeBrowserOpen,

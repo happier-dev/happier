@@ -69,6 +69,15 @@ describe('AgentActionButton (owner ruling 2026-11-07 "Agent actions: one shared 
     expect(launches).toEqual([]);
   });
 
+  it('keeps its words readable while its launch is pending', async () => {
+    await mount(() => <AgentActionButton title="Investigate" launchMode="review" pending onLaunch={() => {}} />);
+    const label = [...document.querySelectorAll<HTMLElement>('*')].find(node => node.children.length === 0 && node.textContent === 'Investigate');
+    const inks: string[] = [];
+    for (let node = label ?? null; node !== null; node = node.parentElement) inks.push(getComputedStyle(node).opacity);
+    expect(inks.length).toBeGreaterThan(0);
+    expect(inks).not.toContain('0');
+  });
+
   it('offers the other launch, and editing the action, on its chevron', async () => {
     const launches: AgentActionLaunchMode[] = [];
     let edits = 0;
