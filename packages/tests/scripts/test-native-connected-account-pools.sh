@@ -76,6 +76,14 @@ done < <(find "$assets/apps" "$assets/packages" -name node_modules -type d -prun
 programs=(--ro-bind "$claude" /fixture/bin/claude
           --ro-bind "$codex" /fixture/bin/codex
           --ro-bind "$node" /fixture/bin/node)
+pi_env=()
+if [[ -n ${PI_ENTRYPOINT:-} ]]; then
+  pi=$(realpath -- "$PI_ENTRYPOINT")
+  [[ -f $pi && $pi == */node_modules/* ]] || skip 'PI_ENTRYPOINT must point into an installed Pi workspace'
+  pi_workspace=${pi%%/node_modules/*}
+  programs+=(--ro-bind "$pi_workspace" /fixture/pi)
+  pi_env+=(--setenv HAPPIER_PI_PATH "/fixture/pi/${pi#"$pi_workspace"/}")
+fi
 for companion in codex-code-mode-host codex-exec-server; do
   if [[ -x ${codex%/*}/$companion ]]; then
     programs+=(--ro-bind "${codex%/*}/$companion" "/fixture/bin/$companion")
@@ -122,7 +130,7 @@ unshare --user --map-root-user --net --cgroup --kill-child bash -eu -c '
   --ro-bind "$work/etc/vendor.key" /fixture/tls/vendor.key --ro-bind "$work/etc/vendor.pem" /fixture/tls/vendor.pem \
   --ro-bind "$work/etc/ca.pem" /fixture/tls/ca.pem \
   --overlay-src "$root" --overlay "$work/upper" "$work/overlay" "$root" "${mounts[@]}" "${programs[@]}" "${mask[@]}" \
-  "${vite_mounts[@]}" \
+  "${vite_mounts[@]}" "${pi_env[@]}" \
   --chdir "$root/packages/tests" --clearenv --setenv HOME /home/box --setenv TERM dumb --setenv LANG C.UTF-8 \
   --setenv PATH "/fixture/bin:$root/node_modules/.bin:/usr/bin:/bin" \
   --setenv VITEST_FS_MODULE_CACHE 0 --setenv NODE_EXTRA_CA_CERTS /fixture/tls/ca.pem --setenv SSL_CERT_FILE /etc/ssl/certs/ca-certificates.crt \

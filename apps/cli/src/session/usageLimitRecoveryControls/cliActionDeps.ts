@@ -81,9 +81,10 @@ export function createCliUsageLimitRecoveryActionDeps(
     const addressedRequest = isResetCredit ? { ...request, sessionId: transport.sessionId } : request;
     const metadata = readTransportSessionOwnerMetadata(transport, caller?.context);
     const [{ readRuntimeAuthUsageLimitRecoveryAttemptId }, { readLatestUsageLimitFailureIssue }] = await Promise.all([import("@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl"), import("@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue")]);
-    const daemonOwnedCheck = operation === 'checkNow' && readRuntimeAuthUsageLimitRecoveryAttemptId(metadata, readLatestUsageLimitFailureIssue(transport.rawSession)) !== null;
-    // The daemon moves a Session's pool, whether or not its runner is live.
-    if (transport.rawSession.active === true && !daemonOwnedCheck && operation !== 'switchAccountNow') {
+    const daemonOwnedRetry = (operation === 'enable' || operation === 'checkNow')
+      && readRuntimeAuthUsageLimitRecoveryAttemptId(metadata, readLatestUsageLimitFailureIssue(transport.rawSession)) !== null;
+    // A pool retry may replace the runner. Its daemon owns the result and the caller's signal owns the wait.
+    if (transport.rawSession.active === true && !daemonOwnedRetry && operation !== 'switchAccountNow') {
       const method = readSignedSessionActionRpcV1(effectActionId)?.method;
       if (!method) throw new Error(`Session RPC method missing for ${effectActionId}`);
       const result = await callSessionRpcForTransport(
@@ -138,7 +139,7 @@ export function createCliUsageLimitRecoveryActionDeps(
         method,
         request: addressedRequest,
         effectActionId,
-        ...(isResetCredit ? { timeoutMs: null } : {}),
+        ...(isResetCredit || daemonOwnedRetry ? { timeoutMs: null } : {}),
         ...(serverId ? { serverId } : {}),
         ...(context ? { context, authority: context.authority ?? 'account_automation' } : {}),
         ...(context?.signal ? { signal: context.signal } : {}),

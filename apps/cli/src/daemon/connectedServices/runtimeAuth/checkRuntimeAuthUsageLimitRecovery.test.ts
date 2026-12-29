@@ -191,6 +191,38 @@ describe('checkRuntimeAuthUsageLimitRecovery', () => {
     }
   });
 
+  it('tries a pool without a known reset when the owner resumes a cancelled wait', async () => {
+    const sessionId = 'cancelled-key-pool';
+    const classification: ConnectedServiceRuntimeFailureClassification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.voice.openai/openai',
+      profileId: 'second', groupId: 'keys', resetsAtMs: null, retryAfterMs: null, quotaScope: 'account',
+      providerLimitId: null, action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+    };
+    const usedUp = { status: 'no_eligible_member', groupExhausted: true, retryAtMs: null, excluded: [] };
+    const retry = vi.fn(async () => usedUp);
+    let nowMs = 1_000;
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => nowMs, recover: retry });
+    try {
+      const { attemptId } = await scheduler.beginClassifiedFailure({ reportId: 'key-pool-report', sessionId, switchesThisTurn: 0, classification });
+      if (!attemptId) throw new Error('Expected the pool recovery attempt');
+      await scheduler.settleResultByKey({ sessionId, serviceId: classification.serviceId, profileId: 'second', groupId: 'keys',
+        expectedAttemptId: attemptId, result: usedUp, classificationFailureKind: 'usage_limit', classificationResetsAtMs: null });
+      await scheduler.cancelExact({ sessionId, attemptId });
+      nowMs = 2_000;
+
+      await expect(checkRuntimeAuthUsageLimitRecovery({ scheduler, sessionId, attemptId, waitAgain: true }))
+        .resolves.toEqual({ ok: true, status: 'waiting' });
+      expect(retry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        classification: expect.objectContaining({ allowUnprovenUsageLimitRetry: true, usageLimitRecoveryStartedAtMs: nowMs }),
+      }));
+      expect(scheduler.readForSession(sessionId)).toEqual([
+        expect.objectContaining({ attemptId, status: 'waiting', nextRetryAtMs: null }),
+      ]);
+    } finally {
+      scheduler.dispose();
+    }
+  });
+
   it("waits for a pool again after Cancel only when 'wait and resume' is pressed", async () => {
     const sessionId = 'cancelled-pool-session';
     const usedUp = { status: 'no_eligible_member', groupExhausted: true, retryAtMs: 5_000, excluded: [] };

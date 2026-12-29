@@ -451,6 +451,9 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     const resetAtMs = resetsNever ? null : readUsageLimitResetAtMs(lastRuntimeIssue, params.recoveryState);
     const resetElapsed = hasSessionUsageLimitResetElapsed(resetAtMs, params.nowMs);
     const recoveryActive = isActiveRecoveryStatus(params.recoveryState?.status);
+    const manualPoolRetry = !creditExhausted && resetAtMs === null
+        && params.recoveryState?.selectedAuth?.kind === 'group'
+        && Boolean(params.recoveryState.runtimeAuthRecoveryAttemptId) && params.recoveryState.nextCheckAtMs === null;
     const exhaustedPoolRecovery = !creditExhausted
         && params.recoveryState?.selectedAuth?.kind === 'group'
         && params.recoveryState.lastProbeError === 'no_eligible_member'
@@ -459,9 +462,9 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         || (params.hasInterruptedWorkToResume === true && resetElapsed && !(recoveryActive && exhaustedPoolRecovery));
     const checking = !ready && params.operationStatus === 'checking';
     const waiting = checking || (!ready && (params.operationStatus === 'waiting' || recoveryActive));
-    const exhaustedPoolWait = waiting && !checking ? exhaustedPoolRecovery : null;
-    const poolWaitTitle = exhaustedPoolWait
-        ? params.translate(exhaustedPoolWait.nextCheckAtMs === null
+    const exhaustedPoolWait = waiting && !checking && !manualPoolRetry ? exhaustedPoolRecovery : null;
+    const poolWaitTitle = manualPoolRetry || exhaustedPoolWait
+        ? params.translate(manualPoolRetry || exhaustedPoolWait?.nextCheckAtMs === null
             ? 'session.usageLimitRecovery.banner.title'
             : 'connectedServices.diagnostics.status.recovery_retry_scheduled')
         : null;
@@ -499,6 +502,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         ? params.translate(mayViewerAct(params.guest, mode) ? 'session.usageLimitRecovery.banner.readyBody'
             : 'session.usageLimitRecovery.banner.ownerReadyBody')
         : creditExhausted ? params.translate('session.runtimeFailure.providerCreditRecovery')
+        : manualPoolRetry && keptWait ? formatExhaustedAccountPoolWait(null, params.nowMs ?? Date.now())
+        : manualPoolRetry && waiting && !checking ? t('multiProviderPools.exhausted')
         : exhaustedPoolWait ? formatExhaustedAccountPoolWait(exhaustedPoolWait.nextCheckAtMs, params.nowMs ?? Date.now())
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingBody')
@@ -506,7 +511,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         : params.translate(params.keepsNoWait ? 'session.usageLimitRecovery.banner.noWaitBody'
             : mayAct ? 'session.usageLimitRecovery.banner.body'
             : 'session.usageLimitRecovery.banner.ownerBody'));
-    const actionLabel = params.translate(actionLabelKeyForMode(lifted ? 'resume_now' : mode));
+    const actionLabel = params.translate(actionLabelKeyForMode(lifted || (keptWait && manualPoolRetry && mode === 'enable') ? 'resume_now' : mode));
     const checkNowLabel = params.translate('session.usageLimitRecovery.actions.checkNow');
     const consumeResetCreditLabel = params.translate('session.usageLimitRecovery.actions.consumeResetCredit');
     const bodyWithRecoveryCreditSummary = recoveryCreditSummary
@@ -515,7 +520,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             expiresAt: recoveryCreditSummary.nextExpiresAtMs === null ? null : formatMoment(recoveryCreditSummary.nextExpiresAtMs, Date.now()),
         })}`
         : body;
-    const waitLabel = params.translate('session.usageLimitRecovery.actions.enable');
+    const waitLabel = params.translate(manualPoolRetry
+        ? 'session.usageLimitRecovery.actions.resumeNow' : 'session.usageLimitRecovery.actions.enable');
     const rememberActionKind = params.settings.mode === 'auto_wait' ? 'forget' : 'remember';
     const rememberLabel = params.translate(
         rememberActionKind === 'forget'
@@ -547,7 +553,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             title,
             body: bodyWithRecoveryCreditSummary,
             // An exhausted pool shows its next check separately from the account's own reset.
-            ...(resetsNever || (resetAtMs === null && (poolRecovery || exhaustedPoolWait || lifted)) ? {} : { resetAtMs }),
+            ...(resetsNever || (resetAtMs === null && (poolRecovery || exhaustedPoolWait || manualPoolRetry || lifted)) ? {} : { resetAtMs }),
             ...(poolRecovery ? { multiProviderPoolId: poolRecovery.poolId } : {}),
             ...(mayAct ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
             secondaryActions: [

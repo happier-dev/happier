@@ -7,9 +7,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFailed, on
 import {
   EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1,
   SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
-  SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1,
+  SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1,
 } from '@happier-dev/protocol/actions/actionIds';
-import { readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { isSessionUsageLimitRecoveryForIssue, readSessionUsageLimitRecoveryFromMetadata, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import {
   ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema,
@@ -22,7 +22,7 @@ import {
 } from '@happier-dev/protocol';
 import { SessionConnectedServiceAuthSwitchReceiptSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
-import type { SessionModelSelection } from '@happier-dev/protocol/providers';
+import { ProviderConnectionIdSchema, type SessionModelSelection } from '@happier-dev/protocol/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { admitConnectedAccountContentSeal } from '../../../../apps/cli/src/daemon/connectedServices/accountScopedCryptoMaterial';
@@ -39,6 +39,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor, waitForApi } from '../../src/testkit/timing';
 
@@ -60,6 +61,7 @@ async function openNativePoolFixture(
   const run = createRunDirs({ runLabel: 'native-connected-account-pools' });
   const fixture = await startProjectDaemonFixture({
     testDir: run.testDir('home'), dbProvider: 'sqlite',
+    serverStartupTimeoutMs: 180_000,
     daemonAuthentication: 'existing-terminal',
     serverEnv: {
       HAPPIER_FEATURE_PROVIDERS__ENABLED: '1', HAPPIER_API_RATE_LIMITS_ENABLED: '0',
@@ -80,7 +82,7 @@ async function openNativePoolFixture(
     accountMode, credentials: owner.credentials, serverBaseUrl: baseUrl, kind: 'credential', randomBytes,
   });
 
-  async function setupPool(backend: 'claude' | 'codex', name: string = backend, apiKey = false, extraProfile = false) {
+  async function setupPool(backend: 'claude' | 'codex' | 'pi', name: string = backend, apiKey = false, extraProfile = false) {
     const legacyServiceId = backend === 'claude'
       ? apiKey ? 'anthropic' : 'claude-subscription'
       : apiKey ? 'openai' : 'openai-codex';
@@ -92,7 +94,7 @@ async function openNativePoolFixture(
     const credentialRevisions = new Map<string, string>();
     for (const accountId of extraProfile ? [first, second, third] : [first, second]) {
       const token = `sk-${backend === 'claude' ? 'ant-' : ''}fixture-${accountId}`;
-      const oauth = fakePoolOAuthValues(backend, accountId);
+      const oauth = fakePoolOAuthValues(backend === 'pi' ? 'codex' : backend, accountId);
       vendor.addAccount(accountId, apiKey ? token : oauth.accessToken);
       const values = apiKey ? { token } : oauth;
       const providerIdentity = {
@@ -118,7 +120,10 @@ async function openNativePoolFixture(
         source: 'connected',
         ...(binding === 'pool' ? { selection: 'group', groupId: group.groupId } : { selection: 'profile', profileId: first }),
       },
-    }, apiKey, selection);
+    }, apiKey, backend === 'pi' ? { v: 1, updatedAt: Date.now(), ref: {
+      agentTargetKey: `agent:${buildQualifiedPluginContributionKey(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.pi)}`,
+      providerConnectionId: null, modelId: 'openai/gpt-5.4',
+    } } : selection);
     async function disconnect(accountId: string) {
       const expectedCredentialRevision = credentialRevisions.get(accountId);
       if (!expectedCredentialRevision) throw new Error('Missing fixture credential revision');
@@ -132,7 +137,7 @@ async function openNativePoolFixture(
     return { first, second, third, serviceId, group, spawn, disconnect };
   }
 
-  async function spawnSession(backend: 'claude' | 'codex' | 'opencode', bindingsByServiceId: Record<string, {
+  async function spawnSession(backend: 'claude' | 'codex' | 'opencode' | 'pi', bindingsByServiceId: Record<string, {
     source: 'connected';
   } & ({ selection: 'group'; groupId: string } | { selection: 'profile'; profileId: string })> = {},
     apiKey = false, selection?: SessionModelSelection) {
@@ -237,7 +242,7 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
   beforeAll(async () => {
     if (!tlsDir) throw new Error('Start the Linux box with scripts/test-native-connected-account-pools.sh');
     box = await openNativePoolFixture(tlsDir, cleanup => cleanups.push(cleanup));
-  });
+  }, 360_000);
   afterAll(async () => {
     try {
       await cleanups[1]?.();
@@ -255,6 +260,96 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
         .map(({ account, status, input }) => ({ account, status, input: input.slice(-250) }))));
     });
   });
+  it.for([
+    ...(process.env.HAPPIER_PI_PATH ? ['pi' as const] : []),
+    'claude' as const,
+    'codex' as const,
+  ])('checks a %s key pool through the wait made by the native refusal', { timeout: 300_000 }, async (backend) => {
+    const { vendor, owner, baseUrl, setupPool, answer, send, getSession, expectSessionReply } = box;
+    const pool = await setupPool(backend, `${backend}-check`, true);
+    const sessionId = await pool.spawn();
+    await answer(sessionId, 'Warm up the session.', pool.first);
+    vendor.exhaustApiKey(pool.first);
+    vendor.exhaustApiKey(pool.second);
+    const modelPath = backend === 'claude' ? '/v1/messages' : '/v1/responses';
+    const refusalStatus = backend === 'claude' ? 400 : 429;
+    const modelCalls = (from: number) => vendor.requests.slice(from)
+      .filter(call => call.path === modelPath && (call.account === pool.first || call.account === pool.second));
+    const readWait = async () => {
+      const { sessionBefore: session, metadata } = await readDecryptedSessionMetadataV2({
+        baseUrl, token: owner.auth.token, sessionId, accountEncryptionMode: 'plain',
+      });
+      const wait = readSessionUsageLimitRecoveryFromMetadata(metadata);
+      return session.latestTurnStatus === 'failed' && session.lastRuntimeIssue && wait
+        && isSessionUsageLimitRecoveryForIssue(session.lastRuntimeIssue, wait) ? wait : null;
+    };
+    const waitForSpentPool = async (from: number, previousFingerprint?: string) => {
+      const observed: { wait: Awaited<ReturnType<typeof readWait>> } = { wait: null };
+      await waitForApi(async () => {
+        const wait = await readWait();
+        if (modelCalls(from).length < 2 || wait?.status !== 'waiting' || wait.nextCheckAtMs !== null
+          || wait.issueFingerprint === previousFingerprint) return false;
+        observed.wait = wait;
+        return true;
+      }, {
+        timeoutMs: 90_000, context: 'two native quota refusals settled as one wait',
+      });
+      expect(modelCalls(from).map(call => [call.account, call.status]).sort())
+        .toEqual([[pool.first, refusalStatus], [pool.second, refusalStatus]]);
+      if (!observed.wait) throw new Error('Expected the current settled wait');
+      expect(observed.wait).toMatchObject({ resetAtMs: null, runtimeAuthRecoveryAttemptId: expect.any(String) });
+      return observed.wait;
+    };
+
+    const expectOneContinuation = async (retry: () => Promise<unknown>) => {
+      const account = (await fetchQualifiedConnectedAccountGroup(pool.group)).activeConnectedAccountId;
+      if (!account) throw new Error('Expected the pool to have an active API key');
+      const before = await getSession(sessionId);
+      const firstRequest = vendor.requests.length;
+      vendor.restoreApiKey(account);
+      const started = Date.now();
+      const result = await retry();
+      if (backend === 'codex') console.info('Codex Resume Action:', JSON.stringify({ elapsedMs: Date.now() - started, result }));
+      await waitForApi(async () => (await getSession(sessionId)).latestTurnStatus === 'completed', {
+        timeoutMs: 90_000, context: 'the available key completes the interrupted native turn',
+      });
+      expect(modelCalls(firstRequest)).toEqual([expect.objectContaining({ account, status: 200 })]);
+      await expectSessionReply(sessionId, before.seq, account);
+      if (backend === 'codex') console.info('Codex Resume stored one answer:', JSON.stringify({ elapsedMs: Date.now() - started }));
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true } });
+      vendor.exhaustApiKey(account);
+    };
+
+    let from = vendor.requests.length;
+    await send(sessionId, 'Try the two spent keys.');
+    let wait = await waitForSpentPool(from);
+
+    if (backend !== 'codex') {
+      from = vendor.requests.length;
+      const checked = await owner.execute(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow, { sessionId });
+      expect(checked, JSON.stringify({ checked, calls: modelCalls(from) })).toMatchObject({ ok: true, result: { ok: true } });
+      wait = await waitForSpentPool(from, wait.issueFingerprint);
+
+      await expectOneContinuation(() => owner.execute(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow, { sessionId }));
+
+      from = vendor.requests.length;
+      await send(sessionId, 'Try again after the key runs out.');
+      wait = await waitForSpentPool(from, wait.issueFingerprint);
+    }
+    const cancelled = await owner.execute(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel, {
+      sessionId, issueFingerprint: wait.issueFingerprint, armedAtMs: wait.armedAtMs,
+      runtimeAuthRecoveryAttemptId: wait.runtimeAuthRecoveryAttemptId,
+    });
+    expect(cancelled).toMatchObject({ ok: true, result: { ok: true, status: 'cancelled' } });
+    await waitForApi(async () => {
+      const current = await readWait();
+      return current?.status === 'cancelled' && current.runtimeAuthRecoveryAttemptId === wait.runtimeAuthRecoveryAttemptId;
+    }, { context: 'the current wait is cancelled in Home' });
+    await expectOneContinuation(() => owner.execute(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable, {
+      sessionId, issueFingerprint: wait.issueFingerprint,
+    }));
+  });
+
   it('keeps native Sessions using the available account in their pool', async () => {
     const { vendor, machine, setupPool, answer } = box;
 
@@ -291,7 +386,7 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
     const modelId = 'openai/gpt-5.4';
     const disconnectsOAuth = scenario === 'refuses a disconnected OAuth account before retirement';
     const fixtureKey = disconnectsOAuth ? `${backend}-disconnected` : backend;
-    const connectionId = `pc_native_switch_${fixtureKey}`;
+    const connectionId = ProviderConnectionIdSchema.parse(`pc_native_switch_${fixtureKey}`);
     const agentTargetKey = `agent:${buildQualifiedPluginContributionKey(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend])}`;
     const service = { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' };
     const accountId = `gateway-${fixtureKey}`;
@@ -448,7 +543,7 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
         submission, runner, pending, active: session.active, issue: session.lastRuntimeIssue, turn: session.latestTurnStatus,
         modelOverride: JSON.parse(session.metadata).modelOverrideV1,
       };
-      throw new Error([error.message, JSON.stringify(facts), diagnostics.internal.slice(-9_000)].join('\n'), { cause: error });
+      throw new Error([error.message, JSON.stringify(facts), diagnostics.internal?.slice(-9_000)].join('\n'), { cause: error });
     });
     const recoveredReplies = (await readTranscript(recoverySession, beforeRecovery.seq))
       .filter(content => JSON.stringify(content).includes(`Answer from ${native.first}.`));

@@ -75,6 +75,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
   /** Real TLS ingress; a guest network may name its actual controller-side interface. */
   guestReachableHome?: boolean | Readonly<{ host: string }>;
   serverEnv?: EnvOverrides;
+  serverStartupTimeoutMs?: number;
   dbProvider?: TestDbProvider;
   serverPreloadModules?: readonly string[];
   requestObservation?: Omit<Parameters<typeof startHttpRequestRecordingProxy>[0], 'targetBaseUrl'>;
@@ -134,7 +135,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
   const personActions = params.personActionSurface === 'coreAction' ? loadPersonActions() : undefined;
   void personActions?.catch(() => {}); // The person client reports the rejection.
   const server = await startServerLight({ testDir: join(params.testDir, 'server'), port,
-    dbProvider: params.dbProvider ?? 'postgres', extraEnv: serverEnv }).catch(async error => {
+    dbProvider: params.dbProvider ?? 'postgres', extraEnv: serverEnv, startupTimeoutMs: params.serverStartupTimeoutMs }).catch(async error => {
       try { await (ingress ?? requestProxy)?.stop(); } finally {
         if (previousCertificates) setDefaultCACertificates(previousCertificates);
         await tls?.cleanup();

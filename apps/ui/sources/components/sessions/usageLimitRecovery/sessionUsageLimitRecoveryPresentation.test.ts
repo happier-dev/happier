@@ -94,6 +94,7 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         const presentation = buildSessionUsageLimitRecoveryPresentation({
             featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', recoveryState,
             settings: { v: 1, mode: 'ask' }, nowMs: issue.occurredAt, translate: translateUsageLimitRecoveryPresentationKey,
+            checkNowSupported: true,
         });
 
         expect(presentation).toMatchObject({ waiting: true, banner: { mode: 'cancel' } });
@@ -102,7 +103,10 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         if (nextCheckAtMs === null) {
             expect(presentation?.banner.title).toBe(t('session.usageLimitRecovery.banner.title'));
             expect(presentation?.statusBadge.label).not.toContain('Automatic retry scheduled');
-            expect(presentation?.banner.body).toContain('Send a message or press Resume to try again.');
+            expect(presentation?.banner.secondaryActions).toContainEqual(expect.objectContaining({
+                kind: 'check_now', label: t('session.usageLimitRecovery.actions.checkNow'),
+            }));
+            expect(presentation?.banner.body).not.toContain(t('session.usageLimitRecovery.banner.retryManually'));
             expect(presentation?.banner.body).not.toContain('Happier will check again');
         } else {
             expect(presentation?.statusBadge.label).toBe(t('connectedServices.diagnostics.status.recovery_retry_scheduled'));

@@ -7,8 +7,9 @@ import { createReactNativeAppStateEmitter } from '@/dev/testkit/mocks/reactNativ
 import { AppState } from 'react-native';
 import { t } from '@/text';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { buildUsageLimitIssueFingerprint, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { readAgentSessionUsageLimitRecoveryOperations } from '@/agents/backendCatalog/currentAgentCapabilities';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -33,6 +34,56 @@ describe('overload recovery countdown', () => {
     afterAll(() => { restoreAppState?.(); });
     afterEach(async () => { await act(async () => { appState.emit('active'); }); vi.useRealTimers(); });
     const futureReset = () => Date.now() + 60 * 60 * 1000;
+    it.each(['manual', 'reset', 'cancelled'] as const)('shows a real action for the Pi pool wait (%s)', async (mode) => {
+        const now = Date.now();
+        const resetAtMs = mode === 'reset' ? now + 60 * 60_000 : null;
+        const connectedService = { serviceId: 'happier.voice.openai/openai', profileId: 'second', groupId: 'two-keys' };
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+            agentId: 'pi', occurredAt: now,
+            usageLimit: {
+                v: 1, recoverability: 'switch_account', quotaScope: 'account', resetAtMs, retryAfterMs: null, connectedService,
+            },
+        });
+        const recoveryState = SessionUsageLimitRecoveryV1Schema.parse({
+            v: 1, status: mode === 'cancelled' ? 'cancelled' : 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(issue),
+            runtimeAuthRecoveryAttemptId: 'pool-wait', armedAtMs: now, resetAtMs, nextCheckAtMs: resetAtMs,
+            attemptCount: 0, maxAttempts: 0, lastProbeError: 'pool_used_up',
+            selectedAuth: { kind: 'group', ...connectedService },
+        });
+        const operations = readAgentSessionUsageLimitRecoveryOperations({
+            agentId: 'pi', sessionActive: true, currentAgentCapabilities: null,
+            metadata: { sessionUsageLimitRecoveryV1: recoveryState },
+        });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', nowMs: now, recoveryState,
+            checkNowSupported: operations.includes('checkNow'), settings: { v: 1, mode: 'auto_wait' },
+            translate: translateUsageLimitRecoveryPresentationKey,
+        });
+        if (!presentation) throw new Error('Expected the pool wait');
+        const { secondaryActions, ...banner } = presentation.banner;
+        const checkNow = vi.fn();
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner {...banner} runtimeIssue={issue}
+            waiting={presentation.waiting} onActionPress={() => checkNow(banner.mode)}
+            secondaryActions={secondaryActions.map(action => ({ ...action, key: action.kind, onPress: () => checkNow(action.kind) }))} />);
+        if (mode === 'cancelled') {
+            expect(screen.getTextContent()).toContain(t('session.usageLimitRecovery.banner.retryManually'));
+            expect(screen.getTextContent()).toContain(t('session.usageLimitRecovery.actions.resumeNow'));
+            await screen.pressByTestIdAsync('session-usageLimit-recovery-enable');
+            expect(checkNow).toHaveBeenCalledExactlyOnceWith('enable');
+            return;
+        }
+        expect(screen.getTextContent()).toContain(t(mode === 'manual'
+            ? 'multiProviderPools.exhausted' : 'session.usageLimitRecovery.banner.waitingBody'));
+        if (mode === 'manual') {
+            expect(screen.getTextContent()).not.toContain(t('session.usageLimitRecovery.banner.waitingBody'));
+            expect(screen.getTextContent()).not.toContain(t('session.usageLimitRecovery.banner.retryManually'));
+        }
+        expect(screen.getTextContent()).toContain(t('session.usageLimitRecovery.actions.checkNow'));
+        await screen.pressByTestIdAsync('session-usageLimit-recovery-checkNow');
+        expect(checkNow).toHaveBeenCalledExactlyOnceWith('check_now');
+    });
+
     it('says the OpenAI API key has spent its credit when Codex reports a billing refusal', async () => {
         const { createCodexAppServerTurnFailure, readCodexAppServerFailureCause } = await import('../../../../../../packages/plugins/codex/src/agent/runtime/appServer/turns/failure');
         const { CODEX_OPENAI_API_KEY_SERVICE_ID } = await import('../../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys');

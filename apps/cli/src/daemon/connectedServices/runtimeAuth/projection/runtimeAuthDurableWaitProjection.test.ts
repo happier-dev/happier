@@ -75,6 +75,43 @@ describe('durable runtime-auth wait presentation', () => {
     }
   });
 
+  it('publishes the new pool refusal while keeping the retry window of the interrupted turn', async () => {
+    let nowMs = 1_000;
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs, recover: async () => ({ status: 'no_eligible_member', groupExhausted: true }),
+    });
+    const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress('openai-codex')!;
+    const key = { sessionId: 'session', serviceId, groupId: 'pool' };
+    const failure = { kind: 'usage_limit' as const, serviceId, groupId: key.groupId, resetsAtMs: null,
+      planType: null, rateLimits: null, source: 'structured_provider_error' as const };
+    const exhaust = { status: 'no_eligible_member', groupExhausted: true };
+    async function refuse(profileId: string, usageLimitContinuation: boolean) {
+      const runtimeIssueFingerprint = `usage-limit:codex:unknown-turn:${nowMs}:no-reset`;
+      const admitted = await scheduler.beginClassifiedFailure({
+        reportId: `runtime-auth-report:${profileId}`, sessionId: key.sessionId,
+        classification: { ...failure, profileId, runtimeIssueFingerprint }, usageLimitContinuation,
+      });
+      if (admitted.status !== 'scheduled') throw new Error('Expected the pool failure to be admitted');
+      const identity = { ...key, profileId, expectedAttemptId: admitted.attemptId };
+      const waiting = await scheduler.settleResultByKey({ ...identity, result: exhaust,
+        classificationFailureKind: 'usage_limit', classificationResetsAtMs: null });
+      if (!waiting) throw new Error('Expected the pool failure to be parked');
+      return { identity, projection: buildRuntimeAuthUsageLimitRecoveryProjection(waiting) };
+    }
+    try {
+      const first = await refuse('first', false);
+      await scheduler.markAwaitingProviderOutcomeProofByKey({ ...first.identity,
+        result: { status: 'switched', activeProfileId: 'second', generation: 2 } });
+      nowMs = 2_000;
+      const second = await refuse('second', true);
+      expect(second.projection).toMatchObject({ armedAtMs: 1_000, status: 'waiting', nextCheckAtMs: null });
+      expect(mergeUsageLimitRecoveryIntent(first.projection, second.projection)).toEqual(second.projection);
+      expect(mergeUsageLimitRecoveryIntent(second.projection, { ...first.projection, status: 'cancelled' })).toEqual(second.projection);
+    } finally {
+      scheduler.dispose();
+    }
+  });
+
   it('keeps a pool retry deadline separate from the reset shown in the Session', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'runtime-auth-pool-retry-'));
     const nowMs = 1_000;

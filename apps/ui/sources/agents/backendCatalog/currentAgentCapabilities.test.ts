@@ -198,8 +198,8 @@ describe('readAgentSessionUsageLimitRecoveryOperations', () => {
         ['one connected account waits', {}, ['checkNow']],
         ['the wait has ended', { status: 'cancelled' }, []],
         ['no daemon owns the wait', { runtimeAuthRecoveryAttemptId: undefined }, []],
-        ['a pool recovers by itself', { selectedAuth: { kind: 'group', serviceId, groupId: 'team', profileId: 'work' } }, []],
-    ])('offers Check now without an Agent declaration only while one account can be asked: %s', (_name, wait, operations) => {
+        ['a connected-account pool waits', { selectedAuth: { kind: 'group', serviceId, groupId: 'team', profileId: 'work' } }, ['checkNow']],
+    ])('offers Check now without an Agent declaration only while a daemon wait can be checked: %s', (_name, wait, operations) => {
         const query = {
             agentId: 'claude', sessionActive: false,
             currentAgentCapabilities: readCurrentProjectedAgentCapabilities({ projection: projection as any, agentId: 'claude' }),
@@ -221,7 +221,7 @@ describe('readAgentSessionUsageLimitRecoveryOperations', () => {
 
     it.each([
         ['one account', { serviceId, profileId: 'work', groupId: null }, 'attempt', ['checkNow']],
-        ['a pool', { serviceId, profileId: 'work', groupId: 'team' }, 'attempt', []],
+        ['a pool', { serviceId, profileId: 'work', groupId: 'team' }, 'attempt', ['checkNow']],
         ['no daemon wait', { serviceId, profileId: 'work', groupId: null }, undefined, []],
     ])('reads the same answer for a guest from the shared wait and the limit they already see: %s', (_name, connectedService, runtimeAuthRecoveryAttemptId, operations) => {
         expect(readAgentSessionUsageLimitRecoveryOperations({

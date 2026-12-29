@@ -265,6 +265,7 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
     addAccount(account: string, accessToken: string) { accountByToken.set(accessToken, account); },
     limit(account: string, resetAtMs: number) { quotaResets.set(account, Math.floor(resetAtMs / 1000)); },
     exhaustApiKey(account: string) { exhaustedApiKeys.add(account); },
+    restoreApiKey(account: string) { exhaustedApiKeys.delete(account); },
     holdModelResponse(account: string, matchesInput: (input: string) => boolean) {
       const arrived = Promise.withResolvers<void>();
       const released = Promise.withResolvers<void>();

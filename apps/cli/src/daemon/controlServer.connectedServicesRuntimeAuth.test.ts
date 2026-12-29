@@ -377,12 +377,17 @@ describe('registered runtime-auth failure recovery', () => {
       expect(scheduler.readForSession(tracked.happySessionId)).toEqual([]);
     } finally { scheduler.dispose(); await app.close(); }
   });
-  it.each([false, true])('settles an unattributed pool failure with both members exhausted: %s', async (bothExhausted) => {
+  it.each([
+    { bothExhausted: false, hasReset: true },
+    { bothExhausted: true, hasReset: true },
+    { bothExhausted: true, hasReset: false },
+  ])('publishes the pool wait before acknowledging an unattributed refusal ($bothExhausted, reset=$hasReset)', async ({ bothExhausted, hasReset }) => {
     const serviceId = 'happier.agent.codex/openai-codex';
     const tracked = { trackingKey: legacyPidSessionTrackingKey(223), startedBy: 'daemon' as const, pid: 223, happySessionId: 'provider-started-pool', spawnOptions: { directory: '/project' } };
     const sourceBinding = { serviceId, groupId: 'pool', profileId: 'primary', generation: 1,
       credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' };
-    const resetsAtMs = Date.now() + 60_000;
+    const now = Date.now();
+    const resetsAtMs = hasReset ? now + 60_000 : null;
     const projectionStarted = Promise.withResolvers<'projection'>();
     const homeCommitted = Promise.withResolvers<void>();
     let state: ConnectedServiceAuthGroupSwitchState = { serviceId, groupId: 'pool', activeProfileId: 'primary',
@@ -390,7 +395,9 @@ describe('registered runtime-auth failure recovery', () => {
       policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
       members: [{ profileId: 'primary', priority: 1, createdAtMs: 1, enabled: true },
         { profileId: 'backup', priority: 2, createdAtMs: 2, enabled: true }],
-      memberStatesByProfileId: new Map((bothExhausted ? ['primary', 'backup'] : ['primary']).map(id => [id, { exhaustedUntilMs: resetsAtMs }])),
+      memberStatesByProfileId: new Map((bothExhausted ? ['primary', 'backup'] : ['primary']).map(id => [id, hasReset
+        ? { exhaustedUntilMs: resetsAtMs }
+        : { quotaSnapshot: { capturedAtMs: now, staleAfterMs: 60_000, effectiveRemainingPercent: 0, exhausted: true } }])),
     };
     const observedMembers: Array<string | null | undefined> = [];
     const applied: Array<string | null> = [];

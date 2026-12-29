@@ -2877,7 +2877,7 @@ export function createDaemonControlApp({
           if (outcome.ok && recoveryAttemptId && commitRuntimeAuthUsageLimitWait) {
             const waiting = runtimeAuthRecoveryScheduler?.readForSession(body.sessionId).find(intent =>
               intent.attemptId === recoveryAttemptId && intent.classification.kind === 'usage_limit'
-              && (intent.status === 'waiting' || intent.status === 'checking') && intent.nextRetryAtMs !== null);
+              && (intent.status === 'waiting' || intent.status === 'checking'));
             if (waiting) {
               // The reporter can release its in-process gate once Home holds ordinary Pending input.
               try {

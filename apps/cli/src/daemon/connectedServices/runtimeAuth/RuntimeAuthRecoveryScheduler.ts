@@ -12,7 +12,8 @@ import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protoco
 import type { ConnectedServiceCredentialRevisionV1, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
-import { readUsageLimitIssueFailureIdentity, sameUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { sameUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { readUsageLimitIssueFailureAtMs as readRuntimeAuthUsageLimitFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
 
 import { buildConnectedServiceUxDiagnostic } from '../diagnostics/connectedServiceUxDiagnostics';
 import {
@@ -875,14 +876,7 @@ function isApplicableRuntimeAuthRecoveryProof(
     );
 }
 
-/** The issue clock names the refusal; the arm clock can belong to an earlier turn in the same recovery. */
-export function readRuntimeAuthUsageLimitFailureAtMs(fingerprint: string | null | undefined): number | undefined {
-  if (!fingerprint) return undefined;
-  const failureIdentity = readUsageLimitIssueFailureIdentity(fingerprint);
-  if (failureIdentity === fingerprint) return undefined;
-  const occurredAtMs = Number(failureIdentity.slice(failureIdentity.lastIndexOf(':') + 1));
-  return Number.isSafeInteger(occurredAtMs) ? occurredAtMs : undefined;
-}
+export { readRuntimeAuthUsageLimitFailureAtMs };
 
 function readRuntimeAuthRecoveryTiming(
   intent: RuntimeAuthRecoveryIntent,
@@ -2224,8 +2218,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       ? intents.find((candidate) => candidate.attemptId === input.attemptId && isPendingRuntimeAuthRecoveryStatus(candidate.status)) ?? null
       : intents.find((candidate) => isPendingRuntimeAuthRecoveryStatus(candidate.status)) ?? intents[0] ?? null;
     if (input.attemptId !== undefined && !intent) return { status: 'inactive' };
-    const retryPool = input.reason === 'resume' && !input.waitAgain
-      && intent?.classification.kind === 'usage_limit' && intent.groupId !== null;
+    const retryPool = input.reason === 'resume' && intent?.classification.kind === 'usage_limit'
+      && intent.groupId !== null && (!input.waitAgain || intent.classification.resetsAtMs === null);
     let requestedResumePromptMode: RuntimeAuthRecoveryIntent['resumePromptMode'];
     if (intent && (retryPool || input.resumePromptMode !== undefined)) {
       const expectedAttemptId = intent.attemptId;
