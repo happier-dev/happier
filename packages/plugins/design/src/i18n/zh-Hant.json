@@ -1052,6 +1052,8 @@
   "plugins.design.ui.theReviewCanStopSooner": "如果沒有可改進之處，評審可以提早停止。",
   "plugins.design.ui.noModelsAreSetUpFor": "此工作階段尚未設定模型。",
   "plugins.design.ui.yourSessionStaysOn": "你的工作階段仍使用 {label}",
+  "plugins.design.ui.historySavedByAgent": "由代理工作階段儲存",
+  "plugins.design.ui.historySavedByAgentFor": "由代理工作階段代表 {name} 儲存",
   "plugins.design.ui.historySavedByMember": "由 {name} 儲存",
   "plugins.design.ui.historySavedByUser": "由使用者儲存",
   "plugins.design.ui.historySavedByYou": "由你儲存",

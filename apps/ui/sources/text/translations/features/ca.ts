@@ -4700,6 +4700,7 @@ const artifactsBrowserTranslations = { ca: {
             savedByUser: 'Desat per un usuari',
             savedByMember: ({ name }) => `Desat per ${name}`,
             savedByAgentSession: 'Desat per una sessió d’agent',
+            savedByAgentSessionFor: ({ name }) => `Desat per una sessió d’agent per a ${name}`,
             restoredVersion: ({ n }) => `Restaurat des de la versió ${n}`,
             acceptedSuggestion: 'Suggeriment acceptat',
             version: ({ n }) => `Versió ${n}`,

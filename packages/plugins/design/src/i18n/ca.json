@@ -1052,6 +1052,8 @@
   "plugins.design.ui.theReviewCanStopSooner": "La revisió es pot aturar abans quan ja no queda res per millorar.",
   "plugins.design.ui.noModelsAreSetUpFor": "Encara no hi ha models configurats per a aquesta sessió.",
   "plugins.design.ui.yourSessionStaysOn": "La teva sessió continua a {label}",
+  "plugins.design.ui.historySavedByAgent": "Desat per una sessió d’agent",
+  "plugins.design.ui.historySavedByAgentFor": "Desat per una sessió d’agent per a {name}",
   "plugins.design.ui.historySavedByMember": "Desat per {name}",
   "plugins.design.ui.historySavedByUser": "Desat per un usuari",
   "plugins.design.ui.historySavedByYou": "Desat per tu",

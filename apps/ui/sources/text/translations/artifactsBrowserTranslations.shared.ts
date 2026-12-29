@@ -137,6 +137,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
         savedByUser: string;
         savedByMember: (params: Readonly<{ name: string }>) => string;
         savedByAgentSession: string;
+        savedByAgentSessionFor: (params: Readonly<{ name: string }>) => string;
         restoredVersion: (params: Readonly<{ n: number }>) => string;
         acceptedSuggestion: string;
         version: (params: Readonly<{ n: number }>) => string;
@@ -588,6 +589,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             savedByUser: 'Saved by user',
             savedByMember: ({ name }) => `Saved by ${name}`,
             savedByAgentSession: 'Saved by agent session',
+            savedByAgentSessionFor: ({ name }) => `Saved by agent session for ${name}`,
             restoredVersion: ({ n }) => `Restored from version ${n}`,
             acceptedSuggestion: 'Accepted suggestion',
             version: ({ n }) => `Version ${n}`,

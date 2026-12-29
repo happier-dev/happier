@@ -3513,6 +3513,32 @@ describe('hosted Studio parity', () => {
         expect(host.querySelector('[role=dialog][aria-label=History]')).toBeNull();
     });
 
+    it.each([['Bob', 'Saved by agent session for Bob'], [null, 'Saved by agent session']])(
+        'says an opened version was saved by an Agent, and for whom (%s)', async (displayName, label) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const opened = { artifactId: 'work', revision: { headerVersion: 2, bodyVersion: 3 }, title: 'Pricing', work, canEdit: true };
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio', opened, onStatus() {},
+            executeAction: async id => id === 'artifact.revisions.list' ? { artifactId: 'work', retentionCount: 10,
+                historyWriters: [{ bodyVersion: 1, displayName }],
+                revisions: [{ bodyVersion: 1, createdAt: 1, sizeBytes: 100 }] } : emptyDiscussions,
+            reopen: async () => opened,
+            readHistoricalWork: async revision => ({ ...opened, revision, savedBy: { kind: 'agent', accountId: 'writer' } }),
+        }); });
+        const press = (name: string, scope: string) => act(async () => [...host.querySelectorAll<HTMLButtonElement>(`${scope} button`)]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name)!.click());
+        await press('More', '.dce-band');
+        await press('History', '[role=menu][aria-label=More]');
+        const version = () => [...host.querySelectorAll('[aria-label=History] button')].find(item => item.textContent?.startsWith('Version 1'))!;
+        await act(async () => (version() as HTMLButtonElement).click());
+        expect(version().querySelector('.dce-history-meta')?.lastElementChild?.textContent).toBe(label);
+    });
+
     it('opens a private Session draft for anchored feedback outside a Session', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');

@@ -1052,6 +1052,8 @@
   "plugins.design.ui.theReviewCanStopSooner": "L’évaluation peut s’arrêter plus tôt quand il n’y a plus rien à améliorer.",
   "plugins.design.ui.noModelsAreSetUpFor": "Aucun modèle n’est encore configuré pour cette session.",
   "plugins.design.ui.yourSessionStaysOn": "Ta session reste sur {label}",
+  "plugins.design.ui.historySavedByAgent": "Enregistré par une session d’agent",
+  "plugins.design.ui.historySavedByAgentFor": "Enregistré par une session d’agent pour {name}",
   "plugins.design.ui.historySavedByMember": "Enregistré par {name}",
   "plugins.design.ui.historySavedByUser": "Enregistré par un utilisateur",
   "plugins.design.ui.historySavedByYou": "Enregistré par toi",

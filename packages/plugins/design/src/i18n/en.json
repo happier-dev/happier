@@ -1052,6 +1052,8 @@
   "plugins.design.ui.theReviewCanStopSooner": "The review can stop sooner when it has nothing left to push.",
   "plugins.design.ui.noModelsAreSetUpFor": "No models are set up for this Session yet.",
   "plugins.design.ui.yourSessionStaysOn": "Your session stays on {label}",
+  "plugins.design.ui.historySavedByAgent": "Saved by agent session",
+  "plugins.design.ui.historySavedByAgentFor": "Saved by agent session for {name}",
   "plugins.design.ui.historySavedByMember": "Saved by {name}",
   "plugins.design.ui.historySavedByUser": "Saved by user",
   "plugins.design.ui.historySavedByYou": "Saved by you",

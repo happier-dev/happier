@@ -2743,6 +2743,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const historical = await input.readHistoricalWork(selected);
         return {
           title: historical.title,
+          ...(historical.savedBy ? { savedBy: historical.savedBy } : {}),
           preview: {
             work: designWorkWithEffectiveViewports(historical.work, historical.breakpointProjection),
             ...(historical.media ? {

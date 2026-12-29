@@ -1052,6 +1052,8 @@
   "plugins.design.ui.theReviewCanStopSooner": "改善できるところがなくなると、レビューが早めに終えることがあります。",
   "plugins.design.ui.noModelsAreSetUpFor": "このセッションにはまだモデルが設定されていません。",
   "plugins.design.ui.yourSessionStaysOn": "セッションは {label} のままです",
+  "plugins.design.ui.historySavedByAgent": "エージェントセッションが保存",
+  "plugins.design.ui.historySavedByAgentFor": "{name} のエージェントセッションが保存",
   "plugins.design.ui.historySavedByMember": "{name} が保存",
   "plugins.design.ui.historySavedByUser": "ユーザーが保存",
   "plugins.design.ui.historySavedByYou": "あなたが保存",

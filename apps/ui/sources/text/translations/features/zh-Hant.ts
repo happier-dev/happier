@@ -4625,6 +4625,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             savedByUser: '由使用者儲存',
             savedByMember: ({ name }) => `由 ${name} 儲存`,
             savedByAgentSession: '由代理工作階段儲存',
+            savedByAgentSessionFor: ({ name }) => `由代理工作階段代表 ${name} 儲存`,
             restoredVersion: ({ n }) => `從版本 ${n} 還原`,
             acceptedSuggestion: '已接受的建議',
             version: ({ n }) => `版本 ${n}`,

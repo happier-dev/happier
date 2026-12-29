@@ -1052,6 +1052,8 @@
   "plugins.design.ui.theReviewCanStopSooner": "Die Prüfung kann früher aufhören, wenn es nichts mehr zu verbessern gibt.",
   "plugins.design.ui.noModelsAreSetUpFor": "Für diese Session sind noch keine Modelle eingerichtet.",
   "plugins.design.ui.yourSessionStaysOn": "Deine Session bleibt bei {label}",
+  "plugins.design.ui.historySavedByAgent": "Von einer Agenten-Session gespeichert",
+  "plugins.design.ui.historySavedByAgentFor": "Von einer Agenten-Session für {name} gespeichert",
   "plugins.design.ui.historySavedByMember": "Von {name} gespeichert",
   "plugins.design.ui.historySavedByUser": "Von einem Benutzer gespeichert",
   "plugins.design.ui.historySavedByYou": "Von dir gespeichert",

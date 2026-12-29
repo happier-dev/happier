@@ -4604,6 +4604,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             savedByUser: '由用户保存',
             savedByMember: ({ name }) => `由 ${name} 保存`,
             savedByAgentSession: '由代理会话保存',
+            savedByAgentSessionFor: ({ name }) => `由代理会话代表 ${name} 保存`,
             restoredVersion: ({ n }) => `从版本 ${n} 恢复`,
             acceptedSuggestion: '已接受的建议',
             version: ({ n }) => `版本 ${n}`,

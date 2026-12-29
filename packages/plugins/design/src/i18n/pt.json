@@ -1052,6 +1052,8 @@
   "plugins.design.ui.theReviewCanStopSooner": "A revisão pode parar antes, quando não houver mais nada a melhorar.",
   "plugins.design.ui.noModelsAreSetUpFor": "Ainda não há modelos configurados para esta sessão.",
   "plugins.design.ui.yourSessionStaysOn": "Sua sessão continua em {label}",
+  "plugins.design.ui.historySavedByAgent": "Salvo por uma sessão de agente",
+  "plugins.design.ui.historySavedByAgentFor": "Salvo por uma sessão de agente para {name}",
   "plugins.design.ui.historySavedByMember": "Salvo por {name}",
   "plugins.design.ui.historySavedByUser": "Salvo por um usuário",
   "plugins.design.ui.historySavedByYou": "Salvo por você",

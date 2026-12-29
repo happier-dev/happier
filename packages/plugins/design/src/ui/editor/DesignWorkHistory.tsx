@@ -7,7 +7,8 @@ import { formatDesignDateTime } from '../designIntlCache.js';
 import { refusalText } from '../designMessages.js';
 import { say, sayCount } from '../designText.js';
 
-type RetainedDesignWork = Readonly<{ title: string; preview: DesignPanelPreview }>;
+type RetainedDesignWork = Readonly<{ title: string; preview: DesignPanelPreview;
+    savedBy?: NonNullable<Parameters<typeof readArtifactHistoryAuthorV1>[1]>['bodySavedBy'] }>;
 
 type DesignHistoryRestoreResult =
     | { kind: 'restored' }
@@ -94,8 +95,12 @@ export function DesignWorkHistory({ actions, frameId, modeId, previewHost, onRes
         {!history && !failure ? <p role="status">{say('plugins.design.ui.loadingVersions', 'Loading versions…')}</p> : null}
         {history && !history.versions.length ? <p>{say('plugins.design.ui.noEarlierVersionsAreAvailable', 'No earlier versions are available.')}</p> : null}
         {history?.versions.map(({ version, savedAt, writer }) => {
-            const author = readArtifactHistoryAuthorV1(writer);
-            const savedBy = author.kind === 'member' ? say('plugins.design.ui.historySavedByMember', 'Saved by {name}', { name: author.name })
+            // Only an opened version says whether an Agent saved it.
+            const author = readArtifactHistoryAuthorV1(writer, selected?.version === version ? { bodySavedBy: selected.savedBy } : undefined);
+            const savedBy = author.kind === 'agent' ? author.name
+                ? say('plugins.design.ui.historySavedByAgentFor', 'Saved by agent session for {name}', { name: author.name })
+                : say('plugins.design.ui.historySavedByAgent', 'Saved by agent session')
+                : author.kind === 'member' ? say('plugins.design.ui.historySavedByMember', 'Saved by {name}', { name: author.name })
                 : author.kind === 'you' ? say('plugins.design.ui.historySavedByYou', 'Saved by you')
                     : say('plugins.design.ui.historySavedByUser', 'Saved by user');
             return <button key={version} type="button" className="dce-btn ghost"

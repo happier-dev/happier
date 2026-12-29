@@ -44,7 +44,9 @@ export function readArtifactHistoryAuthorV1(
   writer: ArtifactHistoryWriterV1 | undefined,
   revision?: Parameters<typeof readArtifactRevisionDisplayAuthorV1>[0],
 ) {
-  if (revision && readArtifactRevisionDisplayAuthorV1(revision)?.kind === 'agent') return { kind: 'agent' } as const;
+  if (revision && readArtifactRevisionDisplayAuthorV1(revision)?.kind === 'agent') {
+    return writer?.displayName ? { kind: 'agent', name: writer.displayName } as const : { kind: 'agent' } as const;
+  }
   if (!writer) return { kind: 'user' } as const;
   return writer.displayName === null ? { kind: 'you' } as const : { kind: 'member', name: writer.displayName } as const;
 }

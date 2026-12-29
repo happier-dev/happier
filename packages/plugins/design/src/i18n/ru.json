@@ -1052,6 +1052,8 @@
   "plugins.design.ui.theReviewCanStopSooner": "Оценка может остановиться раньше, если улучшать больше нечего.",
   "plugins.design.ui.noModelsAreSetUpFor": "Для этой сессии модели ещё не настроены.",
   "plugins.design.ui.yourSessionStaysOn": "Ваша сессия остаётся на {label}",
+  "plugins.design.ui.historySavedByAgent": "Сохранено сессией агента",
+  "plugins.design.ui.historySavedByAgentFor": "Сохранено сессией агента для {name}",
   "plugins.design.ui.historySavedByMember": "Сохранено пользователем {name}",
   "plugins.design.ui.historySavedByUser": "Сохранено пользователем",
   "plugins.design.ui.historySavedByYou": "Сохранено вами",

@@ -81,7 +81,8 @@ function revisionSubtitle(createdAt: number, author: ReturnType<typeof readArtif
     const labels = [formatRelativeTimeShort(createdAt, Date.now())];
     if (acceptedSuggestion) labels.push(t('artifacts.browser.history.acceptedSuggestion'));
     switch (author.kind) {
-        case 'agent': labels.push(t('artifacts.browser.history.savedByAgentSession')); break;
+        case 'agent': labels.push(author.name ? t('artifacts.browser.history.savedByAgentSessionFor', { name: author.name })
+            : t('artifacts.browser.history.savedByAgentSession')); break;
         case 'you': labels.push(t('artifacts.browser.provenance.savedByYou')); break;
         case 'member': labels.push(t('artifacts.browser.history.savedByMember', { name: author.name })); break;
         case 'user': labels.push(t('artifacts.browser.history.savedByUser')); break;

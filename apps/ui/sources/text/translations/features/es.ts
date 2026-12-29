@@ -4595,6 +4595,7 @@ const artifactsBrowserTranslations = { es: {
             savedByUser: 'Guardado por un usuario',
             savedByMember: ({ name }) => `Guardado por ${name}`,
             savedByAgentSession: 'Guardado por una sesión de agente',
+            savedByAgentSessionFor: ({ name }) => `Guardado por una sesión de agente para ${name}`,
             restoredVersion: ({ n }) => `Restaurado desde la versión ${n}`,
             acceptedSuggestion: 'Sugerencia aceptada',
             version: ({ n }) => `Versión ${n}`,

@@ -1052,6 +1052,8 @@
   "plugins.design.ui.theReviewCanStopSooner": "如果没有可改进之处，评审可以提前停止。",
   "plugins.design.ui.noModelsAreSetUpFor": "此会话尚未设置模型。",
   "plugins.design.ui.yourSessionStaysOn": "你的会话仍使用 {label}",
+  "plugins.design.ui.historySavedByAgent": "由代理会话保存",
+  "plugins.design.ui.historySavedByAgentFor": "由代理会话代表 {name} 保存",
   "plugins.design.ui.historySavedByMember": "由 {name} 保存",
   "plugins.design.ui.historySavedByUser": "由用户保存",
   "plugins.design.ui.historySavedByYou": "由你保存",

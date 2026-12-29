@@ -4659,6 +4659,7 @@ const artifactsBrowserTranslations = { ja: {
             savedByUser: 'ユーザーが保存',
             savedByMember: ({ name }) => `${name} が保存`,
             savedByAgentSession: 'エージェントセッションが保存',
+            savedByAgentSessionFor: ({ name }) => `${name} のエージェントセッションが保存`,
             restoredVersion: ({ n }) => `バージョン${n}から復元`,
             acceptedSuggestion: '承認された提案',
             version: ({ n }) => `バージョン ${n}`,

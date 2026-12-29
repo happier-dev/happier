@@ -1052,6 +1052,8 @@
   "plugins.design.ui.theReviewCanStopSooner": "Ocena może zakończyć się wcześniej, gdy nie ma już czego poprawić.",
   "plugins.design.ui.noModelsAreSetUpFor": "Dla tej sesji nie skonfigurowano jeszcze modeli.",
   "plugins.design.ui.yourSessionStaysOn": "Twoja sesja pozostaje przy {label}",
+  "plugins.design.ui.historySavedByAgent": "Zapisane przez sesję agenta",
+  "plugins.design.ui.historySavedByAgentFor": "Zapisane przez sesję agenta dla: {name}",
   "plugins.design.ui.historySavedByMember": "Zapisane przez {name}",
   "plugins.design.ui.historySavedByUser": "Zapisane przez użytkownika",
   "plugins.design.ui.historySavedByYou": "Zapisane przez ciebie",

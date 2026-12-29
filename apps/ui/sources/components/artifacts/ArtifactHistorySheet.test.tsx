@@ -135,6 +135,27 @@ describe('Artifact History continuity', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('names the member an Agent saved for', async () => {
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({
+            ...revisions, historyWriters: [{ bodyVersion: 3, displayName: null }, { bodyVersion: 2, displayName: 'Bob' }],
+            revisions: revisions.revisions.map(revision => ({
+                ...revision,
+                provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: artifact.id,
+                    bodyVersion: revision.bodyVersion, provenance: { savedBy: { kind: 'agent', accountId: 'other' } } }),
+            })),
+        }) : undefined);
+        try {
+            await waitForHomeGovernance(() => {
+                const list = screen.findAllByType(HappierArtifactRevisionList)[0];
+                const saved = list?.props.revisions.find((row: { bodyVersion: number }) => row.bodyVersion === 2)?.subtitle;
+                expect(saved).toContain('artifacts.browser.history.savedByAgentSessionFor');
+                expect(saved).toContain('Bob');
+                expect(list?.props.revisions.find((row: { bodyVersion: number }) => row.bodyVersion === 1)?.subtitle)
+                    .toMatch(/savedByAgentSession$/);
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it('opens the affected Memory facts after Undo encounters a newer revision', async () => {
         const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
         const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
