@@ -1062,7 +1062,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       const accepted = await publicModelPacks.acceptLicense(input);
       return await buildModelStatus(accepted.key, await readPublicModelPackSnapshot([accepted.key]));
     },
-    removeModel: async (packId, { signal } = {}) => {
+    removeModel: async (packId, options) => {
       const normalizedPackId = normalizePackId(packId);
       if (!normalizedPackId) {
         return;
@@ -1074,7 +1074,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
           await clearWarmRuntimeForPack(normalizedPackId);
           await publicModelPacks!.remove(normalizedPackId);
           await installBookkeeping.remove(normalizedPackId);
-        }, { signal });
+        }, { signal: options?.signal });
         return;
       }
       const safePackId = assertVoiceInferencePackIdFilesystemSafe(normalizedPackId);
@@ -1082,7 +1082,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
         await clearWarmRuntimeForPack(safePackId);
         await removeInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId: safePackId });
         await installBookkeeping.remove(safePackId);
-      }, { signal });
+      }, { signal: options?.signal });
     },
     warmModelPack: async (packId, callerSignal) => {
       const warmSignal = callerSignal
