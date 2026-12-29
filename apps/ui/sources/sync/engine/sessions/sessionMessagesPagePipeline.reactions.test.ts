@@ -244,6 +244,63 @@ describe('Plan E Session reaction page clearing and wake event presentation', ()
         }
     });
 
+    it('keeps a first empty read that was sent after an add when the answer to the add arrives later', async () => {
+        const scope = { serverId: 'message-page-home', accountId: 'alice' };
+        const sessionId = 'sess-1';
+        const messageId = 'msg-1';
+        const lifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+        const target = { targetKind: 'session_message', targetId: messageId, actorId: scope.accountId } as const;
+        const reaction = { kind: 'unicode', emoji: '👍' } as const;
+        const equalityToken = deriveMessageReactionEqualityTokenV1(target, reaction, null);
+        const fact: ReactionFactV1 = { ...target, equalityToken, encryptedPayload: { t: 'plain', v: reaction } };
+        const emptyPage = async () => Response.json({
+            messages: [{
+                id: messageId, seq: 1, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Ship it?' } } },
+            }],
+            hasMore: false,
+        });
+        const read = () => runSessionMessagesPagePipeline({
+            sessionId, purpose: 'initial',
+            page: { direction: 'initial', scope: 'main', requestPath: '/v1/sessions/sess-1/messages' },
+            reactionLifetime: lifetime, lifecyclePolicy: 'emit', sessionEncryptionMode: 'plain',
+            getSessionEncryption: () => null, request: emptyPage, sessionReceivedMessages: new Map(),
+            applyMessages: () => {}, log: { log: () => {} },
+        });
+        await read();
+        const mount = () => renderHook(() => useSessionMessageReactions(scope, sessionId, messageId).reactions.map(row => row.actorId));
+        const open = await mount();
+        const answer = createDeferred<Response>();
+        const sent = createDeferred<void>();
+        const adding = mutateSessionMessageReaction({
+            sessionId, messageId, actorId: scope.accountId, accountLifetime: lifetime, encryptionMode: 'plain',
+            encryption: null, change: { operation: 'add', reaction },
+            request: async (_path, init) => {
+                if (init.method === 'GET') return emptyPage();
+                sent.resolve();
+                return answer.promise;
+            },
+        });
+        try {
+            await sent.promise;
+            // Another device of the same Account removed the reaction before this read.
+            await act(read);
+            await act(async () => {
+                answer.resolve(Response.json({ facts: [fact] }));
+                expect((await adding).kind).toBe('succeeded');
+            });
+            expect.soft(open.getCurrent()).toEqual([]);
+        } finally {
+            await open.unmount();
+        }
+        const reopened = await mount();
+        try {
+            expect(reopened.getCurrent(), 'after reopening the transcript').toEqual([]);
+        } finally {
+            await reopened.unmount();
+        }
+    });
+
     it('keeps ordinary text and renders only the admitted reaction through the transcript, Find, and copy paths', async () => {
         const wake = buildSessionReactionWakeMessageV1({ emoji: '🎉', quote: 'Ship it?' });
         const raw = { role: 'user', content: { type: 'text', text: 'Keep my note' }, meta: {

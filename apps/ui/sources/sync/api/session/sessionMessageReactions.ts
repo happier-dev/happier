@@ -356,6 +356,13 @@ export async function mutateSessionMessageReaction(input: Readonly<{
         const mutation = SessionMessageReactionMutationV1Schema.safeParse(body);
         if (!mutation.success) return { kind: 'failed', errorCode: 'invalid_parameters' };
         const orderAtWriteStart = reactionOrder;
+        const writeKey = accountLifetime?.isCurrent() ? serverAccountScopedResourceKey(accountLifetime.scope, sessionId, messageId) : null;
+        if (accountLifetime && writeKey !== null && !pendingOpenings.has(writeKey)
+            && !reactionsByScope.get(serverAccountScopeKeySuffix(accountLifetime.scope))?.values.has(writeKey)) {
+            // An unreacted message has no entry. Give it one, older than every read, so an empty page
+            // that settles during this write keeps its order.
+            commitSessionMessageReactions(accountLifetime, writeKey, EMPTY_REACTIONS, 'ready', 0, true);
+        }
         const response = await request(buildSessionMessageReactionsPathV1(sessionId, messageId), {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
