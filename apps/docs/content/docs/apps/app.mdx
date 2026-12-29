@@ -210,6 +210,21 @@ The same section lists the checks of what runs on the server. **Add a check** ad
 
 When your Home looks after a server, it also turns on **Tell me when &lt;machine&gt; goes offline** for it, so you hear about a server that doesn't come back.
 
+**Repair it over SSH** is the last row of **When it goes down**. With it, your Home can start Happier's service again or reboot the server when the server stops answering. It is there for Linux servers that you can manage and that your Home looks after, and it is off until you set it up:
+
+1. While the server is online, choose **Set up**. Check the address and the port, which is 22 unless you changed it. Your Home must be able to reach this address.
+2. Approve it on the server once. Happier asks for the administrator password if the server needs one.
+
+Your Home gets its own SSH key for this server. The key can start Happier's service again and reboot the server, nothing else: it can't open a terminal, run other commands or read files. The server's SSH settings must allow sign-in with keys, and Happier must run there as its own service under the user `happier`. A Home that keeps its keys in a separate key service can't do this.
+
+While the row says **On**, choose **Restart Happier** or **Reboot server** at any time. A reboot asks you first, because everything that runs on the server stops until it is back. The row then says what happened and until when your Home waits for the server to come back. If the server's identity changed, for example because you reinstalled it, your Home no longer connects until you choose **Set up again**. Setting it up again ends the old access at once, so finish it.
+
+**Turn off** deletes the key at your Home at once. If the server is online, Happier removes the access there too, which you approve once. If it is offline, run this on the server later:
+
+```bash
+sudo happier machine repair-access remove
+```
+
 **Settings → Notifications → Types → Machines** controls phone push for machine vitals, Memory Guard and service health. The Inbox and each machine's alert rules and offline enrollment are managed separately. An authorized agent can change this push topic without an open app.
 
 ### Processes

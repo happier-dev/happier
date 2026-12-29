@@ -1,4 +1,5 @@
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+import { machineRepairTranslations } from './machineRepairTranslations';
 import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import { zhHantCrews } from './features/crews.zh-Hant';
@@ -2032,6 +2033,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   panes: { mainColumn: paneMainColumnTranslations['zh-Hant'], emptyEditor: paneEmptyEditorTranslations['zh-Hant'], shortcutsSheet: paneShortcutsSheetTranslations['zh-Hant'] },
   capabilities: capabilityKitTranslations.zhHant,
     resourceProposal: resourceProposalTranslations.zhHant,
+    alwaysOnLookAfter: { repair: machineRepairTranslations['zh-Hant'] },
     machineMaintenance: {
         grantServiceRestart: "重新啟動 Happier 服務",
         repairAuthenticationFailed: "這個 Home 的金鑰已無法在伺服器上使用。請重新設定修復功能。",
