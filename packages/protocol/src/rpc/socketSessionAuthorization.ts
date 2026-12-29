@@ -56,6 +56,8 @@ export type SocketRpcSessionWriteClassificationV1 = Readonly<{
   actionId?: ActionId;
   /** Signed Action binding for a method without raw API-token admission. */
   signedOnlyActionId?: ActionId;
+  /** A shared method that can also carry signed Side Question authority. */
+  signedSideQuestionActionId?: ActionId;
   serverMintedContext?: 'session.read' | 'session.permission.respond' | 'session.presentation.origin' | 'session.mcpApp';
   /** Decoded request field bound to the server-admitted Session at the daemon. */
   sessionIdParam?: 'sourceSessionId' | 'parentSessionId';
@@ -79,7 +81,7 @@ type RpcMethodValue = (typeof RPC_METHODS)[keyof typeof RPC_METHODS]
   | Extract<(typeof import('./methods.js'))[keyof typeof import('./methods.js')], string>;
 type DeclaredSessionRpcMethod = (typeof SESSION_RPC_METHODS)[keyof typeof SESSION_RPC_METHODS];
 type DeclaredSessionRpcAuthority = SocketRpcSessionWriteAuthorityV1 | (
-  Pick<SocketRpcSessionWriteClassificationV1, 'authority' | 'actionId' | 'machineScope' | 'startsAgentWork' | 'serverMintedContext' | 'sessionIdParam' | 'releasedOwnerMachineRead' | 'signedSessionEffect' | 'signedOnlyActionId' | 'forwardSessionOwner'>
+  Pick<SocketRpcSessionWriteClassificationV1, 'authority' | 'actionId' | 'machineScope' | 'startsAgentWork' | 'serverMintedContext' | 'sessionIdParam' | 'releasedOwnerMachineRead' | 'signedSessionEffect' | 'signedOnlyActionId' | 'signedSideQuestionActionId' | 'forwardSessionOwner'>
   & Partial<Pick<SocketRpcSessionWriteClassificationV1, 'routeToSessionOwnerDaemon' | 'optionalSessionScope'>>
 ) | null;
 
@@ -164,7 +166,8 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.EXECUTION_RUN_USER_TRANSCRIPT_COMMIT_V1]: { authority: 'sessionOwner', machineScope: true },
   [SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ]: { authority: 'readTranscript', machineScope: true },
   [SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL]: { authority: 'sessionOwner', machineScope: true },
-  [SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1]: { authority: 'submitAgentInput', machineScope: true, forwardSessionOwner: true },
+  [SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1]: { authority: 'submitAgentInput', machineScope: true, forwardSessionOwner: true,
+    signedSideQuestionActionId: 'execution.run.cancel_turn' },
   [SESSION_RPC_METHODS.EXECUTION_RUN_STOP]: { authority: 'submitAgentInput', machineScope: true, forwardSessionOwner: true },
   [SESSION_RPC_METHODS.SIDE_QUESTION_START_V1]: { authority: 'submitAgentInput', actionId: 'execution.run.start', startsAgentWork: true },
   [SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1]: { authority: 'submitAgentInput', actionId: 'execution.run.stop' },
@@ -406,6 +409,10 @@ export function isSignedSideQuestionSessionRpc(method: string): boolean {
   const unscoped = resolveUnscopedSocketRpcMethod(method);
   return unscoped === SESSION_RPC_METHODS.SIDE_QUESTION_START_V1
     || unscoped === SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1 || unscoped === SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1;
+}
+
+export function readSignedSideQuestionSessionRpcActionId(rule: SocketRpcSessionWriteClassificationV1 | null): ActionId | undefined {
+  return rule?.signedSideQuestionActionId ?? (rule && isSignedSideQuestionSessionRpc(rule.method) ? rule.actionId : undefined);
 }
 
 /**

@@ -546,12 +546,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     const askerAccountId = run.requesterWorkAttributionV1?.accountId;
     const attribution = projectRpcRequesterWorkAttribution(caller, params.context.serverId);
     const { rpcSessionAuthorization: ownerReceipt, ...callerWithoutReceipt } = caller ?? {};
-    // The generic Session controls authenticate the Session's own Account
-    // without the signed Side Question Action's requester context.
+    // Only the owner's own unsigned call can stand in for explicit requester attribution.
     const genericOwnerControl = ownerReceipt?.kind === 'session.write' && ownerReceipt.authority === 'sessionOwner'
       && ownerReceipt.sessionId === sessionId && params.context.sessionId === sessionId
-      && caller?.surface === 'rpc' && (!caller.actionCaller || caller.actionCaller.kind === 'host')
-      && !caller.machineAdmission && !carriesNonLocalRequesterAuthority(callerWithoutReceipt);
+      && caller?.surface === 'rpc' && caller.authority === 'present_user'
+      && (!caller.actionCaller || caller.actionCaller.kind === 'host') && !caller.machineAdmission
+      && !carriesNonLocalRequesterAuthority(callerWithoutReceipt);
     const callerAccountId = attribution?.accountId ?? (genericOwnerControl ? params.context.runtimeAccountId : undefined);
     return run.intent === 'side_question' && Boolean(askerAccountId) && callerAccountId === askerAccountId;
   }
@@ -1396,10 +1396,13 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const disabled = ensureEnabled();
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
-      const parsed = ExecutionRunCancelTurnRequestSchema.parse(request);
+      const { sideQuestion: _sideQuestion, ...turn } = request;
+      const parsed = ExecutionRunCancelTurnRequestSchema.parse(turn);
       const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
       if (!run) return executionRunNotFound();
-      if (run.intent === 'side_question' && !canControlSideQuestion(run, sessionId, actionOptions?.runtimeAccountContext)) {
+      const caller = actionOptions?.runtimeAccountContext;
+      const signedSideQuestion = sessionId !== null && caller?.callerInputAuthorization?.binding.actionId === 'execution.run.cancel_turn';
+      if ((run.intent === 'side_question' || signedSideQuestion) && !canControlSideQuestion(run, sessionId, caller)) {
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Only the person who asked can cancel this side question response' };
       }
       return await params.manager.cancelCurrentTurn(parsed.runId, parsed);

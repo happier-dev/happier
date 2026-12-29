@@ -12,7 +12,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1, PROJECT_EXECUTION_OUTPUT_COPY_ACTION_ID_V1,
   PROJECT_EXECUTION_OUTPUT_READ_ACTION_ID_V1 } from '../../../../actions/operations/actionIdsV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../../rpc/methods.js';
-import { isSignedSideQuestionSessionRpc, readSignedSessionRpcActionIdV1, resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
+import { readSignedSideQuestionSessionRpcActionId, readSignedSessionRpcActionIdV1, resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
 import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps } from '../stream/v1.js';
 import { MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1, resolveMachineRpcGovernance, type MachineRpcGovernanceClassification } from './governanceV1.js';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '../../../managed/actionIdsV1.js';
@@ -1302,10 +1302,10 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
         return null;
     }
   }
-  if (isSignedSideQuestionSessionRpc(method)) {
-    const actionId = resolveSocketRpcSessionAuthorization(method)?.actionId;
-    return binding?.actionId === actionId && binding?.target.kind === 'machine' && binding.target.machineId === binding.machineId
-      ? actionId ?? null : null;
+  const sideQuestionActionId = readSignedSideQuestionSessionRpcActionId(resolveSocketRpcSessionAuthorization(method));
+  if (sideQuestionActionId) {
+    return binding?.actionId === sideQuestionActionId && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+      ? sideQuestionActionId : null;
   }
   if (binding && method === readSessionOperationGetRpcMethodV1(binding.actionId, binding.sessionActionOrigin)) {
     return binding.actionId;

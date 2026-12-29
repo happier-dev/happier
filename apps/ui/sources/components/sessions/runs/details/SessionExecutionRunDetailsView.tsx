@@ -1080,6 +1080,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             runId: props.runId,
                             occurrenceId: cancellableInputTurn.occurrenceId,
                             turnId: cancellableInputTurn.turnId,
+                            ...(loadedIntent === 'side_question' ? { sideQuestion: true } : {}),
                         }, runOperation)
                         : { ok: false as const, error: t('runs.runDetails.controlFailed') }
                     : await executeAction('execution.run.ensure', { sessionId: props.sessionId, runId: props.runId, resume: true }, runOperation);
@@ -1096,7 +1097,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 setPendingInteraction(null);
             }
         })(), { tag: `SessionExecutionRunDetailsView.${kind}` });
-    }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, pendingInteraction,
+    }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, loadedIntent, pendingInteraction,
         props.runId, props.sessionId, resumeNeedsInput, runAddressKey]);
     const busyRun = targetRunTurnInFlight === true;
     const requestedRunAction = executionRunRecipientState.executionRunRequestedAction.kind;

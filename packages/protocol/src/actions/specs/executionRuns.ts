@@ -282,6 +282,11 @@ export const ExecutionRunStopInputSchema = lazyZodSchema(() => z.extend(Executio
   sideQuestion: z.optional(z.literal(true)),
 }));
 
+const ExecutionRunCancelTurnInputSchema = lazyZodSchema(() => z.extend(ExecutionRunCancelTurnRequestSchema, {
+  sessionId: ExecutionRunScopeSessionIdSchema,
+  sideQuestion: z.optional(z.literal(true)),
+}));
+
 export const ExecutionRunEnsureInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   resume: z.optional(z.boolean()),
 })));
@@ -404,7 +409,7 @@ export type ExecutionRunActionSpecs = readonly [
   ExecutionRunActionSpec<'execution.run.stream.read', typeof ExecutionRunStreamReadInputSchema, z.ZodMiniLazy<typeof ExecutionRunTurnStreamReadResponseSchema>>,
   ExecutionRunActionSpec<'execution.run.stream.cancel', typeof ExecutionRunStreamCancelInputSchema, z.ZodMiniLazy<typeof ExecutionRunTurnStreamCancelResponseSchema>>,
   ExecutionRunActionSpec<'execution.run.stop', typeof ExecutionRunStopInputSchema, typeof ExecutionRunStopResponseSchema>,
-  ExecutionRunActionSpec<'execution.run.cancel_turn', ExecutionRunScopedInputSchema<typeof ExecutionRunCancelTurnRequestSchema>, typeof ExecutionRunCancelTurnResponseSchema>,
+  ExecutionRunActionSpec<'execution.run.cancel_turn', typeof ExecutionRunCancelTurnInputSchema, typeof ExecutionRunCancelTurnResponseSchema>,
   ExecutionRunActionSpec<'execution.run.action', typeof ExecutionRunActionInputSchema, typeof StrictJsonValueSchema>,
   ExecutionRunActionSpec<'execution.run.permission.respond', typeof ExecutionRunPermissionRespondInputSchema, z.ZodMiniObject<{ ok: z.ZodMiniLiteral<true> }, z.core.$strict>>,
   ExecutionRunActionSpec<'execution.run.wait', typeof ExecutionRunWaitInputSchema, typeof ExecutionRunWaitResultSchema> & Readonly<{
@@ -848,6 +853,10 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   {
     id: 'execution.run.cancel_turn', executionPlacement: 'machine', agentMachineReach: 'outside', allowsUnreadSettings: true, approval: {result: 'optional',flow: 'deferred'},
     originalExecution: { machineAdmission: 'requester_own_work' },
+    requesterAccountContentDemandForInput: input => {
+      const cancel = ExecutionRunCancelTurnInputSchema.safeParse(input);
+      return cancel.success && cancel.data.sessionId !== null && cancel.data.sideQuestion === true;
+    },
     titleKey: "runPage.menu.cancelResponse",
     title: 'Cancel this response',
     description: `Cancel the addressed active response without stopping its execution run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
@@ -867,7 +876,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       ],
     },
     outputSchema: ExecutionRunCancelTurnResponseSchema,
-    inputSchema: lazyZodSchema(() => z.extend(ExecutionRunCancelTurnRequestSchema, { sessionId: ExecutionRunScopeSessionIdSchema })),
+    inputSchema: ExecutionRunCancelTurnInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.action', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},

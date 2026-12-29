@@ -537,7 +537,9 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           const request = ExecutionRunCancelTurnRequestSchema.parse({
             runId: data.runId, occurrenceId: data.occurrenceId, turnId: data.turnId,
           });
-          const res = await deps.executionRunCancelTurn(sessionId, request, capability.opts);
+          const res = await deps.executionRunCancelTurn(sessionId, {
+            ...request, ...(data.sideQuestion === true ? { sideQuestion: true as const } : {}),
+          }, capability.opts);
           return completeExecutionRunServiceActionResult(actionId, res);
         }
 

@@ -2220,7 +2220,7 @@ export type ActionExecutorDeps = Readonly<{
   executionRunStreamRead?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunStreamCancel?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunStop?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
-  executionRunCancelTurn?: (sessionId: string | null, request: ExecutionRunCancelTurnRequest, opts?: ExecutionRunActionOptions) => Promise<unknown>;
+  executionRunCancelTurn?: (sessionId: string | null, request: ExecutionRunCancelTurnRequest & Readonly<{ sideQuestion?: true }>, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunAction?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   executionRunPermissionRespond?: (
     request: ExecutionRunPermissionRespondActionInput,

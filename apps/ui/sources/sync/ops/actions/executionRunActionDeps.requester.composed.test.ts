@@ -12,7 +12,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionCurrentProjectionRecordFixture, createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -105,6 +105,37 @@ it.each([true, false])('admits attached Voice once through the signed Account fr
     });
     expect(started).toMatchObject({ voiceAgentId: 'voice-run', actionInvocation: invocation });
     expect(machineMethods).not.toContain('voice-session:execution.run.ensureOrStart');
+});
+
+it.each(['attached', 'detached'] as const)('cancels the exact %s Side Question response through the signed Account front door', async scope => {
+    await loadSyncSingletonForTests();
+    const serverId = await homes.addHome({ name: 'Side Question Cancel', serverUrl: 'https://side-question-cancel.test',
+        serverIdentityId: 'srv_side_question_cancel', accountId: 'requester', currentAccount: true });
+    const sessionId = scope === 'attached' ? 'side-question-session' : null;
+    const input = { sessionId, runId: 'question-run', occurrenceId: 'current-occurrence',
+        turnId: 'current-turn', sideQuestion: true };
+    if (sessionId) {
+        const metadata = { machineId: 'machine', path: '/repo', host: 'question.test', homeDir: '/home/test' };
+        const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+        homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session } });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata, active: true })]);
+    }
+    const response = { ok: true, status: 'requested', runId: input.runId, occurrenceId: input.occurrenceId, turnId: input.turnId };
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', ...(sessionId ? { sessionId } : {}), actionId: 'execution.run.cancel_turn', tokenEpoch: 0,
+        execute(request, context) {
+            expect(request).toEqual(input);
+            expect(context.authorization.binding).toMatchObject({ accountId: 'requester', actionId: 'execution.run.cancel_turn' });
+            return response;
+        },
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('execution.run.cancel_turn', input,
+        { serverId, surface: 'ui', actionCaller: { kind: 'host' }, executionRunTargetMachineId: 'machine' });
+    expect(result).toMatchObject({ ok: true, result: response });
+    expect(machineMethods).not.toContain(`${sessionId ?? 'machine'}:${SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1}`);
 });
 
 it.each(['accepted', 'refused'] as const)('presents %s Side Question promotion through the signed Account front door', async outcome => {

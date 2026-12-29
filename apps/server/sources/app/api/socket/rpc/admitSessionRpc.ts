@@ -1,7 +1,7 @@
 import type { Server } from 'socket.io';
 import type { SocketRpcSessionWriteClassificationV1 } from '@happier-dev/protocol/socketRpc';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { isSignedSideQuestionSessionRpc } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { isSignedSideQuestionSessionRpc, readSignedSideQuestionSessionRpcActionId } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { hasAgentMachineDriveActionV1, isAgentMachineDriveRpcMethodV1, isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -51,7 +51,8 @@ export async function admitSessionRpc(input: Readonly<{
         if (placement === null) return { status: 'unavailable' };
         return placement && 'kind' in placement ? { ...decision, homeCloudPlacement: placement } : decision;
     }
-    if (isSignedSideQuestionSessionRpc(rule.method)) {
+    const sideQuestionActionId = readSignedSideQuestionSessionRpcActionId(rule);
+    if (sideQuestionActionId && (input.verifiedExternalAction || isSignedSideQuestionSessionRpc(rule.method))) {
         const proof = input.verifiedExternalAction;
         const binding = proof?.binding;
         if (!proof || !binding) return { status: 'unavailable' };
@@ -63,7 +64,7 @@ export async function admitSessionRpc(input: Readonly<{
             || proof.effectiveAuthority !== (binding.authentication.kind === 'terminal' ? 'account_automation' : 'present_user')) {
             return { status: 'unavailable', refusal: PRESENT_USER_REQUIRED_ERROR };
         }
-        if (binding.actionId !== rule.actionId || proof.effectActionId !== rule.actionId
+        if (binding.actionId !== sideQuestionActionId || proof.effectActionId !== sideQuestionActionId
             || binding.accountId !== input.actorAccountId || proof.sessionRpcTarget?.sessionId !== sessionId
             || proof.sessionRpcTarget?.machineId !== binding.machineId) {
             return { status: 'unavailable' };

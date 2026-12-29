@@ -205,7 +205,7 @@ export function createUiExecutionRunActionDeps(
             && await bringsReviewKey(sessionId, opts);
     };
     const requesterRunAction = async (
-        actionId: 'execution.run.start' | 'execution.run.send' | 'execution.run.ensure' | 'execution.run.stop' | 'execution.run.action',
+        actionId: 'execution.run.start' | 'execution.run.send' | 'execution.run.ensure' | 'execution.run.stop' | 'execution.run.cancel_turn' | 'execution.run.action',
         input: unknown,
         opts: NonNullable<ExecutionRunOptions>,
         runResumeReceipt?: ExecutionRunGetResponse['startEnvironmentReceipt'],
@@ -337,10 +337,16 @@ export function createUiExecutionRunActionDeps(
                 : await sessionExecutionRunStop(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
                 ...(opts?.onTransportIssued ? { onIssued: opts.onTransportIssued } : {}),
                 ...(opts?.signal ? { signal: opts.signal } : {}) })),
-        executionRunCancelTurn: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null
-            ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, request, opts)
-            : await sessionExecutionRunCancelTurn(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
-                ...(opts?.signal ? { signal: opts.signal } : {}) })),
+        executionRunCancelTurn: (sessionId, request, options) => withRunRequestSignal(options, async opts => {
+            const { sideQuestion, ...turn } = request;
+            if (sideQuestion === true) {
+                return await requesterRunAction('execution.run.cancel_turn', { ...turn, sessionId, sideQuestion }, opts);
+            }
+            return sessionId === null
+                ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, turn, opts)
+                : await sessionExecutionRunCancelTurn(sessionId, turn, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
+                    ...(opts?.signal ? { signal: opts.signal } : {}) });
+        }),
         executionRunEnsure: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null || opts.surface === 'voice'
             ? await requesterRunAction('execution.run.ensure', { ...request, sessionId }, opts)
             : await inStartedSession(request.resume === true ? sessionId : null, opts, () => sessionExecutionRunEnsure(sessionId, request, {

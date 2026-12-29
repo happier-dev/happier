@@ -1170,16 +1170,17 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       });
     },
     executionRunCancelTurn: async (sessionId, request, opts) => {
+      const { sideQuestion, ...turn } = request;
       if (sessionId === null) {
-        return await callDetachedExecutionRunRpc(sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, request, opts);
+        return await callDetachedExecutionRunRpc(sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, turn, opts);
       }
       const transport = await resolveTransportForSession(sessionId, opts?.signal);
       if (!transport.ok) return { ok: false, code: transport.code };
       const { callSessionRpc } = await import("@/session/transport/rpc/sessionRpc");
       return await callSessionRpc({
         ...transport, token: params.token, sessionId: transport.sessionId,
-        method: SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, request,
-        ...executionRunAuthorityCeiling(opts),
+        method: SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, request: turn,
+        ...(sideQuestion === true ? sessionRpcAuthority('execution.run.cancel_turn', opts) : executionRunAuthorityCeiling(opts)),
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
     },
