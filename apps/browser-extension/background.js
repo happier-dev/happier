@@ -969,6 +969,31 @@ export function createExtensionController(chromeApi) {
     return error === CDP_COMMAND_INTERRUPTED_BY_DETACH && attachedTabs.get(record.tabId) === record;
   }
 
+  async function closeOwnedTab(tabId) {
+    const events = chromeApi.debugger.onEvent;
+    if (!events) return chromeApi.tabs.remove(tabId);
+    await chromeApi.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {});
+    let beforeUnload = false;
+    let onEvent;
+    const dismissed = new Promise((_, reject) => {
+      onEvent = (source, method, params) => {
+        if (source?.tabId !== tabId) return;
+        if (method === 'Page.javascriptDialogOpening') beforeUnload = params?.type === 'beforeunload';
+        if (method === 'Page.javascriptDialogClosed') {
+          if (beforeUnload && params?.result === false) reject(new Error('The person cancelled closing the tab.'));
+          beforeUnload = false;
+        }
+      };
+    });
+    // Chromium can leave tabs.remove pending after the person cancels beforeunload.
+    events.addListener(onEvent);
+    try {
+      await Promise.race([chromeApi.tabs.remove(tabId), dismissed]);
+    } finally {
+      events.removeListener(onEvent);
+    }
+  }
+
   async function handleNativeMessage(message) {
     if (!message || typeof message !== 'object') return;
     if (message.kind === 'bridge_ready') {
@@ -1184,7 +1209,7 @@ export function createExtensionController(chromeApi) {
         let closed = false;
         try {
           if (record.mine) {
-            await chromeApi.tabs.remove(record.tabId);
+            await closeOwnedTab(record.tabId);
             closed = true;
           } else {
             await chromeApi.tabs.ungroup(record.tabId);

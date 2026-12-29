@@ -408,6 +408,36 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('can retry Close after Chromium cancels beforeunload without settling tabs.remove', async () => {
+    const ext = await connectExtension();
+    const nativeRemove = Promise.withResolvers<void>();
+    try {
+      await ext.routes.dispatchCommand(page('userBrowser'), ext.context);
+      ext.mock.chrome.tabs.remove.mockReturnValueOnce(nativeRemove.promise);
+      let outcome: Awaited<ReturnType<typeof ext.routes.dispatchCommand>> | undefined;
+      const closing = ext.routes.dispatchCommand(close, ext.context).then(result => { outcome = result; });
+      await vi.waitFor(() => expect(ext.mock.chrome.tabs.remove).toHaveBeenCalledWith(10));
+      ext.mock.emitDebuggerEvent(10, 'Page.javascriptDialogOpening', { type: 'beforeunload' });
+      ext.mock.emitDebuggerEvent(10, 'Page.javascriptDialogClosed', { result: false });
+
+      await vi.waitFor(() => expect(outcome).toMatchObject({
+        status: 'failed', completion: 'known', error: { code: 'tab_still_open' },
+      }));
+      await closing;
+      expect(ext.bridge.readAttachedTabCount()).toBe(1);
+      expect(ext.mock.tabs.has(10)).toBe(true);
+
+      ext.mock.chrome.tabs.remove.mockImplementationOnce(async () => ext.mock.emitTabRemoved(10));
+      await expect(ext.routes.dispatchCommand(close, ext.context)).resolves.toMatchObject({
+        status: 'dispatched', events: [{ kind: 'viewClosed' }],
+      });
+      expect(ext.mock.tabs.has(10)).toBe(false);
+    } finally {
+      nativeRemove.resolve();
+      ext.dispose();
+    }
+  });
+
   it.each(['gone', 'outside the group'])('completes Close when Chrome refuses because the tab is already %s', async state => {
     const ext = await connectExtension();
     try {
