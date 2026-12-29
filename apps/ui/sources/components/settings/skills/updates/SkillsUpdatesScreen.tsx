@@ -118,10 +118,8 @@ export const SkillsUpdatesPage = React.memo(function SkillsUpdatesPage(
   const loading = library.status === 'loading' && library.items.length === 0;
   // Written, uploaded and found skills have nowhere newer to come from: say that, not "up to date".
   const sourced = React.useMemo(() => hasUpdatingSource(library.items), [library.items]);
-  // A failed check that never succeeded says nothing about freshness: no "up to date" claim.
-  const nothing =
-    !loading &&
-    !updates.check.failed &&
+  const unchecked = sourced && updates.check.checkedAt === null;
+  const noReview =
     groups.ready.length === 0 &&
     groups.needsChoice.length === 0 &&
     applied.length === 0;
@@ -175,7 +173,7 @@ export const SkillsUpdatesPage = React.memo(function SkillsUpdatesPage(
           diagnosticCode={library.errorCode ?? undefined}
           action={{ label: t('common.retry'), onPress: library.retry }}
         />
-      ) : loading ? (
+      ) : loading || (sourced && updates.check.checking && noReview) ? (
         // The library is still being read: say so in the place the answer will appear, never a blank page.
         <ItemGroup surface="none">
           <SurfaceStateCard
@@ -185,18 +183,20 @@ export const SkillsUpdatesPage = React.memo(function SkillsUpdatesPage(
             title={t('capabilities.skillsUpdates.updates.checking')}
           />
         </ItemGroup>
-      ) : nothing ? (
+      ) : noReview && !updates.check.failed ? (
         // Nothing to review is a state of the page, on its column's edge, not a line floating in a blank one.
         <SurfaceStateCard
-          testID="skills.updates.upToDate"
+          testID={unchecked ? 'skills.updates.notChecked' : 'skills.updates.upToDate'}
           size="page"
           kind="empty"
-          scene="checksPassed"
-          title={!sourced ? t('capabilities.skillsUpdates.updates.noSources') : t('capabilities.skillsUpdates.updates.upToDate')}
+          scene={unchecked ? undefined : 'checksPassed'}
+          title={!sourced ? t('capabilities.skillsUpdates.updates.noSources')
+            : unchecked ? t('capabilities.store.updates.notChecked')
+              : t('capabilities.skillsUpdates.updates.upToDate')}
           reason={
             sourced && updates.check.checkedAt !== null
               ? t('capabilities.skillsUpdates.updates.checkedAt', { time: formatTime(updates.check.checkedAt) })
-              : undefined
+              : unchecked ? t('capabilities.store.updates.notCheckedBody') : undefined
           }
         />
       ) : null}

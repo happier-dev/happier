@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, createMachineFixture, renderScreen, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, renderScreen, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createSeededSkillsAccountHome, createSeededSkillsHome } from '@/dev/testkit/harness/skillsSurfaceHarness';
@@ -220,6 +220,47 @@ it('retains the finite reply time for partial coverage without claiming a comple
     await act(async () => { await hook.getCurrent().checkNow(); });
     expect(hook.getCurrent().check).toMatchObject({ failed: true, checkedAt: null, attemptedAt: 42 });
   } finally { await standardCleanup(); await home.dispose(); }
+});
+
+it('shows freshness only after a complete check of the sourced skills', async () => {
+  const { ref, github } = githubUpstream([{ path: 'SKILL.md', content: SKILL_MD }]);
+  const home = await createSeededSkillsAccountHome(account, {
+    machines: [inventoryMachine()],
+    handleExternalRequest: github,
+    handleRequest: emptyUpdateCatalogs,
+    skills: [{ id: 'release-notes', text: SKILL_MD, unmodified: true, header: { skillLock: {
+      provenance: { kind: 'link', url: 'https://github.com/fixture/skills', ref },
+      updatePolicy: 'manual', upstream: { state: 'current' },
+    } } }],
+  });
+  const reply = createDeferred<RegistryUpdateCheckResultV1>();
+  const unavailable: RegistryUpdateCheckResultV1 = { checkedAt: 42, results: [
+    { kind: 'skill', key: 'release-notes', upstream: { state: 'unchecked', reason: { state: 'unreachable' } } },
+  ] };
+  try {
+    daemon.check = () => reply.promise;
+    const screen = await renderScreen(<SkillsUpdatesScreen />);
+    await vi.waitFor(() => expect(screen.findByTestId('skills.updates.notChecked')).not.toBeNull());
+    expect(screen.findByTestId('skills.updates.upToDate')).toBeNull();
+
+    await act(async () => { await screen.pressByTestId('skills.updates.checkNow'); });
+    await vi.waitFor(() => expect(screen.findByTestId('skills.updates.loading')).not.toBeNull());
+    expect(screen.findByTestId('skills.updates.upToDate')).toBeNull();
+    expect(screen.findByTestId('skills.updates.notChecked')).toBeNull();
+
+    await act(async () => { reply.resolve(unavailable); });
+    await vi.waitFor(() => expect(screen.findByTestId('skills.updates.checkFailed')).not.toBeNull());
+    expect(screen.findByTestId('skills.updates.upToDate')).toBeNull();
+
+    daemon.check = () => nativeSkillCheck(ref, github);
+    await screen.pressByTestIdAsync('skills.updates.checkFailed-action');
+    await vi.waitFor(() => expect(screen.findByTestId('skills.updates.upToDate')).not.toBeNull());
+    expect(screen.findByTestId('skills.updates.checkFailed')).toBeNull();
+  } finally {
+    reply.resolve(unavailable);
+    await standardCleanup();
+    await home.dispose();
+  }
 });
 
 it('withdraws the current empty state when a new tracked native item was not part of the completed check', async () => {
