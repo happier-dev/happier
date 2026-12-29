@@ -19,6 +19,7 @@ import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePres
 import { ListOptionPressable } from '@/components/ui/lists/listOptionSetPosition';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DetailsStartSheetHost } from '@/components/appShell/panes/panePresentation';
 import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -84,7 +85,7 @@ function setSharing(serverId: string, enabled: boolean, workflowHomeId?: string)
 }
 
 async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opinion' | 'discuss'; pane?: boolean; sheet?: boolean; longList?: boolean;
-  sourceText?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean; pageCover?: boolean } = {}) {
+  sourceText?: string; selectedQuote?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean; pageCover?: boolean } = {}) {
   await setUpBoundary(options.sharedWorkflow ? { secondaryServerIdentityId: workflowHomeId } : undefined);
   const serverId = boundary.serverIds[1]!;
   const sourceText = options.sourceText ?? 'The source answer.';
@@ -148,7 +149,9 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
   }
   function NoPane() {
     const open = useOpenDiscussionSecondOpinion(sourcePaneScopeId);
-    React.useEffect(() => { open({ source, sourceText, intent: options.intent ?? 'second_opinion', onNavigate: () => {} }); }, [open]);
+    React.useEffect(() => { open({ source, sourceText: options.selectedQuote ?? sourceText,
+      selectionFormat: options.selectedQuote === undefined ? undefined : 'code',
+      intent: options.intent ?? 'second_opinion', onNavigate: () => {} }); }, [open]);
     return null;
   }
   const content = <><SourcePaneProbe scopeId={sourcePaneScopeId} />{options.sheet
@@ -420,6 +423,29 @@ it('quotes the answer as the person read it, without its Markdown syntax', async
   const { screen } = await mount({ sheet: true, sourceText: 'The alert references a **failed rollback** (`rollback_id_7`).' });
   await vi.waitFor(() => expect(screen.getTextContent()).toContain('The alert references a failed rollback (rollback_id_7).'));
   expect(screen.getTextContent()).not.toContain('**');
+  await screen.unmount();
+});
+
+it('preserves selected code in the quote and anchors it to the committed answer', async () => {
+  const selectedQuote = '  **alder**,\n    `birch`,';
+  const { screen, serverId } = await mount({ sheet: true, intent: 'discuss', selectedQuote });
+  answerDiscussionThreadForTests(boundary.http, serverId, { accountId: boundary.accountId(serverId),
+    loseCreate: false, loseFirstRejoin: false });
+  expect(screen.findByType(CodeBlockView).props.code).toBe(selectedQuote);
+  await act(async () => screen.changeTextByTestId('second-opinion.question', 'Please discuss these lines.'));
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  await screen.pressByTestIdAsync('second-opinion.ask');
+  const creates = await vi.waitFor(() => {
+    const requests = boundary.http.requestsFor('/v1/discussions').filter(request => request.input !== null);
+    expect(requests).toHaveLength(1);
+    return requests;
+  });
+  expect(creates[0]?.input).toMatchObject({
+    anchor: { kind: 'session', sessionId: 'source-session', messageId: 'committed-answer' },
+    firstMessage: { content: { t: 'plain', v: { parts: [
+      { t: 'text', text: '```\n' + selectedQuote + '\n```' }, { t: 'text', text: 'Please discuss these lines.' },
+    ] } } },
+  });
   await screen.unmount();
 });
 

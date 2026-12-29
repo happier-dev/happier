@@ -69,4 +69,40 @@ describe('committed transcript passage selection', () => {
         range.setEnd(second.firstChild!, 1);
         expect(readTranscriptPassageSelection(selection, 'chat:session-1:')).toBeNull();
     });
+
+    it('anchors selections across prose and code in either direction and leaves unsourced code eligible for Ask', () => {
+        const source = resolveCommittedMessageRef({ message, sessionId: 'session-1', serverId: 'home-1' })!;
+        const list = document.createElement('div');
+        list.id = 'chat:session-1:list';
+        list.innerHTML = '<div><p>Before</p><pre data-happier-code-block="true">  alder\n    birch</pre><p>After</p></div>';
+        const body = list.firstElementChild as HTMLElement;
+        body.dataset.happierTranscriptPassage = JSON.stringify(source);
+        body.dataset.happierTranscriptDiscuss = 'true';
+        document.body.append(list);
+        const selection = document.getSelection()!;
+        try {
+            const before = body.querySelector('p')!.firstChild!;
+            const code = body.querySelector('pre')!.firstChild!;
+            const after = body.lastElementChild!.firstChild!;
+            for (const [anchor, offset, focus, end] of [[before, 2, code, 9], [after, 3, code, 2]] as const) {
+                selection.setBaseAndExtent(anchor, offset, focus, end);
+                expect(readTranscriptPassageSelection(selection, 'chat:session-1:')).toMatchObject({
+                    source, canDiscuss: true, codeBlock: false,
+                });
+            }
+            delete body.dataset.happierTranscriptPassage;
+            delete body.dataset.happierTranscriptDiscuss;
+            selection.setBaseAndExtent(before, 0, before, 6);
+            expect(readTranscriptPassageSelection(selection, 'chat:session-1:', true)).toBeNull();
+            selection.setBaseAndExtent(code, 0, code, 7);
+            expect(readTranscriptPassageSelection(selection, 'chat:session-1:', true)).toMatchObject({
+                text: '  alder', canDiscuss: false, codeBlock: true,
+            });
+            expect(readTranscriptPassageSelection(selection, 'chat:session-1:', true)?.source).toBeUndefined();
+            expect(readTranscriptPassageSelection(selection, 'chat:session-1:')).toBeNull();
+        } finally {
+            selection.removeAllRanges();
+            list.remove();
+        }
+    });
 });

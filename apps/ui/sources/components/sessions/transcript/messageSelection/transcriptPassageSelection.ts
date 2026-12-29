@@ -38,9 +38,14 @@ type Selection = Readonly<{
     getRangeAt(index: number): Range;
 }>;
 
-export type TranscriptPassageSelection = AskSelection & Readonly<{ source: SessionMessageRefV1 }>;
+export type TranscriptPassageSelection = AskSelection & Readonly<{
+    source?: SessionMessageRefV1;
+    codeBlock: boolean;
+    canDiscuss: boolean;
+}>;
 
-export function readTranscriptPassageSelection(selection: Selection | null | undefined, listIdPrefix: string): TranscriptPassageSelection | null {
+export function readTranscriptPassageSelection(selection: Selection | null | undefined, listIdPrefix: string,
+    allowUnsourcedCode = false): TranscriptPassageSelection | null {
     if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
     const range = normalizeExclusiveRangeEnd(selection.getRangeAt(0));
     const closest = (node: DomNode, match: (element: DomElement) => boolean) => {
@@ -52,14 +57,22 @@ export function readTranscriptPassageSelection(selection: Selection | null | und
         return null;
     };
     const isPassage = (element: DomElement) => typeof element.dataset?.happierTranscriptPassage === 'string';
-    const body = closest(range.startContainer, isPassage);
-    if (!body || body !== closest(range.endContainer, isPassage)
-        || !closest(body, (element) => element.id?.startsWith(listIdPrefix) === true)) return null;
+    const isCode = (element: DomElement) => element.dataset?.happierCodeBlock === 'true';
+    const startBody = closest(range.startContainer, isPassage);
+    const body = startBody === closest(range.endContainer, isPassage) ? startBody : null;
+    const startBlock = closest(range.startContainer, isCode);
+    const block = startBlock === closest(range.endContainer, isCode) ? startBlock : null;
+    const ancestor = body ?? (allowUnsourcedCode ? block : null);
+    if (!ancestor || !closest(ancestor, (element) => element.id?.startsWith(listIdPrefix) === true)) return null;
+    const serialized = body?.dataset?.happierTranscriptPassage;
     let source;
-    try { source = parseSessionMessageRefV1(JSON.parse(body.dataset!.happierTranscriptPassage!)); } catch { return null; }
+    try { source = serialized ? parseSessionMessageRefV1(JSON.parse(serialized)) : null; } catch { return null; }
+    if (!source && !(allowUnsourcedCode && block)) return null;
     const text = selection.toString();
-    if (!source || !text.trim()) return null;
+    if (!text.trim()) return null;
     const rect = Array.from(range.getClientRects()).find((box) => box.width > 0 && box.height > 0) ?? range.getBoundingClientRect();
-    return { source, key: JSON.stringify(source), text, startLine: 1, endLine: text.split('\n').length,
+    return { ...(source ? { source, key: serialized } : {}), codeBlock: block !== null,
+        canDiscuss: source != null && body?.dataset?.happierTranscriptDiscuss === 'true',
+        text, startLine: 1, endLine: text.split('\n').length,
         rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height } };
 }

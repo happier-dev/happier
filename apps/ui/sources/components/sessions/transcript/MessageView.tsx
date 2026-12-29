@@ -2019,7 +2019,7 @@ function AgentTextBlock(props: {
                   revealRequestId={findRevealId}
                 >
                   <TranscriptPassageMarkdownView
-                    passageSource={passageSource} destinationSessionId={props.sessionId} markdown={structuredReferenceProjectionDeferred.markdown ?? markdown}
+                    passageSource={passageSource} destinationSessionId={props.sessionId} canDiscuss markdown={structuredReferenceProjectionDeferred.markdown ?? markdown}
                     codeBlockStateKey={JSON.stringify([props.sessionId, props.message.id])}
                     findActive={findActive} findSourceRanges={agentFindRanges}
                     agentTexMath
@@ -2062,7 +2062,7 @@ function AgentTextBlock(props: {
                   </Text>
               ) : (
                   <TranscriptPassageMarkdownView
-                      passageSource={passageSource} destinationSessionId={props.sessionId} markdown={structuredReferenceProjectionDeferred.markdown ?? markdown}
+                      passageSource={passageSource} destinationSessionId={props.sessionId} canDiscuss markdown={structuredReferenceProjectionDeferred.markdown ?? markdown}
                       codeBlockStateKey={JSON.stringify([props.sessionId, props.message.id])}
                       findActive={findActive} findSourceRanges={agentFindRanges}
                       agentTexMath

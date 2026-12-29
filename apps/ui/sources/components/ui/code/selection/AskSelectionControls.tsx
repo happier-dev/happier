@@ -91,6 +91,7 @@ export function AskSelectionControls(
   })), [ask.menuItems, selectionKey]);
   const customActions = selection && actionsForSelection?.(selection)?.map((action) => ({ ...action,
     onPress: () => { setActedOnKey(selectionKey); return action.onPress(); } }));
+  const customPrimary = customActions?.some(action => action.primary);
   if (phone) {
     const lineCount = selection
       ? selection.endLine - selection.startLine + 1
@@ -105,10 +106,31 @@ export function AskSelectionControls(
         // The phone seat above positions the bar over the code it acts on.
         placement="inline"
         visible={visible}
-        // Surface actions select prose, where a line count means nothing: the bar names the selection instead.
-        label={customActions ? t('files.askSelection.toolbarLabel') : t('files.askSelection.lineCount', { count: lineCount })}
-        actions={customActions ? [
-          ...customActions.map((action) => ({
+        label={customPrimary ? t('files.askSelection.toolbarLabel') : t('files.askSelection.lineCount', { count: lineCount })}
+        actions={[
+          ...(!customPrimary ? [
+            {
+              id: 'ask',
+              label: t('files.askSelection.ask'),
+              emphasis: 'primary' as const,
+              onPress: onAsk,
+              testID: 'selection-bar-ask',
+              shortcutCommandId: 'editor.selection.ask' as const,
+              renderIcon: (color: string, size: number) => <Icon name="sparkle" size={size} color={color} />,
+            },
+            ...(onComment
+              ? [
+                  {
+                    id: 'comment',
+                    label: t('files.askSelection.comment'),
+                    onPress: onComment,
+                    testID: 'selection-bar-comment',
+                    renderIcon: (color: string, size: number) => <Icon name="chat" size={size} color={color} />,
+                  },
+                ]
+              : []),
+          ] : []),
+          ...(customActions ?? []).map((action) => ({
             id: action.id,
             label: action.label,
             ...(action.primary ? { emphasis: 'primary' as const } : {}),
@@ -123,43 +145,15 @@ export function AskSelectionControls(
             testID: 'selection-bar-copy',
             renderIcon: (color: string, size: number) => <Icon name="copy" size={size} color={color} />,
           },
-        ] : [
-          {
-            id: 'ask',
-            label: t('files.askSelection.ask'),
-            emphasis: 'primary',
-            onPress: onAsk,
-            testID: 'selection-bar-ask',
-            shortcutCommandId: 'editor.selection.ask' as const,
-            renderIcon: (color: string, size: number) => <Icon name="sparkle" size={size} color={color} />,
-          },
-          ...(onComment
-            ? [
-                {
-                  id: 'comment',
-                  label: t('files.askSelection.comment'),
-                  onPress: onComment,
-                  testID: 'selection-bar-comment',
-                  renderIcon: (color: string, size: number) => <Icon name="chat" size={size} color={color} />,
-                },
-              ]
-            : []),
-          {
-            id: 'copy',
-            label: t('files.askSelection.copy'),
-            onPress: ask.copy,
-            testID: 'selection-bar-copy',
-            renderIcon: (color: string, size: number) => <Icon name="copy" size={size} color={color} />,
-          },
           // Other ways to ask are the rare path: on a phone they wait under the bar's ⋯, as behind Ask's chevron on desktop.
-          ...menuItems.map((item) => ({
+          ...(!customPrimary ? menuItems.map((item) => ({
             id: item.id,
             label: item.label,
             placement: 'menu' as const,
             onPress: item.run,
             testID: `selection-bar-${item.id}`,
             renderIcon: (color: string, size: number) => <Icon name="sparkle" size={size} color={color} />,
-          })),
+          })) : []),
         ]}
         dismiss={{
           label: t('common.close'),
@@ -176,9 +170,9 @@ export function AskSelectionControls(
     <SelectionToolbar
       anchor={visible ? (selection?.rect ?? null) : null}
       keepClear={selection?.keepClear}
-      onAsk={onAsk}
+      onAsk={customPrimary ? null : onAsk}
       askMenuItems={menuItems}
-      onComment={onComment}
+      onComment={customPrimary ? null : onComment}
       onCopy={ask.copy}
       testID={testID}
       actions={customActions}

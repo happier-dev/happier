@@ -19,6 +19,7 @@ import { CollectionListGroupLabel } from '@/components/ui/lists/collection/Colle
 import { ContextualStartLabel } from '@/components/sessions/authoring/ContextualStartLabel';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StatusPill } from '@/components/ui/status/StatusPill';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
 import { stripMarkdown } from '@/utils/sessions/messageUtils';
 import { DetailsTabHeader } from '@/components/appShell/panes/details/header/DetailsTabHeader';
@@ -79,6 +80,7 @@ type SheetProps = Readonly<{
   intent: DiscussionSecondOpinionIntent;
   /** The committed answer as the person read it; the quote leads the sheet before any preview. */
   sourceText: string;
+  selectionFormat?: 'code' | 'rendered';
   onClose: () => void;
   /** Opens the Fresh opinions Run through the host's navigation owner. */
   onNavigate: (href: string) => void;
@@ -158,6 +160,7 @@ function BoundForm(
       scope: binding.scope,
       availability,
       source: props.source,
+      selectedQuote: props.selectionFormat ? { text: props.sourceText, format: props.selectionFormat } : undefined,
       draft: {
         title: discuss
           ? t(
@@ -317,7 +320,8 @@ function BoundForm(
   const phoneSheet = React.useContext(PhoneDetailsStartContext) !== null;
   const router = useRouter();
   // The quote reads as the answer did on screen (lab `quote`): words, not the Markdown source the reviewer receives.
-  const quoteText = React.useMemo(() => stripMarkdown(props.sourceText), [props.sourceText]);
+  const quoteText = React.useMemo(() => props.selectionFormat ? props.sourceText : stripMarkdown(props.sourceText),
+    [props.selectionFormat, props.sourceText]);
   if (availabilityState === 'loading') {
     return <SheetFrame intent={props.intent} subtitle={subtitle} onClose={props.onClose} presentation={props.presentation}>
       <SurfaceStateCard testID="second-opinion-loading" kind="loading" title={t('common.loading')} />
@@ -381,7 +385,9 @@ function BoundForm(
           onOpenApproval={() => router.pushRetainingCurrent(buildApprovalHref(approval.artifactId, binding.scope.serverId))}
         />
       ) : null}
-      <ReplyQuote
+      {props.selectionFormat === 'code' ? (
+        <CodeBlockView code={quoteText} showHeaderRow={false} scrollTestID="second-opinion.quote" />
+      ) : <ReplyQuote
         testID="second-opinion.quote"
         kind="message"
         form="passage"
@@ -392,7 +398,7 @@ function BoundForm(
             t('session.collaboration.discussion.secondOpinion.answer'),
           text: quoteText,
         }}
-      />
+      />}
       {done ? null : approval ? (
         <LockedChoices
           reviewers={selectedReviewers}
