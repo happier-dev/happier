@@ -21,6 +21,7 @@ import { resolveCapabilityApplyAgentFacts } from '@/session/runtime/capabilityAp
 import { prepareSessionSkillPlan } from '@/prompts/skills/runtime/prepareSessionSkillPlan';
 import { FIRST_PARTY_SKILLS_V1, type ReadOnlySkillV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { readReadOnlySkillContentV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
+import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { resolveCapabilityApplyTimingV1, readCapabilityLaunchRestartFromMetadataV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import type { SpawnCapabilitiesPreviewOutputV1 } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
@@ -117,7 +118,10 @@ export async function resolveSessionMcpPreview(params: Readonly<{
     }),
   ]);
 
-  const builtIn = [createBuiltInMcpPreviewEntry()];
+  const selectionMetadata = params.sessionRunning
+    ? params.sessionMetadata
+    : { mcpSelectionV1: params.capabilitySelection?.mcp };
+  const builtIn = isSessionHappierToolsEnabled(selectionMetadata) ? [createBuiltInMcpPreviewEntry()] : [];
   const managed = buildManagedMcpPreviewEntries(managedSelection);
   const managedById = new Map(managed.map(item => [item.serverId, item]));
   const detected = resolveDetectedMcpPreviewEntries({

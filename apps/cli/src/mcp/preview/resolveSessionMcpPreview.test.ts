@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import type { SkillArtifactStore } from '@/prompts/skills/library/readSkillLibraryContent';
 import type { AccountArtifact, AccountArtifactHeader } from '@/api/artifacts/accountArtifactStore';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
+import { readSessionCapabilitySelectionFromMetadataV1, writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { McpServersSettingsV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { SpawnCapabilitiesPreviewSuccessV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 import { projectSpawnMcpServersPreviewInventory } from '@happier-dev/session-core/state';
@@ -35,6 +37,24 @@ describe('resolveSessionMcpPreview detection warnings', () => {
       v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: ['happier:deploy'], excludeNativeSkillNames: [] } } });
     expect(excluded.skills.items.find(item => item.id === 'happier:deploy'))
       .toMatchObject({ selected: false, reason: 'session_removed', state: 'excluded' });
+  });
+  it('previews the built-in tools for the next launch and the applied tools for a running Session', async () => {
+    const input = { settings: McpServersSettingsV1Schema.parse({ v: 1 }), machineId: 'machine', directory: null,
+      agentId: 'codex', detectedServers: [] };
+    const disabled = { mcp: SessionMcpSelectionV1Schema.parse({ happierToolsEnabled: false }) };
+    const enabled = { mcp: SessionMcpSelectionV1Schema.parse({ happierToolsEnabled: true }) };
+    const disabledMetadata = writeSessionCapabilitySelectionToMetadataV1({}, disabled, { sessionActive: false });
+    const pendingEnable = writeSessionCapabilitySelectionToMetadataV1(disabledMetadata, enabled, { sessionActive: true });
+    const pendingDisable = writeSessionCapabilitySelectionToMetadataV1({}, disabled, { sessionActive: true });
+    const preview = (sessionMetadata: unknown, sessionRunning: boolean) => resolveSessionMcpPreview({
+      ...input, sessionMetadata, sessionRunning, capabilitySelection: readSessionCapabilitySelectionFromMetadataV1(sessionMetadata),
+    });
+
+    expect((await resolveSessionMcpPreview(input)).builtIn).toMatchObject([{ key: 'built-in:happier', availability: 'active' }]);
+    expect((await resolveSessionMcpPreview({ ...input, capabilitySelection: disabled })).builtIn).toEqual([]);
+    expect((await preview(pendingEnable, true)).builtIn).toEqual([]);
+    expect((await preview(pendingDisable, true)).builtIn).toMatchObject([{ key: 'built-in:happier', availability: 'active' }]);
+    expect((await preview(pendingDisable, false)).builtIn).toEqual([]);
   });
   it('uses host-published runtime facts instead of the Agent declaration for running Session timing', async () => {
     const preview = await resolveSessionMcpPreview({ settings: McpServersSettingsV1Schema.parse({ v: 1 }),

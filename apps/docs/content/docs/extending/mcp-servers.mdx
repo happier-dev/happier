@@ -103,7 +103,9 @@ values that are not objects are rejected.
 `happierToolsEnabled`. The latter omits built-in native MCP tools, native extension
 tools, and their prompt guidance. User-selected custom MCP servers remain
 independent, including explicit discovery through the Session bridge. Changes to
-the built-in policy take effect on the next Session start or restart.
+the built-in policy take effect on the next Session start or restart. The MCP
+preview shows the applied policy for a running Session and the selected policy
+for the next launch of a stopped or new Session.
 
 This is **unreleased development behavior** and requires an updated CLI and the
 updated daemon on the target machine. Older runners ignore the opt-out. It
