@@ -5,7 +5,7 @@
 /** Every Action in the registry. */
 export const TOTAL = 1941;
 /** Actions available on each surface (ui, agent, mcp, cli, voice, api, plugin). */
-export const SURFACE_COUNTS = {"ui":1859,"agent":1871,"mcp":1789,"cli":1662,"voice":688,"api":1855,"plugin":1896};
+export const SURFACE_COUNTS = {"ui":1859,"agent":1864,"mcp":1782,"cli":1662,"voice":688,"api":1855,"plugin":1896};
 /** Counts for feature copy that names specific Action id prefixes. */
 export const FEATURE_ACTION_COUNTS = {"discussions":30,"secrets":9,"sharedSecrets":11,"teamCredentials":23,"apiTokens":7};
 /** Default when an agent calls the Action: runs, asks first, or asks only for some inputs. */

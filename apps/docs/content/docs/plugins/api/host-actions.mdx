@@ -357,13 +357,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `account.password.change`
 
-**Change password** — Replace the current Account password credential.
+**Change password** — Replace the current Account password credential. An Agent uses account.password.request instead; the person types the password in Settings &gt; Account &gt; Security.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `cli`.
 
 ### Input guidance
 
@@ -378,13 +378,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `account.password.enroll`
 
-**Add a password** — Enroll email and password authentication for the current Account.
+**Add a password** — Enroll email and password authentication for the current Account. An Agent uses account.password.request instead; the person types the password in Settings &gt; Account &gt; Security.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `cli`.
 
 ### Input guidance
 
@@ -398,13 +398,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `account.password.remove`
 
-**Remove password** — Remove email and password authentication after verifying another viable sign-in route.
+**Remove password** — Remove email and password authentication after verifying another viable sign-in route. An Agent uses account.password.request instead; the person types the password in Settings &gt; Account &gt; Security.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `cli`.
 
 ### Input guidance
 
@@ -11165,13 +11165,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `identity.githubApps.create`
 
-**Create managed GitHub App** — Create a managed GitHub App registration for one Home or Team owner.
+**Create managed GitHub App** — Create a managed GitHub App registration for one Home or Team owner. A person enters its keys on the GitHub App page in the Home or Team settings.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `cli`, `api`.
 
 ### Input guidance
 
@@ -11233,13 +11233,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `identity.githubApps.update`
 
-**Update managed GitHub App** — Update a managed GitHub App registration and rotate its write-only secrets.
+**Update managed GitHub App** — Update a managed GitHub App registration and rotate its write-only secrets. A person enters its keys on the GitHub App page in the Home or Team settings.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `cli`, `api`.
 
 ### Input guidance
 
@@ -16400,13 +16400,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `plugin.webhook.endpoint.credential.configure`
 
-**Configure webhook credential** — Manage one Account-owned webhook endpoint through the canonical Webhook ingress owner.
+**Configure webhook credential** — Set the signing secret of one Account-owned webhook endpoint. A person enters it in Settings &gt; Plugins &gt; Webhooks.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `cli`, `api`.
 
 ### Input guidance
 
@@ -16462,13 +16462,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `plugin.webhook.endpoint.credential.rotate`
 
-**Rotate webhook credential** — Manage one Account-owned webhook endpoint through the canonical Webhook ingress owner.
+**Rotate webhook credential** — Set the signing secret of one Account-owned webhook endpoint. A person enters it in Settings &gt; Plugins &gt; Webhooks.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+- Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `cli`, `api`.
 
 ### Input guidance
 
@@ -29259,7 +29259,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `teams.members.add`
 
-**Add Team member** — Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin waits until an owner approves the seat under Seats in the Team's settings, where the price is shown.
+**Add Team member** — Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin is added once the seat is confirmed. The request is listed under Seats in the Team's settings.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `deferred` flow.
@@ -29401,7 +29401,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `teams.members.reactivate`
 
-**Reactivate Team member** — Lift a suspension and restore that membership's access. If that needs a new paid seat, it waits until an owner approves it under Seats in the Team's settings, where the price is shown.
+**Reactivate Team member** — Lift a suspension and restore that membership's access. If that needs a new paid seat, it takes effect once that seat is confirmed. The request is listed under Seats in the Team's settings.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `deferred` flow.
@@ -29436,7 +29436,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `teams.members.role.set`
 
-**Set Team member role** — Change one member's Team role. The Team refuses to strand its final active owner. A role that needs a new paid seat waits until an owner approves it under Seats in the Team's settings, where the price is shown.
+**Set Team member role** — Change one member's Team role. The Team refuses to strand its final active owner. A role that needs a new paid seat takes effect once that seat is confirmed. The request is listed under Seats in the Team's settings.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `deferred` flow.
