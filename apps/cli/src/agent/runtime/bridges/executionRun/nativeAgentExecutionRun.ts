@@ -1467,7 +1467,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     function readActiveTurnAdmissionWitness(): AgentInvocationTurnAdmissionWitness | null {
         if (terminal || disposed) return null;
         const conversation = nativeRuntime?.kind === 'conversation' ? nativeRuntime.conversation : undefined;
-        if (conversation) return conversation.readActiveTurnAdmissionWitness();
+        if (conversation) return conversation.readActiveTurnAdmissionWitness?.() ?? null;
         const activeInputTurn = turnInteraction.read();
         if (!activeInputTurn) return null;
         return {
