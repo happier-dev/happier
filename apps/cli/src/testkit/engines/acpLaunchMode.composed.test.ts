@@ -269,6 +269,37 @@ it.each([
     } finally { await session.dispose(); }
   }, undefined, ['default', 'plan']));
 
+it('applies the saved permission in Qwen after approving a plan', () =>
+  withQwenEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Make a plan');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      await vendor.replay!([planRequests.qwen]);
+      await answerPlan(session, 'approved');
+      await vendor.replay!([]);
+      await vendor.finishTurn();
+      await session.outcome();
+      expect(session.readMetadata()?.sessionModeOverrideV1?.modeId).toBeNull();
+
+      const steps = [
+        { text: 'Continue the draft', permissionMode: undefined, expected: 'default' },
+        { text: 'Read the draft', permissionMode: 'read-only', expected: 'plan' },
+        { text: 'Revise the draft', permissionMode: 'yolo', expected: 'yolo' },
+      ] as const;
+      for (const [index, { text, permissionMode, expected }] of steps.entries()) {
+        if (permissionMode) {
+          expect(await session.updateConfiguration({ permissionMode })).toMatchObject({ status: 'applied' });
+        }
+        await session.send(text);
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(index + 2));
+        expect.soft(vendor.prompts[index + 1]?.mode, text).toBe(expected);
+        await vendor.finishTurn();
+        await session.outcome();
+      }
+    } finally { await session.dispose(); }
+  }, undefined, ['default', 'plan', 'yolo']));
+
 it('keeps a newer Plan selection after an earlier Qwen plan is approved', () =>
   withQwenEngine(async engine => {
     const { vendor } = engine;

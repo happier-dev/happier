@@ -12,6 +12,7 @@ import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports
 import { PluginAgentAcpTransportSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
+import { resolveCausalPermissionMode } from '@/agent/permissions/causalPermissionMode';
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import type { PluginAgentAcpTransport } from '@happier-dev/protocol';
 import { AgentLaunchEnvironmentV1Schema, AgentRuntimeDiagnosticDataV1Schema, AgentRuntimeJsonValueV1Schema, AgentSessionConfigurationSnapshotV1Schema, AgentSessionConfigurationUpdateV1Schema, AgentSessionProviderCheckpointV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -2732,6 +2733,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
 
     const nextConfiguration = mergeConfigurationSnapshot(previous, update);
+    if (!applyOptions?.initial && modeChanged && update.mode.value === null && activeTurn) {
+      const context = readTurnPermissionContext(activeTurn);
+      if (context.causalPermissionAuthority) {
+        const savedIntent = nextConfiguration.permissionIntent.value ?? 'default';
+        const effective = resolveCausalPermissionMode({ currentPermissionMode: savedIntent, context });
+        if (!effective.ok || effective.effectiveMode !== savedIntent) {
+          // Keep the native override until the pending update is retried at the turn boundary.
+          return { status: 'rejected', diagnostic: diagnostic('acp_turn_already_active') };
+        }
+      }
+    }
     const toolListRefusal = permissionChanged
       ? readToolListRefusal(request.configuration, nextConfiguration.permissionIntent.value, permissionMapping) : null;
     if (toolListRefusal) return { status: 'rejected', diagnostic: diagnostic(toolListRefusal.code, toolListRefusal.message) };

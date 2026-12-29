@@ -9,7 +9,7 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
   session: { getMetadataSnapshot: () => Metadata | null };
   runtime: { setSessionMode: (modeId: string) => Promise<RuntimeConfigUpdateOutcomeV1 | void> };
   isStarted: () => boolean;
-  resolveClearModeId?: (updatedAt: number) => string | undefined;
+  applyModeClear?: (updatedAt: number) => Promise<RuntimeConfigUpdateOutcomeV1 | void> | undefined;
 }>): {
   syncFromMetadata: () => void;
   flushPendingAfterStart: () => Promise<void>;
@@ -26,8 +26,15 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
     if (!params.isStarted()) return Promise.resolve();
 
     const next = pending;
-    const runtimeModeId = next.modeId.trim() ? next.modeId : params.resolveClearModeId?.(next.updatedAt);
-    if (!runtimeModeId) {
+    if (next.updatedAt <= lastAppliedUpdatedAt) {
+      pending = null;
+      return Promise.resolve();
+    }
+
+    const update = next.modeId.trim()
+      ? params.runtime.setSessionMode(next.modeId)
+      : params.applyModeClear?.(next.updatedAt);
+    if (!update) {
       lastAppliedUpdatedAt = next.updatedAt;
       if (pending && pending.updatedAt <= lastAppliedUpdatedAt) pending = null;
       return Promise.resolve();
@@ -37,14 +44,10 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
       next.updatedAt === lastAttemptedUpdatedAt
         ? lastAttemptNumber + 1
         : 1;
-    if (next.updatedAt <= lastAppliedUpdatedAt) {
-      pending = null;
-      return Promise.resolve();
-    }
     lastAttemptedUpdatedAt = next.updatedAt;
     lastAttemptNumber = attempt;
     logger.debug('[SessionModeOverrideSync] Applying session mode override', {
-      modeId: runtimeModeId,
+      modeId: next.modeId || null,
       updatedAt: next.updatedAt,
       attempt,
     });
@@ -56,8 +59,7 @@ export function createSessionModeOverrideSynchronizer(params: Readonly<{
         attempt,
       });
     };
-    applyingPromise = params.runtime
-      .setSessionMode(runtimeModeId)
+    applyingPromise = update
       .then((outcome) => {
         if (!isRuntimeConfigUpdateOutcomeApplied(outcome)) {
           reportNotApplied();

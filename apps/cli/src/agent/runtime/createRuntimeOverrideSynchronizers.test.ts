@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises';
 
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
-import { createRuntimeOverrideSynchronizers } from './createRuntimeOverrideSynchronizers';
+import { createRuntimeOverrideSynchronizers, createRuntimeOverrideTarget } from './createRuntimeOverrideSynchronizers';
 import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 
 describe('createRuntimeOverrideSynchronizers', () => {
@@ -95,6 +95,60 @@ describe('createRuntimeOverrideSynchronizers', () => {
 
     expect(setPermissionMode).toHaveBeenCalledTimes(1);
     expect(setPermissionMode).toHaveBeenCalledWith('yolo');
+  });
+
+  it('applies the saved permission together with the ACP Mode clear when both are pending', async () => {
+    const calls: unknown[] = [];
+    const session = { getMetadataSnapshot: () => createTestMetadata({
+      flavor: 'qwen',
+      sessionModeOverrideV1: { v: 1, modeId: null, updatedAt: 41 },
+      permissionMode: 'read-only',
+      permissionModeUpdatedAt: 42,
+    }) };
+    const sync = createRuntimeOverrideSynchronizers({
+      agentTargetKey: 'backend:qwen',
+      session,
+      runtime: createRuntimeOverrideTarget({
+        runtime: { updateSessionRuntimeConfig: async (update) => { calls.push(update); } },
+        transitionModelSelection: async () => { throw new Error('This test does not change models'); },
+      }),
+      isStarted: () => true,
+    });
+
+    sync.syncFromMetadata();
+    await sync.flushPendingAfterStart();
+    expect(calls).toEqual([{ permissionMode: 'read-only', modeId: null }]);
+  });
+
+  it.each([
+    { code: 'acp_permission_intent_unsupported', additionalAttempts: 1 },
+    { code: 'acp_configuration_clear_unsupported', additionalAttempts: 0 },
+  ])('handles the ACP Mode clear outcome $code', async ({ code, additionalAttempts }) => {
+    let advertisedModeAvailable = false;
+    const updateSessionRuntimeConfig = vi.fn(async (): Promise<RuntimeConfigUpdateOutcomeV1> => advertisedModeAvailable
+      ? { status: 'applied', timing: 'current_window' }
+      : { status: 'unsupported', diagnostic: { code, severity: 'error' } });
+    const sync = createRuntimeOverrideSynchronizers({
+      agentTargetKey: 'backend:gemini',
+      session: { getMetadataSnapshot: () => createTestMetadata({
+        flavor: 'gemini', sessionModeOverrideV1: { v: 1, modeId: null, updatedAt: 41 },
+      }) },
+      runtime: createRuntimeOverrideTarget({
+        runtime: { updateSessionRuntimeConfig },
+        transitionModelSelection: async () => { throw new Error('This test does not change models'); },
+      }),
+      isStarted: () => true,
+    });
+
+    sync.syncFromMetadata();
+    await sync.flushPendingAfterStart();
+    expect(updateSessionRuntimeConfig).toHaveBeenCalledWith({ modeId: null });
+    const unavailableAttempts = updateSessionRuntimeConfig.mock.calls.length;
+
+    advertisedModeAvailable = true;
+    sync.syncFromMetadata();
+    await sync.flushPendingAfterStart();
+    expect(updateSessionRuntimeConfig).toHaveBeenCalledTimes(unavailableAttempts + additionalAttempts);
   });
 
   it('applies metadata model overrides before model-scoped config options', async () => {

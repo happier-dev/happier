@@ -552,6 +552,8 @@ function writePublicComposerAgent(dir: string): string {
             && request.id === (scenario === 'retained-run-permission' ? 'retained-permission-' + retainedPromptCount : 'permission-1')) {
             if (scenario === 'retained-run-permission') {
               appendFileSync(process.env.PUBLIC_ACP_MEDIA_PATH + '.permissions', JSON.stringify(request.result) + '\\n');
+            } else if (scenario === 'permission-mode-clear') {
+              update(permissionSession, JSON.stringify({ ...request.result, selectedMode }));
             } else {
               update(permissionSession, JSON.stringify(scenario.endsWith('-plan-review')
                 ? { ...request.result, planReviewCancelled } : request.result));
@@ -1759,7 +1761,10 @@ function writePublicComposerAgent(dir: string): string {
                 options: scenario === 'codebuddy-plan-review'
                   ? ${JSON.stringify(CODEBUDDY_PLAN_REVIEW_OPTIONS)} : ${JSON.stringify(KIMI_PLAN_REVIEW_OPTIONS)},
               } });
-            } else if (scenario === 'permission' || scenario === 'retained-run-permission') {
+            } else if (scenario === 'permission-mode-clear' && request.params.prompt[0].text === 'report mode') {
+              update(sessionId, JSON.stringify({ selectedMode }));
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'permission' || scenario === 'permission-mode-clear' || scenario === 'retained-run-permission') {
               permissionPrompt = request.id;
               permissionSession = sessionId;
               if (scenario === 'retained-run-permission') {
@@ -6140,6 +6145,72 @@ describe('createPublicAcpSession', () => {
           }),
         }));
       } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
+  it('applies the saved permission after the admitted input finishes', async () => {
+    await withTempDir('happier-public-acp-mode-clear-', async (dir) => {
+      const fixture = createFixture(dir, 'permission-mode-clear');
+      const configuration: NonNullable<AgentSessionOpenRequest['configuration']> = {
+        mode: { value: 'plan', updatedAtMs: 10 },
+        model: { value: null, updatedAtMs: 10 },
+        permissionIntent: { value: 'read-only', updatedAtMs: 10 },
+        options: {},
+      };
+      const session = await createPublicAcpSession({
+        kind: 'create', sessionId: 'host-mode-clear', cwd: dir, configuration,
+      }, {
+        ...fixture.options,
+        definition: {
+          mcp: { policy: 'drop' },
+          permissionModeMapping: { 'read-only': 'ask', yolo: 'bypass', plan: 'plan' },
+        },
+      }, fixture.dependencies);
+      const held = Promise.withResolvers<void>();
+      const respond = fixture.requestInteraction.getMockImplementation()!;
+      fixture.requestInteraction.mockImplementationOnce(async (request, options) => {
+        await held.promise;
+        return respond(request, options);
+      });
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      const saved = { ...configuration, permissionIntent: { value: 'yolo', updatedAtMs: 20 } } as const;
+      const clear = { ...saved, mode: { value: null, updatedAtMs: 30 } };
+      try {
+        const sending = session.send({
+          inputIds: ['input-while-planning'],
+          input: { text: 'Review the draft' },
+          delivery: { kind: 'newTurn', turnId: 'turn-while-planning' },
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+        });
+        await vi.waitFor(() => expect(fixture.requestInteraction).toHaveBeenCalledOnce());
+        await expect(session.updateConfiguration?.(saved)).resolves.toEqual({
+          status: 'applied', changed: ['permissionIntent'],
+        });
+        await expect.soft(session.updateConfiguration?.(clear)).resolves.toMatchObject({
+          status: 'rejected', diagnostic: { code: 'acp_turn_already_active' },
+        });
+        held.resolve();
+        await expect(sending).resolves.toEqual({ status: 'admitted' });
+        await collectUntil(events, 'turn-complete');
+        expect.soft(events).toContainEqual(expect.objectContaining({
+          kind: 'message-delta', turnId: 'turn-while-planning', text: expect.stringContaining('"selectedMode":"plan"'),
+        }));
+
+        await expect(session.updateConfiguration?.(clear)).resolves.toEqual({ status: 'applied', changed: ['mode'] });
+        await expect(session.send({
+          inputIds: ['input-after-plan'],
+          input: { text: 'report mode' },
+          delivery: { kind: 'newTurn', turnId: 'turn-after-plan' },
+        })).resolves.toEqual({ status: 'admitted' });
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+          kind: 'message-delta', turnId: 'turn-after-plan', text: expect.stringContaining('"selectedMode":"bypass"'),
+        })));
+      } finally {
+        held.resolve();
         subscription.dispose();
         await session.dispose();
       }
