@@ -1026,6 +1026,7 @@ export type WorkflowsActionResultById = {
                 executionTarget: ActionDtoShape_627c596a8b055992;
                 approvalProfileSource?: 'outside_start' | 'step' | 'trigger' | 'workflow' | undefined;
                 automaticDeploymentOwner?: ActionDtoShape_7329bd0273040256;
+                automaticDeploymentSourceOwner?: ActionDtoShape_7329bd0273040256;
                 participant?: ActionDtoShape_84cf2fb108611bda;
                 role?: undefined | {
                     name: string;
@@ -1251,6 +1252,7 @@ export type WorkflowsActionResultById = {
                 executionTarget: ActionDtoShape_627c596a8b055992;
                 approvalProfileSource?: 'outside_start' | 'step' | 'trigger' | 'workflow' | undefined;
                 automaticDeploymentOwner?: ActionDtoShape_7329bd0273040256;
+                automaticDeploymentSourceOwner?: ActionDtoShape_7329bd0273040256;
                 participant?: ActionDtoShape_84cf2fb108611bda;
                 role?: undefined | {
                     name: string;
@@ -1472,6 +1474,7 @@ export type WorkflowsActionResultById = {
                 executionTarget: ActionDtoShape_627c596a8b055992;
                 approvalProfileSource?: 'outside_start' | 'step' | 'trigger' | 'workflow' | undefined;
                 automaticDeploymentOwner?: ActionDtoShape_7329bd0273040256;
+                automaticDeploymentSourceOwner?: ActionDtoShape_7329bd0273040256;
                 participant?: ActionDtoShape_84cf2fb108611bda;
                 role?: undefined | {
                     name: string;

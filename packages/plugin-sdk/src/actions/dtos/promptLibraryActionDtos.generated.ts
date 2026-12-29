@@ -143,6 +143,7 @@ export type PromptLibraryActionResultById = {
             tags: string[];
             favorite: boolean;
             updatedAtMs: number;
+            ownerDisplayName?: string | undefined;
         }[];
     };
     readonly "prompts.stack.update": {
