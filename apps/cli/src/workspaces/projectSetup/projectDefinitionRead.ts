@@ -1,11 +1,11 @@
 import type { ProjectDefinitionInspectRead, ProjectDefinitionInspectOutput, ProjectManifestInspectionSnapshot } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { ProjectDefinitionDetectionV1, ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { resolveProjectDefinitionV1, type ProjectEffectiveDefinitionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
 import type { PendingProjectSharedSetupInput } from './projectEffectiveDefinition';
+import { projectNativeSourceKey } from './projectNativeSourceKey';
 
 /** All query projections select from the same fresh discovery; they never decide readiness or execution. */
-export function selectProjectDefinitionRead(definition: ProjectManifestInspectionSnapshot, detection: ProjectDefinitionDetectionV1,
+export function selectProjectDefinitionRead(root: string, definition: ProjectManifestInspectionSnapshot, detection: ProjectDefinitionDetectionV1,
     read: ProjectDefinitionInspectRead = { kind: 'scripts' },
     effectiveDefinition?: ProjectEffectiveDefinitionV1,
     pendingSharedSetup?: PendingProjectSharedSetupInput) {
@@ -17,8 +17,8 @@ export function selectProjectDefinitionRead(definition: ProjectManifestInspectio
         ...Object.values(manifest.scripts ?? {}).map(declaration => declaration.source),
         ...Object.values(manifest.services ?? {}).map(declaration => declaration.source),
         ...(manifest.workspace?.setup ?? []),
-    ].map(createCanonicalJsonSigningInput) : []);
-    const offers = read.kind === 'scripts' ? detection.entries.filter(entry => !declaredSources.has(createCanonicalJsonSigningInput(entry.source)))
+    ].flatMap(source => source.kind === 'command' ? [] : [projectNativeSourceKey(root, source)]) : []);
+    const offers = read.kind === 'scripts' ? detection.entries.filter(entry => !declaredSources.has(projectNativeSourceKey(root, entry.source)))
         : detection.entries;
     const files = new Map<string, NonNullable<ProjectDefinitionInspectOutput['detectionSummary']>['files'][number]>();
     const groups = new Map<string, ProjectDefinitionDetectionV1['entries']>();

@@ -68,9 +68,8 @@ const WINDOWS_NETSTAT_TCP_STATES: ReadonlySet<string> = new Set([
  * socket reports.
  */
 function isNetstatListeningRow(state: string | undefined, foreignAddress: string | undefined): boolean {
-    const token = state?.toUpperCase();
-    if (token === 'LISTENING') return true;
-    if (token && WINDOWS_NETSTAT_TCP_STATES.has(token)) return false;
+    if (state === 'LISTENING') return true;
+    if (state && WINDOWS_NETSTAT_TCP_STATES.has(state)) return false;
     const foreign = foreignAddress ? splitHostPort(foreignAddress) : null;
     return foreign?.port === 0;
 }
@@ -95,10 +94,13 @@ export function parseWindowsNetstatTcpListeners(output: string): LocalServiceLis
         const local = parseWindowsLocalAddress(localAddress);
         if (!local) continue;
         const foreignAddress = columns[2];
-        const state = columns[3];
-        const rawPid = columns[4];
+        const state = columns[3]?.toUpperCase();
+        if (isNetstatListeningRow(state, foreignAddress)) {
+            const pid = parsePositiveInteger(columns[4]);
+            listeners.push({ address: local.address, port: local.port, protocol: 'tcp', ...(pid ? { pid } : {}) });
+            continue;
+        }
         if (state) {
-            const upperState = state.toUpperCase();
             let stats = statsByPort.get(local.port);
             if (!stats) {
                 stats = {
@@ -109,10 +111,10 @@ export function parseWindowsNetstatTcpListeners(output: string): LocalServiceLis
                 };
                 statsByPort.set(local.port, stats);
             }
-            if (!WINDOWS_NETSTAT_TCP_STATES.has(upperState)) {
+            if (!WINDOWS_NETSTAT_TCP_STATES.has(state)) {
                 stats.hasUnknownState = true;
                 stats.unknownStateAddresses.add(local.address);
-            } else if (upperState === 'ESTABLISHED') {
+            } else if (state === 'ESTABLISHED') {
                 stats.totalEstablished += 1;
                 stats.establishedByAddress.set(
                     local.address,
@@ -120,14 +122,6 @@ export function parseWindowsNetstatTcpListeners(output: string): LocalServiceLis
                 );
             }
         }
-        if (!isNetstatListeningRow(state, foreignAddress)) continue;
-        const pid = parsePositiveInteger(rawPid);
-        listeners.push({
-            address: local.address,
-            port: local.port,
-            protocol: 'tcp',
-            ...(pid ? { pid } : {}),
-        });
     }
     return listeners.map(listener => {
         if (listener.pid === undefined) {

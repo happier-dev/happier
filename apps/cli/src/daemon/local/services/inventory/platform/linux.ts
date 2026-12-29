@@ -253,14 +253,14 @@ export async function readLinuxLocalServiceListeners(boundary: LinuxProcfsBounda
             boundary.readFile(joinProcPath(procRoot, 'net', 'tcp6'), 'utf8').catch((error: unknown) => {
                 // Linux omits this table when IPv6 is unavailable; I/O and permission
                 // failures must reach the scan's nonauthoritative failure result.
-                if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return '';
+                if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return null;
                 throw error;
             }),
             boundary.listenerOwnerPids === undefined ? boundary.readdir(procRoot) : [],
         ]);
         const rows = [
             ...parseProcNetTcpRows(String(tcp4), 'ipv4'),
-            ...parseProcNetTcpRows(String(tcp6), 'ipv6'),
+            ...(tcp6 === null ? [] : parseProcNetTcpRows(String(tcp6), 'ipv6')),
         ];
         const pids = boundary.listenerOwnerPids ?? procEntries
             .map(parseNumericPid)
@@ -274,7 +274,7 @@ export async function readLinuxLocalServiceListeners(boundary: LinuxProcfsBounda
             now,
         });
         const listeners = attachListenerPids(rows, owners.inodeToPid, !owners.deadlineExceeded
-            && String(tcp4).includes('local_address') && String(tcp6).includes('local_address'));
+            && String(tcp4).includes('local_address') && (tcp6 === null || String(tcp6).includes('local_address')));
 
         const diagnostics: LocalServiceInventoryDiagnostic[] = owners.deadlineExceeded
             ? [{

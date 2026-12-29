@@ -48,6 +48,7 @@ import { createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocat
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { MANAGED_SERVICE_NUMERIC_CONTRACT } from '@/plugins/runtime/invocation/services/managedServiceSpecNormalization';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
+import { getHostWorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
 import { discoverLocalServiceRunTargets } from './runTargets';
 import { createProjectServiceDeclarationStarter } from './projectDeclarations';
 import { createLocalServicesDaemonRuntime } from '../runtime';
@@ -2461,6 +2462,33 @@ describe('accepted Project Service declaration starter', () => {
             ]);
         });
     }
+
+    it('starts a Project service with the current port declaration after discovery', async () => {
+        const script = 'require("node:net").createServer().listen(Number(process.env.PORT), "127.0.0.1", () => { '
+            + 'require("node:fs").writeFileSync("service-ports.json", JSON.stringify([process.env.PORT, process.env.HAPPIER_WORKTREE_PORT_1])); });';
+        const f = await fixture(false, { kind: 'command', command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}` });
+        onTestFinished(async () => { await getHostWorktreePortsOwner().release({ rootPath: f.root }); });
+        const writePorts = (slots: number) => writeFile(join(f.root, '.happier/project.json'), JSON.stringify({
+            ...f.manifest, worktreePorts: { enabled: true, slots },
+            services: { worker: { ...f.manifest.services!.worker, runtime: { primary: true } } },
+        }));
+        await writePorts(1);
+        const snapshot = await f.routes.getSnapshot({ workspaceRoot: f.root });
+        expect(snapshot.worktreePorts?.declaredSlots).toBe(1);
+
+        await writePorts(2);
+        const review = await f.selectStart();
+        expect(review.reviewedEffectDigest).toEqual(expect.any(String));
+        expect(await f.routes.startTarget!({ ...f.request, expectedEffectDigest: review.reviewedEffectDigest }, f.ingress, f.context))
+            .toMatchObject({ status: 'succeeded' });
+        const outputPath = join(f.root, 'service-ports.json');
+        await expect.poll(async () => {
+            try { return JSON.parse(await readFile(outputPath, 'utf8')); }
+            catch { return null; }
+        }).toEqual([expect.stringMatching(/^[1-9]\d*$/), expect.stringMatching(/^[1-9]\d*$/)]);
+        const [primary, secondary] = JSON.parse(await readFile(outputPath, 'utf8'));
+        expect(primary).not.toBe(secondary);
+    });
 
     it.each(['ordinary', 'long_unicode'] as const)('emits registered launcher/Start/Stop outputs from real declaration discovery and supervision (%s)', async kind => {
         const script = `setInterval(() => {}, 1000); /* ${kind === 'long_unicode' ? '界🚀'.repeat(700) : 'service'} */`;

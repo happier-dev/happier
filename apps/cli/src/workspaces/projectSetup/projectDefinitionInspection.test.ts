@@ -13,7 +13,7 @@ it('projects shared-only commands without inventing a repository file', () => {
     const definition = { basis: { kind: 'absent' as const }, document: null };
     const effectiveDefinition = { effectiveManifest: { version: 1 as const,
         scripts: { shared: { source: { kind: 'command' as const, command: 'echo shared' } } } }, origins: [] };
-    const selected = selectProjectDefinitionRead(definition, {
+    const selected = selectProjectDefinitionRead(process.cwd(), definition, {
         entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [],
     }, { kind: 'scripts' }, effectiveDefinition);
     expect(selected.definition).toEqual(definition);
@@ -41,7 +41,7 @@ describe('inspectProjectDefinitions', () => {
         expect(detected.observedAtMs).toEqual(expect.any(Number));
         expect(detected).toMatchObject({ rootFiles: { dockerfile: 'present', compose: 'absent' } });
         expect(await inspectProjectDefinitionFiles(root, [{ file: 'compose.yaml' }])).toMatchObject({ rootFiles: { dockerfile: 'unknown', compose: 'unknown' } });
-        const read = selectProjectDefinitionRead({ basis: { kind: 'absent' }, document: null }, detected, { kind: 'applications' });
+        const read = selectProjectDefinitionRead(root, { basis: { kind: 'absent' }, document: null }, detected, { kind: 'applications' });
         const applicationFacts = ProjectDefinitionDetectionV1Schema.parse(read.detection);
         expect(applicationFacts).toMatchObject({ rootFiles: { dockerfile: 'present', compose: 'absent' }, environmentExample: 'present' });
         expect(JSON.stringify(applicationFacts)).not.toContain('example-value');
@@ -51,7 +51,7 @@ describe('inspectProjectDefinitions', () => {
     });
     it('projects one observed static output directory and leaves an ambiguous checkout for the person to choose', async () => {
         const root = await fixture({ 'site/index.html': '<p>Field Guide</p>', 'README.md': 'Private notes' });
-        const inspect = async () => selectProjectDefinitionRead({ basis: { kind: 'absent' }, document: null },
+        const inspect = async () => selectProjectDefinitionRead(root, { basis: { kind: 'absent' }, document: null },
             await inspectProjectDefinitions(root, { preparationFacts: true }), { kind: 'applications' });
         expect(ProjectDefinitionDetectionV1Schema.parse((await inspect()).detection)).toMatchObject({ staticOutputDirectory: 'site' });
         await mkdir(join(root, 'docs'));
@@ -65,7 +65,7 @@ describe('inspectProjectDefinitions', () => {
             private: { healthcheck: { test: ['CMD', 'curl', 'http://example.test/secret'] } },
             outputOnly: { healthcheck: { test: ['CMD', 'curl', '--output', 'http://localhost/not-a-request'] } },
         } }) });
-        const read = selectProjectDefinitionRead({ basis: { kind: 'absent' }, document: null },
+        const read = selectProjectDefinitionRead(root, { basis: { kind: 'absent' }, document: null },
             await inspectProjectDefinitions(root, { preparationFacts: true }), { kind: 'applications' });
         const facts = ProjectDefinitionDetectionV1Schema.parse(read.detection);
         expect(facts).toMatchObject({ environmentExample: 'absent', healthPath: '/healthz' });
@@ -74,7 +74,7 @@ describe('inspectProjectDefinitions', () => {
             api: { healthcheck: { test: ['CMD', 'curl', 'http://localhost/one'] } },
             worker: { healthcheck: { test: ['CMD', 'curl', 'http://localhost/two'] } },
         } }));
-        const ambiguous = selectProjectDefinitionRead({ basis: { kind: 'absent' }, document: null },
+        const ambiguous = selectProjectDefinitionRead(root, { basis: { kind: 'absent' }, document: null },
             await inspectProjectDefinitions(root, { preparationFacts: true }), { kind: 'applications' });
         expect(ProjectDefinitionDetectionV1Schema.parse(ambiguous.detection).healthPath).toBeUndefined();
     });
@@ -84,7 +84,7 @@ describe('inspectProjectDefinitions', () => {
             'worker/package.json': JSON.stringify({ scripts: { start: 'PORT=${PORT} node worker.js' } }),
         });
         const detection = await inspectProjectDefinitions(root);
-        const read = selectProjectDefinitionRead({ basis: { kind: 'absent' }, document: null }, detection, { kind: 'applications' });
+        const read = selectProjectDefinitionRead(root, { basis: { kind: 'absent' }, document: null }, detection, { kind: 'applications' });
         const projected = ProjectDefinitionDetectionV1Schema.parse(read.detection);
         expect(projected).toMatchObject({ applications: [
             { file: 'package.json', framework: 'next', runtime: { name: 'node', version: '>=20' },

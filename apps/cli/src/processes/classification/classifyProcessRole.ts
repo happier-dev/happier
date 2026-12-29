@@ -15,6 +15,13 @@ export type LocalServiceProcessClassification = Readonly<{
 export type ProcessRole = 'agent' | 'tool_shell' | 'test_runner' | 'type_checker' | 'dev_server'
     | 'language_server' | 'mcp_server' | 'browser' | 'database';
 
+// Process observations render paths with either separator, and may quote paths containing spaces.
+const commandPath = (basename: string) => String.raw`(?:"(?:[^"]*[\\/])?${basename}"|'(?:[^']*[\\/])?${basename}'|(?:[^\s"']*[\\/])?${basename})`;
+const VITE_COMMAND_PATTERN = new RegExp(
+    String.raw`^\s*(?:${commandPath(String.raw`(?:node|bunx?|npx|pnpm|yarn|npm)(?:\.(?:exe|cmd|[cm]?js))?`)}\s+(?:(?:exec|dlx|x|run|--?\S+)\s+)*)?${commandPath(String.raw`vite(?:\.(?:[cm]?js|cmd|exe))?`)}(?=\s|$)`,
+    'iu',
+);
+
 const DEV_SERVER_PATTERNS: readonly Readonly<{
     kind: string;
     displayName: string;
@@ -22,7 +29,7 @@ const DEV_SERVER_PATTERNS: readonly Readonly<{
     pattern: RegExp;
     signal: string;
 }>[] = Object.freeze([
-    { kind: 'vite', displayName: 'Vite', confidence: 'high', pattern: /\bvite(?:\.js)?\b/i, signal: 'command:vite' },
+    { kind: 'vite', displayName: 'Vite', confidence: 'high', pattern: VITE_COMMAND_PATTERN, signal: 'command:vite' },
     { kind: 'next', displayName: 'Next.js', confidence: 'high', pattern: /\bnext\s+dev\b/i, signal: 'command:next' },
     { kind: 'nuxt', displayName: 'Nuxt', confidence: 'high', pattern: /\bnuxt\b/i, signal: 'command:nuxt' },
     { kind: 'astro', displayName: 'Astro', confidence: 'high', pattern: /\bastro\b/i, signal: 'command:astro' },

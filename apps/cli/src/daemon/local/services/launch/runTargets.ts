@@ -10,7 +10,7 @@ import type { ProjectEffectiveDefinitionV1 } from '@happier-dev/protocol/workspa
 import { readProjectWorktreePortSlotsV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import { inspectProjectDefinitions, inspectProjectDefinitionFiles, NATIVE_PROJECT_DEFINITION_FILES } from '@/workspaces/projectSetup/nativeDefinitionInspection';
 import { collectNativePackageDirectories, readNativePackage, resolveNativePackageManager, type NativePackageManager } from '@/workspaces/projectSetup/nativePackageScripts';
-import { projectNativeSourceKey } from '@/workspaces/projectSetup/projectNativeResolution';
+import { projectNativeSourceKey } from '@/workspaces/projectSetup/projectNativeSourceKey';
 import { isWorkspacePathWithin, matchWorkspaceAssociation } from '../inventory/provenance';
 
 export type LocalServicePackageManager = NativePackageManager;

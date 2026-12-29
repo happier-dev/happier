@@ -18,7 +18,7 @@ it.each(reads)('retains authored origins for the $kind consumer without a reposi
             { path: ['scripts', 'build'], layer: 'personal', overridden: false },
         ],
     };
-    const selected = selectProjectDefinitionRead({ basis: { kind: 'absent' }, document: null }, {
+    const selected = selectProjectDefinitionRead(process.cwd(), { basis: { kind: 'absent' }, document: null }, {
         entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [],
     }, read, effective);
     expect(selected.effectiveDefinition.effectiveManifest?.scripts?.build).toEqual(effective.effectiveManifest?.scripts?.build);
@@ -28,7 +28,7 @@ it.each(reads)('retains authored origins for the $kind consumer without a reposi
 
 it('passes an unaccepted Source setup through the fallback definition reader', () => {
     const setup = { sourceId: 'source', contentRevision: { headerVersion: 1, bodyVersion: 2 }, digest: 'a'.repeat(64) };
-    const selected = selectProjectDefinitionRead({ basis: { kind: 'absent' }, document: null }, {
+    const selected = selectProjectDefinitionRead(process.cwd(), { basis: { kind: 'absent' }, document: null }, {
         entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [],
     }, { kind: 'scripts' }, undefined, {
         source: { id: 'source', name: 'Acme dev setup' }, setup,

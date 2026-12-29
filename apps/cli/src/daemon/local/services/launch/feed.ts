@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionOperationSnapshotV1, LocalServiceLauncherSnapshotV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol';
 import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -217,6 +218,7 @@ export function createLocalServiceLauncherFeed(
     input: CreateLocalServiceLauncherFeedInput,
 ): LocalServiceLauncherFeed & Readonly<{
     refreshRunTargets(workspaceRoots?: readonly string[], signal?: AbortSignal, options?: LocalServiceRunTargetDiscoveryOptions): Promise<void>;
+    getObservedWorktreePortDefinitions(): LocalServiceRunTargetDiscovery['worktreePortDefinitions'];
     resolveWorkspaceScope(request?: LocalServiceLauncherFeedSnapshotRequest): Promise<readonly string[] | undefined>;
 }> {
     const now = input.now ?? (() => Date.now());
@@ -261,10 +263,14 @@ export function createLocalServiceLauncherFeed(
                     ...next.filter(target => workspaceRoots.some(root => isWorkspacePathWithin(root, target.cwd))),
                 ] : next;
                 observedDeclarations = replaceObservation(observedDeclarations, declarations);
-                observedWorktreePortDefinitions = workspaceRoots ? [
+                const nextPortDefinitions = workspaceRoots ? [
                     ...observedWorktreePortDefinitions.filter(observed => !workspaceRoots.some(root => isWorkspacePathWithin(root, observed.rootPath))),
                     ...result.worktreePortDefinitions.filter(observed => workspaceRoots.some(root => isWorkspacePathWithin(root, observed.rootPath))),
-                ] : result.worktreePortDefinitions;
+                ] : [...result.worktreePortDefinitions];
+                nextPortDefinitions.sort((a, b) => a.rootPath.localeCompare(b.rootPath));
+                if (!isDeepStrictEqual(observedWorktreePortDefinitions, nextPortDefinitions)) {
+                    observedWorktreePortDefinitions = nextPortDefinitions;
+                }
                 for (const root of workspaceRoots ?? [undefined]) declarationScopes.add(root);
                 // A declarations-only read has no new observation of Workspace suggestions.
                 if (options?.includePackageScripts !== false) {
@@ -286,6 +292,7 @@ export function createLocalServiceLauncherFeed(
     });
     return {
         refreshRunTargets,
+        getObservedWorktreePortDefinitions: () => observedWorktreePortDefinitions,
         resolveWorkspaceScope,
         async getSnapshot(request, observedInventoryEntries) {
             const ownSession = request?.requesterManagedServices?.ownSession;

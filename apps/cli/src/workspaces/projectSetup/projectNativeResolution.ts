@@ -9,6 +9,7 @@ import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHando
 import { inspectProjectDefinitionFacts } from './nativeDefinitionInspection';
 import { collectNativeDiscoveryFiles, collectNativePackageDirectories, isNativeDefinitionRecord, parseNativePackage, resolveNativePackageManager, type NativePackage, type NativePackageManagerSelection } from './nativePackageScripts';
 import { createFloxServiceActivationArgs } from './floxServiceActivation';
+import { projectNativeSourceKey } from './projectNativeSourceKey';
 import { MANAGED_SERVICE_NUMERIC_CONTRACT } from '@/plugins/runtime/invocation/services/managedServiceSpecNormalization';
 
 export type ProjectNativeRefusal = Readonly<{ kind: 'refused'; reason: 'missing' | 'outside_root' | 'invalid' | 'dynamic_unsupported' | 'unavailable' | 'unsupported' | 'cancelled'; code: string; packageManagerVersion?: ProjectPackageManagerVersionV1 }>;
@@ -519,12 +520,6 @@ async function readExecutionInputs(root: string, files: readonly string[], execu
         inputs.push({ file: file.replaceAll('\\', '/'), hash: createHash('sha256').update(read.bytes).digest('hex') });
     }
     return inputs;
-}
-
-/** Native reference identity shared by passive imports and named Service discovery. */
-export function projectNativeSourceKey(root: string, source: ProjectNativeRefV1): string {
-    return JSON.stringify([source.kind, source.kind === 'native' ? source.tool : [source.adapter.pluginId, source.adapter.localId],
-        relative(resolve(root), resolve(root, source.file.replaceAll('\\', '/'))).replaceAll('\\', '/'), source.target]);
 }
 
 /** Passive import projection. It never probes versions or invokes plugin effect callbacks. */

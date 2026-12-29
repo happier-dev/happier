@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { createLocalServiceActionConfirmationNonceV1, type LocalServiceActionRequestV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { buildPluginHostedWebStaticAssetPreviewId } from '@happier-dev/protocol/plugins/ui';
 
 import { createLocalServicesDaemonRuntime } from './runtime';
 import {
@@ -2101,8 +2100,13 @@ describe('createLocalServicesDaemonRuntime', () => {
         });
     });
 
-    it('activates hosted-web static asset previews through the daemon-owned preview registry', async () => {
+    it('activates hosted-web static asset previews and retires a stopped listener when Home revocation fails', async ({ onTestFinished }) => {
         const server = previewServerBoundary();
+        const installedRoot = await mkdtemp(join(tmpdir(), 'happier-static-preview-'));
+        const assetDirectory = join(installedRoot, 'hosted-web', 'preview-web');
+        onTestFinished(() => rm(installedRoot, { recursive: true, force: true }));
+        await mkdir(assetDirectory, { recursive: true });
+        await writeFile(join(assetDirectory, 'index.html'), '<!DOCTYPE html><title>Preview</title>');
         const runtime = createLocalServicesDaemonRuntime({
             machineId: 'machine-a',
             accountId: 'account-a', previewServer: server.input,
@@ -2111,28 +2115,6 @@ describe('createLocalServicesDaemonRuntime', () => {
             startLoop: false,
             hostedWebStaticAssets: {
                 verifyArtifact: () => ({ ok: true }),
-                startServer: async (input) => {
-                    const previewId = buildPluginHostedWebStaticAssetPreviewId(input.preview);
-                    const previewResource = {
-                        previewId,
-                        sessionId: input.preview.sessionId,
-                        machineId: input.preview.machineId,
-                        owner: { kind: 'plugin' as const, id: input.preview.pluginId },
-                        target: { scheme: 'http' as const, host: '127.0.0.1', port: 51515 },
-                        initialPath: { pathname: '/', search: '' },
-                        display: { title: input.preview.title, addressLabel: '127.0.0.1:51515' },
-                        originMode: 'host' as const,
-                    };
-                    return {
-                        baseUrl: 'http://127.0.0.1:51515',
-                        endpoint: { scheme: 'http', host: '127.0.0.1', port: 51515 },
-                        previewResource,
-                        previewRegistration: await input.registerPreview?.(previewResource),
-                        stop: async () => {
-                            await input.unregisterPreview?.(previewId);
-                        },
-                    };
-                },
             },
         });
 
@@ -2142,7 +2124,7 @@ describe('createLocalServicesDaemonRuntime', () => {
             sessionId: 'session-a',
             machineId: 'machine-a',
             title: 'Preview web',
-            installedRoot: '/plugin/root/dist/happier-plugin-ui',
+            installedRoot,
             runtimeMode: {
                 kind: 'installedStaticAssets',
                 artifactId: 'preview-web',
@@ -2180,11 +2162,12 @@ describe('createLocalServicesDaemonRuntime', () => {
             },
         }];
 
+        onTestFinished(() => runtime.stop());
         const result = await runtime.syncHostedWebStaticAssets(contributions);
         expect(result).toMatchObject({ active: [expect.anything()], diagnostics: [] });
         // Explicit activation publishes the registration; observing a snapshot is read-only.
         expect(server.registrations.size).toBe(1);
-        expect([...runtime.previewRegistry.previewsById.values()][0]?.accessUrl).toBe('https://preview.example.test/');
+        expect([...runtime.previewRegistry.previewsById.values()][0]?.accessUrl).toMatch(/^https:\/\/preview\.example\.test\/\?/);
         expect(await runtime.syncHostedWebStaticAssets([])).toMatchObject({ active: [], diagnostics: [] });
         expect(listLocalServicePreviewResources(runtime.previewRegistry)).toEqual([]);
         expect(await runtime.syncHostedWebStaticAssets(contributions)).toMatchObject({ active: [expect.anything()], diagnostics: [] });
@@ -2210,6 +2193,22 @@ describe('createLocalServicesDaemonRuntime', () => {
         server.input.http.post = publish;
         expect(await runtime.syncHostedWebStaticAssets(contributions)).toMatchObject({ active: [expect.anything()], diagnostics: [] });
 
+        const preview = (await runtime.previewRoutes.getSnapshot()).previews[0]!;
+        const url = `http://127.0.0.1:${preview.resource.target.port}/`;
+        const fetchAsset = () => fetch(url, { headers: { connection: 'close' } });
+        const remove = server.input.http.delete;
+        server.input.http.delete = async () => { throw new Error('Home unavailable'); };
+        expect(await runtime.previewRoutes.revoke({ machineId: 'machine-a', previewId: preview.previewId })).toMatchObject({ ok: false });
+        expect((await runtime.previewRoutes.getSnapshot()).previews).toEqual([preview]);
+        expect(await (await fetchAsset()).text()).toContain('<title>Preview</title>');
+        expect(await runtime.syncHostedWebStaticAssets([])).toMatchObject({
+            active: [], diagnostics: [{ code: 'static_asset_server_stop_failed' }],
+        });
+        await expect(fetchAsset()).rejects.toThrow();
+        expect(await runtime.previewRoutes.getSnapshot()).toMatchObject({ resources: [], previews: [] });
+        expect(server.registrations.size).toBe(1);
+        server.input.http.delete = remove;
+        expect(await runtime.syncHostedWebStaticAssets(contributions)).toMatchObject({ active: [expect.anything()], diagnostics: [] });
         await runtime.stop();
         await expect(runtime.stopHostedWebStaticAssets()).resolves.toBeUndefined();
         expect(listLocalServicePreviewResources(runtime.previewRegistry)).toEqual([]);

@@ -44,6 +44,10 @@ function revision(value: MachineServiceWatchV1 | MachineServiceWatchesV1 | reado
 function sameWatch(left: MachineServiceWatchV1, right: MachineServiceWatchV1): boolean {
     return MachineServiceWatchesFieldV1.equal({ v: 1, watches: [left] }, { v: 1, watches: [right] });
 }
+function isRunningServiceState(state: MachineServiceRowV1['state']): boolean {
+    return state === 'running' || state === 'healthy' || state === 'unhealthy';
+}
+
 /** Projects and adopts through the incumbent registry/capture/supervisor owners.
  * Persisted intent is the only local state source; native observations remain on their handles. */
 export function createMachineServicesRuntime(input: Readonly<{
@@ -95,7 +99,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                 if (handle.kind === 'environment' && handle.readNativeRuntimeFacts?.()?.lastCopyChange) automatic = true;
                 const row = owner.machineServiceRows.read(handle);
                 // Running describes the process, failing describes its existing health verdict.
-                if (row.native ? row.native.phase === 'running' : row.state === 'healthy' || row.state === 'unhealthy') running++;
+                if (row.native ? row.native.phase === 'running' : isRunningServiceState(row.state)) running++;
                 if (row.health ? !row.health.expectedDown && (row.health.status === 'down' || row.health.status === 'degraded')
                     : row.state === 'unhealthy') failing++;
             }
@@ -458,7 +462,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                         const now = Date.now();
                         return { kind: 'snapshot', services: services.map(row => {
                             const usage = row.generation === null ? undefined : serviceUsage.get(row.generation);
-                            const running = row.state === 'running' || row.state === 'healthy' || row.state === 'unhealthy';
+                            const running = isRunningServiceState(row.state);
                             return { ...row, usage: running && usage && now < usage.sampledAt + MACHINE_SERVICE_USAGE_EXPIRY_MS
                                 ? usage : null };
                         }) };

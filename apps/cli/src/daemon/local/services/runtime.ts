@@ -33,6 +33,7 @@ import {
     createLocalServicePreviewRegistry,
     registerLocalServicePreview,
     refreshManagedLocalServicePreviewOccurrences,
+    unregisterLocalServicePreview,
     type LocalServicePreviewRegistry,
 } from './preview/registry';
 import { createLocalServicePreviewRoutes, type LocalServicePreviewRoutes } from './preview/routes';
@@ -374,9 +375,13 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
                 return registered;
             },
             unregisterPreview: async (previewId) => {
-                const result = await previewRoutes.revoke({ machineId: params.machineId, previewId });
-                if (!result.ok) {
-                    throw new Error(result.reasonCode);
+                try {
+                    const result = await previewRoutes.revoke({ machineId: params.machineId, previewId });
+                    if (!result.ok) throw new Error(result.reasonCode);
+                } catch (error) {
+                    // The static asset lifecycle closes the listener even if Home is unavailable.
+                    unregisterLocalServicePreview(previewRegistry, previewId);
+                    throw error;
                 }
             },
         })
@@ -731,6 +736,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         now,
     });
     let declarationObservationFailure: LocalServiceInventoryDiagnostic | undefined;
+    let publishedWorktreePortDefinitions = scannedLauncherFeed.getObservedWorktreePortDefinitions();
     const publishInventorySnapshot = async (
         snapshot?: Parameters<typeof inventoryRegistry.replaceSnapshot>[0],
         previewRegistrationChanged = false,
@@ -747,8 +753,11 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             snapshot?.entries ?? inventoryRegistry.readScannedEntries());
         // A registration's direct binding can change without changing a launcher
         // row (for example its initial path). Preview readers still need that wake.
-        const invalidate = previewRegistrationChanged || !isDeepStrictEqual(publishedLauncherTargets, launcher.targets);
+        const portDefinitions = scannedLauncherFeed.getObservedWorktreePortDefinitions();
+        const invalidate = previewRegistrationChanged || publishedWorktreePortDefinitions !== portDefinitions
+            || !isDeepStrictEqual(publishedLauncherTargets, launcher.targets);
         publishedLauncherTargets = launcher.targets;
+        publishedWorktreePortDefinitions = portDefinitions;
         // Only native scans replace listener facts. The registry's public snapshot
         // omits forgotten entries and cannot replace its retained scan authority.
         if (snapshot) {

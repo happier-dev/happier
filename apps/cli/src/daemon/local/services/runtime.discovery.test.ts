@@ -425,6 +425,39 @@ describe('Services declaration discovery demand', () => {
         } finally { cancellation.abort(); otherCancellation.abort(); await Promise.all([watch, otherWatch]); await runtime.stop(); await rm(root, { recursive: true, force: true }); }
     });
 
+    it('wakes a parked Workspace launcher watch when only its port declaration changes', async () => {
+        const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-services-port-watch-')));
+        await mkdir(join(root, '.happier'));
+        const path = join(root, '.happier/project.json');
+        const writePorts = (slots: number) => writeFile(path, JSON.stringify({ version: 1, worktreePorts: { enabled: true, slots } }));
+        await writePorts(1);
+        const runtime = createLocalServicesDaemonRuntime({ machineId: 'machine', startLoop: false,
+            inventoryEnabled: () => true, workspaceFacts: () => declaredWorkspaces([root]),
+            scan: async () => ({ listeners: [], processes: new Map(), workspaces: [], diagnostics: [] }) });
+        const cancellation = new AbortController();
+        let watch: Promise<unknown> | undefined;
+        try {
+            const baseline = await runtime.launcherRoutes.getSnapshot({ workspaceRoot: root });
+            expect(baseline.worktreePorts?.declaredSlots).toBe(1);
+            let result: Awaited<ReturnType<typeof runtime.inventoryRoutes.watchLauncherSnapshot>> | undefined;
+            watch = runtime.inventoryRoutes.watchLauncherSnapshot({
+                targets: baseline.targets, worktreePorts: baseline.worktreePorts, signal: cancellation.signal,
+                launcherScopes: [{ workspaceRoot: root }],
+                readSnapshot: () => runtime.launcherRoutes.getSnapshot({ workspaceRoot: root, discovery: 'cached' }),
+            }).then(value => { result = value; });
+            await vi.waitFor(() => expect(observations.attachments.has(root)).toBe(true));
+            await writePorts(2);
+            await vi.waitFor(() => expect(result).toMatchObject({ changed: true, snapshot: {
+                targets: baseline.targets, worktreePorts: { declaredSlots: 2 },
+            } }));
+        } finally {
+            cancellation.abort();
+            await watch;
+            await runtime.stop();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('shares a canonical attachment across logical aliases and admits every alias before publishing', async () => {
         const base = await realpath(await mkdtemp(join(tmpdir(), 'happier-services-alias-')));
         const root = join(base, 'actual');

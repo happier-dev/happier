@@ -15,6 +15,7 @@ import type {
 import { createLocalServicePreviewServerRoutes, type LocalServicePreviewServerInput } from './serverRoutes';
 import {
     listLocalServicePreviewResources,
+    listLocalServicePreviewRows,
     previewIdForInventoryEntry,
     registerLocalServicePreview,
     resolveLocalServicePreviewApplication,
@@ -174,18 +175,20 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
     }
 
     async function buildSnapshot(admission: Admission): Promise<LocalServicePreviewSnapshotV1> {
-        const resources = [...await admission.selectResources(listLocalServicePreviewResources(input.registry))]
-            .sort((a, b) => a.previewId.localeCompare(b.previewId));
+        const captured = listLocalServicePreviewRows(input.registry);
+        const visible = new Set(await admission.selectResources(captured.map(row => row.resource)));
+        const generatedAt = now();
+        const previews = captured.filter(row => visible.has(row.resource))
+            .sort((a, b) => a.previewId.localeCompare(b.previewId))
+            .map(({ occurrence: _occurrence, ...row }) =>
+                admission.requesterOnly ? { ...row, accessUrl: null, expiresAt: null } : row);
         return {
             v: 1,
             machineId: input.machineId,
-            generatedAt: now(),
+            generatedAt,
             refreshState: 'idle',
-            resources,
-            previews: resources.map((resource) => {
-                const { occurrence: _occurrence, ...row } = input.registry.previewsById.get(resource.previewId)!;
-                return admission.requesterOnly ? { ...row, accessUrl: null, expiresAt: null } : row;
-            }),
+            resources: previews.map(row => row.resource),
+            previews,
             diagnostics: [],
         };
     }

@@ -653,7 +653,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         const readWorkerExecutionBasis = async (definition: typeof initialSourceDefinition) => {
             const manifest = definition.effectiveDefinition?.effectiveManifest ?? (definition.document?.status === 'valid' ? definition.document.manifest : undefined);
             const declaredEffect = selectedExecutionDeclaration(definition);
-            const selected = selectProjectDefinitionRead(definition, {
+            const selected = selectProjectDefinitionRead(sourceAssociation.workspace.rootPath, definition, {
                 entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [],
             }, { kind: 'execution', ...(selectedCommand ? { command: selectedCommand } : {}) }, definition.effectiveDefinition);
             const inspection = sourceAssociation.workspace.machineId === runtime.machineId
