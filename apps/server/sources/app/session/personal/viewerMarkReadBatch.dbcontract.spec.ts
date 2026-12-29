@@ -8,7 +8,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { observePrismaRequests, selectsField } from "@/testkit/observeSqliteRequests";
-import { applyViewerMarkReadBatchInTx } from "./readState";
+import { applyViewerMarkReadBatch, applyViewerMarkReadBatchInTx } from "./readState";
 
 describe("Viewer mark-read batches", () => {
     let database: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -76,6 +76,35 @@ describe("Viewer mark-read batches", () => {
             { count: 1001, follow: 5 },
         ]);
         expect(measurements[1]?.operation).toBe(measurements[0]?.operation);
+    });
+
+    it("clears only Sessions caught up to the newest answer and creates a first read row", async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
+        const sessionIds = await seedSessions(accountId, 3, 0);
+        const cleared = sessionIds[0]!;
+        const stillUnread = sessionIds[1]!;
+        const firstRead = sessionIds[2]!;
+        const unreadSince = new Date("2026-01-01T00:00:00Z");
+        await db.accountSessionReadState.updateMany({
+            where: { accountId, sessionId: { in: [cleared, stillUnread] } }, data: { unreadSince },
+        });
+        await db.accountSessionReadState.delete({
+            where: { accountId_sessionId: { accountId, sessionId: firstRead } },
+        });
+
+        const results = await applyViewerMarkReadBatch({
+            accountId, sessionIds, authentication,
+            shownSessionSeqs: new Map([[cleared, 5], [stillUnread, 3], [firstRead, 2]]),
+        });
+        expect([...results.values()].map(result => result.ok)).toEqual([true, true, true]);
+        const rows = await db.accountSessionReadState.findMany({
+            where: { accountId }, select: { sessionId: true, lastViewedSessionSeq: true, unreadSince: true },
+        });
+        expect(new Map(rows.map(row => [row.sessionId, row]))).toEqual(new Map([
+            [cleared, { sessionId: cleared, lastViewedSessionSeq: 5, unreadSince: null }],
+            [stillUnread, { sessionId: stillUnread, lastViewedSessionSeq: 3, unreadSince }],
+            [firstRead, { sessionId: firstRead, lastViewedSessionSeq: 2, unreadSince: expect.any(Date) }],
+        ]));
     });
 
     it("keeps a replaced request and a newer cursor while applying the other marks", async () => {
