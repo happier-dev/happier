@@ -324,9 +324,13 @@ function preserveMalformedLegacyCredentialFields(
   return Object.keys(preserved).length > 0 ? preserved : null;
 }
 
-function parseProviderEnvelopes(raw: unknown): Record<string, VoiceProviderSettingsEnvelopeV1> {
+function parseProviderEnvelopes(raw: unknown): {
+  providers: Record<string, VoiceProviderSettingsEnvelopeV1>;
+  elevenLabsReadable: boolean;
+} {
   const result = createDefaultProviderEnvelopes();
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  let elevenLabsReadable = false;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { providers: result, elevenLabsReadable };
   const rawRecord = raw as Record<string, unknown>;
   for (const [rawProviderId, candidate] of Object.entries(raw as Record<string, unknown>)) {
     const canonicalProviderId = normalizePredecessorVoiceProviderIdV1(rawProviderId);
@@ -350,8 +354,12 @@ function parseProviderEnvelopes(raw: unknown): Record<string, VoiceProviderSetti
     // declaration and is already in `result`; startup parses every such envelope.
     const defaultEnvelope = result[providerId.data];
     if (defaultEnvelope?.schemaVersion === owner.currentSchemaVersion
-      && JSON.stringify(configCopy) === JSON.stringify(defaultEnvelope.config)) continue;
+      && JSON.stringify(configCopy) === JSON.stringify(defaultEnvelope.config)) {
+      if (providerId.data === QUALIFIED_ELEVENLABS_PROVIDER_ID) elevenLabsReadable = true;
+      continue;
+    }
     const config = owner.parseStoredConfig(configCopy);
+    if (providerId.data === QUALIFIED_ELEVENLABS_PROVIDER_ID) elevenLabsReadable = config !== null;
     // The generic envelope owner must preserve valid JSON even when a bundled
     // provider rejects its config. Runtime/readiness then fail closed instead
     // of silently substituting a runnable default for corrupted future data.
@@ -360,7 +368,7 @@ function parseProviderEnvelopes(raw: unknown): Record<string, VoiceProviderSetti
       config: (config ?? configCopy) as VoiceProviderSettingsJsonValueV1,
     };
   }
-  return result;
+  return { providers: result, elevenLabsReadable };
 }
 
 function readLegacyAdapters(raw: Record<string, unknown>): Record<string, unknown> | null {
@@ -692,7 +700,8 @@ function voiceSettingsParse(
   const canonicalCredentialBindings = createStoredReadSchema(VoiceCredentialBindingsSchema).safeParse(raw.credentialBindings);
   if (canonicalCredentialBindings.success) base.credentialBindings = canonicalCredentialBindings.data;
 
-  base.providers = parseProviderEnvelopes(raw.providers);
+  const parsedProviders = parseProviderEnvelopes(raw.providers);
+  base.providers = parsedProviders.providers;
   const legacyRootMigrations = new Map(reclaimLegacyProviderEnvelopes(base.providers));
   for (const [providerId, migration] of migrateLegacyProviderEnvelopes(raw, base.providers, recoveryCarrier)) {
     if (!legacyRootMigrations.has(providerId)) legacyRootMigrations.set(providerId, migration);
@@ -718,12 +727,15 @@ function voiceSettingsParse(
     if (migratedMachine) base.executionMachine = VoiceExecutionMachineSettingsSchema.parse(migratedMachine);
   }
 
-  if (migrateReleasedHostedVoiceEnvelope(base.providers) && base.providerId === QUALIFIED_ELEVENLABS_PROVIDER_ID) {
-    base.providerId = VoiceProviderIdSchema.parse(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+  const elevenLabsReadable = parsedProviders.elevenLabsReadable
+    || legacyRootMigrations.has(QUALIFIED_ELEVENLABS_PROVIDER_ID);
+  if (elevenLabsReadable && migrateReleasedHostedVoiceEnvelope(base.providers)
+    && base.providerId === QUALIFIED_ELEVENLABS_PROVIDER_ID) {
+    base.providerId = null;
   }
 
   const elevenLabs = base.providers[QUALIFIED_ELEVENLABS_PROVIDER_ID];
-  if (elevenLabs) base.providers[QUALIFIED_ELEVENLABS_PROVIDER_ID] = { ...elevenLabs,
+  if (elevenLabsReadable && elevenLabs) base.providers[QUALIFIED_ELEVENLABS_PROVIDER_ID] = { ...elevenLabs,
     config: replaceReleasedElevenLabsDefaultVoice(elevenLabs.config, providerSettingsCatalog.get(QUALIFIED_ELEVENLABS_PROVIDER_ID)?.defaultConfig) };
 
   if (migrateHostedVoiceProviderEnvelope(

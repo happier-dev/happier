@@ -51,7 +51,6 @@ import { deriveVoiceCredentialBindingIdentityV1, VoiceProviderContributionSchema
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
-import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import releasedSettings from './releasedAccountSettings.v0.2.28.fixture.json';
 import releasedDefaults from './releasedAccountSettingsDefaults.v0.2.28.fixture.json';
@@ -999,17 +998,21 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
 
     // What each means is the Voice reader's decision; the conversion only stores its answer.
     it.each([
-        ['Happier Voice', 'happier', 'my-agent', HAPPIER_HOSTED_VOICE_PROVIDER_ID], ['an own ElevenLabs Account', 'byo', 'my-agent', elevenLabs],
-        ['Happier Voice, with everything at its default,', 'happier', null, HAPPIER_HOSTED_VOICE_PROVIDER_ID],
-    ])('keeps %s chosen on 0.2', async (_name, billingMode, agentId, providerId) => {
+        ['Hosted with a saved agent and key', 'happier', 'my-agent', true, null],
+        ['own ElevenLabs Account', 'byo', 'my-agent', true, elevenLabs],
+        ['Hosted with default settings', 'happier', null, false, null],
+    ])('upgrades the 0.2 choice for %s', async (_name, billingMode, agentId, hasKey, providerId) => {
         const account = await createAccount(mode);
         const voice = { ...releasedVoiceDefault, adapters: { ...releasedVoiceDefault.adapters, realtime_elevenlabs: { ...releasedVoiceDefault.adapters.realtime_elevenlabs,
-            billingMode, byo: { agentId, apiKey: billingMode === 'byo' ? storedSecret(account, 'voice-secret') : null } } } };
+            billingMode, byo: { agentId, apiKey: hasKey ? storedSecret(account, 'voice-secret') : null } } } };
         const { app, current, secrets, failure } = await openOnSecondDevice({ voice }, account);
-        expect({ failure, rows: secrets.rows }).toEqual({ failure: null, rows: billingMode === 'byo' ? 1 : 0 });
+        expect({ failure, rows: secrets.rows }).toEqual({ failure: null, rows: hasKey ? 1 : 0 });
         expect.soft(app.voice.providerId).toBe(providerId);
         expect.soft(current).toMatchObject({ voiceSettingsV1: { providerId, providers: { [elevenLabs]: { config: { billingMode: 'byo', agentId: agentId ?? '' } } } } });
-        expect.soft((current as { voice: { providerId: string } }).voice.providerId).toBe('realtime_elevenlabs');
+        expect.soft(current.voice).toMatchObject({
+            providerId: 'realtime_elevenlabs',
+            adapters: { realtime_elevenlabs: { billingMode } },
+        });
     }, timeout);
 
     it.each([

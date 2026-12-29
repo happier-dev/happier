@@ -5574,6 +5574,11 @@ for such an Account, while `voiceSettingsV1` survives as a preserved unknown roo
 A CLI Settings mutation is sparse and cannot remove the root; the next whole-document
 UI write does.
 
+In unreleased 0.3 builds, the saved 0.2 ElevenLabs Hosted choice opens Voice
+setup with no service selected. The existing ElevenLabs agent, voice and key
+remain available if the person chooses My ElevenLabs. A 0.3 Happier Voice
+selection keeps its app-owned provider identity.
+
 In unreleased 0.3 builds, a saved OpenAI Realtime V1 envelope with explicit
 Happier billing moves to the app-owned hosted bridge identity. Its realtime
 preferences carry forward. BYOK, custom connections, and unknown schema versions

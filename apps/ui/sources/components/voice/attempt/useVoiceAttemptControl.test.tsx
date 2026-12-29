@@ -1451,6 +1451,10 @@ describe('useVoiceAttemptControl availability ladder', () => {
       markPose: 'mic',
     });
     expect(control.primaryActionLabel).toBe(t('voicePresence.setUp'));
+    const pushes = routerMock.instance!.spies.push;
+    const before = pushes.mock.calls.length;
+    expect(await control.onToggle()).toBe(true);
+    expect(pushes.mock.calls.slice(before).map(([route]) => route)).toEqual([SETTINGS_ROUTES.voice]);
     control.onPrimaryAction();
     expect(routerMock.instance?.spies.push.mock.calls.at(-1)?.[0]).toBe(
       SETTINGS_ROUTES.voice,

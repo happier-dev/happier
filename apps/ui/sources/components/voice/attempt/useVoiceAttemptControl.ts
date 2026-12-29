@@ -992,8 +992,12 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             voiceSurfaceHaptics.notify('start_stop');
             return await executeControl('ui.voice_global.end', { expectedAttempt }, 'VoiceAttemptControl.stop');
         }
+        if (control.primaryAction === 'setup' && refusalRecoveryAction === 'open_setup') {
+            recoverStart();
+            return true;
+        }
         return canStart && await startVoice();
-    }, [canStart, canStop, executeControl, expectedAttempt, snapSessionId, startVoice]);
+    }, [canStart, canStop, control.primaryAction, executeControl, expectedAttempt, recoverStart, refusalRecoveryAction, snapSessionId, startVoice]);
 
     const onStartMuted = React.useCallback(async () => {
         if (!canStart || !voiceSessionManager.matchesAttempt(expectedAttempt)) return false;

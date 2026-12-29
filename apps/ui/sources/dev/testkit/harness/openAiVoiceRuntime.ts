@@ -1,6 +1,6 @@
 import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { expect, vi } from 'vitest';
-import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createEmptyAccountBootstrapHttpResponse, createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 import { DELIVERY_MUTE_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
@@ -82,6 +82,7 @@ export type OpenAiMintTransport = (request: DaemonVoiceClientAccountOperationReq
 export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   credentialSource?: 'savedSecret' | 'connectedAccount';
   voice?: unknown;
+  rawAccountSettings?: Readonly<Record<string, unknown>>;
   serverFeatures?: FeaturesResponse;
   serverIdentityId?: string;
   voiceRequest?: (path: string, init: RequestInit | undefined, url: URL) => Response | undefined | Promise<Response | undefined>;
@@ -157,9 +158,11 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   let purposes: ReturnType<typeof createConnectedPurposeCatalogHttpBoundary>;
   let persistedAccountSettings: ReturnType<typeof storage.getState>['settings'];
   let accountSettingsVersion = 1;
+  let rawAccountSettings = options.rawAccountSettings;
   const upgradeHome = createPlainAccountSettingsUpgradeHttpBoundary({ accountId: 'openai-composed-account',
     readSettingsVersion: () => accountSettingsVersion,
     commitSettings(raw, version) {
+      if (rawAccountSettings) rawAccountSettings = raw;
       persistedAccountSettings = settingsParse(raw);
       accountSettingsVersion = version;
     },
@@ -583,7 +586,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       if (new URL(url).pathname === '/v1/account/profile') return Response.json(accountProfile);
       if (new URL(url).pathname === '/v2/account/settings') {
         const snapshot = { version: accountSettingsVersion, content: { t: 'plain' as const,
-          v: normalizeAccountSettingsForServerStorage({ raw: persistedAccountSettings, mode: 'plain',
+          v: rawAccountSettings ?? normalizeAccountSettingsForServerStorage({ raw: persistedAccountSettings, mode: 'plain',
             settingsSecretsKey, normalizeServerRaw: normalizeVoiceSettingsServerDelta }).value } };
         if (init?.method !== 'POST') return Response.json(snapshot);
         const { createAccountSettingsHttpBoundary } = await import('./actionHomesHttpHarness');
@@ -598,6 +601,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
         const readback = settings.handle(input, { headers: init.headers, method: 'GET' });
         const next = AccountSettingsV2GetResponseSchema.parse(await readback?.json());
         if (next.content?.t !== 'plain') throw new Error('Expected the composed Home to store Plain Account Settings');
+        if (rawAccountSettings) rawAccountSettings = next.content.v;
         persistedAccountSettings = settingsParse(next.content.v);
         accountSettingsVersion = next.version;
         return written;
@@ -622,7 +626,9 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       if (purposeResponse) return purposeResponse;
       const preparation = answerVoiceRealtimePreparationHttpRequest(input, persistedAccountSettings);
       if (preparation) return preparation;
-      return createEmptyAccountBootstrapHttpResponse(new URL(String(input)).pathname, init);
+      const path = new URL(url).pathname;
+      return createEmptyAccountBootstrapHttpResponse(path, init)
+        ?? (options.rawAccountSettings ? createEmptyAccountMigrationCensusHttpResponse(path, init) : null);
     }, { preferExactSnapshot: true });
     transcriptRequest = vi.fn<typeof fetch>(async (input, init) => {
       const homeResponse = await homeRequest(input, init);
