@@ -915,6 +915,32 @@ describe('ephemeral Runner endpoint control plane', () => {
     );
   });
 
+  it('shows the trusted AI access refusal reason in endpoint recovery', async () => {
+    const f = fixture();
+    const h = harness();
+    const reason = 'connected_service_credential_reconnect_required';
+    vi.mocked(h.deps.checkNonInferenceReadiness).mockResolvedValue({ status: 'denied', reason });
+    const controller = createEphemeralRunnerController({
+      activation: f,
+      home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
+      localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
+      installation: f.installation, installationXWing,
+      dependencies: h.deps,
+      ui: h.ui,
+    });
+
+    await expect(controller.run()).resolves.toMatchObject({ status: 'failed' });
+    expect(h.ui.requestFailureRecovery).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      canRetry: true,
+      failure: { kind: 'before_session', providerRefusal: reason },
+    }));
+    expect(h.ui.requestFailureRecovery).toHaveBeenLastCalledWith(expect.objectContaining({
+      canRetry: false,
+      failure: { kind: 'before_session_terminal', providerRefusal: reason },
+    }));
+    expect(h.deps.materialize).not.toHaveBeenCalled();
+  });
+
   it('retries Agent preparation and AI readiness in place without replacing consent or the installed plugin', async () => {
     const f = fixture();
     const h = harness();
