@@ -4072,6 +4072,47 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('skips a recent Computer with Sessions off on a fresh New Session', async () => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        onTestFinished(() => {
+            loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft)));
+            authoringMemoryState.recentMachinePaths = authoringMemoryDefaults.recentMachinePaths;
+        });
+        const [recent, available] = activeMachinesState.value;
+        activeMachinesState.value = [
+            { ...recent, metadata: { ...recent.metadata, rolesV1: { active: [] } } },
+            available,
+        ];
+        authoringMemoryState.recentMachinePaths = [
+            { machineId: recent.id, path: '/previous' },
+            { machineId: available.id, path: '/available' },
+        ];
+
+        const automatic = await renderNewSessionScreenModel(() => {});
+        try {
+            const model = automatic.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            expect(useCreateNewSessionArgsRef.current?.selectedMachineId).toBe(available.id);
+            expect(model.simpleProps.machineName).toContain('Machine Two');
+        } finally {
+            await automatic.unmount();
+        }
+
+        searchParamsState.value = { machineId: recent.id, path: '/explicit' };
+        const explicit = await renderNewSessionScreenModel(() => {});
+        try {
+            const model = explicit.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            expect(useCreateNewSessionArgsRef.current?.selectedMachineId).toBe(recent.id);
+            expect(model.simpleProps.selectedPath).toBe('/explicit');
+            expect(model.simpleProps.machineName).toContain('Machine One');
+            expect(model.simpleProps.connectionStatus?.text).toContain('machineDetailPage.startUnavailable.sessionsOff');
+            expect(model.simpleProps.canCreate).toBe(false);
+        } finally {
+            await explicit.unmount();
+        }
+    });
+
     it('shows the Code start choice in the simple composer', async () => {
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
