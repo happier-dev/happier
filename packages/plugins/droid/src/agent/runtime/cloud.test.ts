@@ -23,6 +23,10 @@ function submittedPrompts(request: ReturnType<typeof fixture>['request']): strin
     ? [JSON.parse(new TextDecoder().decode(call.body)).prompt] : []);
 }
 
+function factoryMessage(id: string, role: 'user' | 'assistant', text: string, createdAt: number) {
+  return { id, role, createdAt, updatedAt: createdAt, content: [{ type: 'text', text }] };
+}
+
 function fixture() {
   let pending = true;
   let awaitingInput = true;
@@ -30,6 +34,7 @@ function fixture() {
   /** When Factory wrote its own row about the end of a turn without an answer (recorded 2026-12-26; it sends no completion time). */
   let endedAt: number | undefined;
   let pageEndNote = false;
+  let messagePages: ReadonlyArray<ReadonlyArray<ReturnType<typeof factoryMessage>>> | undefined;
   let messagesGate: Promise<void> | undefined;
   const messagesStarted = Promise.withResolvers<void>();
   const started = { status: 0, messages: 0, elicitations: 0 };
@@ -57,16 +62,20 @@ function fixture() {
       started.messages += 1;
       messagesStarted.resolve();
       await messagesGate;
-      const message = (id: string, role: string, text: string, createdAt: number) => ({ id, role, createdAt, updatedAt: createdAt, content: [{ type: 'text', text }] });
+      if (messagePages) {
+        const page = Number(url.searchParams.get('cursor') ?? 0);
+        const hasMore = page + 1 < messagePages.length;
+        return reply(200, { messages: messagePages[page], pagination: { hasMore, nextCursor: hasMore ? String(page + 1) : null } });
+      }
       const endNote = endedAt === undefined ? [] : [
-        { ...message('factory-note', 'user', 'Request interrupted by user', endedAt), visibility: 'llm_only' },
+        { ...factoryMessage('factory-note', 'user', 'Request interrupted by user', endedAt), visibility: 'llm_only' },
       ];
       if (pageEndNote && !url.searchParams.has('cursor')) {
         return reply(200, { messages: endNote, pagination: { hasMore: true, nextCursor: 'older-page' } });
       }
-      return reply(200, { messages: [message('message-one', 'user', input.input.text, 2), message('older', 'assistant', 'A previous response', 1),
+      return reply(200, { messages: [factoryMessage('message-one', 'user', input.input.text, 2), factoryMessage('older', 'assistant', 'A previous response', 1),
         ...(pageEndNote ? [] : endNote),
-        ...(pending ? [] : [message('reply-one', 'assistant', 'Review ready', 3)])], pagination: { hasMore: false, nextCursor: null } });
+        ...(pending ? [] : [factoryMessage('reply-one', 'assistant', 'Review ready', 3)])], pagination: { hasMore: false, nextCursor: null } });
     }
     expect(url.pathname).toBe('/api/v0/sessions/factory-session');
     started.status += 1;
@@ -83,6 +92,7 @@ function fixture() {
     answerInterrupt(status: number, body: unknown) { interrupt = { status, body }; },
     finishWithoutReply(at: number) { status = 'idle'; endedAt = at; },
     paginateEndNote() { pageEndNote = true; },
+    setMessagePages(pages: NonNullable<typeof messagePages>) { messagePages = pages; },
     recordReply() { pending = false; status = 'idle'; } };
 }
 
@@ -508,14 +518,25 @@ describe('Factory hosted Droid Session', () => {
     expect(submittedPrompts(factory.request)).toEqual([]);
   });
 
+  const acceptedPrompt = factoryMessage('message-one', 'user', input.input.text, 2);
+  const ownReply = factoryMessage('reply-one', 'assistant', 'Review ready', 3);
+  const laterPrompt = factoryMessage('message-two', 'user', 'Check the logs', 4);
+  const laterReply = factoryMessage('reply-two', 'assistant', 'The logs are clear', 5);
+
   it.each([
+    { when: 'with only a later reply', outcome: 'turn-failed', pages: [[acceptedPrompt, laterPrompt, laterReply]] },
+    { when: 'with both replies in one page', outcome: 'turn-complete', pages: [[acceptedPrompt, ownReply, laterPrompt, laterReply]] },
+    { when: 'with replies on different pages', outcome: 'turn-complete', pages: [[laterPrompt, laterReply], [acceptedPrompt, ownReply]] },
+    { when: 'with the later prompt on a subsequent page', outcome: 'turn-failed', pages: [[acceptedPrompt, laterReply], [laterPrompt]] },
+    { when: 'with the accepted prompt on a subsequent page', outcome: 'turn-complete', pages: [[ownReply, laterPrompt, laterReply], [acceptedPrompt]] },
     { when: 'between readings', outcome: 'turn-failed' },
     { when: 'across restart', outcome: 'turn-failed' },
     { when: 'across a paged restart', outcome: 'turn-failed' },
     { when: 'after reopening mid-turn', outcome: 'turn-failed' },
     { when: 'with a reply between readings', outcome: 'turn-complete' },
     { when: 'after Stop', outcome: 'turn-cancelled' },
-  ] as const)('publishes Factory $outcome $when and accepts the next message', async ({ when, outcome }) => {
+  ] as const)('publishes Factory $outcome $when and accepts the next message', async scenario => {
+      const { when, outcome } = scenario;
       const factory = fixture();
       factory.finishVendorQuestion();
       const published: AgentSessionRuntimeEvent[] = [];
@@ -535,7 +556,8 @@ describe('Factory hosted Droid Session', () => {
             context: factory.context, cwd: '/managed', connectedAccounts: [],
             capabilities: { open: ['create', 'resume'], delivery: ['newTurn'] },
             cancellation: { declared: true, cancel: session.cancel!.bind(session) }, configuration: { declared: false }, compaction: { capability: null },
-            createCloudTranscriptProjection: () => ({ committedLocalIds: new Set(), async projectReplayEvent(event) { published.push(event); return true; } }),
+            createCloudTranscriptProjection: () => ({ committedLocalIds: new Set(), keepActiveReplyScope: true,
+              async projectReplayEvent(event) { published.push(event); return true; } }),
           },
         });
         operations.subscribeRuntimeEvents(event => published.push(event));
@@ -571,7 +593,13 @@ describe('Factory hosted Droid Session', () => {
           expect(published).toContainEqual(expect.objectContaining({ messageId: 'factory-input:request-one' }));
           factory.finishVendorQuestion();
         }
-        if (outcome === 'turn-complete') factory.recordReply();
+        if ('pages' in scenario) {
+          factory.setMessagePages(scenario.pages);
+          for (const _ of scenario.pages.slice(1)) {
+            await observe();
+            expect(terminal()).toEqual([]);
+          }
+        } else if (outcome === 'turn-complete') factory.recordReply();
         else {
           if (outcome === 'turn-cancelled') {
             factory.setRunning();
@@ -591,7 +619,14 @@ describe('Factory hosted Droid Session', () => {
           kind: outcome, turnId: 'turn-one',
           ...(outcome === 'turn-failed' ? { diagnostic: { code: 'factory_cloud_turn_without_answer' } } : {}),
         }]);
-        if (outcome === 'turn-complete') expect(published).toContainEqual(expect.objectContaining({ messageId: 'reply-one', text: 'Review ready' }));
+        if (outcome === 'turn-complete') expect(published).toContainEqual(expect.objectContaining({
+          messageId: 'reply-one', text: 'Review ready', turnId: 'turn-one',
+        }));
+        if ('pages' in scenario) {
+          const laterEvent = published.find(event => 'messageId' in event && event.messageId === 'reply-two');
+          expect(laterEvent).toMatchObject({ text: 'The logs are clear' });
+          expect(laterEvent).not.toHaveProperty('turnId');
+        }
         await operations.sendTurnPrompt('Go on', { localId: 'next', turnId: 'turn-two' });
         expect(submittedPrompts(factory.request)).toEqual([input.input.text, 'Go on']);
       } finally { await operations.resetOrDisposeRuntime('runtime_recovery'); }

@@ -131,11 +131,9 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   let mayStillAppear = !retained;
   let computerId: string | null = null;
   let active: {
-    turnId: string; messageId: string; promptTime: number | null; replyTime: number | null; terminalTurn?: TerminalTurn;
-    /** Earliest later user message seen while paging through this turn. */
-    nextPromptTime?: number;
-    /** Latest user row in the scan, including Factory's own end note. */
-    latestUserTime?: number;
+    turnId: string; messageId: string; terminalTurn?: TerminalTurn;
+    /** Earlier pages of the current scan, keyed by cursor so a repeated read replaces its page. */
+    messagePages?: Map<string | null, ReturnType<typeof readMessages>['messages']>;
     /** Factory was seen working on this turn. Until then an idle status may still be from before it. */
     ran?: boolean;
     stopAccepted?: boolean;
@@ -242,7 +240,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         sending = false;
       }
       computerId = accepted.computerId;
-      active = { turnId: input.delivery.turnId, messageId: accepted.messageId, promptTime: null, replyTime: null };
+      active = { turnId: input.delivery.turnId, messageId: accepted.messageId };
       if (sessionId === null) {
         sessionId = accepted.sessionId;
         emit({ kind: 'provider-session-id', providerSessionId: sessionId });
@@ -281,7 +279,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       return { status: 'requested', turnId };
     },
     takeUpCloudTurn({ turnId, agentTurnId, providerStopAccepted }) {
-      active = { turnId, messageId: agentTurnId, promptTime: null, replyTime: null, stopAccepted: providerStopAccepted === true };
+      active = { turnId, messageId: agentTurnId, stopAccepted: providerStopAccepted === true };
       emit({ kind: 'turn-start', turnId, agentTurnId, startedBy: 'provider' });
     },
     async readCloudTranscript({ after, signal: demand }) {
@@ -319,73 +317,79 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         const { messages, nextCursor } = readMessages(await pendingMessages);
         cloudTurn.readingAnswered();
         mayStillAppear = false;
+        const observation = await pendingElicitations;
+        let elicitations: readonly unknown[] = [];
+        if (observation !== null) {
+          if (!isRecord(observation) || !Array.isArray(observation.elicitations)) return invalidResponse();
+          elicitations = observation.elicitations;
+        }
+        const held = elicitations.length > 0;
         const events: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' }>[] = [];
         const append = (messageId: string, text: string, turnId?: string) => {
           events.push(stamp({ kind: 'transcript-message-committed', messageId, role: 'assistant', text,
             ...(turnId ? { turnId } : {}) } as const));
         };
-        // Factory names the accepted prompt in its receipt. A later vendor input closes its reply window.
         const observedTurn = turn === active ? turn : null;
-        const promptTime = observedTurn ? messages.find(message => message.role === 'user' && message.id === observedTurn.messageId)?.createdAt
-          ?? (after !== null ? observedTurn.promptTime : null) : null;
-        let nextPromptTime = after === null ? undefined : observedTurn?.nextPromptTime;
-        if (observedTurn && promptTime !== null) {
-          for (const message of messages) {
+        const unfinishedTurn = observedTurn && !observedTurn.terminalTurn ? observedTurn : null;
+        if (observedTurn && after === null) observedTurn.messagePages = undefined;
+        let history = messages;
+        let promptTime: number | undefined;
+        if (observedTurn && (observedTurn.messagePages || (after === null && (unfinishedTurn || nextCursor === null)))) {
+          // Either prompt can arrive on a later page. Settle the window after the full scan,
+          // before the host durably projects any reply with this turn ID.
+          if (nextCursor !== null) {
+            (observedTurn.messagePages ??= new Map()).set(after, messages);
+            history = [];
+          } else {
+            const earlierPages = observedTurn.messagePages;
+            if (earlierPages) {
+              earlierPages.delete(after);
+              // Keep earlier pages available if the host retries durable transcript publication.
+              history = [...earlierPages.values(), messages].flat();
+            }
+            promptTime = history.find(message => message.role === 'user' && message.id === observedTurn.messageId)?.createdAt;
+          }
+        }
+        let nextPromptTime: number | undefined;
+        let hasLaterPrompt = false;
+        if (observedTurn && promptTime !== undefined) {
+          for (const message of history) {
             if (message.role === 'user' && message.id !== observedTurn.messageId && message.createdAt >= promptTime) {
               nextPromptTime = Math.min(nextPromptTime ?? message.createdAt, message.createdAt);
+              hasLaterPrompt ||= message.createdAt > promptTime;
             }
           }
         }
-        for (const { id, role, text, createdAt } of messages) {
-          if (role !== 'assistant' || !text) continue;
-          const ownsReply = promptTime !== null && createdAt > promptTime
+        let hasReply = false;
+        for (const { id, role, text, createdAt } of history) {
+          if (role !== 'assistant') continue;
+          const ownsReply = promptTime !== undefined && createdAt > promptTime
             && (nextPromptTime === undefined || createdAt < nextPromptTime);
-          append(id, text, ownsReply ? observedTurn?.turnId : undefined);
-        }
-        if (observedTurn) {
-          observedTurn.promptTime = promptTime;
-          observedTurn.nextPromptTime = nextPromptTime;
+          hasReply ||= ownsReply;
+          if (text) append(id, text, ownsReply ? observedTurn?.turnId : undefined);
         }
         for (const result of readFactoryResults(status, sessionId)) append(result.id, result.text);
-        const unfinishedTurn = turn && !turn.terminalTurn ? turn : null;
-        let held = false;
-        if (status.status !== 'idle' || unfinishedTurn) {
-          const observation = await pendingElicitations;
-          if (observation !== null) {
-            if (!isRecord(observation) || !Array.isArray(observation.elicitations)) return invalidResponse();
-            held = observation.elicitations.length > 0;
-            for (const prompt of observation.elicitations) {
-              if (!isRecord(prompt) || !identifier(prompt.requestId)) continue;
-              append(`factory-input:${prompt.requestId}`, 'Factory is waiting for input. Open Factory to respond.');
-            }
-          }
+        for (const prompt of elicitations) {
+          if (!isRecord(prompt) || !identifier(prompt.requestId)) continue;
+          append(`factory-input:${prompt.requestId}`, 'Factory is waiting for input. Open Factory to respond.');
         }
         if (!held && status.status !== 'idle') {
           append(`factory-status:${turn?.messageId ?? sessionId}:${status.status}`,
             status.status === 'pending' ? 'Factory queued this turn.' : 'Factory is running this turn.');
         }
-        if (unfinishedTurn && active === unfinishedTurn) {
-          // Message history is paged. Use the vendor's creation timestamps to prove order across pages.
-          let replyTime = after === null ? null : unfinishedTurn.replyTime;
-          let latestUserTime = after === null ? undefined : unfinishedTurn.latestUserTime;
-          for (const message of messages) {
-            if (message.role === 'assistant') replyTime = Math.max(replyTime ?? message.createdAt, message.createdAt);
-            else latestUserTime = Math.max(latestUserTime ?? message.createdAt, message.createdAt);
-          }
-          unfinishedTurn.replyTime = replyTime;
-          unfinishedTurn.latestUserTime = latestUserTime;
+        if (unfinishedTurn) {
           // After an answer given in Factory, its idle status can again be an old one.
           if (held) unfinishedTurn.ran = false;
           else if (status.status !== 'idle') unfinishedTurn.ran = true;
           else if (unfinishedTurn.stopAccepted) {
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-cancelled', cause: 'user', turnId: unfinishedTurn.turnId } as const);
-          } else if (promptTime !== null && replyTime !== null && replyTime > promptTime) {
+          } else if (hasReply) {
             // Keep the proof available if the host retries required durable transcript publication.
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-complete', turnId: unfinishedTurn.turnId } as const);
-          } else if (promptTime !== null && nextCursor === null && (
+          } else if (promptTime !== undefined && (
             unfinishedTurn.ran
             // A turn that nobody saw run: Factory notes its end without an answer in a row of its own after the prompt.
-            || (latestUserTime !== undefined && latestUserTime > promptTime)
+            || hasLaterPrompt
           )) {
             const diagnostic = issue('factory_cloud_turn_without_answer', 'Factory ended this turn without an answer. Open Factory to see why.');
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-failed', turnId: unfinishedTurn.turnId,
