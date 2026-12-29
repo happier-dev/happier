@@ -13,8 +13,9 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { storage } from '@/sync/domains/state/storage';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { invalidateAllServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 
 import { createCrewEditorActions, type CrewDetail } from './crewEditorActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -271,12 +272,7 @@ it.each([
     ['member job', 'crew.row.writer.job', true],
 ] as const)('warns on immediate reload and reopens the saved Crew %s after reconnect', async (_label, field, member) => {
     onTestFinished(await installRealActionExecutorModuleLoader());
-    const setConnectivity = (status: 'online' | 'offline') => act(async () => {
-        storage.getState().setEndpointConnectivity({
-            status, reason: null, attempt: 0, nextRetryAt: null, lastConnectedAt: null,
-            lastDisconnectedAt: null, lastErrorMessage: null,
-        });
-    });
+    let offline = false;
     let attempts = 0;
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'editor', encryptionMode: 'plain' });
     for (const [id, name] of [['release', 'Release'], ['docs', 'Docs']] as const) {
@@ -292,14 +288,25 @@ it.each([
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://crew-draft.test', accountId: 'editor', currentAccount: true }],
         route: async request => {
-            if (request.path === '/v1/artifacts/release' && request.method !== 'GET') attempts++;
             return await store.handle(request.path + request.url.search, {
                 method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
             }) ?? undefined;
         },
     });
     onTestFinished(served.dispose);
-    await setConnectivity('online');
+    const home = served.homes.home!;
+    onTestFinished(pushRuntimeFetchOverlay(next => async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin === home.serverUrl) {
+            if (url.pathname === '/v1/artifacts/release' && (init?.method ?? 'GET') !== 'GET') attempts++;
+            if (offline) throw new TypeError('Network request failed');
+        }
+        return next(input, init);
+    }));
+    const setHomeOffline = (next: boolean) => act(async () => {
+        offline = next;
+        await invalidateAllServerReachabilitySupervisors();
+    });
     const browser = new EventTarget();
     vi.stubGlobal('window', browser);
     onTestFinished(() => vi.unstubAllGlobals());
@@ -321,7 +328,8 @@ it.each([
         // Browser close may come before React renders the keystroke.
         expect.soft(warned()).toBe(true);
     });
-    await setConnectivity('offline');
+    await setHomeOffline(true);
+    await vi.waitFor(() => expect(screen.findByTestId('crew.offline')).not.toBeNull());
     const input = screen.findByTestId(field);
     expect.soft(input?.props.value === text || screen.getTextContent().includes(text)).toBe(true);
     expect.soft(input == null || input.props.editable === false).toBe(true);
@@ -333,7 +341,8 @@ it.each([
         expect(attempts).toBe(0);
     }
 
-    await setConnectivity('online');
+    await setHomeOffline(false);
+    await vi.waitFor(() => expect(screen.findByTestId('crew.offline')).toBeNull());
     await vi.waitFor(() => expect(store.read('release')?.bodyVersion).toBe(2));
     await vi.waitFor(() => expect(warned()).toBe(false));
     expect(attempts).toBe(1);
