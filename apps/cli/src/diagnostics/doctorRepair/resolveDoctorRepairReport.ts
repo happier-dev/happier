@@ -56,6 +56,7 @@ export async function resolveDoctorRepairReport(params: Readonly<{
    */
   targetServerId?: string | null;
   inventory?: DoctorRuntimeInventory;
+  serviceEntries?: DoctorRuntimeInventory['serviceEntries'];
 }>): Promise<Readonly<{
   report: DoctorRepairReport;
   plan: BackgroundServiceRepairPlan;
@@ -73,10 +74,11 @@ export async function resolveDoctorRepairReport(params: Readonly<{
     preferredMode: params.preferredMode,
     includeAllModes: runtimePreview.platform === 'linux',
     systemUser: params.systemUser,
+    ...(params.serviceEntries ? { services: params.serviceEntries.repair } : {}),
   });
 
   const inventory = params.inventory ?? await readDoctorRuntimeInventory().catch(() => null);
-  const serviceInventory = await resolveDaemonServiceInventoryEntries({
+  const serviceInventory = params.serviceEntries?.inventory ?? await resolveDaemonServiceInventoryEntries({
     runtime,
     includeAllModes: runtime.platform === 'linux',
     systemUser: params.systemUser,

@@ -731,7 +731,7 @@ describe('discoverInstalledDaemonServiceEntries', () => {
         vi.stubEnv('HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR', happierHomeDir);
         try {
           const { readDoctorServices } = await import('@/doctor/inv/services');
-          expect((await readDoctorServices()).services).toEqual([
+          expect((await readDoctorServices()).snapshot.services).toEqual([
             expect.objectContaining({ label: 'Happier\\happier-daemon.default', installed: true, verification: 'candidate' }),
           ]);
         } finally {

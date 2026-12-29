@@ -16,6 +16,8 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawnSync,
 }));
 
+const readableHomeTasks = ['happier-server', 'happier-server-dev', 'happier-server-alpha'];
+
 const taskNames = ['happier-daemon.office', 'happier-daemon.home', 'happier-daemon.lab'];
 
 function isFixtureTaskActive(name: string) {
@@ -24,9 +26,9 @@ function isFixtureTaskActive(name: string) {
 
 function installSchedulerFixture(folder: 'available' | 'denied', unreadableTask?: string) {
   const snapshot = (name: string) => ({
-    exists: taskNames.includes(name),
+    exists: taskNames.includes(name) || readableHomeTasks.includes(name),
     active: isFixtureTaskActive(name),
-    enabled: taskNames.includes(name),
+    enabled: taskNames.includes(name) || readableHomeTasks.includes(name),
   });
   spawnSync.mockImplementation((command, args) => {
     const script = command === 'powershell.exe' ? args?.at(-1) ?? '' : '';
@@ -35,10 +37,10 @@ function installSchedulerFixture(folder: 'available' | 'denied', unreadableTask?
     const taskList = /\$taskNames = @\(([^)]*)\)/u.exec(script)?.[1];
     const requestedNames = taskList?.match(/"[^"]+"/gu)?.map((name) => name.slice(1, -1)) ?? [];
     const isDenied = (isFolderListing && folder === 'denied') || (taskName !== undefined && taskName === unreadableTask);
-    let stdout = '';
+    let stdout = script.includes('GetProcessById(') ? '2026-07-22T23:34:56.1234560Z' : '';
     if (!isDenied && isFolderListing) stdout = '[]';
     if (!isDenied && taskName) stdout = JSON.stringify(snapshot(taskName));
-    if (taskList !== undefined) {
+    if (!taskName && taskList !== undefined) {
       stdout = JSON.stringify(requestedNames.map((name) => name === unreadableTask
         ? { taskName: name, error: 'Access is denied.' }
         : { taskName: name, status: snapshot(name) }));
@@ -52,6 +54,10 @@ function installSchedulerFixture(folder: 'available' | 'denied', unreadableTask?
 async function withDoctorHome<T>(run: (homeDir: string) => Promise<T>): Promise<T> {
   return await withTempDir('happier-doctor-windows-', async (homeDir) => {
     vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+    vi.stubEnv('HOME', homeDir);
+    vi.stubEnv('USERPROFILE', homeDir);
+    vi.stubEnv('ProgramData', join(homeDir, 'ProgramData'));
+    vi.stubEnv('LOCALAPPDATA', join(homeDir, 'LocalAppData'));
     vi.stubEnv('HAPPIER_DAEMON_SERVICE_PLATFORM', 'win32');
     vi.stubEnv('HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR', homeDir);
     vi.stubEnv('HAPPIER_DAEMON_SERVICE_USER_HOME_DIR', homeDir);
@@ -66,11 +72,17 @@ async function withDoctorHome<T>(run: (homeDir: string) => Promise<T>): Promise<
 
 async function runDoctor() {
   const { handleDoctorCliCommand } = await import('./doctor');
-  await handleDoctorCliCommand({
-    args: ['doctor', '--json'],
-    rawArgv: ['node', 'happier', 'doctor', '--json'],
-    terminalRuntime: null,
-  });
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    await handleDoctorCliCommand({
+      args: ['doctor', '--json'],
+      rawArgv: ['node', 'happier', 'doctor', '--json'],
+      terminalRuntime: null,
+    });
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
 }
 
 describe('doctor JSON Windows scheduler reads', () => {
@@ -106,7 +118,15 @@ describe('doctor JSON Windows scheduler reads', () => {
           expect(entries).toEqual(expect.arrayContaining(expected.map((entry) => expect.objectContaining(entry))));
         }
 
-        return spawnSync.mock.calls.slice(firstCall).filter(([command]) => command === 'powershell.exe').length;
+        const powerShellCalls = spawnSync.mock.calls.slice(firstCall).filter(([command, args]) =>
+          command === 'powershell.exe' && /GetFolder|Get-ScheduledTaskInfo/u.test(args?.at(-1) ?? ''));
+        const homeCalls = powerShellCalls.filter(([, args]) => /"happier-server[^"]*"/u.test(args?.at(-1) ?? ''));
+        return {
+          total: powerShellCalls.length,
+          homes: homeCalls.length,
+          homeTaskNames: homeCalls.flatMap(([, args]) =>
+            args?.at(-1)?.match(/"happier-server[^"]*"/gu)?.map((name) => name.slice(1, -1)) ?? []).sort(),
+        };
       } finally {
         output.restore();
       }
@@ -116,8 +136,32 @@ describe('doctor JSON Windows scheduler reads', () => {
   it('starts the same small number of PowerShell processes for one and three tasks', async () => {
     const one = await measureInventory(taskNames.slice(0, 1));
     const three = await measureInventory(taskNames);
-    expect(three).toBe(one);
-    expect(three).toBeLessThan(15);
+    expect(three).toEqual(one);
+    expect(three).toEqual({
+      homes: 1,
+      total: 7,
+      homeTaskNames: ['happier-server', 'happier-server-alpha', 'happier-server-dev', 'happier-server-preview'],
+    });
+  });
+
+  it('keeps readable Homes beside a denied Home task', async () => {
+    await withDoctorHome(async () => {
+      installSchedulerFixture('available', 'happier-server-preview');
+      const { readDoctorRelays } = await import('@/doctor/inv/relays');
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        const { relays } = await readDoctorRelays();
+        expect(relays.map((entry) => entry.id).sort()).toEqual([
+          'alpha:system', 'alpha:user', 'dev:system', 'dev:user', 'stable:system', 'stable:user',
+        ]);
+        expect(relays.every((entry) => entry.serviceEnabled === true && entry.running === false)).toBe(true);
+        expect(spawnSync.mock.calls.some(([command, args]) =>
+          command === 'schtasks' && args?.includes('Happier\\happier-server-preview'))).toBe(true);
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform });
+      }
+    });
   });
 
   it('keeps readable tasks when a neighbouring task status is denied', async () => {

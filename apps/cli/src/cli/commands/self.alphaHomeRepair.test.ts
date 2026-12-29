@@ -29,7 +29,10 @@ vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => (
 }));
 vi.mock('@happier-dev/cli-common/relayHost', async (importOriginal) => ({
   ...await importOriginal<typeof import('@happier-dev/cli-common/relayHost')>(),
-  createRelayHostEngine: () => ({ readStatus }),
+  createRelayHostEngine: () => ({
+    readStatus,
+    readLocalStatuses: (requests: Parameters<RelayHostEngine['readLocalStatuses']>[0]) => Promise.all(requests.map((request) => readStatus(request))),
+  }),
 }));
 vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({ promptConfirmYesNo: confirm }));
 vi.mock('node:child_process', async (importOriginal) => {

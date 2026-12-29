@@ -35,28 +35,26 @@ function shouldIncludeRelay(entry: Readonly<{
 }
 
 export async function readDoctorRelays(): Promise<HappierRelays> {
-  const entries = await Promise.all(
-    RELAY_RINGS.flatMap((ring) => RELAY_SCOPES.map(async (scope): Promise<HappierRelay | null> => {
-      const status = await relayHostEngine.readStatus({
-        target: { kind: 'local' },
-        channel: ring,
-        mode: scope,
-      });
-
-      const entry: HappierRelay = {
-        id: `${ring}:${scope}`,
-        releaseChannel: ring,
-        installed: status.installed,
-        version: status.version,
-        relayUrl: status.baseUrl,
-        healthy: typeof status.healthy === 'boolean' ? status.healthy : null,
-        running: status.service.active,
-        serviceEnabled: status.service.enabled,
-      };
-
-      return shouldIncludeRelay(entry) ? entry : null;
-    })),
-  );
+  const requests = RELAY_RINGS.flatMap((channel) => RELAY_SCOPES.map((mode) => ({
+    target: { kind: 'local' } as const,
+    channel,
+    mode,
+  })));
+  const statuses = await relayHostEngine.readLocalStatuses(requests);
+  const entries = statuses.map((status, index): HappierRelay | null => {
+    const { channel, mode } = requests[index];
+    const entry: HappierRelay = {
+      id: `${channel}:${mode}`,
+      releaseChannel: channel,
+      installed: status.installed,
+      version: status.version,
+      relayUrl: status.baseUrl,
+      healthy: typeof status.healthy === 'boolean' ? status.healthy : null,
+      running: status.service.active,
+      serviceEnabled: status.service.enabled,
+    };
+    return shouldIncludeRelay(entry) ? entry : null;
+  });
 
   return { relays: entries.filter((entry): entry is HappierRelay => entry !== null) };
 }

@@ -19,7 +19,7 @@ function resolveBackend(params: Readonly<{
   return params.scope === 'system' ? 'schtasks-system' : 'schtasks-user';
 }
 
-export async function readDoctorServices(): Promise<HappierServices> {
+export async function readDoctorServices() {
   const runtime = resolveDaemonServiceCliRuntimeFromEnv({
     mode: 'user',
   });
@@ -28,7 +28,7 @@ export async function readDoctorServices(): Promise<HappierServices> {
     includeAllModes: runtime.platform === 'linux',
   });
 
-  return {
+  const snapshot: HappierServices = {
     services: services.map((service) => {
       const scope = service.mode === 'system' ? 'system' : 'user';
       return {
@@ -56,4 +56,6 @@ export async function readDoctorServices(): Promise<HappierServices> {
       };
     }),
   };
+
+  return { entries: services, snapshot };
 }

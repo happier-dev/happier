@@ -13,6 +13,7 @@ export async function buildDoctorSnapshot(audience?: 'terminal'): Promise<Doctor
     preferredMode: 'user',
     systemUser: '',
     inventory,
+    serviceEntries: inventory.serviceEntries,
   }).then((resolution) => resolution.report).catch(() => null);
 
   return buildDoctorSnapshotFromInventory({

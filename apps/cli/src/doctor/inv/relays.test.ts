@@ -9,6 +9,7 @@ const { readStatusMock } = vi.hoisted(() => ({
 vi.mock('@happier-dev/cli-common/relayHost', () => ({
   createRelayHostEngine: () => ({
     readStatus: readStatusMock,
+    readLocalStatuses: (requests: Parameters<RelayHostEngine['readLocalStatuses']>[0]) => Promise.all(requests.map((request) => readStatusMock(request))),
   }),
 }));
 

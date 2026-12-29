@@ -20,7 +20,7 @@ function loadOrganizationPolicyModule(): Promise<OrganizationPolicyModule> {
     throw error;
   }));
 }
-import type { ServiceBackend, ServiceSpec } from '../service/index.js';
+import type { ServiceBackend, ServiceSpec, WindowsScheduledTaskStatusSnapshot } from '../service/index.js';
 import type { RelayRuntimeDefaults } from '../firstPartyRuntime/relayRuntime.js';
 import type { ManagedRelayPurpose } from '../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js';
 import type { PersonalHomeRuntimeLayout } from '../firstPartyRuntime/personalHome/layout.js';
@@ -40,6 +40,7 @@ let applyServicePlan!: typeof import('../service/index.js').applyServicePlan;
 let buildServiceCommandEnv!: typeof import('../service/index.js').buildServiceCommandEnv;
 let buildReadWindowsScheduledTaskStatusPowerShellCommand!: typeof import('../service/index.js').buildReadWindowsScheduledTaskStatusPowerShellCommand;
 let buildServiceDefinition!: typeof import('../service/index.js').buildServiceDefinition;
+let readWindowsScheduledTaskStatuses!: typeof import('../service/index.js').readWindowsScheduledTaskStatuses;
 let parseWindowsScheduledTaskStatusPowerShellJson!: typeof import('../service/index.js').parseWindowsScheduledTaskStatusPowerShellJson;
 let resolveServiceBackend!: typeof import('../service/index.js').resolveServiceBackend;
 let planServiceAction!: typeof import('../service/index.js').planServiceAction;
@@ -123,7 +124,8 @@ function ensureRelayHostEngineRuntime(): Promise<void> {
     ({ parsePowerShellQuotedText } = serviceSharedMod);
     ({
       applyServicePlan, buildServiceCommandEnv, buildReadWindowsScheduledTaskStatusPowerShellCommand,
-      buildServiceDefinition, parseWindowsScheduledTaskStatusPowerShellJson, resolveServiceBackend, planServiceAction,
+      buildServiceDefinition, parseWindowsScheduledTaskStatusPowerShellJson, readWindowsScheduledTaskStatuses,
+      resolveServiceBackend, planServiceAction,
     } = serviceMod);
     ({ checkRelayRuntimeHealth, resolveLocalRelayRuntimeDefaults, resolveRelayRuntimeDefaults } = relayRuntimeMod);
     ({
@@ -373,8 +375,11 @@ export type RelayHostEngineDeps = Readonly<{
   now?: () => number;
 } & RemoteDeps>;
 
+type LocalRelayTaskParams = RelayRuntimeTaskParams & Readonly<{ target: { kind: 'local' } }>;
+
 export type RelayHostEngine = Readonly<{
   readStatus: (params: RelayRuntimeTaskParams) => Promise<RelayRuntimeStatusSnapshot>;
+  readLocalStatuses: (params: readonly LocalRelayTaskParams[]) => Promise<readonly RelayRuntimeStatusSnapshot[]>;
   installOrUpdate: (params: RelayRuntimeTaskParams) => Promise<Readonly<{
     relayUrl: string;
     mode: 'user' | 'system';
@@ -1424,16 +1429,20 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const parsedPowerShellStatus = powerShellStatus.status === 0
       ? parseWindowsScheduledTaskStatusPowerShellJson(powerShellStatus.stdout)
       : null;
-    if (parsedPowerShellStatus) {
-      return parsedPowerShellStatus.exists
+    return projectWindowsScheduledTaskState(params.label, parsedPowerShellStatus);
+  };
+
+  function projectWindowsScheduledTaskState(label: string, status: WindowsScheduledTaskStatusSnapshot | null | undefined) {
+    if (status) {
+      return status.exists
         ? {
             loadState: 'loaded',
-            activeState: parsedPowerShellStatus.active ? 'active' : 'inactive',
-            enabledState: parsedPowerShellStatus.enabled ? 'enabled' : 'disabled',
+            activeState: status.active ? 'active' : 'inactive',
+            enabledState: status.enabled ? 'enabled' : 'disabled',
           }
         : { loadState: 'not-found', activeState: '', enabledState: '' };
     }
-    const result = runLocalText('schtasks', ['/Query', '/TN', `Happier\\${params.label}`, '/FO', 'LIST', '/V']);
+    const result = runLocalText('schtasks', ['/Query', '/TN', `Happier\\${label}`, '/FO', 'LIST', '/V']);
     if (result.status !== 0) {
       return { loadState: 'indeterminate', activeState: '', enabledState: '' };
     }
@@ -1443,7 +1452,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       activeState: /Status:\s*Running/i.test(output) ? 'active' : 'inactive',
       enabledState: /Scheduled Task State:\s*Enabled/i.test(output) ? 'enabled' : 'disabled',
     };
-  };
+  }
 
   type LocalServiceState = Readonly<{
     loadState: string;
@@ -1520,7 +1529,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     backend: ServiceBackend;
     channel: PublicReleaseRingId;
     defaults: RelayRuntimeDefaults;
-  }>): Promise<string> => {
+  }>, readWindowsState = resolveLocalWindowsScheduledTaskState): Promise<string> => {
     if (params.channel === 'stable') {
       return params.defaults.serviceName;
     }
@@ -1558,7 +1567,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
           label,
         });
       }
-      return resolveLocalWindowsScheduledTaskState({ label });
+      return readWindowsState({ label });
     };
 
     const canonicalState = readState(params.defaults.serviceName);
@@ -1585,12 +1594,23 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     return params.defaults.serviceName;
   };
 
-  async function readLocalRelayLane(parsed: RelayRuntimeTaskParams) {
+  async function resolveLocalRelayLaneTarget(parsed: RelayRuntimeTaskParams) {
     const mode = normalizeMode(parsed.mode);
     const channel = normalizeChannel(parsed.channel);
     const lane = { platform: process.platform, mode, channel, homeDir: homedir() };
     const defaults = resolveRelayRuntimeIncumbentPaths(await resolveLocalRelayRuntimeDefaults(lane),
       await resolveRelayRuntimeInstallRootMigrationSource(lane));
+    const backend = resolveServiceBackend({ platform: lane.platform, mode });
+    return { mode, channel, defaults, backend };
+  }
+
+  type WindowsRelayStatusBatch = Readonly<{
+    target: Awaited<ReturnType<typeof resolveLocalRelayLaneTarget>>;
+    readState: typeof resolveLocalWindowsScheduledTaskState;
+  }>;
+
+  async function readLocalRelayLane(parsed: RelayRuntimeTaskParams, batch?: WindowsRelayStatusBatch) {
+    const { mode, channel, defaults, backend } = batch?.target ?? await resolveLocalRelayLaneTarget(parsed);
     const serverBinaryName = process.platform === 'win32' ? 'happier-server.exe' : 'happier-server';
     const statePath = join(defaults.installRoot, 'self-host-state.json');
     const installBinaryPath = join(defaults.installRoot, 'bin', serverBinaryName);
@@ -1598,20 +1618,15 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const state = stateText.trim() ? tryParseJsonObject(stateText) : null;
     const version = typeof state?.version === 'string' ? state.version : null;
 
-    const backend = resolveServiceBackend({
-      platform: process.platform,
-      mode,
-    }) as ServiceBackend;
     const effectiveServiceName = await resolveLocalEffectiveServiceName({
       backend,
       channel,
       defaults,
-    });
+    }, batch?.readState);
 
-    const service = projectLocalServiceState(resolveLocalServiceState({
-      backend,
-      label: effectiveServiceName,
-    }));
+    const service = projectLocalServiceState(batch
+      ? batch.readState({ label: effectiveServiceName })
+      : resolveLocalServiceState({ backend, label: effectiveServiceName }));
     const installed = Boolean(version) || existsSync(installBinaryPath);
     // Installed runtime classification is owner metadata. A caller may request Personal Home
     // facts for an absent runtime, but it must not relabel an already-installed generic Home.
@@ -1657,8 +1672,8 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     }
   }
 
-  async function readLocalStatus(parsed: RelayRuntimeTaskParams): Promise<RelayRuntimeStatusSnapshot> {
-    const { channel, defaults, version, backend, service, installed, runtimePurpose, envText, baseUrl } = await readLocalRelayLane(parsed);
+  async function readLocalStatus(parsed: RelayRuntimeTaskParams, batch?: WindowsRelayStatusBatch): Promise<RelayRuntimeStatusSnapshot> {
+    const { channel, defaults, version, backend, service, installed, runtimePurpose, envText, baseUrl } = await readLocalRelayLane(parsed, batch);
     const healthy = service.active === true
       ? await resolveLocalRelayHealth({
         baseUrl,
@@ -2515,6 +2530,34 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         return await readRemoteStatus({ parsed, ssh: parsed.target.ssh });
       }
       return await readLocalStatus(parsed);
+    },
+    async readLocalStatuses(params) {
+      await ensureRelayHostEngineRuntime();
+      if (process.platform !== 'win32') {
+        return await Promise.all(params.map((entry) => readLocalStatus(entry)));
+      }
+
+      const targets = await Promise.all(params.map(resolveLocalRelayLaneTarget));
+      const labels = targets.map(({ defaults }) => defaults.serviceName);
+      // A non-stable lane may still use the unsuffixed, legacy task.
+      if (targets.some(({ channel }) => channel !== 'stable') && !labels.includes('happier-server')) {
+        labels.push('happier-server');
+      }
+      const qualify = (label: string) => `Happier\\${label}`;
+      const statuses = readWindowsScheduledTaskStatuses(labels.map(qualify), {
+        run: (args) => {
+          const result = runLocalText('powershell.exe', args);
+          return result.status === 0 ? result.stdout : null;
+        },
+      });
+      const states = new Map([...new Set(labels)].map((label) => {
+        const result = statuses.get(qualify(label));
+        return [label, projectWindowsScheduledTaskState(label, result && 'status' in result ? result.status : null)];
+      }));
+      return await Promise.all(params.map((entry, index) => readLocalStatus(entry, {
+        target: targets[index],
+        readState: ({ label }) => states.get(label) ?? { loadState: 'indeterminate', activeState: '', enabledState: '' },
+      })));
     },
     async installOrUpdate(params) {
       await ensureRelayHostEngineRuntime();

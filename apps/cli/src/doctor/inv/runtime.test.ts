@@ -69,7 +69,7 @@ describe('readDoctorRuntimeInventory', () => {
     readServerProfileObservationsMock.mockResolvedValue(undefined);
     readDaemonStatusSnapshotMock.mockResolvedValue({ daemon: { running: true } });
     readDoctorInstallationsMock.mockResolvedValue([]);
-    readDoctorServicesMock.mockResolvedValue([]);
+    readDoctorServicesMock.mockResolvedValue({ entries: [], snapshot: { services: [] } });
     readDoctorRelaysMock.mockResolvedValue({ relays: [] });
 
     let warningsEntered!: () => void;
@@ -80,7 +80,7 @@ describe('readDoctorRuntimeInventory', () => {
     readDoctorWarningsMock.mockImplementation(async () => {
       warningsEntered();
       await warningsGate;
-      return [{ code: 'test', severity: 'warning', message: 'msg', repairCommands: [] }];
+      return { warnings: [{ code: 'test', severity: 'warning', message: 'msg', repairCommands: [] }], repairServices: [] };
     });
 
     const vitalsPayload = {
@@ -119,9 +119,9 @@ describe('readDoctorRuntimeInventory', () => {
     readServerProfileObservationsMock.mockReturnValue(new Promise((resolve) => { releaseObservations = resolve; }));
     readDaemonStatusSnapshotMock.mockResolvedValue({ daemon: { running: false } });
     readDoctorInstallationsMock.mockResolvedValue([]);
-    readDoctorServicesMock.mockResolvedValue([]);
+    readDoctorServicesMock.mockResolvedValue({ entries: [], snapshot: { services: [] } });
     readDoctorRelaysMock.mockResolvedValue({ relays: [] });
-    readDoctorWarningsMock.mockResolvedValue([]);
+    readDoctorWarningsMock.mockResolvedValue({ warnings: [], repairServices: [] });
 
     const pending = readDoctorRuntimeInventory();
     await new Promise((resolve) => setImmediate(resolve));
@@ -141,9 +141,9 @@ describe('readDoctorRuntimeInventory', () => {
     readServerProfileObservationsMock.mockResolvedValue(undefined);
     readDaemonStatusSnapshotMock.mockResolvedValue({ daemon: { running: false } });
     readDoctorInstallationsMock.mockResolvedValue([]);
-    readDoctorServicesMock.mockResolvedValue([]);
+    readDoctorServicesMock.mockResolvedValue({ entries: [], snapshot: { services: [] } });
     readDoctorRelaysMock.mockResolvedValue({ relays: [] });
-    readDoctorWarningsMock.mockResolvedValue([]);
+    readDoctorWarningsMock.mockResolvedValue({ warnings: [], repairServices: [] });
 
     const inventory = await readDoctorRuntimeInventory();
     expect(daemonPostMock).not.toHaveBeenCalled();

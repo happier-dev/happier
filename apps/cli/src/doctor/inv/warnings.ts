@@ -90,7 +90,7 @@ function buildRunningDaemonMismatchWarning(params: Readonly<{
 export async function readDoctorWarnings(params: Readonly<{
   daemonStatus?: DaemonStatusSnapshot;
   runtimeProvenance?: AuthoritativePackagedRuntimeProjectRoot['provenance'] | undefined;
-}>): Promise<readonly DoctorWarning[]> {
+}>) {
   const runtime = resolveDaemonServiceCliRuntimeFromEnv({
     mode: 'user',
   });
@@ -128,5 +128,5 @@ export async function readDoctorWarnings(params: Readonly<{
   const irohWarning = await readMissingIrohAddonWarning(params.runtimeProvenance, params.daemonStatus);
   if (irohWarning) warnings.push(irohWarning);
 
-  return warnings;
+  return { warnings, repairServices: repairState.services };
 }
