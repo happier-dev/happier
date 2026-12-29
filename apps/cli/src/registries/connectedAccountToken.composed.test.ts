@@ -175,7 +175,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
   afterAll(async () => { await plugins?.dispose(); await homeApp.close(); await database?.close(); });
   afterEach(() => { sessionPublishers.clear(); sessionActionMintStatuses.length = 0; resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-  it.each(['custodian', 'custodian-missing-role', 'manage', 'manage-connected', 'manage-files', 'manage-store-board', 'manage-agent', 'manage-public', 'manage-raw-private', 'use',
+  it.each(['custodian', 'custodian-missing-role', 'manage', 'manage-connected', 'manage-files', 'manage-store-board', 'manage-agent', 'manage-public', 'manage-public-requester', 'manage-raw-private', 'use',
     'missing-role', 'missing-admission', 'foreign-token', 'no-login', 'invalid-selection'] as const)(
     'uses the admitted %s identity through the real requester purpose runtime', async scenario => {
       const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -242,7 +242,10 @@ describe('registry native GitHub credentials after Machine admission', () => {
       const native = vi.spyOn(gh, 'resolveGhNativeToken').mockResolvedValue(scenario === 'no-login'
         ? { ok: false, reason: 'unavailable', remediation: 'sign in with gh CLI' }
         : { ok: true, token: 'native-registry-fixture' });
-      const isPublic = scenario === 'manage-public';
+      const delaysHomeFeatures = scenario === 'manage-public-requester';
+      const isPublic = scenario === 'manage-public' || delaysHomeFeatures;
+      const homeFeatureReadStarted = Promise.withResolvers<'home feature request'>();
+      const releaseHomeFeatures = Promise.withResolvers<void>();
       const repository = isPublic ? 'public-skills' : 'private-skills';
       const source = { id: 'native', title: 'Native', format: 'git' as const, kinds: ['skill' as const],
         url: `https://github.com/acme/${repository}`, enabled: true, addedAt: 0 };
@@ -264,6 +267,8 @@ describe('registry native GitHub credentials after Machine admission', () => {
         const authorization = new Headers(options?.headers).get('authorization');
         if (target.href === `${home}/v1/features/authenticated`) {
           expect(authorization).toBe(`Bearer ${credentials.token}`);
+          homeFeatureReadStarted.resolve('home feature request');
+          if (delaysHomeFeatures) await releaseHomeFeatures.promise;
           return Response.json({ features: {}, capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } });
         }
         if (copiesBoard && target.href === `${home}/v1/features`) {
@@ -543,7 +548,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
           : { op: 'list', page: { status: { state: 'github_account_required' } } });
         expect(forgeAuthorization).toEqual(isPublic ? [null, null] : [null]);
         expect(native).not.toHaveBeenCalled();
-      } else if (['custodian', 'manage', 'manage-connected'].some(value => value === scenario)) {
+      } else if (['custodian', 'manage', 'manage-connected', 'manage-public-requester'].some(value => value === scenario)) {
         const socket = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => socket.close());
         const actionId = 'registries.items.list';
@@ -567,11 +572,17 @@ describe('registry native GitHub credentials after Machine admission', () => {
           })));
           expect(response).toMatchObject({ op: 'list', page: { status: { state: 'ok' }, items: [{ itemId: 'example' }] } });
         } else {
-          const result = await createActionExecutor(createCliActionDeps({ credentials, token: credentials.token,
+          const pending = createActionExecutor(createCliActionDeps({ credentials, token: credentials.token,
             sessionId: '', mode: 'plain', ctx: null, serverId: 'registry-home', serverIdentityId: 'registry-home', serverHttpBaseUrl: home,
             savedSecretOperationContext: requesterContext.savedSecretOperationContext,
           })).execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             runtimeAccountId: requester.id, externalActionExecutionAuthorization: requesterContext.authorization });
+          const first = delaysHomeFeatures
+            ? await Promise.race([pending.then(() => 'public list'), homeFeatureReadStarted.promise])
+                .finally(() => releaseHomeFeatures.resolve())
+            : undefined;
+          const result = await pending;
+          if (delaysHomeFeatures) expect(first).toBe('public list');
           expect(result).toMatchObject({ ok: true, result: { pages: [refused ? {
             status: { state: 'github_account_required' }, items: [],
           } : { status: { state: 'ok' }, items: [{ itemId: 'example' }] }] } });
