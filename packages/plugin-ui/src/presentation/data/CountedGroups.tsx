@@ -131,7 +131,7 @@ export function HappierCountedGroups(props: HappierCountedGroupsProps) {
           {count}
           <View style={{ width: STATE_COLUMN_PX * text.drawn.scale }}>{state}</View>
         </> : <>
-          <View style={{ flexDirection: 'row', alignItems: 'baseline', columnGap: theme.spacing.small }}>
+          <View style={{ flexDirection: 'row', alignItems: 'flex-start', columnGap: theme.spacing.small }}>
             <View style={{ flex: 1, minWidth: 0 }}>{name}</View>
             {state}
             {count}
