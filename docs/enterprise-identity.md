@@ -464,6 +464,24 @@ matter here because they are identity-domain contracts rather than Team-lifecycl
   installation revision, network-policy fingerprint, installation id, and organization id. Any
   changed fact fails the attempt closed.
 
+### Broker OAuth callback addresses
+
+An entry that names its own provider host carries that origin in its signed
+`destination`. `resolveBrokerOAuthCallbackV1` derives one callback address per
+origin: `/v1/broker/oauth/callback/<digest of the origin>`. Connecting an
+account and signing in both use it, and a state is accepted only on the path of
+its own entry. A code issued by one provider therefore can't settle an attempt
+that was started for another. A return on a wrong path changes nothing.
+
+Providers with a fixed host have no `destination` and share
+`/v1/broker/oauth/callback`. This covers the operator Slack and Discord Apps
+and the hosted social accounts. A provider host must never come from entry
+settings or from a Home request.
+
+The GitHub App manifest writes the derived address into the App. An App that is
+set up by hand registers the same address. A Home without a Broker keeps the
+Home callback shown in its GitHub App settings.
+
 ## Directory provisioning and reconciliation
 
 A `TeamDirectorySource` has its own lifecycle, independent of the identity connection that may

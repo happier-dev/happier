@@ -12,7 +12,7 @@ import type { BrokerEntryRow, connectPrivateBrokerStore } from './privateBrokerS
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
 
 type Credential = z.output<typeof brokerEntrySecret>;
-type LifecycleInput = Credential & Readonly<{ http: ReturnType<typeof createFetchPluginHttpRuntime>; signal: AbortSignal }>;
+type LifecycleInput = Credential & Readonly<{ destination: BrokerEntryHeaderV1['destination']; http: ReturnType<typeof createFetchPluginHttpRuntime>; signal: AbortSignal }>;
 export type HostedBrokerCredentialLifecycle<Material = string> = Readonly<{
     materialize(input: LifecycleInput): Promise<Material>;
     refresh(input: LifecycleInput & { stagedCredentials: ConnectedAccountCredentialStore }):
@@ -44,7 +44,7 @@ export function createBrokerEntryRenewal(
         const credential = await openBrokerStoredEntrySecret(keys, saved.scope, saved.envelope, brokerEntrySecret);
         if (!credential) return brokerUnavailable();
         try {
-            await lifecycle.materialize({ ...credential, http, signal });
+            await lifecycle.materialize({ ...credential, destination: saved.scope.destination, http, signal });
             return { ok: true, credential, ref: saved.scope.ref };
         } catch (error) {
             if (!isPluginError(error) || error.code === 'outcome_unknown') return brokerUnavailable();
@@ -73,7 +73,7 @@ export function createBrokerEntryRenewal(
                     return { acquired, ownerId, credentialRevision: version, leaseUntil };
                 },
                 async invokeRefreshWithReceipt({ operation }) {
-                    const result = await lifecycle.refresh({ ...local, http, signal: new AbortController().signal,
+                    const result = await lifecycle.refresh({ ...local, destination: row.scope.destination, http, signal: new AbortController().signal,
                         stagedCredentials: operation.stagedCredentials });
                     return { result, basis: {
                         credentialRevision: version, credentialConfigurationRevision: null, runtimeConfigurationRevision: digest,
@@ -116,7 +116,7 @@ export function createBrokerEntryRenewal(
             const credential = await openBrokerStoredEntrySecret(keys, scope, row.envelope, brokerEntrySecret);
             if (!credential) return brokerUnavailable();
             try {
-                const grant = await lifecycle.materialize({ ...credential, http, signal });
+                const grant = await lifecycle.materialize({ ...credential, destination: scope.destination, http, signal });
                 return { ok: true, grant, ref: scope.ref };
             } catch (error) {
                 if (!isPluginError(error) || error.code === 'outcome_unknown') return brokerUnavailable();
@@ -132,7 +132,7 @@ export function createBrokerEntryRenewal(
         const renewal = await pending;
         if (!renewal.ok) return renewal;
         try {
-            const grant = await lifecycle.materialize({ ...renewal.credential, http, signal });
+            const grant = await lifecycle.materialize({ ...renewal.credential, destination: scope.destination, http, signal });
             return { ok: true, grant, ref: renewal.ref };
         } catch (error) {
             return isPluginError(error) && error.code !== 'outcome_unknown' ? brokerFailure(error.code) : brokerUnavailable();

@@ -6,7 +6,10 @@ import type { BROKER_STREAM_PATH } from './privateBrokerStream';
 import type { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import type { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_ENTRIES_PATH_V1, type BROKER_JOBS_PATH_V1, type BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import {
+    BrokerSignInCompletedV1Schema, BrokerSignInStartedV1Schema, type BrokerSignInReadV1, type BrokerSignInStartV1,
+} from '@happier-dev/protocol/broker/brokerOAuthV1';
 import {
     DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1,
     type SignedPrivateBrokerOperationV1Schema,
@@ -141,6 +144,14 @@ export async function submitPrivateBrokerRequest<T extends z.ZodMiniType>(
 ): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
     const response = await submitPrivateBrokerRequestWithStatus(path, input, resultSchema, signal, env, query);
     return response.body;
+}
+
+export function startHomeBrokerSignIn(input: BrokerSignInStartV1, signal: AbortSignal) {
+    return submitPrivateBrokerRequestWithStatus(BROKER_ENTRIES_PATH_V1, input, BrokerSignInStartedV1Schema, signal);
+}
+
+export function readHomeBrokerSignIn(input: BrokerSignInReadV1, signal: AbortSignal) {
+    return submitPrivateBrokerRequestWithStatus(BROKER_ENTRIES_PATH_V1, input, BrokerSignInCompletedV1Schema, signal);
 }
 
 type PrivateBrokerAnswer<T> = {

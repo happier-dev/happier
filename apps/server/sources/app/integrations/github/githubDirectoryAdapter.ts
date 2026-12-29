@@ -5,9 +5,12 @@ import type {
     DirectoryGroupMember,
     DirectoryPerson,
 } from "@/app/teams/directory/directorySourceEvidence";
-import { GITHUB_REQUEST_HEADERS } from "./githubAppInstallationClient";
-import { createPurposeNarrowedGitHubInstallationOctokit } from "./githubAppInstallationClient";
-import type { OutboundIdentityNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
+import {
+    createPurposeNarrowedGitHubInstallationOctokit,
+    GITHUB_REQUEST_HEADERS,
+    readGitHubInstallationTransport,
+    type GitHubInstallationTransport,
+} from "./githubAppInstallationClient";
 import {
     DIRECTORY_EXTERNAL_REQUEST_TIMEOUT_MS,
     parseDirectoryRetryAfterMs,
@@ -203,9 +206,8 @@ type InstallationReadPageParams<R extends GitHubDirectoryResource> = Omit<ReadPa
     githubAppId: bigint | string;
     privateKey: string;
     githubInstallationId: bigint | number;
-    networkPolicy: OutboundIdentityNetworkPolicy;
     signal?: AbortSignal;
-}>;
+}> & GitHubInstallationTransport;
 
 export function readPurposeNarrowedGitHubDirectoryPage(
     params: InstallationReadPageParams<Readonly<{ kind: "organization_members" }>>,
@@ -240,7 +242,7 @@ export async function readPurposeNarrowedGitHubDirectoryPage(
             privateKey: params.privateKey,
             githubInstallationId: params.githubInstallationId,
             permissions: { members: "read" },
-            networkPolicy: params.networkPolicy,
+            ...readGitHubInstallationTransport(params),
             signal: operationSignal,
         });
         if (!client) return { ok: false, code: "installation_unavailable" };

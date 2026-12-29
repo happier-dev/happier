@@ -243,9 +243,9 @@ export async function prepareInstalledBrokerOAuthEntry(authority: InstalledBroke
     configurationValues: Readonly<Record<string, string | null>>;
 }>): Promise<InstalledBrokerOAuthAttempt | null> {
     const { BROKER_OAUTH_STATE_PLACEHOLDER_V1, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema,
-        computeBrokerOAuthStateDigestV1, readBrokerOAuthCallbackV1, openBrokerOAuthAnswerV1, readBrokerOAuthAppCallbackV1, readBrokerOAuthAppReturnV1 }
+        computeBrokerOAuthStateDigestV1, resolveBrokerOAuthCallbackV1, openBrokerOAuthAnswerV1, readBrokerOAuthAppCallbackV1, readBrokerOAuthAppReturnV1 }
         = await import('@happier-dev/protocol/broker/brokerOAuthV1');
-    const callback = readBrokerOAuthCallbackV1(input.callbackUrl);
+    const callback = resolveBrokerOAuthCallbackV1(input.callbackUrl, input.entry.destination);
     let authorize: URL;
     try {
         authorize = new URL(input.authorizeOrigin);

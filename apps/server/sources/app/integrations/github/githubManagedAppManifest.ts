@@ -12,7 +12,8 @@ import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { CHANNELS_REPOSITORY_PERMISSIONS, readGitHubAppInstallationEvidence } from "./githubAppInstallationClient";
+import { readGitHubAppInstallationEvidence } from "./githubAppInstallationClient";
+import { createGitHubAppManifest, exchangeGitHubAppManifest } from "./githubAppManifestClient";
 import { managedGitHubAppUserAuthorizationCallbackUrl } from "./githubManagedUserOAuth";
 import {
     authorizeGitHubAppManagementInTx,
@@ -65,34 +66,7 @@ export function isGitHubAppManifestSetupContinuationValue(value: string): boolea
     return parseGitHubAppManifestSetupContinuation(value) !== null;
 }
 
-export function createGitHubAppManifest(input: Readonly<{
-    appName: string;
-    publicServerUrl: string;
-    callbackUrl: string;
-    userAuthorizationCallbackUrl: string;
-    setupUrl: string;
-    enableChannels?: boolean;
-}>): string {
-    return JSON.stringify({
-        name: input.appName,
-        url: input.publicServerUrl,
-        // GitHub App manifests distinguish the one-time post-creation return
-        // from user-authorization callbacks. This route owns both purposes and
-        // dispatches them from the signed attempt, so register the exact URL in
-        // both fields rather than leaving manifest-created Apps unable to sign in.
-        redirect_url: input.callbackUrl,
-        callback_urls: [input.userAuthorizationCallbackUrl],
-        setup_url: input.setupUrl,
-        setup_on_update: false,
-        public: false,
-        default_permissions: {
-            metadata: "read",
-            members: "read",
-            ...(input.enableChannels ? CHANNELS_REPOSITORY_PERMISSIONS : {}),
-        },
-        default_events: [],
-    });
-}
+export { createGitHubAppManifest } from "./githubAppManifestClient";
 
 const GitHubManifestLaunchSchema = z.strictObject({
     v: z.literal(1),
@@ -101,21 +75,6 @@ const GitHubManifestLaunchSchema = z.strictObject({
         return url.protocol === "https:" && url.hostname === "github.com" && Boolean(url.searchParams.get("state"));
     })),
     manifest: z.string().check(z.minLength(1), z.maxLength(65_536)),
-});
-
-const GitHubManifestConversionSchema = z.looseObject({
-    id: z.number().check(z.int(), z.positive(), z.int()),
-    slug: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    client_id: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    client_secret: z.string().check(z.trim(), z.minLength(1)),
-    // GitHub always sends this field and sends null when the manifest has no
-    // webhook, as Happier's never does.
-    webhook_secret: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
-    pem: z.string().check(z.trim(), z.minLength(1)),
-    owner: z.looseObject({
-        id: z.number().check(z.int(), z.positive(), z.int()),
-        login: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    }),
 });
 
 export type BeginGitHubAppManifestSetupResult =
@@ -428,44 +387,10 @@ export async function completeGitHubAppManifestSetup(
     if ("status" in prepared) return prepared;
 
     const outbound = createOutboundIdentityFetch({ policy: prepared.policy });
-    let raw: unknown;
-    try {
-        const response = await outbound.fetch(
-            new URL(`https://api.github.com/app-manifests/${encodeURIComponent(params.code)}/conversions`),
-            {
-                method: "POST",
-                headers: {
-                    Accept: "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2026-03-10",
-                },
-            },
-        );
-        if (!response.ok) return { status: "github_manifest_exchange_failed" };
-        raw = await response.json();
-    } catch {
-        return { status: "github_manifest_exchange_failed" };
-    } finally {
-        await outbound.close();
-    }
-    const converted = GitHubManifestConversionSchema.safeParse(raw);
-    if (!converted.success) return { status: "github_manifest_exchange_failed" };
-    return await createGitHubAppRegistration({
-        ...params,
-        input: {
-            githubHost: "https://github.com",
-            githubAppId: BigInt(converted.data.id),
-            githubClientId: converted.data.client_id,
-            githubAppSlug: converted.data.slug,
-            githubOwnerId: BigInt(converted.data.owner.id),
-            githubOwnerLogin: converted.data.owner.login,
-            secrets: {
-                v: 1,
-                clientSecret: converted.data.client_secret,
-                privateKey: converted.data.pem,
-                ...(converted.data.webhook_secret ? { webhookSecret: converted.data.webhook_secret } : {}),
-            },
-        },
-    });
+    const input = await exchangeGitHubAppManifest({ code: params.code, fetch: outbound.fetch })
+        .finally(outbound.close);
+    if (!input) return { status: "github_manifest_exchange_failed" };
+    return await createGitHubAppRegistration({ ...params, input });
 }
 
 export { managedGitHubAppUserAuthorizationCallbackUrl };

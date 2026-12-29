@@ -459,9 +459,12 @@ it('delivers an installed Discord guild message through the Home and confines th
                 releaseExchange.resolve();
             }
             const refused = await callback;
-            expect(refused.statusCode).toBe(403);
-            expect(refused.json()).toMatchObject({ errorCode: 'oauth_state_unavailable' });
-            expect(refused.headers.location).toBeUndefined();
+            expect(refused.statusCode).toBe(303);
+            const activation = held.prepareActivation(String(refused.headers.location));
+            if (!activation) throw new Error('App could not read the return after the withdrawal');
+            const activated = await post(HOME_BROKER_ENTRIES_PATH_V1, activation);
+            expect(activated.statusCode).toBe(403);
+            expect(activated.json()).toMatchObject({ errorCode: 'oauth_state_unavailable' });
         } finally {
             held.close();
         }

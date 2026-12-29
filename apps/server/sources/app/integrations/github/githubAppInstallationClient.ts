@@ -8,12 +8,27 @@ import {
     type GitHubAppInstallationEvidenceV1,
 } from "./githubManagedApp";
 
+export type GitHubInstallationTransport = (
+    Readonly<{ networkPolicy: OutboundIdentityNetworkPolicy; fetch?: never }>
+    | Readonly<{ networkPolicy?: never; fetch: typeof fetch }>
+);
+
+export function readGitHubInstallationTransport(transport: GitHubInstallationTransport): GitHubInstallationTransport {
+    return transport.fetch ? { fetch: transport.fetch } : { networkPolicy: transport.networkPolicy };
+}
+
+function openGitHubInstallationTransport(transport: GitHubInstallationTransport) {
+    return transport.fetch
+        ? { fetch: transport.fetch, async close() {} }
+        : createOutboundIdentityFetch({ policy: transport.networkPolicy });
+}
+
 export const GITHUB_REQUEST_HEADERS = Object.freeze({
     accept: "application/vnd.github+json",
     "x-github-api-version": "2026-03-10",
 });
 
-function githubApiBaseUrl(githubHost: string): string {
+export function githubApiBaseUrl(githubHost: string): string {
     return githubHost === "https://github.com" ? "https://api.github.com" : `${githubHost}/api/v3`;
 }
 
@@ -46,14 +61,13 @@ export async function readGitHubAppInstallationEvidence(params: Readonly<{
     githubAppId: bigint;
     privateKey: string;
     githubInstallationId: bigint;
-    networkPolicy: OutboundIdentityNetworkPolicy;
     signal?: AbortSignal;
-}>): Promise<GitHubAppInstallationEvidenceV1 | null> {
+}> & GitHubInstallationTransport): Promise<GitHubAppInstallationEvidenceV1 | null> {
     const installationId = toSafeGitHubId(params.githubInstallationId);
     if (installationId === null) return null;
     const timeoutSignal = AbortSignal.timeout(30_000);
     const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
-    const outbound = createOutboundIdentityFetch({ policy: params.networkPolicy });
+    const outbound = openGitHubInstallationTransport(params);
     let data: unknown;
     try {
         const ApiOctokit = Octokit.defaults({
@@ -168,14 +182,14 @@ type InstallationClientInput = Readonly<{
     githubAppId: bigint | string;
     privateKey: string;
     githubInstallationId: bigint | number;
-    networkPolicy: OutboundIdentityNetworkPolicy;
     signal: AbortSignal;
-}>;
+}> & GitHubInstallationTransport;
 type RepositoryInstallationClientInput = InstallationClientInput & Readonly<{
     repositoryId: bigint | number;
     purpose: 'channels' | 'clone';
 }>;
 type PermissionsInstallationClientInput = InstallationClientInput & Readonly<{
+    repositoryId?: bigint | number;
     permissions: Readonly<Record<string, "read" | "write">>;
 }>;
 type RepositoryInstallationClient = PurposeNarrowedGitHubInstallationClient & Readonly<{
@@ -198,10 +212,10 @@ export async function createPurposeNarrowedGitHubInstallationOctokit(
 ): Promise<PurposeNarrowedGitHubInstallationClient | RepositoryInstallationClient | null> {
     const installationId = toSafeGitHubId(params.githubInstallationId);
     if (installationId === null) return null;
-    const repositoryMode = "repositoryId" in params;
-    const repositoryId = repositoryMode ? toSafeGitHubId(params.repositoryId) : null;
-    if (repositoryMode && repositoryId === null) return null;
-    const outbound = createOutboundIdentityFetch({ policy: params.networkPolicy });
+    const repositoryMode = "purpose" in params;
+    const repositoryId = params.repositoryId === undefined ? null : toSafeGitHubId(params.repositoryId);
+    if (params.repositoryId !== undefined && repositoryId === null) return null;
+    const outbound = openGitHubInstallationTransport(params);
     let result: PurposeNarrowedGitHubInstallationClient | RepositoryInstallationClient | null = null;
     try {
         const ApiOctokit = Octokit.defaults({
@@ -263,9 +277,8 @@ export async function verifyGitHubOrganizationMember(
         githubOrganizationLogin: string;
         githubUserId: bigint;
         githubUserLogin: string;
-        networkPolicy: OutboundIdentityNetworkPolicy;
         signal?: AbortSignal;
-    }>,
+    }> & GitHubInstallationTransport,
 ): Promise<GitHubOrganizationMembershipResult> {
     const timeoutSignal = AbortSignal.timeout(30_000);
     const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
@@ -277,7 +290,7 @@ export async function verifyGitHubOrganizationMember(
             privateKey: params.privateKey,
             githubInstallationId: params.githubInstallationId,
             permissions: { members: "read" },
-            networkPolicy: params.networkPolicy,
+            ...readGitHubInstallationTransport(params),
             signal,
         });
     } catch {

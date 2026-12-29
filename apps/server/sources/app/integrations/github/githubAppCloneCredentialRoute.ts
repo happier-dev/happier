@@ -1,7 +1,4 @@
-import { randomBytes } from 'node:crypto';
-
-import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
-import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealGitHubRepositoryCredential } from '@/app/integrations/github/githubRepositoryCredentialDelivery';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -78,16 +75,9 @@ export function registerGitHubAppCloneCredentialRoute(app: Fastify): void {
             if (!issued.ok) {
                 return reply.code(issued.code === 'github_credential_unavailable' ? 503 : 403).send(issued);
             }
-            const plaintext = Buffer.from(JSON.stringify(issued.credential));
-            try {
-                const bundle = sealXWingBoxV1({
-                    plaintext, recipientPublicKey, randomBytes, kem: await loadXWingDraft11(),
-                    purpose: 'team-credential', context: new TextEncoder().encode(path),
-                });
-                return reply.send({ ok: true, sealedCredential: Buffer.from(bundle).toString('base64') });
-            } finally {
-                plaintext.fill(0);
-            }
+            return reply.send(await sealGitHubRepositoryCredential({
+                credential: issued.credential, path, recipientPublicKey,
+            }));
         } catch (error) {
             if (abort.signal.aborted) return reply;
             if (error instanceof PluginInstallationPublisherProofError) {

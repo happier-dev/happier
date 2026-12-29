@@ -9,7 +9,9 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { z } from '../zodRuntimePolicy.js';
-import { BrokerEntrySuccessV1Schema } from './brokerJobV1.js';
+import { QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
+import { brokerDigestSchemaV1, brokerScopeFieldsV1, BrokerEntrySuccessV1Schema, BrokerScopedAddressV1Schema } from './brokerEntryV1.js';
+import { BrokerPermissionRefV1Schema } from './brokerPermissionV1.js';
 
 export const BROKER_OAUTH_STATE_PLACEHOLDER_V1 = 'happier-broker-state';
 export const BROKER_OAUTH_CALLBACK_PATH_V1 = '/v1/broker/oauth/callback';
@@ -19,6 +21,79 @@ export function readBrokerOAuthCallbackV1(value: string): URL | null {
         const url = new URL(value);
         return url.href === value && url.protocol === 'https:' && url.pathname === BROKER_OAUTH_CALLBACK_PATH_V1
             && !url.search && !url.hash && !url.username && !url.password ? url : null;
+    } catch {
+        return null;
+    }
+}
+
+function readHttpsReturnUrl(value: string): URL | null {
+    try {
+        const url = new URL(value);
+        return url.href === value && url.protocol === 'https:' && !url.search && !url.hash && !url.username && !url.password ? url : null;
+    } catch {
+        return null;
+    }
+}
+
+export const BrokerSignInBindingV1Schema = lazyZodSchema(() => z.strictObject({
+    binding: StrictJsonValueSchema,
+    returnUrl: z.string().check(z.refine(value => readHttpsReturnUrl(value) !== null)),
+}));
+
+export const BrokerSignInRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.extend(BrokerScopedAddressV1Schema, {
+        kind: z.literal('signIn.start'), entryDigest: brokerDigestSchemaV1, actionId: QualifiedPluginActionIdSchema,
+        permission: BrokerPermissionRefV1Schema, binding: StrictJsonValueSchema,
+    }),
+    z.strictObject({
+        ...brokerScopeFieldsV1(), kind: z.literal('signIn.read'), attemptDigest: brokerDigestSchemaV1,
+        returnValue: brokerDigestSchemaV1,
+    }),
+]));
+export type BrokerSignInRequestV1 = z.output<typeof BrokerSignInRequestV1Schema>;
+export type BrokerSignInStartV1 = Extract<BrokerSignInRequestV1, { kind: 'signIn.start' }>;
+export type BrokerSignInReadV1 = Extract<BrokerSignInRequestV1, { kind: 'signIn.read' }>;
+
+export const BrokerSignInStartedV1Schema = lazyZodSchema(() => z.strictObject({
+    ok: z.literal(true), attemptDigest: brokerDigestSchemaV1, returnValue: brokerDigestSchemaV1, authorizationUrl: z.url(),
+}));
+const signInIdentityField = () => z.string().check(z.minLength(1));
+export const BrokerSignInOutcomeV1Schema = lazyZodSchema(() => z.strictObject({
+    identity: z.strictObject({
+        issuer: signInIdentityField(), subject: signInIdentityField(),
+        displayName: z.optional(signInIdentityField()), login: z.optional(signInIdentityField()),
+        email: z.optional(signInIdentityField()), emailVerified: z.optional(z.boolean()),
+        organizationId: z.optional(signInIdentityField()), connectionId: z.optional(signInIdentityField()),
+        idpId: z.optional(z.nullable(signInIdentityField())),
+    }),
+    membership: z.enum(['allowed', 'denied']),
+}));
+export type BrokerSignInOutcomeV1 = z.output<typeof BrokerSignInOutcomeV1Schema>;
+export const BrokerSignInCompletedV1Schema = lazyZodSchema(() => z.extend(BrokerSignInOutcomeV1Schema, { ok: z.literal(true) }));
+
+export function formatBrokerSignInReturnV1(returnUrl: string, attemptDigest: string): string {
+    const url = readHttpsReturnUrl(returnUrl);
+    if (!url || !decodeCanonicalBase64UrlFixedLength(attemptDigest, 32)) throw new TypeError('Invalid Broker sign-in return');
+    url.searchParams.set('attemptDigest', attemptDigest);
+    return url.href;
+}
+
+/** One route serves the base callback and the callback of each signed provider origin. */
+export const BROKER_OAUTH_CALLBACK_ROUTE_V1 = BROKER_OAUTH_CALLBACK_PATH_V1 + '/:providerOriginDigest?';
+
+/**
+ * Each provider origin gets its own redirect address, so a code issued by one
+ * provider can't settle an attempt of another. Fixed providers have no signed
+ * destination and share the base address.
+ */
+export function resolveBrokerOAuthCallbackV1(baseUrl: string, destination: string | null): URL | null {
+    const callback = readBrokerOAuthCallbackV1(baseUrl);
+    if (!callback || destination === null) return callback;
+    try {
+        const { protocol, origin } = new URL(destination);
+        if (protocol !== 'https:') return null;
+        callback.pathname += '/' + computeCanonicalDomainSeparatedDigest('happier:broker:oauth-provider-origin:v1', [origin]);
+        return callback;
     } catch {
         return null;
     }
@@ -34,6 +109,12 @@ export function readBrokerOAuthAppCallbackV1(value: string): URL | null {
     } catch {
         return null;
     }
+}
+
+export function createBrokerOAuthActivationSigningInputV1(input: Readonly<{ entryDigest: string; returnValue: string }>): Uint8Array {
+    return new TextEncoder().encode(createCanonicalJsonSigningInput({
+        domain: 'happier:broker:scoped-oauth-activate:v1', entryDigest: input.entryDigest, returnValue: input.returnValue,
+    }));
 }
 
 export function computeBrokerOAuthReturnDigestV1(returnValue: string): string {
@@ -74,8 +155,8 @@ export const BrokerOAuthSealedStartAnswerV1Schema = lazyZodSchema(() => z.extend
 export const BrokerOAuthSealedCompletionAnswerV1Schema = lazyZodSchema(() => z.extend(BrokerEntrySuccessV1Schema, { ...connected, sealedAnswer, installation: z.optional(StrictJsonValueSchema) }));
 
 const BrokerOAuthAnswerPayloadV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-    z.strictObject({ ...awaitingOAuth, authorizationUrl: z.url() }),
-    z.strictObject({ ...connected, providerAccountId: z.nullable(z.string().check(z.minLength(1))), displayName: z.nullable(z.string()) }),
+    z.strictObject({ ...awaitingOAuth, authorizationUrl: z.url(), form: z.optional(z.record(z.string(), z.string())) }),
+    z.strictObject({ ...connected, providerAccountId: z.nullable(z.string().check(z.minLength(1))), displayName: z.nullable(z.string()), details: z.optional(StrictJsonValueSchema) }),
 ]));
 
 type BrokerOAuthAnswerPayloadV1 = z.output<typeof BrokerOAuthAnswerPayloadV1Schema>;

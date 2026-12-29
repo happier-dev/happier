@@ -31,9 +31,13 @@ import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 }
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { signMachineInstallationBindingV1, signMachineInstallationBindingV3 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
 import { registerTeamCredentialProviderBrokerRoutes } from '@/app/teams/credentials/providerBrokerRoutes';
+import { issueGitHubRepositoryCredentialToInstallation } from './githubRepositoryCredentialDelivery';
 import { registerGitHubAppCloneCredentialRoute } from './githubAppCloneCredentialRoute';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from '@/testkit/pluginInstallationPublisherTestkit';
@@ -778,17 +782,10 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         const unprovedClone = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
             payload: cloneBody, headers: { authorization: `Bearer ${token}` } });
         expect(unprovedClone.json()).toMatchObject({ ok: false, code: 'requester_unavailable' });
-        const wrongTargetBody = { ...cloneBody, targetMachineId: randomUUID() };
-        const wrongTarget = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
-            payload: wrongTargetBody, headers: { authorization: `Bearer ${token}`,
+        const requestClone = (body = cloneBody) => app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
+            payload: body, headers: { authorization: `Bearer ${token}`,
                 [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                    keyPair, machineId, installationId, path: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, body: wrongTargetBody,
-                }) } });
-        expect(wrongTarget.json()).toMatchObject({ ok: false, code: 'target_unavailable' });
-        const requestClone = () => app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, payload: cloneBody,
-            headers: { authorization: `Bearer ${token}`,
-                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                    keyPair, machineId, installationId, path: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, body: cloneBody,
+                    keyPair, machineId, installationId, path: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, body,
                 }) } });
         const withoutAccess = await requestClone();
         expect(withoutAccess.statusCode).toBe(403);
@@ -814,13 +811,33 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         expect(otherHomeClone.json()).toMatchObject({ ok: false, code: 'requester_unavailable' });
         const clone = await requestClone();
         expect(clone.statusCode, clone.body).toBe(200);
-        const substitutedBody = { ...cloneBody, selection: { installationId: installation.id, repositoryId: 100 } };
-        const substituted = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
-            payload: substitutedBody, headers: { authorization: `Bearer ${token}`,
-                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                    keyPair, machineId, installationId, path: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, body: substitutedBody,
-                }) } });
-        expect(substituted.json()).toMatchObject({ ok: false, code: 'requester_unavailable' });
+        const otherRegistrationId = randomUUID();
+        await db.gitHubAppRegistration.create({ data: {
+            id: otherRegistrationId, ownerTeamId: team.id, createdByAccountId: installer, state: 'verified',
+            githubHost: 'https://github.com', githubAppId: 1944n, githubClientId: 'Iv1.other-app', githubAppSlug: 'other-app',
+            config: githubAppCrypto.createGitHubAppRegistrationConfigV1(secrets),
+            encryptedSecrets: githubAppCrypto.encryptGitHubAppRegistrationSecretsV1({
+                registrationId: otherRegistrationId, secrets,
+            }),
+        } });
+        const otherInstallation = await db.gitHubAppInstallation.create({ data: {
+            registrationId: otherRegistrationId, githubInstallationId: 1945n, githubOrganizationId: 1846n,
+            githubOrganizationLogin: 'Acme', repositorySelection: 'selected', state: 'verified',
+        } });
+        const substitutions = [
+            { body: { ...cloneBody, selection: { ...cloneBody.selection, installationId: otherInstallation.id } },
+                code: 'requester_unavailable' },
+            { body: { ...cloneBody, selection: { ...cloneBody.selection, repositoryId: 100 } },
+                code: 'requester_unavailable' },
+            { body: { ...cloneBody, targetMachineId: randomUUID() }, code: 'target_unavailable' },
+        ];
+        for (const { body, code } of substitutions) {
+            githubMocks.appRequest.mockClear();
+            const refusedClone = await requestClone(body);
+            expect(refusedClone.statusCode).toBe(403);
+            expect(refusedClone.json()).toEqual({ ok: false, code });
+            expect(githubMocks.appRequest).not.toHaveBeenCalled();
+        }
         expect(clone.body).not.toContain('covers:99');
         const cloneResult = GitHubAppCloneCredentialResponseV1Schema.parse(clone.json());
         if (!cloneResult.ok) throw new Error(cloneResult.code);
@@ -834,6 +851,66 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         await expect(open(cloneResult.sealedCredential, GITHUB_APP_CLONE_CREDENTIAL_PATH_V1)).resolves.toMatchObject({ token: 'covers:99' });
         await expect(open(result.sealedCredential, GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1)).resolves.toMatchObject({ token: 'covers:99',
             githubInstallationId: '1845', botLogin: 'channels-broker[bot]' });
+        const recoverySecret = randomBytes(32);
+        const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)))
+            .toString('base64url');
+        const receiver = await createXWingDraft11Recipient(randomBytes(32));
+        const target = { v: 1 as const, homeId: serverIdentityId, accountId: requester, machineId: randomUUID(),
+            installationId: randomUUID(), installationEd25519Pk: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
+            installationXWingPk: Buffer.from(receiver.publicKey).toString('base64url') };
+        const targetBinding = await signMachineInstallationBindingV1({ payload: target, recoverySecret, accountMlDsa65Pk, randomBytes });
+        const controllerBinding = await signMachineInstallationBindingV1({
+            payload: { ...target, machineId, installationId, installationEd25519Pk: Buffer.from(keyPair.publicKey).toString('base64url'),
+                installationXWingPk: Buffer.from(recipient.publicKey).toString('base64url') },
+            recoverySecret, accountMlDsa65Pk, randomBytes,
+        });
+        if (!targetBinding || !controllerBinding) throw new Error('Failed to sign recipient fixture');
+        const restrictedBinding = signMachineInstallationBindingV3({ payload: target, approver: controllerBinding,
+            approverEd25519SecretKey: keyPair.secretKey });
+        const deliver = (purpose: 'clone' | 'channels', binding: unknown) =>
+            issueGitHubRepositoryCredentialToInstallation({
+                purpose,
+                recipient: { expected: target, accountMlDsa65Pk, binding },
+                issue: (machineId, credentialPurpose) => {
+                    const input = {
+                        requesterAccountId: requester, machineId, installationId: installation.id, repositoryId: 99,
+                        signal: new AbortController().signal,
+                    };
+                    return credentialPurpose === 'clone' ? issueGitHubAppCloneCredential({
+                        ...input, authentication: {
+                            authenticationAuthority: 'present_user',
+                            authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+                        },
+                    }) : issueGitHubChannelRepositoryCredential(input);
+                },
+            });
+        serveGitHubRepositories({ repositories: [{ id: 99, full_name: 'Acme/repository', default_branch: 'main', private: true }],
+            readers: { 'Acme/repository': [8801] } });
+        const cloneContext = new TextEncoder().encode(GITHUB_APP_CLONE_CREDENTIAL_PATH_V1);
+        const channelContext = new TextEncoder().encode(GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1);
+        for (const [purpose, context, otherContext] of [
+            ['clone', cloneContext, channelContext],
+            ['channels', channelContext, cloneContext],
+        ] as const) {
+            for (const binding of [targetBinding, restrictedBinding]) {
+                const delivered = await deliver(purpose, binding);
+                if (!delivered.ok) throw new Error(delivered.code);
+                expect(JSON.stringify(delivered)).not.toContain('covers:99');
+                const envelope = Buffer.from(delivered.sealedCredential, 'base64');
+                const opened = await openXWingBoxV1WithPortableKem({ envelope, recipient: receiver, purpose: 'team-credential', context });
+                if (!opened) throw new Error('The verified installation could not open the credential');
+                expect(JSON.parse(new TextDecoder().decode(opened))).toMatchObject({ token: 'covers:99' });
+                await expect(openXWingBoxV1WithPortableKem({ envelope, recipient, purpose: 'team-credential', context })).resolves.toBeNull();
+                await expect(openXWingBoxV1WithPortableKem({
+                    envelope, recipient: receiver, purpose: 'team-credential', context: otherContext,
+                })).resolves.toBeNull();
+            }
+        }
+        githubMocks.appRequest.mockClear();
+        await expect(deliver('clone', controllerBinding)).resolves.toEqual({ ok: false, code: 'target_unavailable' });
+        await expect(deliver('channels', { ...restrictedBinding, installationXWingPk: controllerBinding.installationXWingPk }))
+            .resolves.toEqual({ ok: false, code: 'target_unavailable' });
+        expect(githubMocks.appRequest).not.toHaveBeenCalled();
         const foreignBody = { ...cloneBody, requesterOperation: await admittedOperation(foreign, 'clone') };
         const foreignClone = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
             payload: foreignBody, headers: { authorization: `Bearer ${token}`,
@@ -845,6 +922,10 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         expect(events).toMatchObject([
             { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId } },
             { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId } },
+            { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId: target.machineId } },
+            { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId: target.machineId } },
+            { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId: target.machineId } },
+            { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId: target.machineId } },
         ]);
         expect(JSON.stringify(events)).not.toContain('covers:99');
     } finally {

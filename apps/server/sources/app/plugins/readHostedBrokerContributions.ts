@@ -8,6 +8,12 @@ import type { BrokerHostedOperation, HostedBrokerContribution } from '@/app/depl
 import { openServerPluginWebSocket } from '@/app/net/openServerPluginWebSocket';
 import { warn } from '@/utils/logging/log';
 import { redactServerLogValue } from '@/utils/logging/redactServerLogValue';
+import {
+    GITHUB_MANAGED_APP_BROKER_PLUGIN_ID,
+    GITHUB_MANAGED_APP_BROKER_OPERATIONS,
+    GITHUB_MANAGED_APP_BROKER_OAUTH,
+} from '@/app/integrations/github/githubScopedAppActionIds';
+
 import { hostedBrokerPluginImports } from './hostedBrokerPluginImports';
 
 type Declaration = Readonly<{
@@ -22,7 +28,7 @@ type Declaration = Readonly<{
 
 type OperatorAppSettings = Readonly<Record<string, string>>;
 type OperatorAppHost = Readonly<{
-    oauthRequest: typeof oauthRequest;
+    oauthRequest: typeof createHostedBrokerProviderFetch;
     openWebSocket: HttpService['openWebSocket'];
     reportUnavailable(reason: string): void;
 }>;
@@ -32,7 +38,7 @@ export type HostedBrokerOperatorOptions = Readonly<{
 }>;
 
 /** Adapt the native exchanges to the Broker's shared HTTP transport. */
-function oauthRequest(http: Pick<HttpService, 'request'>, signal: AbortSignal): typeof fetch {
+export function createHostedBrokerProviderFetch(http: Pick<HttpService, 'request'>, signal: AbortSignal): typeof fetch {
     return async (url, init) => {
         const headers = new Headers(init?.headers);
         const { method, body } = init ?? {};
@@ -44,14 +50,21 @@ function oauthRequest(http: Pick<HttpService, 'request'>, signal: AbortSignal): 
             url: String(url), method,
             headers: Object.fromEntries(headers),
             ...(body == null ? {} : { body: Buffer.from(body.toString(), 'utf8') }), redirect: 'error',
-        }, { signal });
+        }, { signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
         return new Response(response.status === 204 ? null : Buffer.from(response.body),
             { status: response.status, headers: response.headers });
     };
 }
 
 type CredentialMode = Pick<BrokerEntryHeaderV1, 'ref' | 'authenticationModeId'>;
-const bundled: Readonly<Record<string, Declaration>> = hostedBrokerPluginImports;
+const bundled: Readonly<Record<string, Declaration>> = {
+    ...hostedBrokerPluginImports,
+    [GITHUB_MANAGED_APP_BROKER_PLUGIN_ID]: {
+        actions: GITHUB_MANAGED_APP_BROKER_OPERATIONS,
+        oauth: GITHUB_MANAGED_APP_BROKER_OAUTH,
+        load: () => import('@/app/integrations/github/githubScopedApp'),
+    },
+};
 
 /** Resolve a cold declaration by its qualified identity before loading its implementation. */
 export function readHostedBrokerContributions(configured: readonly HostedBrokerContribution[], options: HostedBrokerOperatorOptions = {}) {
@@ -94,7 +107,7 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
             const settings = readOperatorSettings(pluginId);
             const plugin = 'hostedBrokerContribution' in module ? module.hostedBrokerContribution
                 : settings && module.createHostedBrokerContribution(settings, {
-                    oauthRequest,
+                    oauthRequest: createHostedBrokerProviderFetch,
                     openWebSocket: options.openOperatorWebSocket ?? openServerPluginWebSocket,
                     reportUnavailable: reason => warn({ pluginId, reason }, 'Hosted Broker stream unavailable'),
                 });
@@ -161,6 +174,15 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
             if ('configuredMode' in owner) return owner.configuredMode;
             return readBundled(owner.pluginId, owner.entry, plugin =>
                 plugin.readOAuth?.(owner.localId, owner.authenticationModeId));
+        },
+        async readSignIn(actionId: BrokerPressV1['actionId']) {
+            const action = parseQualifiedPluginActionId(actionId);
+            if (!action) return;
+            const read = (plugin: HostedBrokerContribution) => plugin.signIn?.find(mode => mode.actionId === actionId);
+            const configuredPlugin = plugins.get(action.pluginId);
+            if (configuredPlugin) return read(configuredPlugin);
+            const entry = readDeclaration(action.pluginId);
+            if (entry) return readBundled(action.pluginId, entry, read);
         },
         async readAction(actionId: BrokerPressV1['actionId']) {
             const configuredAction = operations.get(actionId);

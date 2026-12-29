@@ -16,7 +16,7 @@ import {
 import {
     BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerJobSubmissionV1Schema, type BrokerScheduledJobV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import { sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { BrokerSignInRequestV1Schema, createBrokerOAuthActivationSigningInputV1, sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -33,14 +33,14 @@ import { createPrivateBrokerJobProgress } from './privateBrokerJobProgress';
 import { admitPrivateBrokerPersonPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
 import { readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { createBrokerEntryRenewal, type HostedBrokerCredentialLifecycle } from './privateBrokerEntryRenewal';
-import { readBrokerOAuthEntry, registerBrokerOAuth, type HostedBrokerOAuth } from './privateBrokerOAuth';
+import { readBrokerOAuthEntry, registerBrokerOAuth, type HostedBrokerOAuth, type HostedBrokerSignIn } from './privateBrokerOAuth';
 import type { BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
 import { registerPrivateBrokerOperatorAppFacts } from './privateBrokerOperatorAppFacts';
 import { registerPrivateBrokerStream, type BrokerStreamDeclaration } from './privateBrokerStream';
 
-type HostedCredential = Readonly<{ entryDigest: string; ref: BrokerEntryHeaderV1['ref']; grant: string; installation: JsonValue }>;
+type HostedCredential = Readonly<{ entryDigest: string; owner: ReturnType<typeof readBrokerOwnerV1>; ref: BrokerEntryHeaderV1['ref']; grant: string; installation: JsonValue }>;
 type Invocation = Readonly<{
     credentials: readonly HostedCredential[];
     operationId: string;
@@ -49,6 +49,7 @@ type Invocation = Readonly<{
     manualResults?: readonly unknown[];
     media?: readonly BrokerSocialMediaSource[];
     requester: BrokerPressV1['requester'];
+    press?: Readonly<{ homeId: string; signingPublicKey: string }>;
     http: ReturnType<typeof createFetchPluginHttpRuntime>;
     signal: AbortSignal;
 }>;
@@ -86,6 +87,7 @@ export type HostedBrokerContribution = Readonly<{
     /** Service and mode inventory for validating the cold declaration of a bundled entry. */
     oauthAuthenticationModeIds?: Readonly<Record<string, readonly string[]>>;
     readOAuth?(service: string, authenticationModeId: string): HostedBrokerOAuth | undefined;
+    signIn?: readonly HostedBrokerSignIn[];
 }>;
 const signerUnavailable = () => brokerFailure('broker_signer_unavailable');
 const withdrawn = () => brokerFailure('broker_credential_withdrawn');
@@ -148,24 +150,24 @@ export async function admitBrokerPress(input: Readonly<{
     if (person && entries.some(({ scope }) => scope.ownerSigningPublicKey !== first.scope.ownerSigningPublicKey)) {
         return signerUnavailable();
     }
+    let signingPublicKey: string | undefined;
     if (!person) {
         const signed = createBrokerPressSigningInputV1(request);
-        let authorized = false;
         for (const key of readEntrySigningKeys(first)) {
             if (entries.every(entry => readEntrySigningKeys(entry).includes(key))
                 && await verifyBrokerOwnerSignatureV1(key, signature, signed)) {
-                authorized = true;
+                signingPublicKey = key;
                 break;
             }
         }
-        if (!authorized) return signerUnavailable();
+        if (!signingPublicKey) return signerUnavailable();
         if (!hasValidBrokerPressTime(request, input.verificationTime ?? Date.now(), settings)) return brokerUnavailable();
     }
     if (!input.allowWithdrawn && entries.some(entry => entry.withdrawn)) return withdrawn();
     if (readOAuthMode && entries.some(entry => !matchesCredentialMode(readOAuthMode, entry.scope, entry.oauth_completed === true))) {
         return brokerUnavailable();
     }
-    return { ok: true as const, entries, digests, digest };
+    return { ok: true as const, entries, digests, digest, signingPublicKey };
 }
 
 export function readEntrySigningKeys(entry: BrokerPinnedEntryRow): readonly string[] {
@@ -195,18 +197,31 @@ export function registerPrivateBrokerJobRoutes(
     app.addHook('preClose', done => { closing.abort(); done(); });
     const http = createFetchPluginHttpRuntime(outbound.fetch);
     const materialize = createBrokerEntryRenewal(store, settings, http);
-    const { supportsWrite, readAction, isOAuth: readOAuthMode, readOAuth, readStream, operatorAppFacts } =
+    const { supportsWrite, readAction, isOAuth: readOAuthMode, readOAuth, readSignIn, readStream, operatorAppFacts } =
         readHostedBrokerContributions(settings.hostedContributions, settings);
     registerPrivateBrokerOperatorAppFacts(app, operatorAppFacts);
     const entriesOfHomeChanged = registerPrivateBrokerStream(app, store.pool, { ...settings, http, readStream, shutdown: closing });
-    const beginOAuth = settings.oauthCallbackUrl && settings.oauthAppCallbackUrl && registerBrokerOAuth(app, store, {
+    const oauth = settings.oauthCallbackUrl && settings.oauthAppCallbackUrl && registerBrokerOAuth(app, store, {
         callbackUrl: settings.oauthCallbackUrl, appCallbackUrl: settings.oauthAppCallbackUrl,
-        key: settings.key, previousKeys: settings.previousKeys, http, readContribution: readOAuth,
+        key: settings.key, previousKeys: settings.previousKeys, http, readContribution: readOAuth, readSignIn,
+        matchesCredentialMode: (scope, completed) => matchesCredentialMode(readOAuthMode, scope, completed),
     });
     const matchesHome = (input: Pick<BrokerPressV1, 'homeId' | 'brokerId'>, request: FastifyRequest) =>
         input.brokerId === settings.brokerId && input.homeId === settings.authenticatedHome(request);
 
     app.post(BROKER_ENTRIES_PATH_V1, async (request, reply) => {
+        const kind = request.body && typeof request.body === 'object' && 'kind' in request.body ? request.body.kind : undefined;
+        if (kind === 'signIn.start' || kind === 'signIn.read') {
+            reply.header('Cache-Control', 'no-store');
+            const input = BrokerSignInRequestV1Schema.safeParse(request.body);
+            if (!oauth || !input.success || !matchesHome(input.data, request)) return reply.code(403).send(brokerUnavailable());
+            if (input.data.kind === 'signIn.start') {
+                const result = await oauth.startSignIn(input.data, createRequestAbortSignal(reply));
+                return reply.code(result.ok ? 201 : 403).send(result);
+            }
+            const result = await oauth.readSignIn(input.data);
+            return reply.code(result.ok ? 200 : 409).send(result);
+        }
         const parsed = BrokerEntryEnrollmentV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(403).send(brokerUnavailable());
         if ('pin' in parsed.data) {
@@ -231,19 +246,27 @@ export function registerPrivateBrokerJobRoutes(
             return reply.code(403).send(brokerUnavailable());
         }
         const entryDigest = computeBrokerEntryDigestV1(entry);
+        if (completion) {
+            reply.header('Cache-Control', 'no-store');
+            if ('owner' in entry && !sealedSecret) {
+                const activationSignature = 'activationSignature' in parsed.data ? parsed.data.activationSignature : undefined;
+                if (!returnValue || !activationSignature || !entry.completion
+                    || !await verifyBrokerOwnerSignatureV1(entry.completion.activationSigningPublicKey, activationSignature,
+                        createBrokerOAuthActivationSigningInputV1({ entryDigest, returnValue }))) {
+                    return reply.code(403).send(signerUnavailable());
+                }
+            }
+            const result = sealedSecret
+                ? oauth ? await oauth.beginEnrollment(entry, signature, sealedSecret, entryDigest, createRequestAbortSignal(reply)) : brokerUnavailable()
+                : await readBrokerOAuthEntry(store, entryDigest, returnValue ? { scope: entry, returnValue } : undefined,
+                    () => entriesOfHomeChanged(entry.homeId));
+            return reply.code(result.ok ? 201 : 403).send(result);
+        }
         if ('owner' in entry) {
             if (!sealedSecret || !await store.enrollEntry(readBrokerScopedEntryHeaderV1(entry), sealedSecret, entryDigest, signature)) {
                 return reply.code(403).send(brokerUnavailable());
             }
             return reply.code(201).send({ ok: true, entryDigest });
-        }
-        if (completion) {
-            reply.header('Cache-Control', 'no-store');
-            const result = sealedSecret
-                ? beginOAuth ? await beginOAuth(entry, sealedSecret, entryDigest, createRequestAbortSignal(reply)) : brokerUnavailable()
-                : await readBrokerOAuthEntry(store, entryDigest, returnValue ? { scope: entry, returnValue } : undefined,
-                    () => entriesOfHomeChanged(entry.homeId));
-            return reply.code(result.ok ? 201 : 403).send(result);
         }
         if (!sealedSecret) return reply.code(403).send(brokerUnavailable());
         return await store.enrollEntry(readBrokerEntryHeaderV1(entry), sealedSecret, entryDigest)
@@ -291,7 +314,8 @@ export function registerPrivateBrokerJobRoutes(
         }));
     });
     registerPrivateBrokerPermissionRoutes(app, store, {
-        ...settings, supportsScopedAction: async actionId => (await readAction(actionId))?.operation.allowsScopedOwner === true,
+        ...settings, supportsScopedAction: async actionId => (await readAction(actionId))?.operation.allowsScopedOwner === true
+            || Boolean(oauth && await readSignIn(actionId)),
         supportsAction: actionId => supportsWrite(actionId)
             || (actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && settings.runBuiltInScheduled !== undefined),
     });
@@ -359,6 +383,7 @@ export function registerPrivateBrokerJobRoutes(
                 }
                 authority = {
                     ...admitted, operationId: job.operationId, requester: job.requester, permissionResourceId: person?.permissionResourceId,
+                    press: admitted.signingPublicKey ? { homeId: job.homeId, signingPublicKey: admitted.signingPublicKey } : undefined,
                     manualOperationIds: [],
                 };
             }
@@ -414,7 +439,9 @@ export function registerPrivateBrokerJobRoutes(
                         if (!lifecycle) return brokerUnavailable();
                         const grant = await materialize(row, lifecycle, operationId, operationSignal);
                         if (!grant.ok) return grant;
-                        credentials.push({ ...grant, entryDigest: row.pinned_digest, installation: row.installation ?? null });
+                        credentials.push({
+                            ...grant, entryDigest: row.pinned_digest, owner: readBrokerOwnerV1(row.scope), installation: row.installation ?? null,
+                        });
                     }
                 } catch (error) {
                     return isPluginError(error) && error.code !== 'outcome_unknown' ? brokerFailure(error.code) : brokerUnavailable();
@@ -424,6 +451,7 @@ export function registerPrivateBrokerJobRoutes(
                     invocationStarted = true;
                     const result = await run({
                         credentials, requester, http, signal: operationSignal, operationId, media,
+                        ...('press' in authority ? { press: authority.press } : {}),
                         publishProgress: person
                             ? result => operation.effect === 'read' ? Promise.resolve()
                                 : progress.publish({ sealedAnswer: sealBrokerAnswerV1(person.answerKey, operationId,

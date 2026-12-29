@@ -7,7 +7,7 @@ import { z } from 'zod/mini';
 
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
-import { BROKER_OAUTH_CALLBACK_PATH_V1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { BROKER_OAUTH_CALLBACK_ROUTE_V1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { verifyAccountPqCurrentBinding } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
@@ -153,7 +153,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
         }
     });
     app.addHook('onRequest', (request, reply, done) => {
-        if (settings.oauthCallbackUrl && request.method === 'GET' && request.routeOptions.url === BROKER_OAUTH_CALLBACK_PATH_V1) {
+        if (settings.oauthCallbackUrl && request.method === 'GET' && request.routeOptions.url === BROKER_OAUTH_CALLBACK_ROUTE_V1) {
             done();
             return;
         }

@@ -2,6 +2,7 @@ import {
     type BrokerEntryHeaderV1, type BrokerSealedSecretV1, type BrokerWithdrawalV1,
     type BrokerEntryKeyPinV1, type BrokerScopedAddressV1, type BrokerScopedEntryHeaderV1, type BrokerScopedEntryWithdrawalV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
+import type { BrokerSignInReadV1, BrokerSignInStartV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { BrokerPermissionRefV1, BrokerScopedPermissionV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -77,10 +78,21 @@ type BindingRow = {
     proof_lifetime_ms: string;
 };
 
+export type BrokerSignInAttempt = Readonly<{
+    attemptDigest: string;
+    admission: Omit<BrokerSignInStartV1, 'kind' | 'binding'>;
+    returnUrl: string;
+    returnDigest: string;
+}>;
+
+function signInAttemptResourceId(attemptDigest: string): string {
+    return 'sign-in:' + attemptDigest;
+}
+
 type EntryOAuthTarget =
     | { oauth: 'pending' }
     | { oauth: 'waiting'; sealedAnswer: string; returnDigest: string; providerIdentity?: string; installation?: JsonValue }
-    | { oauth: 'connected'; sealedAnswer: string; installation?: JsonValue }
+    | { oauth: 'connected'; sealedAnswer: string; installation?: JsonValue; returnDigest?: string }
     | { oauth: 'denied'; code: string };
 
 export type BrokerEntryRow = Readonly<{
@@ -125,6 +137,22 @@ function scopeEndId({ brokerId, homeId }: BrokerScopedAddressV1, owner: BrokerSc
     ]);
 }
 
+function admitEntry<T>(pool: Pool, header: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1, insert: (client: PoolClient) => Promise<T>): Promise<T | null> {
+    if (!('owner' in header)) return admitBrokerAccount(pool, header, insert);
+    return inBrokerTransaction(pool, async client => {
+        await lockScopedBrokerHome(client, header);
+        const ended = await client.query('SELECT 1 FROM broker_credential_binding WHERE resource_id = ANY($1::text[])',
+            [[scopeEndId(header, { kind: 'home' }), scopeEndId(header, header.owner)]]);
+        return ended.rowCount ? null : await insert(client);
+    });
+}
+
+function entryTarget(header: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1, signature?: string) {
+    return 'owner' in header
+        ? { kind: 'entry', signature, pins: { [header.ownerSigningPublicKey]: {} } }
+        : { kind: 'entry', signature };
+}
+
 export async function connectPrivateBrokerStore(databaseUrl: string) {
     const pool = new Pool({ connectionString: databaseUrl });
     pool.on('error', () => log({ module: 'private-deployment-broker', level: 'error' }, 'Broker database connection was lost'));
@@ -146,9 +174,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             if (!pinned) throw new Error('Broker Account is closed');
         },
         async enrollEntry(header: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1, envelope: BrokerSealedSecretV1, digest: string, signature?: string): Promise<boolean> {
-            const target = 'owner' in header
-                ? { kind: 'entry', signature, pins: { [header.ownerSigningPublicKey]: {} } }
-                : { kind: 'entry', signature };
+            const target = entryTarget(header, signature);
             const insert = async (client: PoolClient) => {
                 const inserted = await client.query(`INSERT INTO broker_credential_binding
                     (resource_id, revision, scope, target, signing_public_key, envelope, entry_digest, storage_version)
@@ -160,13 +186,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     WHERE entry_digest = $1 AND NOT withdrawn`, [digest]);
                 return current.rowCount === 1;
             };
-            if (!('owner' in header)) return (await admitBrokerAccount(pool, header, insert)) === true;
-            return inBrokerTransaction(pool, async client => {
-                await lockScopedBrokerHome(client, header);
-                const ended = await client.query('SELECT 1 FROM broker_credential_binding WHERE resource_id = ANY($1::text[])',
-                    [[scopeEndId(header, { kind: 'home' }), scopeEndId(header, header.owner)]]);
-                return ended.rowCount === 0 && await insert(client);
-            });
+            return (await admitEntry(pool, header, insert)) === true;
         },
         async pinScopedEntryKey(pin: BrokerEntryKeyPinV1, signature: string): Promise<boolean> {
             const { rowCount } = await pool.query(`UPDATE broker_credential_binding
@@ -215,12 +235,17 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 const result = await client.query(`WITH entry AS (
                     SELECT entry_digest FROM broker_credential_binding WHERE entry_digest = $4 AND NOT withdrawn
                         AND scope->>'homeId' = $1 AND scope->>'brokerId' = $2 AND scope->'owner' = $3::jsonb
-                ) UPDATE broker_credential_binding SET withdrawn = true, envelope = NULL,
-                    scope = $5::jsonb, target = '{"kind":"entryEnded"}', signing_public_key = ''
+                ), withdrawn AS (
+                    UPDATE broker_credential_binding AS binding SET withdrawn = true, envelope = NULL,
+                        scope = $5::jsonb, target = '{"kind":"entryEnded"}', signing_public_key = ''
                     FROM entry
                     WHERE scope->>'homeId' = $1 AND scope->>'brokerId' = $2 AND scope->'owner' = $3::jsonb
-                    AND (broker_credential_binding.entry_digest = entry.entry_digest OR
-                        target->>'kind' = 'scopedPermission' AND target->'permission'->>'entryDigest' = entry.entry_digest)`,
+                    AND (binding.entry_digest = entry.entry_digest OR
+                        target->>'kind' = 'scopedPermission' AND target->'permission'->>'entryDigest' = entry.entry_digest)
+                    RETURNING binding.resource_id
+                ), cleared AS (
+                    DELETE FROM broker_gsc_oauth_attempt AS attempt USING withdrawn WHERE attempt.resource_id = withdrawn.resource_id
+                ) SELECT 1 FROM withdrawn`,
                 [scope.homeId, scope.brokerId, scope.owner, scope.entryDigest, { homeId: scope.homeId, brokerId: scope.brokerId }]);
                 return (result.rowCount ?? 0) > 0;
             });
@@ -233,41 +258,84 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     VALUES ($1, 1, $2, '{"kind":"ownerEnd"}', '', true) ON CONFLICT (resource_id) DO NOTHING`,
                 [scopeEndId(scope, scope.owner), scope]);
                 // Retain only the withdrawn row needed by already-admitted operation history.
-                await client.query(`UPDATE broker_credential_binding SET withdrawn = true, envelope = NULL,
-                    scope = $4::jsonb, target = '{"kind":"ownerEnded"}', signing_public_key = ''
+                await client.query(`WITH withdrawn AS (
+                    UPDATE broker_credential_binding SET withdrawn = true, envelope = NULL,
+                        scope = $4::jsonb, target = '{"kind":"ownerEnded"}', signing_public_key = ''
                     WHERE scope->>'homeId' = $1 AND scope->>'brokerId' = $2 AND scope ? 'owner'
                     AND ($3::jsonb->>'kind' = 'home' OR scope->'owner' = $3::jsonb)
-                    AND target->>'kind' IN ('entry', 'scopedPermission')`,
+                    AND target->>'kind' IN ('entry', 'scopedPermission') RETURNING resource_id
+                ) DELETE FROM broker_gsc_oauth_attempt AS attempt USING withdrawn WHERE attempt.resource_id = withdrawn.resource_id`,
                 [scope.homeId, scope.brokerId, scope.owner, { homeId: scope.homeId, brokerId: scope.brokerId }]);
             });
         },
-        async beginEntryOAuth(header: BrokerEntryHeaderV1, entryDigest: string, attempt: Readonly<{
+        async beginEntryOAuth(header: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1, entryDigest: string, attempt: Readonly<{
             stateDigest: string; sealed: string; expiresAt: number;
-        }>): Promise<boolean> {
-            const inserted = await admitBrokerAccount(pool, header, client => client.query(`WITH expired AS (
+        }>, signature: string): Promise<boolean> {
+            const target = { ...entryTarget(header, 'owner' in header ? signature : undefined), oauth: 'pending' };
+            const inserted = await admitEntry(pool, header, client => client.query(`WITH expired AS (
                 DELETE FROM broker_gsc_oauth_attempt AS attempt USING broker_credential_binding AS binding
                 WHERE attempt.resource_id = binding.resource_id AND binding.entry_digest IS NOT NULL AND attempt.expires_at <= $9
             ), pending AS (
                 INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, entry_digest)
-                VALUES ($1, $2, $3, '{"kind":"entry","oauth":"pending"}'::jsonb, $4, $5) ON CONFLICT (resource_id) DO NOTHING RETURNING resource_id
+                VALUES ($1, $2, $3, $10::jsonb, $4, $5) ON CONFLICT (resource_id) DO NOTHING RETURNING resource_id
             ) INSERT INTO broker_gsc_oauth_attempt (resource_id, state_digest, verifier, expires_at)
               SELECT resource_id, $6, $7, $8 FROM pending ON CONFLICT (resource_id) DO NOTHING`,
             [header.entryId, header.entryVersion, header, header.ownerSigningPublicKey, entryDigest,
-                attempt.stateDigest, attempt.sealed, attempt.expiresAt, Date.now()]));
+                attempt.stateDigest, attempt.sealed, attempt.expiresAt, Date.now(), target]));
             return inserted?.rowCount === 1;
         },
+        async beginSignInOAuth(signIn: BrokerSignInAttempt, attempt: Readonly<{ stateDigest: string; sealed: string; expiresAt: number }>, now: number) {
+            const { homeId, brokerId } = signIn.admission;
+            await pool.query(`WITH expired AS (
+                DELETE FROM broker_gsc_oauth_attempt AS attempt USING broker_credential_binding AS binding
+                WHERE attempt.resource_id = binding.resource_id AND binding.target->>'kind' = 'signIn' AND attempt.expires_at <= $7
+                RETURNING attempt.resource_id
+            ), purged AS (
+                DELETE FROM broker_credential_binding AS binding USING expired WHERE binding.resource_id = expired.resource_id
+            ), pending AS (
+                INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key)
+                VALUES ($1, 1, $2, $3, '') RETURNING resource_id
+            ) INSERT INTO broker_gsc_oauth_attempt (resource_id, state_digest, verifier, expires_at)
+                SELECT resource_id, $4, $5, $6 FROM pending`,
+            [signInAttemptResourceId(signIn.attemptDigest), { homeId, brokerId }, { kind: 'signIn', signIn },
+                attempt.stateDigest, attempt.sealed, attempt.expiresAt, now]);
+        },
+        async settleSignInOAuth(attemptDigest: string, envelope: BrokerSealedSecretV1, now: number) {
+            await pool.query(`UPDATE broker_credential_binding AS binding SET envelope = $2
+                FROM broker_gsc_oauth_attempt AS attempt
+                WHERE binding.resource_id = $1 AND attempt.resource_id = binding.resource_id
+                    AND binding.target->>'kind' = 'signIn' AND binding.envelope IS NULL
+                    AND attempt.verifier = '' AND attempt.expires_at > $3`,
+            [signInAttemptResourceId(attemptDigest), envelope, now]);
+        },
+        async takeSignInOAuth(input: Pick<BrokerSignInReadV1, 'homeId' | 'brokerId' | 'attemptDigest'>, returnDigest: string, now: number) {
+            const { rows } = await pool.query<{ envelope: BrokerSealedSecretV1 }>(`WITH spent AS (
+                DELETE FROM broker_gsc_oauth_attempt AS attempt USING broker_credential_binding AS binding
+                WHERE binding.resource_id = $1 AND attempt.resource_id = binding.resource_id
+                    AND binding.target->>'kind' = 'signIn' AND binding.envelope IS NOT NULL AND attempt.expires_at > $2
+                    AND binding.scope->>'homeId' = $3 AND binding.scope->>'brokerId' = $4
+                    AND binding.target->'signIn'->>'returnDigest' = $5
+                RETURNING binding.resource_id, binding.envelope
+            ) DELETE FROM broker_credential_binding AS binding USING spent
+                WHERE binding.resource_id = spent.resource_id RETURNING spent.envelope`,
+            [signInAttemptResourceId(input.attemptDigest), now, input.homeId, input.brokerId, returnDigest]);
+            return rows[0]?.envelope;
+        },
         async consumeEntryOAuth(stateDigest: string, now: number) {
-            const { rows } = await pool.query<{ scope: BrokerEntryHeaderV1; entry_digest: string; verifier: string }>(`
+            const { rows } = await pool.query<{
+                scope: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1; entry_digest: string | null;
+                verifier: string; sign_in: BrokerSignInAttempt | null;
+            }>(`
                 WITH pending AS (
-                    SELECT binding.scope, binding.entry_digest, attempt.resource_id, attempt.verifier
+                    SELECT binding.scope, binding.entry_digest, attempt.resource_id, attempt.verifier, binding.target->'signIn' AS sign_in
                     FROM broker_gsc_oauth_attempt AS attempt JOIN broker_credential_binding AS binding USING (resource_id)
                     WHERE attempt.state_digest = $1 AND attempt.expires_at > $2 AND attempt.verifier <> ''
-                        AND binding.target->>'oauth' = 'pending' AND NOT binding.withdrawn
+                        AND (binding.target->>'oauth' = 'pending' OR binding.target->>'kind' = 'signIn') AND NOT binding.withdrawn
                     FOR UPDATE OF attempt
                 )
                 UPDATE broker_gsc_oauth_attempt AS attempt SET verifier = ''
-                FROM pending WHERE attempt.resource_id = pending.resource_id
-                RETURNING pending.scope, pending.entry_digest, pending.verifier`, [stateDigest, now]);
+                FROM pending WHERE attempt.resource_id = pending.resource_id AND attempt.verifier <> ''
+                RETURNING pending.scope, pending.entry_digest, pending.verifier, pending.sign_in`, [stateDigest, now]);
             return rows[0];
         },
         async stageEntryOAuth(entryDigest: string, target: Extract<EntryOAuthTarget, { oauth: 'waiting' }>,
@@ -294,10 +362,11 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             DELETE FROM broker_gsc_oauth_attempt AS attempt USING denied WHERE attempt.resource_id = denied.resource_id`,
             [entryDigest, target]);
         },
-        async activateEntryOAuth(scope: BrokerEntryHeaderV1, entryDigest: string, returnDigest: string, now: number): Promise<boolean> {
+        async activateEntryOAuth(scope: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1, entryDigest: string, returnDigest: string, now: number): Promise<boolean> {
             return inBrokerTransaction(pool, async client => {
-                // Use the Account mutation lock so the statement sees a concurrent Disconnect's committed state.
-                await lockBrokerAccount(client, scope);
+                // Serialize activation with withdrawal by the same owner.
+                if ('owner' in scope) await lockScopedBrokerHome(client, scope);
+                else await lockBrokerAccount(client, scope);
                 const result = await client.query<{ connected: boolean }>(`WITH waiting AS (
                     SELECT binding.resource_id, binding.scope, binding.target, attempt.verifier
                     FROM broker_credential_binding AS binding JOIN broker_gsc_oauth_attempt AS attempt USING (resource_id)
@@ -317,7 +386,8 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     UPDATE broker_credential_binding AS binding SET
                         envelope = CASE WHEN incumbent.withdrawn THEN NULL ELSE waiting.verifier::jsonb END,
                         storage_version = 1, withdrawn = COALESCE(incumbent.withdrawn, false),
-                        target = (waiting.target - 'returnDigest') || '{"oauth":"connected"}'::jsonb
+                        target = (CASE WHEN waiting.scope ? 'owner' THEN waiting.target ELSE waiting.target - 'returnDigest' END)
+                            || '{"oauth":"connected"}'::jsonb
                     FROM waiting LEFT JOIN incumbent ON true WHERE binding.resource_id = waiting.resource_id
                     RETURNING binding.resource_id, NOT binding.withdrawn AS connected
                 ), retired AS (

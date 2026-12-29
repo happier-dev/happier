@@ -61,6 +61,9 @@ export const BrokerScopedEntryHeaderV1Schema = lazyZodSchema(() => z.strictObjec
 export type BrokerScopedEntryHeaderV1 = z.output<typeof BrokerScopedEntryHeaderV1Schema>;
 export const BrokerScopedEntryV1Schema = lazyZodSchema(() => z.strictObject({
     ...scopedHeaderFields(), sealedSecretDigest: digest,
+    completion: z.optional(z.strictObject({
+        stateDigest: digest, callbackUrl: z.url(), activationSigningPublicKey: z.string().check(base64url),
+    })),
 }).check(z.refine(isScopedCredential)));
 export type BrokerScopedEntryV1 = z.output<typeof BrokerScopedEntryV1Schema>;
 
@@ -114,8 +117,14 @@ export const BrokerEntrySubmissionV1Schema = lazyZodSchema(() => z.extend(Signed
 }).check(z.refine(body => body.sealedSecret === undefined || body.returnValue === undefined)));
 export type BrokerEntrySubmissionV1 = z.output<typeof BrokerEntrySubmissionV1Schema>;
 export const BrokerScopedEntrySubmissionV1Schema = lazyZodSchema(() => z.strictObject({
-    entry: BrokerScopedEntryV1Schema, signature: z.string().check(base64url), sealedSecret: BrokerSealedSecretV1Schema,
-}));
+    entry: BrokerScopedEntryV1Schema,
+    signature: z.string().check(base64url),
+    sealedSecret: z.optional(BrokerSealedSecretV1Schema),
+    returnValue: z.optional(digest),
+    activationSignature: z.optional(z.string().check(base64url)),
+}).check(z.refine(body => body.sealedSecret
+    ? body.returnValue === undefined && body.activationSignature === undefined
+    : Boolean(body.entry.completion && body.returnValue && body.activationSignature))));
 export const BrokerScopedAddressV1Schema = lazyZodSchema(() => z.strictObject({
     ...brokerScopeFieldsV1(), owner: BrokerScopedOwnerV1Schema,
 }));
@@ -134,7 +143,7 @@ export function readBrokerEntryHeaderV1({ sealedSecretDigest: _secretDigest, com
     return header;
 }
 
-export function readBrokerScopedEntryHeaderV1({ sealedSecretDigest: _secretDigest, ...header }: BrokerScopedEntryV1): BrokerScopedEntryHeaderV1 {
+export function readBrokerScopedEntryHeaderV1({ sealedSecretDigest: _secretDigest, completion: _completion, ...header }: BrokerScopedEntryV1): BrokerScopedEntryHeaderV1 {
     return header;
 }
 
