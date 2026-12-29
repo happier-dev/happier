@@ -33,6 +33,7 @@ let token;
 async function logOf(repo, job) {
   token ??= run('gh', 'auth', 'token');
   const answer = await fetch(`https://api.github.com/repos/${repo}/actions/jobs/${job}/logs`, { headers: { authorization: `Bearer ${(await token).trim()}` } });
+  if (answer.status === 404) return ''; // a job whose machine was lost left none
   if (!answer.ok) throw new Error(`the log of job ${job}: ${answer.status}`);
   return answer.text();
 }
