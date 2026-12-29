@@ -12,14 +12,13 @@ import { useProjectRouteActions } from './useProjectRouteActions';
 import { ProjectPageBackProvider, useProjectPageBackRegistration } from './projectPageBack';
 import { useProjectRouteHeaderOptions } from './useProjectRouteHeaderOptions';
 import { PROJECT_ROUTE_ROOT_SENTINEL, readProjectAttachedDashboardSelection, readProjectRouteCheckoutRootPath, readProjectRouteStringParam, readProjectRouteWorktreeSelection, readProjectSelectedRouteResource, replaceProjectRouteSelection } from './projectRouteState';
-import { useAddressedWorkspaceRefResolutionById } from './useWorkspaceRefById';
+import { ProjectCheckoutSelectionContext, useAddressedWorkspaceRefResolutionById } from './useWorkspaceRefById';
 import { resolveProjectCockpitRouteFromPathname } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { useProjectRouteRouterRef } from './useProjectRouteRouterRef';
 import { useResolvedRepoWorktreeSelection } from '@/components/workspaces/scm/worktrees/useResolvedRepoWorktreeSelection';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { findVisibleRepoWorktreeByPath } from '@/components/workspaces/scm/worktrees/repoWorktreeIdentity';
-import { useProjectLastMobileSurface, useWorkspaceRefs } from '@/sync/domains/state/storage';
-import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
+import { useProjectLastMobileSurface } from '@/sync/domains/state/storage';
 import { persistProjectSelectionUiState, useProjectSelectionUiState } from '@/sync/domains/state/projectSelectionUiState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SourceControlUnavailableState } from '@/components/workspaces/scm/states/SourceControlUnavailableState';
@@ -37,9 +36,8 @@ export const ProjectDestinationBody = React.memo(() => {
     const serverId = readProjectRouteStringParam(params.serverId);
     const workspaceResolution = useAddressedWorkspaceRefResolutionById(workspaceRefId, serverId);
     const workspaceRef = workspaceResolution.kind === 'resolved' ? workspaceResolution.ref : null;
-    const workspaceRefs = useWorkspaceRefs();
-    const preferenceKeys = React.useMemo(() => workspaceRef
-        ? resolveProjectSelectionPreferenceKeys(workspaceRefs, workspaceRef) : null, [workspaceRef, workspaceRefs]);
+    const checkoutSelection = workspaceResolution.kind === 'resolved' ? workspaceResolution.checkoutSelection : null;
+    const preferenceKeys = checkoutSelection?.preferenceKeys ?? null;
     const rememberedPage = useProjectLastMobileSurface(workspaceRefId, workspaceRef?.serverId ?? serverId);
     const surfaceHint = readProjectRouteStringParam(params.mobileSurface);
     const pageRoute = React.useMemo(() => resolveProjectCockpitRouteFromPathname(pathname, rememberedPage, surfaceHint),
@@ -115,9 +113,11 @@ export const ProjectDestinationBody = React.memo(() => {
     const { navigateToSegment } = actions;
     const selectWorkspace = React.useCallback((next: WorkspaceRefV1) => { void navigateToSegment({ workspaceRef: next }); }, [navigateToSegment]);
     const phoneHead = React.useCallback((launchers: ProjectHeaderActionsProps) => workspaceRef ? (
+        <ProjectCheckoutSelectionContext.Provider value={checkoutSelection}>
         <ProjectPhoneHead workspaceRef={workspaceRef} activeRootPath={activeRootPath} activeWorktreeId={activeWorktreeId}
             selection={pageSelection} onSelectRootPath={selectRootPath} onSelectWorkspace={selectWorkspace} launchers={launchers} />
-    ) : null, [activeRootPath, activeWorktreeId, pageSelection, selectRootPath, selectWorkspace, workspaceRef]);
+        </ProjectCheckoutSelectionContext.Provider>
+    ) : null, [activeRootPath, activeWorktreeId, checkoutSelection, pageSelection, selectRootPath, selectWorkspace, workspaceRef]);
     const screenOptions = useProjectRouteHeaderOptions({
         workspaceRef,
         activeRootPath,

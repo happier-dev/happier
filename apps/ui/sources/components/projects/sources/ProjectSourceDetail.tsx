@@ -39,12 +39,10 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import {
-  useWorkspaceRefs,
   useActiveMachineFacts,
-  useActiveServerAccountScope,
   useMachineListForServer,
 } from '@/sync/domains/state/storage';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { EMPTY_WORKSPACE_REFS } from '@/sync/store/domains/projectAccountRows';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -54,7 +52,7 @@ import { resolveWorkspaceRefByAddress, selectSourceCheckoutWorkspaceRefs } from 
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 
 import { ProjectRefSelect } from '../ProjectRefSelect';
-import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
+import { useProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { useProjectDashboardDocument } from '@/components/widgets/area/useProjectDashboardDocument';
 import { projectDashboardDisplayName } from '@/components/projects/navigation/projectPageDisplay';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
@@ -449,10 +447,8 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
   const setupAttachment = readSourceSetupAttachment(current);
   const sourceId = current?.id;
   const { serverId } = controller.scope;
-  const usesActiveScope = areServerAccountScopesEqual(useActiveServerAccountScope(), controller.scope);
-  const activeRefs = useWorkspaceRefs(sourceId !== undefined && usesActiveScope);
-  const addressedCensus = useAddressedProjectCheckoutCensus(sourceId && !usesActiveScope ? props.lifetime ?? null : null);
-  const refs = usesActiveScope ? activeRefs : addressedCensus.result?.snapshot?.workspaceRefs ?? EMPTY_WORKSPACE_REFS;
+  const refs = useProjectCheckoutCensus(sourceId ? controller.scope : null, sourceId ? props.lifetime ?? null : null,
+    ({ snapshot }) => snapshot?.workspaceRefs ?? EMPTY_WORKSPACE_REFS);
   const checkouts = React.useMemo(() => sourceId ? selectSourceCheckoutWorkspaceRefs(refs, sourceId, serverId)
     .filter(ref => resolveWorkspaceRefByAddress(refs, workspaceAddressFromRefV2(ref)).kind === 'resolved')
     : EMPTY_WORKSPACE_REFS, [refs, serverId, sourceId]);

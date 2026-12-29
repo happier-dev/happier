@@ -18,6 +18,7 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import { PAGE_COLUMN_MAX_WIDTH_PX } from '@/components/ui/layout/contentWidthMode';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { projectLastActiveRootPathState, projectLastActiveWorktreeIdState } from '@/sync/domains/state/navigationUiState';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import { EMPTY_PERSISTED_PANE_SCOPE_STATE } from '@/components/appShell/panes/model/paneScopePersistenceSchema';
@@ -58,6 +59,8 @@ const { ProjectRightPanel } = await import('./detail/ProjectRightPanel');
 const { ProjectCockpitShell } = await import('@/components/workspaceCockpit/project/ProjectCockpitShell');
 const { ProjectShellHeaderHost } = await import('./shell/ProjectShellHeaderHost');
 const { ProjectCheckoutChip } = await import('./shell/ProjectShellHeader');
+const { ProjectScriptsBody } = await import('./projectSetup/ProjectScriptsBody');
+const { ServerFolderUnavailableState } = await import('./ServerFolderUnavailableState');
 const { PageBottomBarSeatProvider } = await import('@/components/ui/layout/useFloatingChromeClearance');
 const { Modal } = await import('@/modal');
 const { WidgetArea } = await import('@/components/widgets/area/WidgetArea');
@@ -598,21 +601,124 @@ describe('ProjectDetailScreen active worktree selection', () => {
         await screen.unmount();
     });
 
-    it('does not carry uncontrolled checkout selection into another Home with the same id', async () => {
+    it.each([1440, 390])('uses the addressed Home’s checkout menu at viewport %i despite colliding ids', async width => {
         onTestFinished(() => otherHome.reset());
-        const otherServerId = await otherHome.addHome({ name: 'Other Home', serverUrl: otherHomeUrl,
+        const otherProfileId = await otherHome.addHome({ name: 'Other Home', serverUrl: otherHomeUrl,
             serverIdentityId: 'srv_other_project_home', accountId: 'account-b', active: false });
+        const otherServerId = resolveServerProfileScopeIdForIdentifier(otherProfileId);
         const other = { ...workspaceRef, serverId: otherServerId, rootPath: '/other', projectKey: 'other-project' };
-        otherHome.answer(otherServerId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
-            body: createPlainProjectAccountRowListFixture({ workspaceRefs: [other] }),
+        const sibling = { ...other, id: 'gitwt_feature', machineId: 'other-machine',
+            rootPath: '/other/sibling', label: 'Other Home sibling' };
+        otherHome.answer(otherProfileId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+            body: createPlainProjectAccountRowListFixture({ workspaceRefs: [other, sibling] }),
         });
 
-        const screen = await mount();
-        await act(async () => screen.findByType(ProjectRightPanel).props.onSelectRootPath('/repo/.worktrees/feature-auth'));
-        expect(rootPath(screen)).toBe('/repo/.worktrees/feature-auth');
-        await screen.update(<runtime.Wrapper><ProjectDetailScreen workspaceRefId="wr_1"
-            serverId={otherServerId} page="context" /></runtime.Wrapper>);
-        await vi.waitFor(() => expect(screen.findByType(ProjectCockpitShell).props.activeRootPath).toBe('/other'));
+        const siblingMachine = createMachineFixture({ id: sibling.machineId, activeAt: Date.now(),
+            metadata: { ...createMachineFixture().metadata!, host: 'addressed-machine' } });
+        storage.getState().applyMachines([siblingMachine], true, { sourceServerId: otherServerId, sourceAccountId: 'account-b' });
+        const addressedSnapshot = {
+            ...snapshot, repo: { ...snapshot.repo, rootPath: other.rootPath, worktrees: [] },
+            branch: { ...snapshot.branch, head: 'addressed-branch' },
+        };
+        daemon.mockImplementation(async ({ method, payload }: { method: string; payload?: { cwd?: string } }) =>
+            method === RPC_METHODS.SCM_STATUS_SNAPSHOT
+                ? { success: true, snapshot: payload?.cwd === other.rootPath ? addressedSnapshot : snapshot }
+                : { success: false, errorCode: 'FEATURE_UNSUPPORTED' });
+        storage.getState().updateWorkspaceScmSnapshot({
+            serverId: otherServerId, machineId: other.machineId, rootPath: other.rootPath,
+        }, addressedSnapshot);
+
+        viewport.width = width;
+        const renderProject = (serverId: string) => <runtime.Wrapper><ProjectDetailScreen workspaceRefId="wr_1"
+            serverId={serverId} page="context" isFocused /></runtime.Wrapper>;
+        const screen = await renderScreen(renderProject(runtime.serverId));
+        await vi.waitFor(() => expect(screen.findByType(ProjectCockpitShell).props.activeRootPath).toBe(workspaceRef.rootPath));
+        setPreferences(sibling.rootPath, sibling.id);
+        await screen.update(renderProject(otherServerId));
+        await vi.waitFor(() => expect(screen.findByType(ProjectCockpitShell).props.activeRootPath).toBe(other.rootPath));
+        const checkout = screen.findByType(ProjectCheckoutChip).props.checkout;
+        expect.soft(checkout.choices).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: `ref:${sibling.id}`, title: sibling.label,
+                subtitle: expect.stringContaining('addressed-machine') }),
+        ]));
+        expect.soft(readPresentationNotice()).toBeNull();
+
+        vi.mocked(Modal.show).mockClear();
+        const push = vi.spyOn(nativeRouter, 'push');
+        onTestFinished(() => { push.mockRestore(); });
+        await act(async () => checkout.onSelect(checkout.choices.find((item: { category?: string }) => item.category === 'open')!.id));
+        let draftId: string;
+        if (width === 390) {
+            await vi.waitFor(() => expect(push).toHaveBeenLastCalledWith({
+                pathname: '/projects/open', params: { draftId: expect.any(String), serverId: otherServerId },
+            }));
+            const route = push.mock.lastCall?.[0];
+            draftId = typeof route === 'object' ? String(route.params?.draftId) : '';
+        } else {
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+                chrome: expect.objectContaining({ testID: 'projects.open.dialog' }),
+            })));
+            const modal = vi.mocked(Modal.show).mock.lastCall?.[0];
+            draftId = String(typeof modal === 'object' && 'props' in modal ? (modal.props as { routeParams: { draftId: string } }).routeParams.draftId : '');
+        }
+        expect(getSessionDraftSnapshot({ serverId: otherServerId, accountId: 'account-b' }, { kind: 'projectOpen', draftId }))
+            .toMatchObject({ document: { selection: { value: { serverId: otherServerId, ref: 'addressed-branch',
+                source: { kind: 'workspace', workspaceId: other.id, checkout: { serverId: otherServerId, rootPath: other.rootPath } },
+            } } } });
+        expect(storage.getState().profileScope?.serverId).toBe(runtime.serverId);
+        await screen.unmount();
+    });
+
+    it('uses the addressed checkout in Scripts page and rail and refuses an unresolved worktree', async () => {
+        onTestFinished(() => otherHome.reset());
+        const profileId = await otherHome.addHome({ name: 'Other Home', serverUrl: otherHomeUrl,
+            serverIdentityId: 'srv_other_project_home', accountId: 'account-b', active: false });
+        const serverId = resolveServerProfileScopeIdForIdentifier(profileId);
+        const checkout = { ...workspaceRef, serverId, rootPath: '/other/scripts', projectKey: 'other-project' };
+        const unlistedWorktree = { id: 'gitwt_unlisted', path: '/other/scripts-unlisted', branch: 'unlisted', isCurrent: false };
+        const addressedSnapshot = { ...snapshot, repo: { ...snapshot.repo, rootPath: checkout.rootPath,
+            worktrees: [{ ...worktrees[0], path: checkout.rootPath }, unlistedWorktree] } };
+        daemon.mockImplementation(async ({ method, payload }: { method: string; payload?: { cwd?: string } }) =>
+            method === RPC_METHODS.SCM_STATUS_SNAPSHOT
+                ? { success: true, snapshot: payload?.cwd === checkout.rootPath ? addressedSnapshot : snapshot }
+                : { success: false, errorCode: 'FEATURE_UNSUPPORTED' });
+        storage.getState().updateWorkspaceScmSnapshot({
+            serverId, machineId: checkout.machineId, rootPath: checkout.rootPath,
+        }, addressedSnapshot);
+        otherHome.answer(profileId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+            body: createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] }),
+        });
+
+        const scopeId = buildProjectPaneScopeId(checkout.id, serverId);
+        let openRight: ReturnType<typeof useAppPaneScope>['openRight'];
+        function RailProbe() {
+            openRight = useAppPaneScope(scopeId, () => null).openRight;
+            return null;
+        }
+        const renderProject = (activeRootPath: string) => <runtime.Wrapper>
+            <RailProbe />
+            <ProjectDetailScreen workspaceRefId={checkout.id} serverId={serverId} page="scripts"
+                activeRootPath={activeRootPath} />
+        </runtime.Wrapper>;
+        const screen = await renderScreen(renderProject(checkout.rootPath));
+        try {
+            await act(async () => openRight({ tabId: 'scripts' }));
+            await vi.waitFor(() => {
+                const scripts = screen.findAllByType(ProjectScriptsBody).map(node => node.props);
+                expect(scripts).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ workspace: expect.objectContaining({ serverId, rootPath: checkout.rootPath }),
+                        testID: 'project-scripts-screen' }),
+                    expect.objectContaining({ workspace: expect.objectContaining({ serverId, rootPath: checkout.rootPath }),
+                        testID: 'project-rightpanel-scripts' }),
+                ]));
+            });
+            await screen.update(renderProject(unlistedWorktree.path));
+            await vi.waitFor(() => {
+                expect(screen.findByType(ProjectCockpitShell).props.activeRootPath).toBe(unlistedWorktree.path);
+                expect(screen.findAllByType(ProjectScriptsBody)).toHaveLength(0);
+                expect(screen.findAllByType(ServerFolderUnavailableState).filter(node => node.props.addressUnknown)).toHaveLength(2);
+            });
+        } finally { await screen.unmount(); }
     });
 
     it('prefers the persisted active worktree path when the screen is uncontrolled', async () => {

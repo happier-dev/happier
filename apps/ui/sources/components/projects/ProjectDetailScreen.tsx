@@ -7,8 +7,7 @@ import { PopoverScope } from '@/components/ui/popover';
 import { PageBottomBarSeatProvider } from '@/components/ui/layout/useFloatingChromeClearance';
 
 import { t } from '@/text';
-import { useWorkspaceRefs } from '@/sync/domains/state/storage';
-import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
+import { EMPTY_WORKSPACE_REFS } from '@/sync/store/domains/projectAccountRows';
 import { persistProjectSelectionUiState, useProjectSelectionUiState } from '@/sync/domains/state/projectSelectionUiState';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SurfaceStateSizeProvider, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
@@ -37,7 +36,7 @@ import { useDestinationPaneScopeId } from '@/components/appShell/workspace/Desti
 import { PROJECT_ROUTE_ROOT_SENTINEL, type ProjectPageV1, type ProjectMobileSurface, type ProjectAttachedDashboardSelection } from './detail/projectRouteState';
 import { ProjectCockpitShell } from '@/components/workspaceCockpit/project/ProjectCockpitShell';
 import { WorkspaceDetailsPanel } from '@/components/projects/panes/WorkspaceDetailsPanel';
-import { useAddressedWorkspaceRefResolutionById, type WorkspaceRefHomeUnbound, type WorkspaceRefUnconfirmed } from './detail/useWorkspaceRefById';
+import { ProjectCheckoutSelectionContext, useAddressedWorkspaceRefResolutionById, type AddressedWorkspaceRefResolution } from './detail/useWorkspaceRefById';
 import { ProjectRightPanel, ProjectRightSidebarProvider, ProjectRightSidebarRail } from './detail/ProjectRightPanel';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { ProjectOpenResolutionPage } from './ProjectOpenResolution';
@@ -52,7 +51,6 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import { RIGHT_SIDEBAR_BUILTIN_TABS } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import { ProjectTerminalSurface } from './detail/surfaces/ProjectTerminalSurface';
 import { resolveProjectCheckoutWorkspaceRef } from '@/sync/domains/workspaces/workspaceRefs';
-import type { WorkspaceRefResolutionV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { ProjectAtmosphereFrame } from '@/components/atmosphere/ProjectAtmosphereFrame';
 import { useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 import { resolveWorkspaceRefDisplayName } from './resolveWorkspaceRefDisplayName';
@@ -93,7 +91,7 @@ type ProjectDetailProps = Readonly<{
     onPluginSurfaceOpenChange?: (handler: PluginSurfaceOpenHandler | undefined) => void;
 }>;
 
-type ProjectDetailResolution = WorkspaceRefResolutionV1 | WorkspaceRefUnconfirmed | WorkspaceRefHomeUnbound;
+type ProjectDetailResolution = AddressedWorkspaceRefResolution;
 
 function AddressedProjectDetailScreen(props: ProjectDetailProps) {
     const workspaceResolution = useAddressedWorkspaceRefResolutionById(props.workspaceRefId, props.serverId);
@@ -147,9 +145,9 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
     usePublishDetailPageMenuActions('project', deviceType === 'phone' && projectPageFocused ? projectMenuActions : null);
     // The page's menus and Add surfaces float inside its own column (header and body), never over the sidebar.
     const pageColumnRef = React.useRef<View>(null);
-    const workspaceRefs = useWorkspaceRefs();
-    const preferenceKeys = React.useMemo(() => workspaceRef
-        ? resolveProjectSelectionPreferenceKeys(workspaceRefs, workspaceRef) : null, [workspaceRef, workspaceRefs]);
+    const checkoutSelection = props.workspaceResolution.kind === 'resolved' ? props.workspaceResolution.checkoutSelection : null;
+    const workspaceRefs = checkoutSelection?.workspaceRefs ?? EMPTY_WORKSPACE_REFS;
+    const preferenceKeys = checkoutSelection?.preferenceKeys ?? null;
     // This Project adapter is the one public target/currentness source
     // consumed by AppPane. Keep the projection lookup here rather than giving
     // AppPane a fallback lookup keyed by an opaque scope id.
@@ -384,6 +382,7 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
     const widePage = props.selection?.kind === 'plugin' || mainSurface === 'overview' || mainSurface === 'code';
 
     return (
+        <ProjectCheckoutSelectionContext.Provider value={checkoutSelection}>
         <ProjectPageCatalogProvider scopeId={scopeId} surface={mainSurface} workspaceRef={workspaceRef} activeRootPath={resolvedActiveRootPath}
             activeWorktreeId={resolvedActiveWorktreeId} selection={selectedPage}>
         <ProjectAtmosphereFrame project={{ serverId: workspaceRef.serverId, projectKey: workspaceRef.projectKey ?? workspaceRef.id }} focused={props.isFocused} column={pageColumnRef}>
@@ -481,6 +480,7 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
         </View>
         </ProjectAtmosphereFrame>
         </ProjectPageCatalogProvider>
+        </ProjectCheckoutSelectionContext.Provider>
     );
 }
 

@@ -27,7 +27,7 @@ import { Modal } from '@/modal';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
 import { useWorkspaceStartPresentation } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useWorkspaceRefs, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { useActiveMachineFacts, useMachineListForServer } from '@/sync/domains/state/storage';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveProjectCheckoutWorkspaceRef, resolveWorkspaceRefById, sameWorkspaceProject } from '@/sync/domains/workspaces/workspaceRefs';
@@ -47,6 +47,7 @@ import {
 } from './projectCheckoutPlace';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 
+import { ProjectCheckoutSelectionContext, useProjectCheckoutWorkspaceRefs } from '../detail/useWorkspaceRefById';
 import { resolveWorkspaceRefDisplayName } from '../resolveWorkspaceRefDisplayName';
 import { useOpenProject } from '../useOpenProject';
 import { useProjectRouteActions } from '../detail/useProjectRouteActions';
@@ -197,6 +198,8 @@ function lastPathSegment(path: string): string {
   return path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
 }
 
+const EMPTY_MACHINES = Object.freeze([]);
+
 type ProjectShellScope = Readonly<{
   workspaceRef: WorkspaceRefV1;
   activeRootPath: string;
@@ -221,8 +224,11 @@ export function useProjectShellCheckout(
   const { theme } = useUnistyles();
   const navigateToOpen = useNavigateToProjectOpen();
   const openProject = useOpenProject();
-  const machines = useActiveMachineFacts();
-  const refs = useWorkspaceRefs();
+  const addressedLifetime = React.useContext(ProjectCheckoutSelectionContext)?.addressedLifetime ?? null;
+  const activeMachines = useActiveMachineFacts(!addressedLifetime);
+  const addressedMachines = useMachineListForServer(props.workspaceRef.serverId, addressedLifetime !== null);
+  const machines = addressedLifetime ? addressedMachines ?? EMPTY_MACHINES : activeMachines;
+  const refs = useProjectCheckoutWorkspaceRefs();
   // An attached workspace reads its branch from the workspace itself, through its controller (remote workspaces U1).
   const scope = React.useMemo(
     () => workspaceScopeFromProject(props.workspaceRef, props.activeRootPath),
@@ -368,7 +374,7 @@ export function useProjectShellCheckout(
       }
       else if (id === OPEN_ELSEWHERE) {
         // 11's Open dialog, seeded with this exact checkout and its ref; the person picks the Machine.
-        const lifetime = captureActiveServerAccountScopeLifetime();
+        const lifetime = addressedLifetime ?? captureActiveServerAccountScopeLifetime();
         if (!lifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, props.workspaceRef.serverId)) return;
         const actualRef = snapshot?.branch.head;
         const selected = resolveProjectCheckoutWorkspaceRef(refs, props.workspaceRef, props.activeRootPath);
@@ -380,7 +386,7 @@ export function useProjectShellCheckout(
       }
     },
     [
-      branch,
+      addressedLifetime,
       onSelectRootPath,
       openProject,
       props.workspaceRef,

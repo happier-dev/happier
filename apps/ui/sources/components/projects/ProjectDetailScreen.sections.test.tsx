@@ -120,7 +120,8 @@ vi.mock('@/components/appShell/panes/details/DetailsPaneHost', () => ({
 vi.mock('@/components/appShell/panes/details/workspace/DetailsSplitWorkspace', () => ({
     DetailsSplitWorkspace: () => null,
 }));
-vi.mock('@/components/projects/detail/useWorkspaceRefById', () => ({
+vi.mock('@/components/projects/detail/useWorkspaceRefById', async importOriginal => ({
+    ...await importOriginal<typeof import('@/components/projects/detail/useWorkspaceRefById')>(),
     useAddressedWorkspaceRefResolutionById: () => ({ kind: 'resolved', ref: {
         id: 'wr_1',
         serverId: 'srv_1',
@@ -129,7 +130,7 @@ vi.mock('@/components/projects/detail/useWorkspaceRefById', () => ({
         createdAtMs: 1,
         lastOpenedAtMs: null,
         label: null,
-    } }),
+    }, checkoutSelection: { workspaceRefs: [], addressedLifetime: null, preferenceKeys: null } }),
 }));
 vi.mock('@/components/projects/detail/useProjectRouteActions', () => ({
     useProjectRouteActions: () => ({ navigateToSegment: vi.fn() }),
