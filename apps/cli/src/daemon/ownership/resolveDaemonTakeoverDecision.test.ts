@@ -168,6 +168,23 @@ describe('resolveDaemonTakeoverDecision', () => {
             },
         );
 
+        it.each([
+            { ring: 'alpha', label: 'com.happier.cli.daemon-alpha.default', decision: 'default-following-owner-yield' },
+            { ring: 'alpha', label: 'com.happier.cli.daemon-alpha.office', decision: 'ok' },
+            { ring: undefined, label: 'com.happier.cli.daemon.default', decision: 'default-following-owner-yield' },
+        ] as const)('uses the incumbent release ring to classify $label ($ring)', ({ ring, label, decision }) => {
+            const owner = buildOwner({
+                state: { ...buildOwner().state, startedWithPublicReleaseChannel: ring, serviceLabel: label },
+                currentPublicReleaseChannel: ring ?? 'stable',
+            });
+            expect(resolveDaemonTakeoverDecision({
+                ownership: buildEvaluation('compatible', owner),
+                takeoverRequested: true,
+                startupSource: 'background-service',
+                serviceTargetMode: 'pinned',
+            }).kind).toBe(decision);
+        });
+
         it('keeps a compatible owner for any other starter', () => {
             for (const params of [
                 { startupSource: 'manual' as const, serviceTargetMode: 'pinned' as const },
