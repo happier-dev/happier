@@ -616,7 +616,10 @@ describe('settled machine-local folder file-arrival observer', () => {
     });
 
     /** A saved empty baseline, one file missed while stopped, and the real runner against a Home that records reports. */
-    async function setupMissedFile(reportGap: (file: string) => void | Promise<void> = () => {}) {
+    async function setupMissedFile(
+        reportGap: (file: string) => void | Promise<void> = () => {},
+        watchDirectory: typeof watch = watch,
+    ) {
         const dir = await makeTempWatchDir();
         const { context: storageContext, store } = createMemoryStorageContext();
         const definition = makeDefinition(dir);
@@ -659,7 +662,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             } as unknown as BackgroundServiceContext;
             let clock = 1_000;
             const running = runCheckpointedPluginEventObserverV1({
-                context, source: createFolderArrivalEventSourceAdapter(),
+                context, source: createFolderArrivalEventSourceAdapter(Date.now, watchDirectory),
                 now: () => clock,
                 // Yield like a real wait, so an immediate retry can't starve the test.
                 sleep: async delay => { clock += delay; await new Promise(resolve => setTimeout(resolve, 1)); },
@@ -669,6 +672,26 @@ describe('settled machine-local folder file-arrival observer', () => {
         const savedFiles = () => Object.keys(([...store.values()][0]!.value as { files: Record<string, unknown> }).files);
         return { storageContext, confirmed, startObserver, savedFiles };
     }
+
+    it('reports an unexpected native watcher close to Home', async () => {
+        let capturedWatcher: FSWatcher | undefined;
+        const watchDirectory = ((...args: Parameters<typeof watch>) => {
+            capturedWatcher = watch(...args);
+            return capturedWatcher;
+        }) as typeof watch;
+        const { confirmed, startObserver, savedFiles } = await setupMissedFile(undefined, watchDirectory);
+        const observer = startObserver();
+        try {
+            await vi.waitFor(() => expect(savedFiles()).toEqual(['missed.pdf']));
+            const closedWatcher = capturedWatcher!;
+            closedWatcher.close();
+            await vi.waitFor(() => expect(confirmed).toContain('watcher_error'));
+            expect(capturedWatcher).not.toBe(closedWatcher);
+        } finally {
+            await observer.stop();
+        }
+        expect(confirmed.filter(code => code === 'watcher_error')).toHaveLength(1);
+    });
 
     it('reports a refused gap again before saving the recovered folder baseline', async () => {
         const savedAtReport: string[][] = [];

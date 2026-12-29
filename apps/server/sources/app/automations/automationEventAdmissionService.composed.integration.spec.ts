@@ -2687,6 +2687,13 @@ describe("Automation Event admission", () => {
                 state: result.state, custodyState: "settled",
                 ...(result.state === "skipped" ? { errorCode: result.skippedReason } : {}),
             });
+            if (result.state === "skipped" && result.skippedReason === "no_work") {
+                await expect(admitAutomationEventV1({ accountId: ACCOUNT_ID,
+                    caller: { ...caller, pluginId: eventRef.pluginId }, input: event })).resolves.toMatchObject({
+                    results: [{ kind: "rejoined", runId: run.id, checkpointSafe: true }],
+                });
+                await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID, state: "queued" } })).resolves.toBe(0);
+            }
             if (ordinal === 3) reopenedRunId = run.id;
             states.push(result.state === "skipped" ? result.skippedReason ?? result.state : result.state);
             starts.push(agentStarts);

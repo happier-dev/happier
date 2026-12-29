@@ -288,12 +288,13 @@ export function createFolderArrivalEventSourceAdapter(
         state.settleTimers.clear();
         // The next watcher starts from a directory scan, which replaces what this one had settled.
         state.settledQueue.clear();
+        const watcher = state.watcher;
+        state.watcher = null;
         try {
-            state.watcher?.close();
+            watcher?.close();
         } catch {
             // Best-effort close on teardown.
         }
-        state.watcher = null;
     }
 
     function scheduleSettleCheck(sourceInstanceId: string, state: LiveWatchState, filename: string): void {
@@ -349,11 +350,14 @@ export function createFolderArrivalEventSourceAdapter(
                 if (typeof rawFilename !== 'string' || !rawFilename || basename(rawFilename) !== rawFilename) return;
                 scheduleSettleCheck(sourceInstanceId, state, rawFilename);
             });
-            watcher.on('error', () => {
+            const watcherStopped = () => {
+                if (state.watcher !== watcher) return;
                 disposeWatchState(state);
                 state.watcherError = 'watcher_error';
                 void Promise.resolve(wakeCallback?.(sourceInstanceId)).catch(() => {});
-            });
+            };
+            watcher.on('error', watcherStopped);
+            watcher.on('close', watcherStopped);
             watcher.unref?.();
             state.watcher = watcher;
             return true;

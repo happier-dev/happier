@@ -30,13 +30,22 @@ export function missedWebhookOccurrenceId({ triggerId, occurrenceKey }: WebhookO
     return `${triggerId}:${occurrenceKey}`;
 }
 
+/** The first filter evaluation remains in History when its delivery repeats. */
+export function filteredEventOccurrenceId({ triggerId, occurrenceKey }: WebhookOccurrence): string {
+    return `filtered:${triggerId}:${occurrenceKey}`;
+}
+
 /** A sender repeats an event for one Workflow; for another that already missed it, the event stays missed. */
-export async function readMissedWebhookOccurrenceIdsTx(tx: Tx, occurrences: readonly WebhookOccurrence[]): Promise<ReadonlySet<string>> {
-    const missed = new Set<string>();
-    for (const ids of portableQueryChunks({ values: occurrences.map(missedWebhookOccurrenceId), bindingsPerValue: 1 })) {
-        for (const row of await tx.automationTriggerDisposition.findMany({ where: { id: { in: [...ids] } }, select: { id: true } })) missed.add(row.id);
+export function readMissedWebhookOccurrenceIdsTx(tx: Tx, occurrences: readonly WebhookOccurrence[]): Promise<ReadonlySet<string>> {
+    return readRecordedDispositionIdsTx(tx, occurrences.map(missedWebhookOccurrenceId));
+}
+
+async function readRecordedDispositionIdsTx(tx: Tx, dispositionIds: readonly string[]): Promise<Set<string>> {
+    const recorded = new Set<string>();
+    for (const ids of portableQueryChunks({ values: dispositionIds, bindingsPerValue: 1 })) {
+        for (const row of await tx.automationTriggerDisposition.findMany({ where: { id: { in: [...ids] } }, select: { id: true } })) recorded.add(row.id);
     }
-    return missed;
+    return recorded;
 }
 
 /** Record each validated evaluation under the admission transaction's existing exclusive Account fence. */
@@ -46,13 +55,20 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     sourceMachineId?: string;
     entries: readonly AutomationTriggerDispositionWrite[];
 }>): Promise<void> {
-    if (params.entries.length === 0) return;
+    const recorded = await readRecordedDispositionIdsTx(tx, params.entries.flatMap(entry => 'id' in entry && entry.id ? [entry.id] : []));
+    const newEntries = params.entries.filter(entry => {
+        if (!('id' in entry) || !entry.id) return true;
+        if (recorded.has(entry.id)) return false;
+        recorded.add(entry.id);
+        return true;
+    });
+    if (newEntries.length === 0) return;
     // A linked evaluation uses its Run's audience. A bodyless one freezes
     // the same selected Team used for its existing invalidation.
-    const nonRunEntries = params.entries.filter(entry => 'disposition' in entry);
+    const nonRunEntries = newEntries.filter(entry => 'disposition' in entry);
     const audiences = await readSharedWorkflowTriggerRecipientsInTx(tx, nonRunEntries.map(entry => entry.automationId));
     const audienceByAutomation = new Map(audiences.map(audience => [audience.automationId, audience]));
-    for (const entries of portableQueryChunks({ values: params.entries, bindingsPerValue: 11 })) {
+    for (const entries of portableQueryChunks({ values: newEntries, bindingsPerValue: 11 })) {
         await tx.automationTriggerDisposition.createMany({ data: entries.map(entry => ({
             ...('id' in entry ? { id: entry.id } : {}),
             automationId: entry.automationId,
@@ -68,7 +84,7 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     }
 
     const table = id('AutomationTriggerDisposition');
-    const triggerIds = [...new Set(params.entries.map(entry => entry.triggerId))];
+    const triggerIds = [...new Set(newEntries.map(entry => entry.triggerId))];
     for (const ids of portableQueryChunks({ values: triggerIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         await tx.$executeRaw(prismaRuntime.sql`
             DELETE FROM ${table}

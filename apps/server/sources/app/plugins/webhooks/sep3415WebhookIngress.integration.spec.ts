@@ -1095,6 +1095,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             data: { webhookEndpointId: endpointId },
         });
         const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
         registerPluginWebhookIngressRoute(app as never, {
             env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" } as NodeJS.ProcessEnv,
             processAdmission: createPluginWebhookProcessAdmissionV1({
@@ -1149,6 +1150,18 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(contestedRuns).toContainEqual(started);
             expect(new Set(contestedRuns.map(({ automationId }) => automationId)))
                 .toEqual(new Set([first.automation.id, second.automation.id]));
+
+            for (const fixture of [filteredBefore, filteredAfter]) {
+                const history = await app.inject({
+                    method: "GET",
+                    url: `/v3/automations/${fixture.automation.id}/runs`,
+                    headers: { "x-test-user-id": accountId },
+                });
+                expect(history.statusCode, history.body).toBe(200);
+                const { runs, dispositions } = AutomationV3RunListResponseSchema.parse(history.json());
+                expect(runs).toEqual([]);
+                expect(dispositions?.map(entry => entry.disposition)).toEqual(["filter_rejected", "filter_rejected"]);
+            }
         } finally {
             if (savedPlansConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
             else process.env.HAPPIER_PLANS__CONFIG = savedPlansConfig;

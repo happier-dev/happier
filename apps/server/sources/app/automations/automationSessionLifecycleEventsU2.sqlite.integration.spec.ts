@@ -19,6 +19,9 @@ import {
 } from "@happier-dev/protocol/automations/automationTriggerDefinition";
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
 
+import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
+import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { expireSessionPublisherCandidates } from "@/app/presence/sessionPublisherPresence";
 import { applySessionTurnMutation, updateSessionAgentState } from "@/app/session/sessionWriteService";
 import { ingestNativeUsageEvents, ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
@@ -801,13 +804,27 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         }]);
     });
 
-    it("admits a Session idle trigger enabled after placement preflight and before publisher expiry", async () => {
+    it.each([false, true])("admits a Session idle trigger enabled after placement preflight and before expiry (pool = %s)", async usePool => {
         await db.automationTrigger.updateMany({
             where: { kind: "sessionLifecycle", sessionLifecycleEventsJson: { contains: JSON.stringify("sessionIdle") } },
             data: { enabled: false },
         });
         const source = await createSourceSession();
-        const trigger = await createLifecycleTrigger({ ...source, events: ["sessionIdle"] });
+        const trigger = await createLifecycleTrigger({ ...source, events: ["sessionIdle"], policy: { kind: "firstMatch" } });
+        const machineId = randomUUID();
+        if (usePool) {
+            await db.machine.create({ data: { id: machineId, accountId: source.accountId, installationId: randomUUID(),
+                active: true, metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")) } });
+            const pool = await db.machinePool.create({ data: { id: randomUUID(), accountId: source.accountId, name: "Idle Pool",
+                members: { create: { machineId, priorityTier: 0 } } } });
+            const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "~", prompt: "Check idle Session" }),
+                poolTarget: { homeId: serverId, poolId: pool.id },
+            });
+            if (recipe.kind !== "available") throw new Error("Pool recipe unavailable");
+            await db.automationAssignment.deleteMany({ where: { automationId: trigger.automationId } });
+            await db.automation.update({ where: { id: trigger.automationId }, data: { targetType: null, templateCiphertext: recipe.serialized } });
+        }
         await db.automationTrigger.update({ where: { id: trigger.id }, data: { enabled: false } });
         const observedFence = new Date(Date.now() - 15 * 60_000);
         await db.session.update({
@@ -816,9 +833,10 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         });
 
         const pause = pauseSqliteRequest(({ model, action }) => model === "AutomationTrigger" && action === "findFirst", "after");
+        const readMachinePresence = vi.fn(async () => ({ state: "known" as const, machineIds: new Set([machineId]) }));
         const expiry = expireSessionPublisherCandidates({
             candidates: [{ sessionId: source.sessionId, observedFence }],
-            poolTransport: { readMachinePresence: async () => ({ state: "known", machineIds: new Set<string>() }) },
+            poolTransport: { readMachinePresence },
         });
         try {
             await Promise.race([pause.reached, expiry.then(() => { throw new Error("Expiry skipped placement preflight"); })]);
@@ -832,11 +850,20 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             await expiry;
         }
 
-        const runs = await db.automationRun.findMany({ where: { triggerId: trigger.id }, select: automationRunCauseSelect });
+        const runs = await db.automationRun.findMany({ where: { triggerId: trigger.id }, select: {
+            ...automationRunCauseSelect, state: true, errorCode: true, assignments: { select: { machineId: true } },
+        } });
         expect(runs.map(decodeAutomationRunCause)).toMatchObject([{
             kind: "trigger", triggerId: trigger.id, triggerKind: "sessionLifecycle",
             evidence: { event: "sessionIdle", sourceSessionId: source.sessionId, sourceTurnId: source.turnId },
         }]);
+        expect(runs).toMatchObject([{ state: "queued", errorCode: null }]);
+        if (usePool) {
+            expect(runs[0]?.assignments).toEqual([{ machineId }]);
+            expect(readMachinePresence).toHaveBeenCalledOnce();
+        }
+        expect(await db.automationTrigger.findUnique({ where: { id: trigger.id } }))
+            .toMatchObject({ remainingOccurrences: 0 });
     });
 
     it("FD3-4 reads idle demand once per publisher expiry transaction and skips candidate reads without demand", async () => {

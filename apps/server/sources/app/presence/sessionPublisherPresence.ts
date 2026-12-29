@@ -39,7 +39,7 @@ import {
     SESSION_TRANSCRIPT_PUBLICATION_SELECT,
     type SessionTranscriptPublicationRecipientProjectionRow,
 } from "@/app/session/sessionTranscriptPublicationPolicy";
-import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
+import { inReadSnapshot, inTx, TransactionReplayRequiredError, transactionResult } from "@/storage/inTx";
 import { assertSessionOwnerInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { admitSessionLifecycleAutomationRunsTx, prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
@@ -381,12 +381,9 @@ export async function retryHomePublisherRetirements(): Promise<void> {
 
 /** Computers for Workflows on a Machine Pool that a stalled Session starts, chosen before the expiry transaction. */
 async function prepareStalledSessionPoolSelections(sessionIds: readonly string[],
-    transport: SessionLifecyclePoolTransport | undefined): Promise<ReadonlyMap<string, SessionLifecyclePoolSelections>> {
+    transport: SessionLifecyclePoolTransport): Promise<ReadonlyMap<string, SessionLifecyclePoolSelections>> {
     const selections = new Map<string, SessionLifecyclePoolSelections>();
-    if (!transport) return selections;
-    const demand = await inReadSnapshot(tx => hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle'));
-    if (!demand) return selections;
-    for (const ids of portableQueryChunks({ values: [...new Set(sessionIds)], bindingsPerValue: 1, fixedBindings: 0 })) {
+    for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 0 })) {
         const rows = await db.session.findMany({ where: { id: { in: [...ids] }, latestTurnId: { not: null } },
             select: { id: true, latestTurnStatus: true } });
         for (const row of rows) {
@@ -406,9 +403,15 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
     poolTransport?: SessionLifecyclePoolTransport;
 }>): Promise<readonly ExpireSessionPublisherResult[]> {
     if (params.candidates.length === 0) return [];
-    const stalledPoolSelections = await prepareStalledSessionPoolSelections(params.candidates.map(candidate => candidate.sessionId), params.poolTransport);
+    const sessionIds = [...new Set(params.candidates.map(candidate => candidate.sessionId))];
+    const transport = params.poolTransport;
+    let hasPlacementDemand = transport
+        ? await inReadSnapshot(tx => hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle'))
+        : false;
+    let stalledPoolSelections = transport && hasPlacementDemand
+        ? await prepareStalledSessionPoolSelections(sessionIds, transport)
+        : undefined;
     return await inTx(async (tx) => {
-        const sessionIds = [...new Set(params.candidates.map(candidate => candidate.sessionId))];
         await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], {
             readAdditionalAccountIdsInTx: currentTx => readSessionProviderBrokerCustodianAccountIdsInTx(currentTx, sessionIds),
         });
@@ -451,7 +454,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
             sessionIds: expiredIds, sessions: expiredSessions,
         });
         let sessionsFollowingEnabled: boolean | undefined;
-        let sessionIdleDemand: boolean | undefined;
+        let sessionIdleDemand: boolean | undefined = hasPlacementDemand ? true : undefined;
         const results: PresenceInTxResult<ExpireSessionPublisherResult>[] = [];
         for (const [index, candidate] of params.candidates.entries()) {
             const session = selected.get(index);
@@ -471,11 +474,16 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                 afterTx(tx, () => eventRouter.announceSessionInputReplyChange({ sessionId: session.id }));
                 const stalledOccurrence = { turnId: session.latestTurnId, publisherFence: candidate.observedFence.getTime() };
                 sessionIdleDemand ??= await hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle');
+                if (sessionIdleDemand && transport && !hasPlacementDemand) {
+                    // Demand appeared after preflight. Prepare placement before retrying the expiry writer.
+                    hasPlacementDemand = true;
+                    throw new TransactionReplayRequiredError('automation-idle-pool-placement-changed');
+                }
                 if (sessionIdleDemand) {
                     const occurredAt = Date.now();
                     await admitSessionLifecycleAutomationRunsTx({
                         tx, accountId: session.accountId, sourceSession: session, recipientAccountIds,
-                        presetPoolSelections: stalledPoolSelections.get(session.id),
+                        presetPoolSelections: stalledPoolSelections?.get(session.id),
                         occurrence: {
                             v: 1, kind: 'sessionLifecycle', event: 'sessionIdle', sourceSessionId: session.id,
                             sourceTurnId: stalledOccurrence.turnId, signalId: String(stalledOccurrence.publisherFence),
@@ -534,7 +542,13 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
             }));
         }
         return transactionResult(() => results.map(result => "resolveResult" in result ? result.resolveResult() : result));
-    });
+    }, transport ? {
+        prepare: async () => {
+            // Chosen once: before the transaction, or here when demand appeared after preflight.
+            if (hasPlacementDemand) stalledPoolSelections ??= await prepareStalledSessionPoolSelections(sessionIds, transport);
+            return async () => {};
+        },
+    } : undefined);
 }
 
 type PublisherCloseAuthority =

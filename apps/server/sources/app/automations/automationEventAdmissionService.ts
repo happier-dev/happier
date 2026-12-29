@@ -63,7 +63,7 @@ import {
     AutomationRunAdmissionFeatureDisabledError,
 } from "./automationRunAdmissionService";
 import {
-    appendAutomationTriggerDispositionsInTx, missedWebhookOccurrenceId, readMissedWebhookOccurrenceIdsTx,
+    appendAutomationTriggerDispositionsInTx, filteredEventOccurrenceId, missedWebhookOccurrenceId, readMissedWebhookOccurrenceIdsTx,
     type AutomationTriggerDispositionWrite, type WebhookOccurrence,
 } from './automationTriggerDispositionStore';
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
@@ -360,11 +360,9 @@ function occurrenceResult(
 ): AutomationEventAdmitItemResultV1 {
     return run.errorCode === "bot_paused"
         ? skipped("bot_paused")
-        : run.errorCode === "no_work"
-            ? skipped("filtered")
-            : run.errorCode === "overlap_coalesced"
-                ? skipped("overlap_coalesced")
-                : { kind, runId: run.id, checkpointSafe: true };
+        : run.errorCode === "overlap_coalesced"
+            ? skipped("overlap_coalesced")
+            : { kind, runId: run.id, checkpointSafe: true };
 }
 
 function refresh(reason: "definitionStale" | "observationTargetChanged"):
@@ -525,6 +523,7 @@ function collectTriggerDisposition(
                 disposition: result.reason === "filtered" ? "filter_rejected" : "no_matching_event",
                 reasonCode: metadata?.reasonCode ?? result.reason,
                 filterRuleIndex: metadata?.filterRuleIndex,
+                ...(metadata?.id ? { id: metadata.id } : {}),
             });
             return;
         case "observed":
@@ -1252,7 +1251,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     type SkipReason = Extract<VerifiedSep3415WebhookEventAdmissionResultV1, { kind: "skipped" }>["reason"];
     let firstSkipReason: SkipReason | undefined;
     let retryable = false;
-    function skipTrigger(trigger: EvaluatedTrigger, reason: SkipReason, filterRuleIndex?: number): void {
+    function skipTrigger(trigger: EvaluatedTrigger, reason: SkipReason, filter?: Readonly<{ occurrenceKey: string; filterRuleIndex?: number }>): void {
         firstSkipReason ??= reason;
         retryable ||= reason === "temporarilyUnavailable";
         const result = reason === "temporarilyUnavailable"
@@ -1260,7 +1259,10 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             : reason === "observationTargetChanged"
                 ? refresh(reason)
                 : skipped(reason);
-        collectTriggerDisposition(entries, trigger, result, { filterRuleIndex });
+        collectTriggerDisposition(entries, trigger, result, filter && {
+            id: filteredEventOccurrenceId({ triggerId: trigger.id, occurrenceKey: filter.occurrenceKey }),
+            filterRuleIndex: filter.filterRuleIndex,
+        });
     }
 
     for (const item of prepared) {
@@ -1345,7 +1347,10 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         const filter = triggerDefinition.data.filter;
         const filterResult = evaluateAutomationEventFilterResultV1(filter, event.payload);
         if (!filterResult.matched) {
-            skipTrigger(item.trigger, "filtered", filterResult.filterRuleIndex);
+            skipTrigger(item.trigger, "filtered", {
+                occurrenceKey: item.occurrenceKey,
+                filterRuleIndex: filterResult.filterRuleIndex,
+            });
             continue;
         }
         candidates.push({
@@ -1918,7 +1923,10 @@ export async function admitAutomationEventV1(
                 evaluated.delete(group.indexes[0]!);
                 const result = skipped("filtered");
                 assignGroupResult(results, group, result);
-                collectTriggerDisposition(entries, trigger, result, { filterRuleIndex: filterResult.filterRuleIndex });
+                collectTriggerDisposition(entries, trigger, result, {
+                    id: filteredEventOccurrenceId({ triggerId: trigger.id, occurrenceKey }),
+                    filterRuleIndex: filterResult.filterRuleIndex,
+                });
                 continue;
             }
             const frozenTriggerEvidence = {

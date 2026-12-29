@@ -363,13 +363,14 @@ async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
             throw error;
         }
     }
-    if (params.input.code === 'observation_gap' && currentRevisionStatus?.code !== 'observation_gap') {
+    if ((params.input.code === 'observation_gap' || params.input.code === 'watcher_error')
+        && currentRevisionStatus?.code !== params.input.code) {
         await appendAutomationTriggerDispositionsInTx(params.tx, {
             accountId: params.accountId,
             observedAt: new Date(),
             sourceMachineId: params.caller.machineId,
             entries: [{ automationId: params.input.automationId, triggerId: params.input.triggerId,
-                disposition: 'source_unavailable', reasonCode: 'observation_gap' }],
+                disposition: 'source_unavailable', reasonCode: params.input.code }],
         });
     }
     await markAutomationSourceStatusChangedTx(params);
