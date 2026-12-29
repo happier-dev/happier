@@ -193,6 +193,7 @@ const serviceRows: readonly ServiceRow[] = [{
     id: 'preview:preview_vite',
     scope: 'thisSession',
     title: 'Vite app',
+    appName: 'Vite app',
     portLabel: ':5173',
     scheme: 'http',
     host: 'localhost',

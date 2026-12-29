@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -399,10 +399,10 @@ describe('local service lifecycle action helpers', () => {
 
     it('completes a submitted managed Restart when the Services view closes during Stop', async () => {
         const view = new AbortController();
-        const oldListenerStopped = Promise.withResolvers<void>();
-        const finishStop = Promise.withResolvers<void>();
+        const oldListenerStopped = createDeferred<void>();
+        const finishStop = createDeferred<void>();
         // The daemon at the transport boundary starts a replacement only if its request survives Stop.
-        const replacement = Promise.withResolvers<'running' | 'stopped'>();
+        const replacement = createDeferred<'running' | 'stopped'>();
         const runtimeActionExecute: RuntimeActionExecute = async request => {
             const input = LocalServiceActionRequestV1Schema.parse(request.input);
             oldListenerStopped.resolve();

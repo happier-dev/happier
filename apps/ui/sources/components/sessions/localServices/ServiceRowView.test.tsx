@@ -68,6 +68,7 @@ function serviceRow(overrides: Partial<ServiceRow> = {}): ServiceRow {
         id: 'package:web:dev',
         scope: 'suggestion',
         title: 'web:dev',
+        appName: null,
         portLabel: null,
         scheme: null,
         host: null,

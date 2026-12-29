@@ -168,6 +168,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-vite',
                 scope: 'thisSession',
                 title: 'vite',
+                appName: 'vite',
                 port: 5173,
                 portLabel: ':5173',
                 scheme: 'http',
@@ -214,7 +215,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 sourceClass: { kind: 'inventory_entry', inventoryEntryId: `listener-${port}` }, actions: ['open_preview'],
             });
             return {
-                id: target.id, scope: 'thisSession', title: target.title, status: 'running', scheme: 'http',
+                id: target.id, scope: 'thisSession', title: target.title, appName: target.title, status: 'running', scheme: 'http',
                 port, portLabel: `:${port}`, host: 'localhost', workspaceLabel: '/guest',
                 processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.detected',
                 primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
@@ -312,14 +313,14 @@ describe('SessionHeaderRunningProgramsPill', () => {
         const target = launchTargetFixture({ id: 'guest-listener', title: 'Guest listener', source: 'inventory_entry',
             actions: ['open_preview', 'register_preview'] });
         const listener = {
-            id: target.id, scope: 'thisSession', title: target.title, status: 'running', scheme: 'http',
+            id: target.id, scope: 'thisSession', title: target.title, appName: target.title, status: 'running', scheme: 'http',
             port: 4321, portLabel: ':4321', host: 'localhost', workspaceLabel: '/guest',
             processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.detected',
             primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
         } satisfies ServiceRow;
-        const foreignListener = { ...listener, id: 'owner-listener', title: 'Owner listener', scope: 'workspace' } satisfies ServiceRow;
+        const foreignListener = { ...listener, id: 'owner-listener', title: 'Owner listener', appName: 'Owner listener', scope: 'workspace' } satisfies ServiceRow;
         const worker = {
-            ...listener, id: 'guest-worker', title: 'Guest worker', primaryAction: null,
+            ...listener, id: 'guest-worker', title: 'Guest worker', appName: 'Guest worker', primaryAction: null,
             scheme: null, port: undefined, portLabel: null, host: null,
             target: launchTargetFixture({ id: 'guest-worker', title: 'Guest worker', source: 'managed_service', actions: ['manage'] }),
         } satisfies ServiceRow;
@@ -351,7 +352,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         const target = launchTargetFixture({ id: 'guest-listener', title: 'Guest listener', source: 'inventory_entry',
             actions: ['open_preview', 'register_preview'] });
         const listener = {
-            id: target.id, scope: 'thisSession', title: target.title, status: 'running', scheme: 'http',
+            id: target.id, scope: 'thisSession', title: target.title, appName: target.title, status: 'running', scheme: 'http',
             port: 4321, portLabel: ':4321', host: '127.0.0.1', workspaceLabel: '/guest',
             processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.detected',
             primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
@@ -360,7 +361,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
             ? { ...target, id: 'extra', title: 'IPv6 listener' }
             : launchTargetFixture({ id: 'extra', title: 'Managed preview', source: 'managed_service', actions: ['open_preview'] });
         const extraListener = {
-            ...listener, id: extraTarget.id, title: extraTarget.title, target: extraTarget,
+            ...listener, id: extraTarget.id, title: extraTarget.title, appName: extraTarget.title, target: extraTarget,
             primaryAction: { kind: 'open', openTarget: extraTarget },
             ...(extra === 'second address' ? { host: '::1' } : { port: 8080, portLabel: ':8080' }),
         } satisfies ServiceRow;
@@ -388,7 +389,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         const target = launchTargetFixture({ id: 'managed', title: 'Managed', source: 'managed_service',
             actions: ['manage'], terminalView });
         const row = {
-            id: target.id, scope: 'thisSession', title: target.title, status: 'running', scheme: 'http',
+            id: target.id, scope: 'thisSession', title: target.title, appName: target.title, status: 'running', scheme: 'http',
             port: 4321, portLabel: ':4321', host: 'localhost', workspaceLabel: '/repo',
             processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.managed',
             primaryAction: null, target, internal: false,
@@ -493,6 +494,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-detected',
                 scope: 'thisSession',
                 title: 'detected-http',
+                appName: 'detected-http',
                 portLabel: ':8080',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -510,6 +512,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-launcher',
                 scope: 'thisSession',
                 title: 'dev-script',
+                appName: 'dev-script',
                 portLabel: ':3000',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -527,6 +530,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-managed',
                 scope: 'thisSession',
                 title: 'managed-api',
+                appName: 'managed-api',
                 portLabel: ':4000',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -574,6 +578,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-managed-1',
                 scope: 'thisSession',
                 title: 'managed-api',
+                appName: 'managed-api',
                 portLabel: ':4000',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -591,6 +596,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-detected-1',
                 scope: 'thisSession',
                 title: 'detected-http',
+                appName: 'detected-http',
                 portLabel: ':8080',
                 scheme: 'http',
                 host: '127.0.0.1',
@@ -609,6 +615,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 id: 'svc-observed',
                 scope: 'thisSession',
                 title: 'observed-http',
+                appName: 'observed-http',
                 portLabel: null,
                 scheme: null,
                 host: null,

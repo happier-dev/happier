@@ -4,6 +4,7 @@ import sodium from 'libsodium-wrappers';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { WorkflowMachineCommandOutputV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionRequestEnvelopeV1Schema,
@@ -240,7 +241,7 @@ it('returns to the command output when a Machine asks for approval', async () =>
 });
 
 it("hands the typed words and the person's press to the Machine once, then shows the redacted output and exit code", async () => {
-  let output = {
+  let output: WorkflowMachineCommandOutputV1 = {
     exitCode: 0,
     stdout: 'Prisma schema loaded\nDatabase schema is up to date!\n',
     stderr: '',
