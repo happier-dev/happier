@@ -562,7 +562,14 @@ function createSessionStateActionSpecs() {
     serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'tags' },
     inputSchema: lazyZodSchema(() => z.union([
       z.extend(SetSessionTagAssignmentsRequestSchema, { sessionIds: SessionOrganizationBatchSessionIdsV1Schema }),
-      z.extend(PatchSessionTagAssignmentsRequestSchema, { sessionIds: SessionOrganizationBatchSessionIdsV1Schema }),
+      z.extend(PatchSessionTagAssignmentsRequestSchema, {
+        sessionIds: SessionOrganizationBatchSessionIdsV1Schema,
+        removeTagIds: z._default(PatchSessionTagAssignmentsRequestSchema.shape.removeTagIds, []),
+      }),
+      z.extend(PatchSessionTagAssignmentsRequestSchema, {
+        sessionIds: SessionOrganizationBatchSessionIdsV1Schema,
+        addTagIds: z._default(PatchSessionTagAssignmentsRequestSchema.shape.addTagIds, []),
+      }),
     ])),
     outputSchema: SessionOrganizationBatchResponseV1Schema,
     inputHints: { description: 'Choose the tags on sessions.', title: 'Assign session tags', fields: [

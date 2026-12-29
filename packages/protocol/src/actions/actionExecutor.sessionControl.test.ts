@@ -967,6 +967,18 @@ describe('createActionExecutor (session control)', () => {
     }
   });
 
+  it.each([
+    { input: { addTagIds: ['tag-1'] }, request: { addTagIds: ['tag-1'], removeTagIds: [] } },
+    { input: { removeTagIds: ['tag-1'] }, request: { addTagIds: [], removeTagIds: ['tag-1'] } },
+  ])('binds a one-sided tag change to the existing Home request', ({ input, request }) => {
+    const parsed = getActionSpec('session.tags.set').inputSchema.parse({ sessionIds: ['s1'], ...input });
+
+    expect(bindHomeDomainActionHttpRequestV1('session.tags.set', parsed)).toEqual({
+      method: 'POST', path: '/v2/session-organization/batch',
+      body: { sessionIds: ['s1'], op: { kind: 'tags', request } },
+    });
+  });
+
   it.each(['ui', 'agent'] as const)('deletes detached history through its exact Machine owner on %s without Home or Stop', async surface => {
     const homeDomainAction = vi.fn(async () => { throw new Error('Detached history has no Home Session row'); });
     const stop = vi.fn(async () => { throw new Error('Deletion must not stop an active Run'); });
