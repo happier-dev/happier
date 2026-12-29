@@ -77,6 +77,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const previousDev = (globalThis as { __DEV__?: boolean }).__DEV__;
 const routerPushSpy = vi.hoisted(() => vi.fn());
+const viewport = vi.hoisted(() => ({ width: null as number | null }));
 const modalMockState = vi.hoisted(() => ({
     current: null as ReturnType<typeof createModalModuleMock> | null,
 }));
@@ -165,9 +166,9 @@ installSessionShellCommonModuleMocks({
                 addEventListener: vi.fn(() => ({ remove: vi.fn() })),
             },
             Dimensions: {
-                get: () => ({ width: 800, height: 600, scale: 2, fontScale: 1 }),
+                get: () => ({ width: viewport.width ?? 800, height: 600, scale: 2, fontScale: 1 }),
             },
-            useWindowDimensions: () => ({ width: 1200, height: 800 }),
+            useWindowDimensions: () => ({ width: viewport.width ?? 1200, height: 800 }),
             Platform: {
                 OS: 'ios',
                 select: (spec: Record<string, unknown>) =>
@@ -1858,6 +1859,101 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await waitForSubmittedDraft(screen);
             expect(readComposerText(findAgentInput(screen))).toBe('');
         } finally { await screen.unmount(); }
+    });
+
+    it.each([390, 1440])('keeps Send with Stop in the queue until the original message is delivered at %i px', async width => {
+        viewport.width = width;
+        showFullTranscript = true;
+        updateSession({ active: true, activeAt: Date.now(), presence: 'online', thinking: true, thinkingAt: Date.now(), agentStateVersion: 1 });
+        const text = 'Review the next change';
+        const { sync } = await import('@/sync/sync');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+        const completeDelivery = deferred<void>();
+        let delivered = false;
+
+        pendingReadOverride = () => Response.json({
+            pending: homeSends.filter(() => !delivered)
+                .map(({ input, localId }, position) => ({
+                    localId, messageRole: 'user', authorAccountId: 'account-a',
+                    requestedAction: input.requestedAction,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: input.message } } },
+                    status: 'queued', deliveryStatus: { status: 'queued' },
+                    position, createdAt: 200, updatedAt: 200,
+                })),
+        });
+
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        const reloadPending = async () => {
+            await act(async () => { await sync.fetchPendingMessages('s1', scope(), undefined, { invalidateSnapshot: true }); });
+        };
+        try {
+            await changeText(screen, text);
+            await send(screen, { deliveryIntent: 'interrupt' });
+            const localId = await expectHomeSend({ message: text, requestedAction: { v: 1, kind: 'send_now' } });
+            await waitForSubmittedDraft(screen);
+            await reloadPending();
+
+            const rowId = storage.getState().sessionPending.s1.messages.find(message => message.localId === localId)?.id;
+            const rowTestId = `pendingMessages.row:${rowId}`;
+            await vi.waitFor(() => expect(screen.findAllByTestId(rowTestId)).toHaveLength(1));
+            expect(screen.findByTestId(`pendingMessages.message:${rowId}`)?.props.accessibilityLabel).toBe(text);
+            expect(screen.findByTestId(`pendingMessages.pendingAffordanceLabel:${rowId}`)?.props.children)
+                .toBe('session.pendingMessages.actions.sendNow');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+
+            const releaseRequests: unknown[] = [];
+            guestResumeHttp = { machine: ownerMachineRow('m-target'), request: async (input, init) => {
+                if (init?.method !== 'PATCH' || new URL(String(input)).pathname !== `/v2/sessions/s1/pending/${localId}/action`) return null;
+                const { requestedAction } = JSON.parse(String(init.body));
+                releaseRequests.push(requestedAction);
+                await completeDelivery.promise;
+                return Response.json({ ok: true, didUpdate: false, requestedAction, pendingCount: 1 });
+            } };
+
+            await act(async () => {
+                updateSession({ thinking: false, thinkingAt: Date.now() });
+                storage.getState().clearSessionOptimisticThinking('s1');
+            });
+            await screen.pressByTestIdAsync(`pendingMessages.message:${rowId}`);
+            const rowMenu = await vi.waitFor(() => {
+                const menu = screen.findAllByType(DropdownMenu).find(node => node.props.open
+                    && node.props.items.some((item: { testID?: string }) => item.testID === `pendingMessages.menu.copy:${rowId}`));
+                expect(menu?.props.items).toContainEqual(expect.objectContaining({
+                    id: 'sendNow', title: 'session.pendingMessages.actions.sendNow',
+                }));
+                return menu!;
+            });
+            let release: Promise<unknown> | undefined;
+            await act(async () => { release = rowMenu.props.onSelect('sendNow'); });
+            await vi.waitFor(() => expect(releaseRequests).toEqual([{ v: 1, kind: 'send_now' }]));
+            expect(screen.findAllByTestId(rowTestId)).toHaveLength(1);
+
+            await act(async () => {
+                completeDelivery.resolve();
+                await release;
+                const original = homeSends.find(send => send.localId === localId);
+                if (!original) throw new Error('Pending delivery requires the accepted input');
+                const message = normalizeRawMessage('delivered-message', original.localId, 201, {
+                    role: 'user', content: { type: 'text', text: original.input.message },
+                }, { seq: 1 });
+                if (!message) throw new Error('Expected the committed message to normalize');
+                delivered = true;
+                storage.getState().applyMessages('s1', [message]);
+            });
+            await reloadPending();
+            await vi.waitFor(() => {
+                expect(screen.findByTestId(rowTestId)).toBeNull();
+                expect(screen.getTextContent().split(text)).toHaveLength(2);
+            });
+            expect(releaseRequests).toEqual([{ v: 1, kind: 'send_now' }]);
+            expect(homeSends).toHaveLength(1);
+            expect(pendingWrites()).toEqual([]);
+        } finally {
+            completeDelivery.resolve();
+            viewport.width = null;
+            await screen.unmount();
+        }
     });
 
     it.each([
