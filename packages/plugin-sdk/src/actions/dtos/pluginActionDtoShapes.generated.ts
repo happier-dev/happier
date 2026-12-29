@@ -782,52 +782,6 @@ export type ActionDtoShape_02dc22c4c2ba797b = [
         remedy: 'review_credentials';
     }
 ][0];
-export type ActionDtoShape_02e1bdb755be115e = [
-    {
-        launch: ActionDtoShape_760c1b772512d398;
-        creationState: 'active' | 'canceled';
-        desired: 'delete' | 'rebuild' | 'resume' | 'start' | 'stop' | 'suspend';
-        desiredWhen: 'after-idle' | 'now';
-        retention: ActionDtoShape_7b289ed034224780;
-        wakeOnAcceptedMessage: boolean;
-        id: string;
-        homeId: string;
-        custodianAccountId: string;
-        intentRevision: number;
-        allocation: 'bound' | 'confirmed-absent' | 'may-exist' | 'unsubmitted';
-        homeStop?: true | undefined;
-        homePower?: true | undefined;
-        creationRequestId?: string | undefined;
-        homeCreation?: ActionDtoShape_8793b56b2c0ba886;
-        startRefusal?: string | undefined;
-        enrollmentAccountId?: string | undefined;
-        guestCli?: ActionDtoShape_abbd55e5d76fda19;
-        acquisitionMode?: 'resource-bound' | undefined;
-        workspaceAttachment?: ActionDtoShape_48c5d9f669a30430;
-        preset?: ActionDtoShape_2d79904ca1664b72;
-        controllerAccess?: ActionDtoShape_500f80b33a2101c9;
-        enrollmentIdentity?: ActionDtoShape_6b88f77fbe370482;
-        guestActivityRole?: 'manage' | 'use' | undefined;
-        reviewedFacts?: ActionDtoShape_55cf2864b336b920;
-        machineSetup?: ActionDtoShape_a6109590a0b480b7;
-        nativeOperationRef?: ActionDtoShape_9a036b55bdddaa98;
-        recovery?: ActionDtoShape_bf662a04aa8833b6;
-        bootstrapCredentialRef?: ActionDtoShape_09d11ab87b13783e;
-        bootstrapInstalled?: true | undefined;
-        resource?: ActionDtoShape_e5a7dcf1dab2b35a;
-        devcontainerChild?: ActionDtoShape_83236c6ceedd91f5;
-        enrolledMachineId?: string | undefined;
-        desiredAfterMs?: number | undefined;
-        archivedAt?: number | undefined;
-        hostedLifecycle?: ActionDtoShape_90c40a51117d6c07;
-        submittedNativeEffect?: ActionDtoShape_7dafb7098b1285b2;
-        creationScopeRetention?: ActionDtoShape_e8665a9c10d7de91;
-        observation?: ActionDtoShape_f70e55321f3967f8;
-        controller?: ActionDtoShape_b1514a53343d4182;
-        cleanup?: ActionDtoShape_29b121716997f5ff;
-        retainedWorkflowRoot?: ActionDtoShape_8e9de2305968f6fa;
-    }
-][0];
 export type ActionDtoShape_02f087605a220e09 = [
     {
         kind: 'ready';
@@ -5094,6 +5048,33 @@ export type ActionDtoShape_12d241ecbe05e9a7 = [
         };
     }
 ][0];
+export type ActionDtoShape_12d55dc434ca6552 = [
+    {
+        v: 1;
+        input: JsonValue;
+        brokerPress?: ActionDtoShape_0aba321d0a26088a;
+        surface?: 'api' | 'mcp' | undefined;
+        requestId?: string | undefined;
+        idempotencyKey?: string | undefined;
+        target?: ActionDtoShape_c7503f4750b88e20;
+        workflowPreparation?: ActionDtoShape_27f3940f2f39f7c9;
+        resourceContinuation?: ActionDtoShape_54168e19173bcd56;
+        machineServiceLogsGeneration?: ActionDtoShape_3f071b320546288b;
+        registryThemeContent?: true | undefined;
+        startValues?: ActionDtoShape_e894835da0b37a34;
+        workflowRunSources?: ActionDtoShape_eeb4079576145b74;
+        workflowRunActionChoices?: ActionDtoShape_5f5e2ec125c8d4de;
+        runManagedDefaults?: ActionDtoShape_c4595171ff4af0ad;
+        workflowRunApprovalProfiles?: ActionDtoShape_96bce9a4242a24b4;
+        workflowRunProviderSignIns?: ActionDtoShape_b559c93486b99367;
+        selectedActionInputDigest?: string | undefined;
+        pluginInvocation?: ActionDtoShape_eaecd9880724a121;
+        managedAdmission?: ActionDtoShape_fb74a2eb52a29f09;
+        managedCreationCodec?: ActionDtoShape_443ba31b86325f18;
+        sessionSpawnAdmission?: ActionDtoShape_12ab4e0b442e998a;
+        handoffAdmission?: ActionDtoShape_43d77c00efce36da;
+    }
+][0];
 export type ActionDtoShape_12d6c41ffc125b2c = [
     {
         category: 'augmentation' | 'decision' | 'integration' | 'lifecycle';
@@ -5167,6 +5148,52 @@ export type ActionDtoShape_131b6789e0d51d53 = [
 export type ActionDtoShape_13231143288a3ecb = [
     undefined | ActionDtoShape_d4fd7e0ce906bcb4 | {
         allowed: true;
+    }
+][0];
+export type ActionDtoShape_1325fb1001214ad3 = [
+    {
+        launch: ActionDtoShape_760c1b772512d398;
+        creationState: 'active' | 'canceled';
+        desired: 'delete' | 'rebuild' | 'resume' | 'start' | 'stop' | 'suspend';
+        desiredWhen: 'after-idle' | 'now';
+        retention: ActionDtoShape_7b289ed034224780;
+        wakeOnAcceptedMessage: boolean;
+        id: string;
+        homeId: string;
+        custodianAccountId: string;
+        intentRevision: number;
+        allocation: 'bound' | 'confirmed-absent' | 'may-exist' | 'unsubmitted';
+        homeStop?: true | undefined;
+        homePower?: true | undefined;
+        creationRequestId?: string | undefined;
+        homeCreation?: ActionDtoShape_8793b56b2c0ba886;
+        startRefusal?: string | undefined;
+        enrollmentAccountId?: string | undefined;
+        guestCli?: ActionDtoShape_abbd55e5d76fda19;
+        acquisitionMode?: 'resource-bound' | undefined;
+        workspaceAttachment?: ActionDtoShape_48c5d9f669a30430;
+        preset?: ActionDtoShape_2d79904ca1664b72;
+        controllerAccess?: ActionDtoShape_500f80b33a2101c9;
+        enrollmentIdentity?: ActionDtoShape_6b88f77fbe370482;
+        guestActivityRole?: 'manage' | 'use' | undefined;
+        reviewedFacts?: ActionDtoShape_55cf2864b336b920;
+        machineSetup?: ActionDtoShape_a6109590a0b480b7;
+        nativeOperationRef?: ActionDtoShape_9a036b55bdddaa98;
+        recovery?: ActionDtoShape_bf662a04aa8833b6;
+        bootstrapCredentialRef?: ActionDtoShape_09d11ab87b13783e;
+        bootstrapInstalled?: true | undefined;
+        resource?: ActionDtoShape_e5a7dcf1dab2b35a;
+        devcontainerChild?: ActionDtoShape_83236c6ceedd91f5;
+        enrolledMachineId?: string | undefined;
+        desiredAfterMs?: number | undefined;
+        archivedAt?: number | undefined;
+        hostedLifecycle?: ActionDtoShape_90c40a51117d6c07;
+        submittedNativeEffect?: ActionDtoShape_7dafb7098b1285b2;
+        creationScopeRetention?: ActionDtoShape_e8665a9c10d7de91;
+        observation?: ActionDtoShape_f70e55321f3967f8;
+        controller?: ActionDtoShape_b1514a53343d4182;
+        cleanup?: ActionDtoShape_29b121716997f5ff;
+        retainedWorkflowRoot?: ActionDtoShape_55b088066044118a;
     }
 ][0];
 export type ActionDtoShape_13266e04b2ac5cd2 = [
@@ -5848,9 +5875,6 @@ export type ActionDtoShape_15aa8303f38d594f = [
         secretRef: string;
         header?: ActionDtoShape_6838d922e03916e1;
     }
-][0];
-export type ActionDtoShape_15b43ce1f5f4f3dc = [
-    undefined | ActionDtoShape_46d4064d46a31832
 ][0];
 export type ActionDtoShape_15c74660e044adfc = [
     {
@@ -8342,9 +8366,6 @@ export type ActionDtoShape_208110bb4b151a82 = [
     } | ActionDtoShape_8635684b77c6e6ea | {
         status: 'unreadable';
     }
-][0];
-export type ActionDtoShape_208bc68f9f4d173b = [
-    ActionDtoShape_02e1bdb755be115e | ActionDtoShape_5798c85a6c1c4a83
 ][0];
 export type ActionDtoShape_208f02623dc7050a = [
     {
@@ -16545,6 +16566,9 @@ export type ActionDtoShape_417781669d9be000 = [
         tagId: string;
     }
 ][0];
+export type ActionDtoShape_418ac8687049d284 = [
+    ActionDtoShape_1325fb1001214ad3 | ActionDtoShape_882efd3e21ac0a9b
+][0];
 export type ActionDtoShape_41928209943bcf76 = [
     {
         t: 'workflow';
@@ -17708,26 +17732,6 @@ export type ActionDtoShape_46d09057c26b8a26 = [
     {
         actionId: 'machines.managed.setup.skip';
         input: ActionDtoShape_709443139054bb6d;
-    }
-][0];
-export type ActionDtoShape_46d4064d46a31832 = [
-    {
-        agent?: ActionDtoShape_8aee7ffc60de8a25;
-        agentStartWorkDepth?: number | undefined;
-        launchProfile?: ActionDtoShape_a90f8308f9c0e637;
-        approvalProfile?: ActionDtoShape_d3c732c7edc6215f;
-        provider?: ActionDtoShape_04890631abd1336a;
-        mcp?: ActionDtoShape_b5ec7ca2824ae5a2;
-        roles?: ActionDtoShape_0b458685de0f41ba;
-        secretEnvironmentNames?: string[] | undefined;
-        skills?: ActionDtoShape_21e73fdd6f5c87e0;
-        skillsIncomplete?: true | undefined;
-        prompts?: ActionDtoShape_68b95fdff4a5247f;
-        gitIdentity?: ActionDtoShape_af55101c431f3f28;
-        project?: true | undefined;
-        creationSetup?: ActionDtoShape_bbe52c57fff72fb1;
-        recap?: ActionDtoShape_bce25dabc880cca8;
-        connectedAccountModel?: ActionDtoShape_8158a981930a5cc3;
     }
 ][0];
 export type ActionDtoShape_46d8b81b83bdf8b4 = [
@@ -21609,6 +21613,9 @@ export type ActionDtoShape_55abd95a60506476 = [
         sourceAttemptId: string;
     }
 ][0];
+export type ActionDtoShape_55b088066044118a = [
+    undefined | ActionDtoShape_d4e437729d565c86
+][0];
 export type ActionDtoShape_55b1c51d51c4c288 = [
     {
         rows: ActionDtoShape_ed8c41de7905438f[];
@@ -22111,14 +22118,6 @@ export type ActionDtoShape_579696e66731ef3c = [
         items: ActionDtoShape_f166dd6b13f20250[];
         machineId: string;
         serverId?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_5798c85a6c1c4a83 = [
-    {
-        machine: ActionDtoShape_cfd5f8d68d3e9b4b;
-        presetContent: ActionDtoShape_cbd0b110d73e8733;
-        foregroundPairing?: ActionDtoShape_4215f8eff7ebbe85;
-        retainedWorkflowRoot?: ActionDtoShape_8e9de2305968f6fa;
     }
 ][0];
 export type ActionDtoShape_579bec76fbf13680 = [
@@ -28446,12 +28445,6 @@ export type ActionDtoShape_70aae4f25a85091f = [
         text: string;
     }
 ][0];
-export type ActionDtoShape_70ab0e3c79c56a39 = [
-    {
-        binding: ActionDtoShape_264ddb9ad257a0fb;
-        envelope: ActionDtoShape_aee8e6b495ab12d6;
-    }
-][0];
 export type ActionDtoShape_70afba62332020c1 = [
     {
         operation: 'vercel.inspect';
@@ -32094,6 +32087,27 @@ export type ActionDtoShape_7ec23ed3fa46ddef = [
         protocol: 'tcp';
     }
 ][0];
+export type ActionDtoShape_7ec883faa0f54d3e = [
+    {
+        agent?: ActionDtoShape_8aee7ffc60de8a25;
+        agentStartWorkDepth?: number | undefined;
+        launchProfile?: ActionDtoShape_a90f8308f9c0e637;
+        approvalProfile?: ActionDtoShape_d3c732c7edc6215f;
+        provider?: ActionDtoShape_04890631abd1336a;
+        mcp?: ActionDtoShape_b5ec7ca2824ae5a2;
+        roles?: ActionDtoShape_0b458685de0f41ba;
+        secretEnvironmentNames?: string[] | undefined;
+        skills?: ActionDtoShape_21e73fdd6f5c87e0;
+        skillsIncomplete?: true | undefined;
+        prompts?: ActionDtoShape_68b95fdff4a5247f;
+        crewLeadMemoryEnabled?: boolean | undefined;
+        gitIdentity?: ActionDtoShape_af55101c431f3f28;
+        project?: true | undefined;
+        creationSetup?: ActionDtoShape_bbe52c57fff72fb1;
+        recap?: ActionDtoShape_bce25dabc880cca8;
+        connectedAccountModel?: ActionDtoShape_8158a981930a5cc3;
+    }
+][0];
 export type ActionDtoShape_7ec9c6bae831f869 = [
     {
         v: 1;
@@ -34671,6 +34685,14 @@ export type ActionDtoShape_882d6d0c0107a860 = [
         defaultActive?: boolean | undefined;
     }
 ][0];
+export type ActionDtoShape_882efd3e21ac0a9b = [
+    {
+        machine: ActionDtoShape_cfd5f8d68d3e9b4b;
+        presetContent: ActionDtoShape_cbd0b110d73e8733;
+        foregroundPairing?: ActionDtoShape_4215f8eff7ebbe85;
+        retainedWorkflowRoot?: ActionDtoShape_55b088066044118a;
+    }
+][0];
 export type ActionDtoShape_882fb3a7fab1a7a3 = [
     {
         name: string;
@@ -36506,9 +36528,6 @@ export type ActionDtoShape_8e9a1f7b2e1b8d61 = [
         machineTargets?: string[] | undefined;
         agentInstalls?: ActionDtoShape_17ad08a108bfbcd5;
     }
-][0];
-export type ActionDtoShape_8e9de2305968f6fa = [
-    undefined | ActionDtoShape_70ab0e3c79c56a39
 ][0];
 export type ActionDtoShape_8e9f001be9904535 = [
     {
@@ -44353,9 +44372,6 @@ export type ActionDtoShape_aee603c9a30bbe3d = [
         remindAt?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_aee8e6b495ab12d6 = [
-    ActionDtoShape_da69511ea474832b | ActionDtoShape_290a67f9c168e046
-][0];
 export type ActionDtoShape_aef178aeca83a8ae = [
     {
         profiles: string[];
@@ -50275,6 +50291,9 @@ export type ActionDtoShape_c5dede7f2514c97d = [
         errorDetail?: ActionDtoShape_ae54caaecb74ac8c;
     }
 ][0];
+export type ActionDtoShape_c5df773264712f46 = [
+    ActionDtoShape_12d55dc434ca6552 | ActionDtoShape_290a67f9c168e046
+][0];
 export type ActionDtoShape_c5e1cc2bee9c4073 = [
     undefined | ActionDtoShape_f07a7aa550c94f7a
 ][0];
@@ -54193,6 +54212,12 @@ export type ActionDtoShape_d4e25c4213228698 = [
         includeCatalog?: true | undefined;
     }
 ][0];
+export type ActionDtoShape_d4e437729d565c86 = [
+    {
+        binding: ActionDtoShape_264ddb9ad257a0fb;
+        envelope: ActionDtoShape_c5df773264712f46;
+    }
+][0];
 export type ActionDtoShape_d4e89f0a4d75bbb7 = [
     {
         draftId: string;
@@ -55293,33 +55318,6 @@ export type ActionDtoShape_da684a12beaf534f = [
         consentFor: ActionDtoShape_5615d75e8fc97168;
         consentedWorkflowRevision: number;
         enabled: boolean;
-    }
-][0];
-export type ActionDtoShape_da69511ea474832b = [
-    {
-        v: 1;
-        input: JsonValue;
-        brokerPress?: ActionDtoShape_0aba321d0a26088a;
-        surface?: 'api' | 'mcp' | undefined;
-        requestId?: string | undefined;
-        idempotencyKey?: string | undefined;
-        target?: ActionDtoShape_c7503f4750b88e20;
-        workflowPreparation?: ActionDtoShape_27f3940f2f39f7c9;
-        resourceContinuation?: ActionDtoShape_54168e19173bcd56;
-        machineServiceLogsGeneration?: ActionDtoShape_3f071b320546288b;
-        registryThemeContent?: true | undefined;
-        startValues?: ActionDtoShape_15b43ce1f5f4f3dc;
-        workflowRunSources?: ActionDtoShape_eeb4079576145b74;
-        workflowRunActionChoices?: ActionDtoShape_5f5e2ec125c8d4de;
-        runManagedDefaults?: ActionDtoShape_c4595171ff4af0ad;
-        workflowRunApprovalProfiles?: ActionDtoShape_96bce9a4242a24b4;
-        workflowRunProviderSignIns?: ActionDtoShape_b559c93486b99367;
-        selectedActionInputDigest?: string | undefined;
-        pluginInvocation?: ActionDtoShape_eaecd9880724a121;
-        managedAdmission?: ActionDtoShape_fb74a2eb52a29f09;
-        managedCreationCodec?: ActionDtoShape_443ba31b86325f18;
-        sessionSpawnAdmission?: ActionDtoShape_12ab4e0b442e998a;
-        handoffAdmission?: ActionDtoShape_43d77c00efce36da;
     }
 ][0];
 export type ActionDtoShape_da872101393cd06a = [
@@ -58725,6 +58723,9 @@ export type ActionDtoShape_e891d548b539cd22 = [
         ok: false;
         reason: 'configurer_not_allowed' | 'destination_audience_broader' | 'destination_public' | 'destination_runtime_not_allowed' | 'same_session' | 'unavailable';
     }
+][0];
+export type ActionDtoShape_e894835da0b37a34 = [
+    undefined | ActionDtoShape_7ec883faa0f54d3e
 ][0];
 export type ActionDtoShape_e8a16310e7bea9fa = [
     {

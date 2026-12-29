@@ -40,6 +40,7 @@ export type ApprovalsActionInputById = {
         artifactId: string;
         decision: 'approve' | 'cancel' | 'reject';
         sessionId?: string | undefined;
+        cancelIfOpen?: true | undefined;
         narrowedInput?: unknown;
         triggerConsent?: undefined | {
             decision: 'allow' | 'skip';
