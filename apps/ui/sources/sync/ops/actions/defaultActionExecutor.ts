@@ -425,7 +425,7 @@ import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/ap
 import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { readMachinePoolBusyMachineIds } from '@/sync/domains/machines/resources/readMachinePoolBusyMachineIds';
 import { createMachinePresetActionClient, MachinePresetActionError } from '@/sync/api/machines/managedMachinePresets';
-import { MANAGED_GET_ACTION_ID_V1, MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_CANCEL_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createManagedMachineActionClient, ManagedMachineActionError, type ManagedMachineGetBatchMember } from '@/sync/api/machines/managedMachineActions';
 import { executeManagedMachineNativeAction as dispatchManagedMachineNativeAction, isManagedMachineRetainedControlAction, prepareUiManagedPresetAcquire } from '@/sync/api/machines/managedMachineOrigination';
 import { executeUiManagedMachinePresetCapture, executeUiManagedProvisionerList, prepareUiManagedProvisionerAdmission } from './managedProvisionerAction';
@@ -756,6 +756,15 @@ function projectSessionInteractionRpcFailure(error: unknown) {
   return { ok: false, errorCode, errorMessage: error instanceof Error ? error.message : errorCode,
     ...(isRecord(error) && error.failureCause !== undefined ? { failureCause: error.failureCause } : {}),
     ...(isRetainedSessionAnswerUnsupported(error) ? { effectAttempted: false as const } : {}) };
+}
+
+const managedCancelPlacementRead = Symbol('managedCancelPlacementRead');
+type ManagedCancelPlacementContext = Readonly<{
+  [managedCancelPlacementRead]?: ManagedMachineActionOutputV1<'machines.managed.get'>;
+}>;
+
+function readManagedCancelPlacement(actionId: ActionId, context: ActionExecutorContext) {
+  return actionId === MANAGED_CANCEL_ACTION_ID_V1 ? (context as ManagedCancelPlacementContext)[managedCancelPlacementRead] : undefined;
 }
 
 const nativeAnswerDelivery = Symbol('nativeAnswerDelivery');
@@ -2516,7 +2525,8 @@ function deferActionPort<T>(create: () => T): () => T {
       const account = accountContext ?? ownedAccount;
       try {
         if (ownedAccount) assertExpectedActionAccount(ownedAccount, request.context);
-        const refusal = await prepareUiManagedProvisionerAdmission(request, account, opts?.admittedPresetAuthorCensus);
+        const refusal = await prepareUiManagedProvisionerAdmission(request, account, opts?.admittedPresetAuthorCensus,
+          readManagedCancelPlacement(request.actionId, request.context));
         if (refusal) return refusal;
         if (account && account.credentialAuthorityKind !== 'api_token'
           && (request.context as NativeAnswerDeliveryContext)[nativeAnswerDelivery] !== 'legacy'
@@ -5530,6 +5540,7 @@ function deferActionPort<T>(create: () => T): () => T {
         && args.actionId !== 'machines.managed.setup.skip' && args.actionId !== 'machines.managed.birth.get') {
         try {
           const execution = await executeManagedMachineNativeAction({ account: accountContext, ...args,
+            retainedMachine: readManagedCancelPlacement(args.actionId, args.context),
             resolvePresetPool: input => executor.execute('machines.pools.resolve', input, args.context) });
           return execution.ok ? execution.result : execution;
         } catch (error) {
@@ -8349,7 +8360,8 @@ export function resolveDefaultActionInvocationServerId(
 async function resolveNativeManagedAction(actionId: ActionId, input: unknown, account: LazyActionAccountContext,
   context?: ActionExecutorContext, opts?: DefaultActionExecutorOptions,
   reviewedManagedMachine?: ManagedMachineReadSnapshotV1): Promise<Readonly<{ actionId: ManagedMachineActionIdV1;
-    retainedMachine?: ManagedMachineActionOutputV1<'machines.managed.get'> }> | ActionExecuteFailure | null> {
+    retainedMachine?: ManagedMachineActionOutputV1<'machines.managed.get'> }>
+    | Readonly<{ accountCancelRead: ManagedMachineActionOutputV1<'machines.managed.get'> }> | ActionExecuteFailure | null> {
   // An admitted replay retains its existing strict approval custody. Ordinary
   // relay ingress cannot consume a local Artifact's bypass proof.
   if (opts?.admittedClientActionId) return null;
@@ -8379,7 +8391,8 @@ async function resolveNativeManagedAction(actionId: ActionId, input: unknown, ac
       account.assertCurrent();
       if (!retainedMachine) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
       const structural = unwrapManagedMachineReadV1(retainedMachine);
-      return structural.controller ? { actionId, retainedMachine } : null;
+      if (structural.controller) return { actionId, retainedMachine };
+      return actionId === MANAGED_CANCEL_ACTION_ID_V1 ? { accountCancelRead: retainedMachine } : null;
     } catch (error) {
       if (!(error instanceof ManagedMachineActionError)) throw error;
       // The Account control owner admits power without requiring the public Manage read.
@@ -8563,11 +8576,13 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
           if (!prepared.ok) return prepared;
           input = prepared.input;
         }
-        const native = await resolveNativeManagedAction(actionId, input, account, actionContext, opts, reviewedManagedMachine);
-        if (native && 'ok' in native) return native;
+        const placement = await resolveNativeManagedAction(actionId, input, account, actionContext, opts, reviewedManagedMachine);
+        if (placement && 'ok' in placement) return placement;
+        const native = placement && 'actionId' in placement ? placement : null;
         const actionRequestId = native || confirmInFlow ? actionContext.actionRequestId ?? randomUUID() : actionContext.actionRequestId;
         const capturedContext = {
           ...actionContext,
+          ...(placement && 'accountCancelRead' in placement ? { [managedCancelPlacementRead]: placement.accountCancelRead } : {}),
           signal,
           serverId,
           ...(actionRequestId ? { actionRequestId } : {}),
@@ -8635,14 +8650,16 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
           ...(voiceSpeechSource ? { voiceSpeechSource } : {}),
           ...(listContributedActionDefinitions ? { listContributedActionDefinitions } : {}),
           ...(openRoute ? { openRoute } : {}) }, { account, settings });
-        const native = await resolveNativeManagedAction(actionId, input, account, actionContext, opts, reviewedManagedMachine);
-        if (native && 'ok' in native) {
+        const placement = await resolveNativeManagedAction(actionId, input, account, actionContext, opts, reviewedManagedMachine);
+        if (placement && 'ok' in placement) {
           finishSessionArchiveInvocation(archiveInvocation);
           account.dispose();
-          return { kind: 'settled', result: native };
+          return { kind: 'settled', result: placement };
         }
+        const native = placement && 'actionId' in placement ? placement : null;
         const capturedContext = {
           ...actionContext,
+          ...(placement && 'accountCancelRead' in placement ? { [managedCancelPlacementRead]: placement.accountCancelRead } : {}),
           serverId,
           ...(native ? { actionRequestId: actionContext.actionRequestId ?? randomUUID() } : {}),
           ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}),

@@ -2,7 +2,7 @@ import { isManagedRetainedControlInvocation, MANAGED_DELETE_ACTION_ID_V1, MANAGE
 import { prepareManagedAcquireProvisionerAdmissionV1, prepareManagedPowerProvisionerAdmissionV1, executeManagedProvisionerDiscovery, projectAccountManagedProvisioners,
     type ManagedProvisionerDiscoveryEntry } from '@happier-dev/cli-common/machines/managed/provisioners';
 import { isManagedHomeOwnedControlV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, type ManagedMachineActionInputV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionExecutorDeps, ActionExecutorContext, ActionExecuteFailure, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -97,6 +97,7 @@ export async function prepareUiManagedProvisionerAdmission(
     request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
     account: LazyActionAccountContext | undefined,
     admittedRecipientCensus?: AdmittedManagedMachinePresetAuthorCensusV1,
+    retainedCancelRead?: ManagedMachineActionOutputV1<'machines.managed.get'>,
 ): Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure | null> {
     if (request.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1) {
         if (!account) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
@@ -188,7 +189,7 @@ export async function prepareUiManagedProvisionerAdmission(
         if (!account?.serverIdentityId) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
         if (input.homeId !== account.serverIdentityId) return { ok: false as const, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
         try {
-            const read = await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get',
+            const read = retainedCancelRead ?? await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get',
                 { homeId: input.homeId, managedId: input.managedId }, { signal: request.context.signal });
             account.assertCurrent();
             const structural = unwrapManagedMachineReadV1(read);
