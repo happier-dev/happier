@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { DEPLOYMENT_STATUS_WIDGET_ID_V1, WidgetAreaReadFailureDetailsV1Schema, isPublicProfileWidgetSurfaceV1, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
+import { DEPLOYMENT_STATUS_WIDGET_ID_V1, WidgetAreaReadFailureDetailsV1Schema, getWidgetSupportedSizesV1, isPublicProfileWidgetSurfaceV1, resolveWidgetGroupWidthFitV1, resolveWidgetSizeChoicesV1, supportsWidgetGroupsV1, type WidgetGroupWidthV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
 import { useAddressedWidgetAreaRuntime, useWidgetAreaRuntime } from '@/components/widgets/surface/WidgetAreaPluginUi';
 import { prepareCurrentAppShellWidgetDeclarations } from '@/components/appShell/plugins/committedPluginUiProjection';
@@ -65,6 +65,7 @@ export type AccountWidgetAddInput = Readonly<{
     addInstance: (instance: WidgetInstanceV1, size?: WidgetSizeV1) => Promise<WidgetSetupCommandResult>;
     scope: WidgetSurfaceRefV1 | null;
     labels: AccountWidgetSurfaceLabels;
+    groupWidth?: WidgetGroupWidthV1;
     audience?: 'personal' | 'shared';
     /** What the surface fills on its own ("This page", "This checkout"); none on Home or a WorkBoard. */
     context?: WidgetSurfaceContext;
@@ -97,8 +98,7 @@ export function buildAccountWidgetAddSections(input: AccountWidgetAddInput): rea
             if (pending) return pending;
             instanceId ??= randomUUID();
             const instance: WidgetInstanceV1 = { v: 1, id: instanceId, definition, bindings };
-            pending = Promise.resolve().then(() => input.addInstance(instance,
-                input.scope ? normalizeWidgetSizeForSurfaceV1(input.scope.owner.kind, size, candidate.sizeDeclaration) : undefined))
+            pending = Promise.resolve().then(() => input.addInstance(instance, input.scope ? size : undefined))
                 .then(result => {
                     // Approval has custody too. Only a resolved successful invocation
                     // permits an intentional Add another to allocate a different copy.
@@ -127,7 +127,17 @@ export function buildAccountWidgetAddSections(input: AccountWidgetAddInput): rea
             setup: () => setup,
         };
     };
-    const widgets = partitionWidgetCandidatesBySource(input.candidates);
+    const surfaceKind = input.scope?.owner.kind;
+    const groupWidth = input.groupWidth;
+    const candidates = surfaceKind && groupWidth && getWidgetSupportedSizesV1(surfaceKind).length > 0
+        ? input.candidates.flatMap(candidate => {
+            const choices = resolveWidgetSizeChoicesV1(surfaceKind, candidate.sizeDeclaration);
+            const sizes = choices.sizes.filter(size =>
+                resolveWidgetGroupWidthFitV1([{ instance: { id: candidate.key }, size }]).availableWidths.includes(groupWidth));
+            const defaultSize = choices.defaultSize && sizes.includes(choices.defaultSize) ? choices.defaultSize : sizes[0];
+            return defaultSize ? [{ ...candidate, sizeDeclaration: { sizes, defaultSize } }] : [];
+        }) : input.candidates;
+    const widgets = partitionWidgetCandidatesBySource(candidates);
     const { addGroup, reviewGroup } = input;
     const groupDraft = (saved: WidgetLayoutFragmentSummaryV1, draft: WidgetSetupDraft) => ({ ...saved, group: {
         ...saved.group, context: draft.bindings, ...(draft.width ? { width: draft.width } : {}),
@@ -203,8 +213,8 @@ export function useAccountWidgetAddSections(input: Readonly<{
     context?: WidgetSurfaceContext;
     /** A Project area places a saved group in its own column. */
     area?: WidgetProjectAreaV1;
-    /** A group's empty slot accepts a widget, rather than a whole group. */
-    groupId?: string;
+    /** A destination group accepts individual widgets sized for its width. */
+    groupWidth?: WidgetGroupWidthV1;
     testID: string;
 }>): Readonly<{
     sections: readonly WidgetAddSection[];
@@ -217,7 +227,7 @@ export function useAccountWidgetAddSections(input: Readonly<{
     const addressed = useAddressedWidgetAreaRuntime();
     const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection });
     const installed = useHomeWidgetCandidates(localize, input.context?.projectContext?.policyContext, true, addressed?.pluginUiProjection);
-    const { scope, instances, addInstance, labels, audience, context, testID } = input;
+    const { scope, instances, addInstance, labels, audience, context, groupWidth, testID } = input;
     const presented = useLayoutPresentationActive();
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
@@ -239,7 +249,7 @@ export function useAccountWidgetAddSections(input: Readonly<{
     const candidates = useWidgetCatalogueOffers(discovered, scope, presented ? lifetime : null);
     const phone = useDeviceType() === 'phone';
     // Saved groups only where groups can be placed (Home, Project, plugin and core-page areas).
-    const groupCapable = scope !== null && input.groupId === undefined && supportsWidgetGroupsV1(scope.owner.kind);
+    const groupCapable = scope !== null && groupWidth === undefined && supportsWidgetGroupsV1(scope.owner.kind);
     const { fragments, status: fragmentsStatus, retry: retryFragments, actionsFor: fragmentActions } = useYourWidgetLayoutFragments(groupCapable ? { serverId: scope.serverId, accountId: scope.accountId } : null);
     const area = input.area;
     const providedContext = React.useMemo(() => context ? widgetProvidedContext(context) : NO_PROVIDED_CONTEXT, [context]);
@@ -264,6 +274,7 @@ export function useAccountWidgetAddSections(input: Readonly<{
         scope,
         labels,
         audience,
+        ...(groupWidth ? { groupWidth } : {}),
         ...(context ? { context } : {}),
         ...(groupCapable && scope ? { fragments, fragmentActions, addGroup, reviewGroup, renderGroupPreview: (fragment: WidgetLayoutFragmentSummaryV1, draft: WidgetSetupDraft, waiting?: string) => (
             <WidgetGroupFragmentPreview fragment={fragment} draft={draft} candidates={candidates} scope={scope} phone={phone} waiting={waiting}
@@ -281,7 +292,7 @@ export function useAccountWidgetAddSections(input: Readonly<{
                 />
             ),
         } : {}),
-    }), [addGroup, addInstance, audience, candidates, context, fragmentActions, fragments, groupCapable, instances, labels, phone, providedContext, reviewGroup, scope, testID]);
+    }), [addGroup, addInstance, audience, candidates, context, fragmentActions, fragments, groupCapable, groupWidth, instances, labels, phone, providedContext, reviewGroup, scope, testID]);
     const statuses = [yoursStatus, ...(groupCapable ? [fragmentsStatus] : [])];
     const loading = statuses.includes('loading');
     const failed = statuses.includes('failed');

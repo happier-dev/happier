@@ -1660,12 +1660,15 @@ describe('HomeHub plugin widgets', () => {
         }
     });
 
-    it('offers saved groups at the top level and adds only widgets into a Home group slot', async () => {
+    it('offers saved groups at the top level and adds only widgets that fit a Home group slot', async () => {
         widgets.projection = widgetProjectionOf([
-            { pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app' },
+            { pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app',
+                sizeDeclaration: { sizes: ['small', 'wide'], defaultSize: 'wide' } },
+            { pluginId: 'acme.ci', localId: 'report', title: 'Wide report', target: 'app',
+                sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' } },
         ], { 'acme.ci': widgetInstalledPackage('acme.ci', 'CI') });
         const only: WidgetInstanceV1 = { v: 1, id: 'grouped-only', definition: { kind: 'installed', surface: { pluginId: 'acme.ci', localId: 'checks' } }, bindings: {} };
-        settings.layout = { order: ['start', 'attention', 'setup', 'happier'], hidden: [], items: [{ kind: 'group', id: 'happier', width: 'full',
+        settings.layout = { order: ['start', 'attention', 'setup', 'happier'], hidden: [], items: [{ kind: 'group', id: 'happier', width: 'half',
             frameStyle: 'card', dividers: 'hairline', children: [{ kind: 'widget', instance: only, size: 'small' }] }] };
         const { buildWidgetLayoutFragmentArtifactHeaderV1, WidgetLayoutFragmentV1Schema } = await import('@happier-dev/protocol/widgets');
         const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
@@ -1693,11 +1696,14 @@ describe('HomeHub plugin widgets', () => {
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
 
         const openedPicker = () => screen.root.findAllByType(WidgetAddSurface).find(node => node.props.open === true);
+        const pickerEntries = (picker: ReturnType<typeof openedPicker>) => picker?.props.sections
+            .flatMap((section: WidgetAddSection) => section.entries);
         const savedGroup = (picker: ReturnType<typeof openedPicker>) => picker?.props.sections
             .flatMap((section: WidgetAddSection) => section.entries).find((row: { title: string }) => row.title === fragment.name);
         await vi.waitFor(() => expect(screen.findByTestId('home-hub.customizing.add')).not.toBeNull());
         await screen.pressByTestIdAsync('home-hub.customizing.add');
         await vi.waitFor(() => expect(savedGroup(openedPicker())).toBeDefined());
+        expect(pickerEntries(openedPicker())).toEqual(expect.arrayContaining([expect.objectContaining({ title: 'Wide report' })]));
         await act(async () => { openedPicker()!.props.onRequestClose(); });
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
 
@@ -1706,13 +1712,16 @@ describe('HomeHub plugin widgets', () => {
         await vi.waitFor(() => expect(openedPicker()?.props.pendingSections).toEqual([]));
         const surface = openedPicker()!;
         expect(savedGroup(surface)).toBeUndefined();
-        const entry = surface.props.sections.flatMap((section: WidgetAddSection) => section.entries)
-            .find((candidate: { title: string }) => candidate.title === 'Checks')!;
+        const entries: WidgetAddSection['entries'] = pickerEntries(surface) ?? [];
+        const entry = entries.find(candidate => candidate.title === 'Checks')!;
         const setup = entry.setup!();
+        expect.soft(entries.find(candidate => candidate.title === 'Wide report')).toBeUndefined();
+        expect.soft(setup.initial).toMatchObject({ size: 'small' });
+        expect.soft(setup.sizeChoices?.sizes).toEqual(['small']);
         await act(async () => { await expect(setup.submit(setup.initial)).resolves.toMatchObject({ ok: true }); });
         await vi.waitFor(() => {
             const group = storedItems().find(item => item.kind === 'group');
-            expect(group?.kind === 'group' ? group.children.length : 0).toBe(2);
+            expect(group).toMatchObject({ kind: 'group', children: [expect.anything(), { kind: 'widget', size: 'small' }] });
         });
     });
 

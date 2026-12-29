@@ -313,7 +313,7 @@ function HubGroupSlot(props: SlotProps & Readonly<{ section: HubGroupSection }>)
             />
             </WidgetGroupChildInputRepairContext.Provider>
             {menu.overlays}
-            {slotAddOpen ? <HomeWidgetAddPopoverEntry anchorRef={slotAnchorRef} onRequestClose={closeSlotAdd} groupId={group.id} testID={`${testID}.slotAdd`} /> : null}
+            {slotAddOpen ? <HomeWidgetAddPopoverEntry anchorRef={slotAnchorRef} onRequestClose={closeSlotAdd} group={group} testID={`${testID}.slotAdd`} /> : null}
         </View>
     );
 }

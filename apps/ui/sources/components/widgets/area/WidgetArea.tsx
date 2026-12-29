@@ -811,7 +811,7 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
             {menu.overlays}
             {slotAddOpen ? (
                 <WidgetAreaAddPopover anchorRef={slotAnchorRef} surface={props.surface} {...(props.area ? { area: props.area } : {})} placements={props.placements}
-                    context={props.context} surfaceName={props.surfaceName} groupId={group.id} write={write}
+                    context={props.context} surfaceName={props.surfaceName} group={group} write={write}
                     onRequestClose={() => { void slotCommands.invoke('close'); }} testID={`${testID}.slotAdd`} />
             ) : null}
         </View>
@@ -1187,7 +1187,7 @@ function WidgetAreaAddPopover(props: Readonly<{
     context: WidgetSurfaceContext;
     surfaceName: string;
     /** Adds into this group (its empty slot) instead of at the end of the area. */
-    groupId?: string;
+    group?: Pick<WidgetLayoutGroupV1, 'id' | 'width'>;
     /** Overrides the gallery title (a dashboard area names its dashboard and area). */
     title?: string;
     areaChoice?: readonly WidgetAreaChoice[];
@@ -1202,12 +1202,13 @@ function WidgetAreaAddPopover(props: Readonly<{
     const placements = chosen?.placements ?? props.placements;
     const instances = React.useMemo(() => placements.map((placement) => placement.instance), [placements]);
     const labels = React.useMemo(() => AREA_LABELS(props.surfaceName), [props.surfaceName]);
+    const groupId = props.group?.id;
     const addInstance = React.useCallback((instance: WidgetInstanceV1, size?: WidgetSizeV1) => runAcknowledgedWidgetSetupCommand(
         () => write({ actionId: 'widgets.item.add', instance, ...(area ? { area } : {}), ...(size ? { size } : {}),
-            ...(props.groupId ? { groupId: props.groupId } : {}) }), t('widgetAdd.addFailed'),
-    ), [area, props.groupId, write]);
+            ...(groupId ? { groupId } : {}) }), t('widgetAdd.addFailed'),
+    ), [area, groupId, write]);
     const { sections, pendingSections } = useAccountWidgetAddSections({ scope: props.surface, instances, addInstance, labels, context: props.context,
-        ...(area ? { area } : {}), ...(props.groupId ? { groupId: props.groupId } : {}), testID: props.testID });
+        ...(area ? { area } : {}), ...(props.group ? { groupWidth: props.group.width } : {}), testID: props.testID });
     const destination = props.areaChoice && area ? (
         <SegmentedTabBar
             tabs={props.areaChoice.map((option) => ({ id: option.area, label: option.label }))}
