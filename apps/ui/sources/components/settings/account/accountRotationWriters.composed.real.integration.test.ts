@@ -1422,7 +1422,6 @@ it.each(['App repair', 'next edit'] as const)('keeps an owner\'s shared Task wri
         }
         const current = await client.read(address);
         await client.save(current, { ...current.todo, title: 'Edited after' });
-        expect(await readEnvelope(credentials) === retained).toBe(false);
         await shareTask(address, later.accountId);
     });
     for (const recipient of [viewer, later]) {

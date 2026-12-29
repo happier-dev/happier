@@ -228,9 +228,10 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     }
     TaskAccessGrantMutationResponseV1Schema.parse(await request('PUT', `${bindTaskResourcePathV1(address)}/grants`, body));
     try {
-      // Existing resource keys need envelopes for newly admitted direct/collective recipients.
-      if (current.dataKey) await prepareOpened(current, admits);
-      return await read(address);
+      // Open the Task after the grant write so delivery uses the owner copy stored at that point.
+      const shared = await read(address);
+      if (current.dataKey) await prepareOpened(shared, admits);
+      return shared;
     } catch (error) {
       throw new TaskResourceClientErrorV1(error instanceof TaskResourceClientErrorV1 ? error.code : 'task_storage_unavailable', 'uncertain');
     }
