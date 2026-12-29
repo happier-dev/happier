@@ -67,6 +67,7 @@ export function buildCloudComputerOffers(params: Readonly<{
     projectTeamId: string | null;
     /** Resolve the exact funding of the preset chosen by a Pool. */
     poolPresetId?: string;
+    separatesFreshPreset?: boolean;
     /** The person's computers that run now: each has set hours of its source aside until it stops. */
     running?: readonly RunningCloudComputer[];
     /** Their names by enrolled Machine; a computer without one is called like its source. */
@@ -135,7 +136,7 @@ export function buildCloudComputerOffers(params: Readonly<{
         if (!size) return [{ ...base, id, title, sectionNote: note, disabled: true, unavailableText: hoursUnavailable() }, ...stop()];
         const funding: CloudComputerFunding = { kind: 'home', size, ...(source.team ? { teamId: source.team.id } : {}) };
         const forSource = fundedPresets.filter(candidate => !candidate.refusal && candidate.funding.teamId === funding.teamId);
-        const defaultPreset = forSource.find(candidate => candidate.funding.size === size
+        const defaultPreset = params.separatesFreshPreset ? null : forSource.find(candidate => candidate.funding.size === size
             && !candidate.preset.setup && !candidate.preset.preparation && !candidate.preset.projectFiles)?.preset ?? null;
         const row = (choice: CloudComputerFunding, preset: OpenedManagedMachinePresetV1 | null, title: string, named = false): ManagedMachineSelectionOffer => {
             const payingSource = source.directTeamProviderSizes?.includes(choice.size) ? source : { ...source, directTeamProviderSizes: [] };
@@ -161,7 +162,7 @@ export function buildCloudComputerOffers(params: Readonly<{
                 ? [row(choice, preset, preset.name, true)] : [];
         }
         const standard = row(funding, defaultPreset, title);
-        const authored = offer.encrypted ? forSource.flatMap(({ preset, funding: choice }) => preset.setup
+        const authored = offer.encrypted || params.separatesFreshPreset ? forSource.flatMap(({ preset, funding: choice }) => (params.separatesFreshPreset || preset.setup)
             && offersSize(source, choice.size)
             ? [row(choice, preset, preset.name, true)] : []) : [];
         return [standard, ...authored, ...(standard.disabled || authored.some(option => option.disabled) ? stop() : [])];

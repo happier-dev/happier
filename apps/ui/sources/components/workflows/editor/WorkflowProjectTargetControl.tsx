@@ -148,6 +148,8 @@ export function useWorkflowPlace(params: Readonly<{
     summary: string | null;
     /** The saved cloud computer chosen here, once it is read. */
     preset: OpenedManagedMachinePresetV1 | null;
+    /** The saved cloud computer is still being read, so what a Run there makes isn't known yet. */
+    presetLoading: boolean;
 }> {
     const { target, machineHomeDir } = params;
     const placement = target && 'sessionPlacement' in target ? target.sessionPlacement : undefined;
@@ -158,7 +160,7 @@ export function useWorkflowPlace(params: Readonly<{
     const made = preset ?? pool;
     const sandbox = placement?.kind === 'machine' && placement.configuredSandbox ? placement : null;
     const configuredSandbox = sandbox?.configuredSandbox;
-    const { state: { value: held } } = useMachinePreset(preset?.homeId ?? sandbox?.target.serverId ?? '',
+    const { state: { value: held, loading: heldLoading } } = useMachinePreset(preset?.homeId ?? sandbox?.target.serverId ?? '',
         preset?.presetId ?? configuredSandbox?.presetId ?? '');
     const machineName = preset ? held?.name ?? t('managedMachines.picker.newMachine') : pool ? poolName ?? t('machinePools.title') : params.machineName;
     const source = made?.projectFiles?.kind === 'none' ? undefined : made?.projectFilesSource;
@@ -175,7 +177,7 @@ export function useWorkflowPlace(params: Readonly<{
         ...(configuredSandbox ? [held?.name ?? readBundledConfiguredSandboxType(configuredSandbox)
             ?? t('homeSettings.choices.sandbox')] : []),
     ].join(' · ');
-    return { machineName, code, summary, preset: preset ? held : null };
+    return { machineName, code, summary, preset: preset ? held : null, presetLoading: preset !== null && held === null && heldLoading };
 }
 
 export type WorkflowWhereRowRenderer = (row: 'machine' | 'folder' | 'workspace', label: string, control: React.ReactNode) => React.ReactNode;

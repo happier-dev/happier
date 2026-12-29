@@ -1,3 +1,4 @@
+import { WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2,
     type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { canManagedControllerAcquirePresetForRequesterV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -85,7 +86,7 @@ async function readPresetControllerAccountsInTx(tx: Tx, presetIds: readonly stri
     }));
 }
 
-export const PRESET_MANAGED_BY_OTHER_MEMBER = 'placement_preset_managed_by_other_member' satisfies WorkflowOperationErrorCodeV1;
+export const PRESET_MANAGED_BY_OTHER_MEMBER = WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER satisfies WorkflowOperationErrorCodeV1;
 
 /**
  * The Team Presets of this Account whose controller belongs to somebody else. When nobody is there to start by hand, that

@@ -222,7 +222,10 @@ export function readScheduledManagedCreationRunInTx(tx: Pick<Tx, 'automationRun'
 export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     managedId: string | null; accountId: string; source: ManagedMachineBirthSourceV1; endedAt: number | null;
     accountErasure?: boolean;
-}>): Promise<void> {
+    cancelled?: boolean;
+    onlyWorkflowBirth?: true;
+    failedBeforeStart?: boolean;
+}>): Promise<true | void> {
     if (!input.managedId) return;
     // Serialize the admission write with birth and merge in any earlier controller update.
     await lockManagedCreationResourceInTx(tx, input.managedId);
@@ -233,6 +236,16 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
         await requireVacantManagedSessionTargetInTx(tx, row.id, input.source.sessionId);
     }
     if (admission.enrollmentAccountId !== input.accountId) return;
+    const ownsWorkflowBirth = input.source.kind === 'run' && input.source.source.kind === 'workflow_run'
+        && admission.workflowRunId === input.source.source.runId;
+    if (input.onlyWorkflowBirth && !ownsWorkflowBirth) return;
+    if (input.endedAt !== null && ownsWorkflowBirth) {
+        if (input.cancelled && row.enrolledMachineId === null) {
+            await cancelManagedCreationInTx(tx, row, input.accountId, row.intentRevision, {});
+            return true;
+        }
+        if (input.failedBeforeStart) return;
+    }
     if (input.endedAt !== null && input.source.kind === 'run' && input.source.source.kind === 'workflow_run'
         && input.source.source.runId === row.admittedActionRequestId && row.enrolledMachineId === null
         && row.controllerMachineId !== null && row.custodianAccountId !== input.accountId
@@ -261,7 +274,7 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
         && scope && sameManagedInput(scope.source, input.source)
         && (input.endedAt === null ? scope.endedAt !== undefined : scope.endedAt === undefined)
         ? scope : undefined;
-    if (!release && !reopen && !changedScope) return;
+    if (!release && !reopen && !changedScope) return input.cancelled && ownsWorkflowBirth ? true : undefined;
     const { endedAt: _previousEnd, ...retainedScope } = changedScope ?? {};
     await tx.managedMachine.update({ where: { id: row.id }, data: {
         ...(changedScope ? { intentRevision: { increment: 1 } } : {}),
@@ -269,8 +282,14 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
             ...(changedScope ? { creationScopeRetention: { ...retainedScope,
                 ...(input.endedAt === null ? {} : { endedAt: input.endedAt }) } } : {}) },
     }, select: { id: true } });
-    if (changedScope) await invalidateManagedMachineInTx(tx, row);
-    else await publishManagedMachinePolicyChangeInTx(tx, row, [input.accountId, row.custodianAccountId]);
+    if (changedScope) {
+        await invalidateManagedMachineInTx(tx, row);
+        if (row.enrolledMachineId && row.controllerMachineId === null) {
+            const machineId = row.enrolledMachineId;
+            afterTx(tx, () => emitHostedPresetWake({ kind: 'machine', machineId }));
+        }
+    } else await publishManagedMachinePolicyChangeInTx(tx, row, [input.accountId, row.custodianAccountId]);
+    if (input.cancelled && ownsWorkflowBirth) return true;
 }
 
 /** Exact non-content birth lookup shared by the public read and retention edit admission. */

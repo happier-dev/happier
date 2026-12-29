@@ -1,3 +1,5 @@
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { randomUUID } from 'node:crypto';
 import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -219,7 +221,7 @@ describe("Machine preset relational owner", () => {
         expect(transactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
     });
 
-    it('persists quiet-stop choices across preset edits and clears the override on request', async () => {
+    it('persists quiet-stop and Workflow end-effect choices across preset edits and clears the override on request', async () => {
         const accountId = 'preset-quiet-stop-owner';
         const homeId = await getOrCreateServerIdentityId();
         await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
@@ -228,25 +230,28 @@ describe("Machine preset relational owner", () => {
         const seal = (name: string) => sealManagedMachinePresetContentV1({
             presetId: id, mode: 'plain', content: { v: 1, name, launch },
         });
-        const create = { homeId, id, owner, contentEncryptionMode: 'plain', ...seal('Quiet guest'), stopWhenQuiet: true };
+        const create = { homeId, id, owner, contentEncryptionMode: 'plain', ...seal('Quiet guest'), stopWhenQuiet: true, workflowRunEndEffect: 'delete' };
         const created = await requestPreset(accountId, 'create', create);
         expect(created.statusCode, created.body).toBe(200);
-        expect(created.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: true, revision: 0 } });
+        expect(created.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: true, workflowRunEndEffect: 'delete', revision: 0 } });
         const replay = await requestPreset(accountId, 'create', create);
         expect(replay.json()).toEqual(created.json());
         const update = (expectedRevision: number, patch: object) =>
             requestPreset(accountId, 'update', { homeId, id, expectedRevision, patch });
-        const disabled = await update(0, { stopWhenQuiet: false });
+        const disabled = await update(0, { stopWhenQuiet: false, workflowRunEndEffect: 'stop' });
         expect(disabled.statusCode, disabled.body).toBe(200);
-        expect(disabled.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: false, revision: 1 } });
+        expect(disabled.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: false, workflowRunEndEffect: 'stop', revision: 1 } });
         const renamed = await update(1, seal('Renamed guest'));
         expect(renamed.statusCode, renamed.body).toBe(200);
-        expect(renamed.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: false, revision: 2 } });
+        expect(renamed.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: false, workflowRunEndEffect: 'stop', revision: 2 } });
         const read = await requestPreset(accountId, 'get', { homeId, id });
         expect(read.json()).toEqual({ kind: 'found', preset: renamed.json().preset });
-        const cleared = await update(2, { stopWhenQuiet: null });
+        const kept = await update(2, { workflowRunEndEffect: 'keep' });
+        expect(kept.json()).toMatchObject({ kind: 'saved', preset: { workflowRunEndEffect: 'keep', revision: 3 } });
+        const cleared = await update(3, { stopWhenQuiet: null, workflowRunEndEffect: null });
         expect(cleared.statusCode, cleared.body).toBe(200);
         expect(cleared.json().preset).not.toHaveProperty('stopWhenQuiet');
+        expect(cleared.json().preset).not.toHaveProperty('workflowRunEndEffect');
     });
 
     it.each(['plain', 'e2ee'] as const)('persists successive %s configuration counters independently of row revisions', async mode => {
@@ -1541,7 +1546,7 @@ describe("Machine preset relational owner", () => {
         expect(recipients.map(recipient => recipient.accountId)).not.toContain(outsider);
     });
 
-    it('projects an opaque E2EE managed row to only the authenticated recipient envelope', async () => {
+    it('projects an E2EE Team allocation to its recipient and refuses a marked Run before spending', async () => {
         const homeId = await getOrCreateServerIdentityId();
         const owner = 'preset-managed-read-owner';
         const member = 'preset-managed-read-member';
@@ -1571,7 +1576,7 @@ describe("Machine preset relational owner", () => {
         });
         const created = await requestPreset(owner, 'create', {
             id, homeId, owner: { kind: 'team', teamId: team.id }, controller,
-            teamAcquireDelegated: true, contentEncryptionMode: 'e2ee',
+            teamAcquireDelegated: true, workflowRunEndEffect: 'delete', contentEncryptionMode: 'e2ee',
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             content: sealed.content, recipients: sealed.recipients,
         });
@@ -1594,6 +1599,14 @@ describe("Machine preset relational owner", () => {
                 presetContentOverride,
             } },
         };
+        const runId = randomUUID();
+        const runRequestId = deriveWorkflowReplacementId(['workflow.run.computer', runId, JSON.stringify(['preset', homeId, id])]);
+        await expect(admitManagedAcquire({ ...request, requestEnvelopeDigest: runRequestId, input: {
+            ...request.input, requestId: runRequestId, input: { ...request.input.input, workflowRunId: runId },
+        } })).rejects.toMatchObject({ code: WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER });
+        expect(await db.managedMachine.count({ where: { presetId: id } })).toBe(0);
+        expect(await db.hostedSandboxLease.count({ where: { accountId: { in: [member, owner] } } })).toBe(0);
+
         const poolId = 'preset-managed-read-pool';
         await db.machinePool.create({ data: { id: poolId, accountId: member, name: storedPlainPrivateLabel('Team computers'),
             presetMembers: { create: { presetId: id, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 1 } },

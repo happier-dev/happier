@@ -77,6 +77,13 @@ export function readHostedMachineProvisionerTargetKey(pluginId: string, localId:
     return Object.hasOwn(hostedMachineProvisionerTargets, key) ? key : null;
 }
 
+export async function readDeclaredHostedRetentionForProvider(provider: Readonly<{ pluginId: string; localId: string }> | undefined) {
+    const key = provider && readHostedMachineProvisionerTargetKey(provider.pluginId, provider.localId);
+    if (!key) return undefined;
+    const { localId, load } = hostedMachineProvisionerTargets[key]!;
+    return (await load()).PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === localId)?.retention;
+}
+
 export function readHostedMachineProvisionerSizes(pluginId: string, localId: string): TargetDeclaration['sizes'] {
     const key = readHostedMachineProvisionerTargetKey(pluginId, localId);
     return key ? hostedMachineProvisionerTargets[key].sizes : undefined;

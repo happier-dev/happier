@@ -322,7 +322,7 @@ export const MACHINE_PRESET_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       inputHints: { title, description: personDescription, fields: MACHINE_PRESET_INPUT_FIELDS[id] },
       ...(id === MACHINE_PRESET_UPDATE_ACTION_ID_V1 ? { approvalPresentation: {
         clearInputPaths: ['patch.controller', 'patch.controllerPoolId', 'patch.retention',
-          'patch.wakeOnAcceptedMessage', 'patch.simultaneousLimit', 'patch.stopWhenQuiet'],
+          'patch.wakeOnAcceptedMessage', 'patch.simultaneousLimit', 'patch.stopWhenQuiet', 'patch.workflowRunEndEffect'],
         inputHints: { title, fields: MACHINE_PRESET_INPUT_FIELDS[id].map(field =>
           field.path === 'patch.controllerPoolId' ? { ...field, title: 'Controller pool' } : field) },
       } } : {}),

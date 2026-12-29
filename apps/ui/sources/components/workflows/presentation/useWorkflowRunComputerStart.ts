@@ -22,6 +22,37 @@ export function readWorkflowRunOwnComputerHours(machine: ManagedMachineReadSnaps
         && machine.desired === 'start' && machine.observation?.power === 'running' ? readManagedMachineIncludedHours(machine) : null;
 }
 
+/** The computer that was ordered for a Run which then never started on it. */
+export type WorkflowRunFailedStartComputer = Readonly<{
+    managedId: string;
+    name: string;
+    /** Its Delete is accepted. Only its provider's confirmation removes the line. */
+    ending: boolean;
+    /** Cancelling the Run deletes it. One that is already there and has another ending is ended on its own page. */
+    cancelDeletes: boolean;
+}>;
+
+/** Nothing ends such a computer by itself, so the failed Run names it. Null once it is gone or its own ending applies. */
+export function readWorkflowRunFailedStartComputer(machines: readonly ManagedMachineReadSnapshotV1[] | undefined, runId: string): WorkflowRunFailedStartComputer | null {
+    const machine = machines?.find(row => row.workflowRunId === runId);
+    if (!machine || machine.archivedAt !== undefined || isManagedMachineResourceAbsent(machine)) return null;
+    const scope = machine.creationScopeRetention;
+    const cancelDeletes = machine.enrolledMachineId === undefined || scope?.effect === 'delete';
+    const ending = machine.creationState !== 'active' || machine.desired === 'delete' || machine.cleanup !== undefined;
+    if (!ending && scope?.endedAt !== undefined && !cancelDeletes) return null;
+    return { managedId: machine.id, name: readManagedLaunchName(machine) ?? t('common.machine'),
+        ending: ending || scope?.endedAt !== undefined, cancelDeletes };
+}
+
+export function useWorkflowRunFailedStartComputer(serverId: string | null | undefined,
+    run: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'machineId'> | null | undefined, active: boolean): WorkflowRunFailedStartComputer | null {
+    const runId = active && run?.state === 'failed' && run.machineId === null ? run.id : null;
+    const homes = React.useMemo(() => runId && serverId ? [serverId] : [], [runId, serverId]);
+    const { machinesByServerId } = useManagedMachineInventory(homes);
+    const machines = runId && serverId ? machinesByServerId[serverId] : undefined;
+    return React.useMemo(() => runId ? readWorkflowRunFailedStartComputer(machines, runId) : null, [machines, runId]);
+}
+
 /** What the Home's own row says about a computer it is still starting. Null once it is no longer on its way. */
 function readComputerStartProgress(machine: ManagedMachineReadSnapshotV1): ManagedMachineCreationProgress | null {
     if (machine.creationState !== 'active' || machine.archivedAt !== undefined || machine.cleanup || machine.desired === 'delete'

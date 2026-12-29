@@ -32,6 +32,7 @@ import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
 import { WorkflowFinalOutputEditor } from '../editor/WorkflowFinalOutputEditor';
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
+import { WorkflowMachinePresetReviewProvider } from '../editor/WorkflowRunEndEffectField';
 import {
   useWorkflowEditorSelector,
   type WorkflowEditorDraftStore,
@@ -178,10 +179,12 @@ export function WorkflowSentenceView(
           testID={`${props.testIDPrefix}-sentence-where`}
         >
           {props.verbClause}
-          <WorkflowSentencePlace
-            {...props.place}
-            testIDPrefix={props.testIDPrefix}
-          />
+          <WorkflowMachinePresetReviewProvider draftStore={props.draftStore}>
+            <WorkflowSentencePlace
+              {...props.place}
+              testIDPrefix={props.testIDPrefix}
+            />
+          </WorkflowMachinePresetReviewProvider>
         </View>
         {props.placeNote === undefined ? null : (
           <Text testID={`${props.testIDPrefix}-sentence-where-note`} style={styles.placeNote}>{props.placeNote}</Text>

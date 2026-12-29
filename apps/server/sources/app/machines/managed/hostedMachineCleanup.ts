@@ -448,7 +448,7 @@ export class HostedMachineGoneError extends ManagedMachineNativeRefusal {
 
 /**
  * Records a computer its provider no longer has the way a confirmed Delete does, so nothing asks for it again.
- * A Run that still waited for it is let go first, to get another computer.
+ * An ordinary Run that still waited for it is let go first, to get another computer.
  */
 export async function settleGoneHostedMachine(managedId: string, io: CleanupIO & Readonly<{
     destroyHostedMachine?: (row: StoredManagedMachine, io: CleanupIO) => Promise<boolean>;
@@ -456,6 +456,7 @@ export async function settleGoneHostedMachine(managedId: string, io: CleanupIO &
     const released = await inTx(async tx => {
         const row = await tx.managedMachine.findUnique({ where: { id: managedId } });
         if (!row || row.archivedAt !== null) return null;
+        if (readManagedAdmissionState(row.admittedInput).workflowRunId) return { row, waitingRunId: row.admittedActionRequestId };
         const waiting = await tx.automationRun.count({ where: { id: row.admittedActionRequestId, state: 'queued',
             claimedByMachineId: null, assignments: { none: {} } } }) === 1;
         const nextRequestId = randomUUID();

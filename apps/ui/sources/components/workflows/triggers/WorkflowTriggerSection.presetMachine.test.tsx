@@ -41,10 +41,10 @@ const presetFixture = () => createPlainManagedMachinePresetFixture({ id: 'preset
     retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' } });
 const placement = { kind: 'preset', homeId, presetId: 'preset-one' } as const;
 /** The Home serves the saved preset, and no computer made from it. */
-async function servePreset() {
+async function servePreset(preset = presetFixture()) {
     homes = await serveAccountHomes({
         homes: [{ key: 'a', serverUrl: 'https://trigger-preset.test', serverIdentityId: homeId, accountId: 'owner' }],
-        route: request => request.path === '/v1/machines/presets/get' ? Response.json({ kind: 'found', preset: presetFixture() })
+        route: request => request.path === '/v1/machines/presets/get' ? Response.json({ kind: 'found', preset })
             : request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [] }) : undefined,
     });
 }
@@ -151,6 +151,20 @@ it.each(['sentence', 'list'] as const)('says where a new schedule runs and the r
         .find((action: { id: string }) => action.id === 'open').onSelect());
     expect(screen.findHostByTestId('p-trigger-runs-on')).not.toBeNull();
     await shows(screen, describeScheduledPresetRule(presetFixture(), ['suspend', 'delete']));
+});
+
+it.each(['sentence', 'list'] as const)('says what each Run costs where a trigger is saved on a computer its Runs make, beside no other rule (%s)', async (presentation) => {
+    await servePreset({ ...presetFixture(), workflowRunEndEffect: 'keep' });
+    const draft: React.ComponentProps<typeof WorkflowTriggerSection>['draft'] = { updates: {}, removes: [], adds: [{ clientId: 'once',
+        trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 3_600_000 } } }] };
+    const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="p" {...(presentation === 'sentence' ? { presentation } : {})} set={null}
+        accountLifetime={captureActiveServerAccountScopeLifetime()} draft={draft} onChangeDraft={vi.fn()}
+        status="ready" onRetry={vi.fn()} whereSummary={null} inputs={[]} whereTarget={{ directory: '~', sessionPlacement: placement }} />);
+    // Nothing is opened: the line is on the page itself, also where the trigger runs in the workflow's own place.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('p-trigger-computer-cost')).not.toBeNull());
+    await shows(screen, t('cloudComputers.eachRunMakes'));
+    expect(screen.getTextContent()).toContain(t('cloudComputers.staysAfterRun'));
+    expect(screen.getTextContent()).not.toContain(describeScheduledPresetRule(presetFixture(), ['suspend', 'delete']));
 });
 
 it('says the preset\'s rule in the composer\'s sheet for a scheduled new session, not for this session', async () => {

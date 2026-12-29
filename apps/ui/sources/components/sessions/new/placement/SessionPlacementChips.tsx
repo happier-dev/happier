@@ -46,6 +46,7 @@ import { SessionIsolationOutcomeLine } from './SessionIsolationOutcomeLine';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { describeSessionIsolationOutcome } from './sessionIsolationOutcome';
 import { isMachineStartedOnSend } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
+import { WorkflowMachinePresetReviewContext } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 
 type MachineIsolationWorkKind = keyof MachineIsolationPolicyV1['workKinds'];
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -193,7 +194,8 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     serverId: props.serverId, serverName: '', loading: false, signedOut: false,
     machines: hostMachines.map((machine) => buildServerScopedMachine(machine, { serverId: props.serverId, serverName: '' })),
   }], [hostMachines, props.serverId]);
-  const machinePopover = useSessionMachineChoicePopover({
+  const workflowReview = React.useContext(WorkflowMachinePresetReviewContext);
+  const machineChoice = useSessionMachineChoicePopover({
     selectedMachine: props.machine,
     selectedServerId: props.serverId,
     targetServerId: props.serverId,
@@ -210,6 +212,13 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     ...(props.testIDPrefix === undefined ? {} : { testIdPrefix: `${props.testIDPrefix}-machine` }),
     ...(props.currentUiContextCommandScope === undefined ? {} : { currentUiContextCommandScope: `${props.currentUiContextCommandScope}.machine` }),
   });
+  // On native the picker body mounts in the overlay host outside the composer's context.
+  const machinePopover = React.useMemo<AgentInputContentPopoverConfig>(() => workflowReview === undefined ? machineChoice : {
+    ...machineChoice,
+    renderContent: args => <WorkflowMachinePresetReviewContext.Provider value={workflowReview}>
+      {typeof machineChoice.renderContent === 'function' ? machineChoice.renderContent(args) : machineChoice.renderContent}
+    </WorkflowMachinePresetReviewContext.Provider>,
+  }, [machineChoice, workflowReview]);
   const pathPopover = useSessionPathChoicePopover({
     cloudCode: props.cloudCode,
     selectedMachine: props.machine,

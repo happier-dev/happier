@@ -45,6 +45,7 @@ import {
     formatWorkflowWorkspaceSourceLabel,
     isObservedCompletionTransition,
     projectWorkflowInvocationRecovery,
+    resolveWorkflowRecoveryChoices,
     projectWorkflowRunFailure,
     selectWorkflowRunFailureInvocation,
     formatWorkflowRunFailureCauseLine,
@@ -762,6 +763,23 @@ describe('managed workflow Run presentation', () => {
                 expect(formatWorkflowRunOutcomeSentence({ run, coverage, machine: { name: 'Build box', reachable } })).toBe(sentence);
             }
         }
+    });
+    it('offers no retry on a computer that is gone, and says whether a new Run makes a new one', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'a', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code: 'agent_failed', message: 'Agent exited before producing a result' } });
+        const available = { kind: 'available' } as const;
+        const recoveryAvailability = { reattach: available, retry: { ...available, causalInvocationIds: [invocation.id] }, continueSameConversation: available,
+            continueFreshAgent: available, restoreWorkspace: available } as never;
+        const read = (gone?: Readonly<{ runAgainMakesNew: boolean }>) => projectWorkflowInvocationRecovery({ run, invocation, progress, recoveryAvailability,
+            machineHomeDirectory: null, machine: { name: 'Review computer', reachable: false, ...(gone ? { gone } : {}) } });
+        const handlers = { onReattach: true, onRetrySameConversation: true, onRetryFreshAgent: true, onRetry: true, onContinuePrepared: true };
+        expect(resolveWorkflowRecoveryChoices(read(), handlers)).toMatchObject({ choiceOffered: true });
+        expect(resolveWorkflowRecoveryChoices(read({ runAgainMakesNew: true }), handlers)).toMatchObject({ offered: [], choiceOffered: false, noChoices: true,
+            waitLine: t('cloudComputers.runComputerGone') });
+        expect(resolveWorkflowRecoveryChoices(read({ runAgainMakesNew: false }), handlers)).toMatchObject({ choiceOffered: false, waitLine: t('cloudComputers.runComputerGoneOnly') });
     });
     it('exposes reported failure and lost-contact time without inventing recovery choices', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted' });

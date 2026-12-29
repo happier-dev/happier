@@ -181,6 +181,8 @@ export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, 
   return {
     ...managedResourceLifecycleFieldsV1(),
     enrollmentAccountId: z.optional(id()),
+    /** Direct Workflow birth, including when its ordinary retention is kept. */
+    workflowRunId: z.optional(id()),
     /** Home-issued original enrollment pin; Update uses its own recovery admission. */
     guestCli: z.optional(GuestCliIdentityV1Schema),
     /** Installed-controller admission provenance for a local Session sandbox. */

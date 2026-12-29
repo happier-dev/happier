@@ -11,6 +11,8 @@ import { ManagedMachineFullV1Schema, ManagedOpaqueMachineSetupStateV1Schema, Man
 import { ManagedOpaquePresetObservationV1Schema, SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedMachinePresetContentV1Schema, ManagedMachinePresetEnvelopeV1Schema, type ManagedMachinePresetEnvelopeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { WorkflowRunEndEffectV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { RetentionV1Schema, type RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
 import type { ManagedDeclaration, StoredManagedAdmission, StoredManagedMachine } from './managedRows';
 
 /**
@@ -21,10 +23,12 @@ import type { ManagedDeclaration, StoredManagedAdmission, StoredManagedMachine }
 export type StoredOpaquePresetLaunch = ManagedMachinePresetEnvelopeV1 & Readonly<{
     contentEncryptionMode: 'plain' | 'e2ee';
     stopWhenQuiet?: boolean;
+    workflowRunEndEffect?: ManagedMachinePresetV1['workflowRunEndEffect'];
 }>;
 
 const StoredPresetEnvelopeSchema = lazyDefinition(() => z.extend(ManagedMachinePresetEnvelopeV1Schema, {
     stopWhenQuiet: z.optional(z.boolean()),
+    workflowRunEndEffect: z.optional(WorkflowRunEndEffectV1Schema),
 }));
 
 function requireStoredPresetMode(contentEncryptionMode: 'plain' | 'e2ee', content: ManagedMachinePresetEnvelopeV1['content']): void {
@@ -102,12 +106,14 @@ export function storeOpaquePresetLaunch(input: Readonly<{
     recipients: ManagedMachinePresetEnvelopeV1['recipients'];
     controllerPoolId?: ManagedMachinePresetEnvelopeV1['controllerPoolId'];
     stopWhenQuiet?: boolean;
+    workflowRunEndEffect?: ManagedMachinePresetV1['workflowRunEndEffect'];
 }>): StoredOpaquePresetLaunch {
     const envelope = StoredPresetEnvelopeSchema.parse({
         content: input.content,
         recipients: input.recipients,
         ...(input.controllerPoolId === undefined ? {} : { controllerPoolId: input.controllerPoolId }),
         ...(input.stopWhenQuiet === undefined ? {} : { stopWhenQuiet: input.stopWhenQuiet }),
+        ...(input.workflowRunEndEffect === undefined ? {} : { workflowRunEndEffect: input.workflowRunEndEffect }),
     });
     requireStoredPresetMode(input.contentEncryptionMode, envelope.content);
     return { contentEncryptionMode: input.contentEncryptionMode, ...envelope };
@@ -205,6 +211,22 @@ export function doesHomeDeleteManagedMachine(row: Parameters<typeof canHomeStart
     return hasManagedHomeLifecycle(row, admitted) || canHomeStartManagedMachine(row) || admitted.homeCreation !== undefined;
 }
 
+/** The ended scope activates the ordinary unused/drain policy for this computer. */
+export function projectManagedEffectiveRetention(
+    row: Pick<StoredManagedMachine, 'admittedInput' | 'retention'>,
+    { creationScopeRetention: scope } = readManagedAdmissionState(row.admittedInput),
+): RetentionV1 {
+    return scope?.endedAt === undefined
+        ? RetentionV1Schema.parse(row.retention)
+        : { kind: 'unused', afterMs: scope.afterMs ?? 0, effect: scope.effect };
+}
+
+/** Resolve the opt-in only for an unadmitted direct Workflow placement. */
+export function resolveWorkflowRunPresetMachine(preset: Pick<StoredOpaquePresetLaunch, 'workflowRunEndEffect'> | undefined, runId: string | undefined) {
+    const effect = preset?.workflowRunEndEffect;
+    return runId && effect ? { runId, effect } : null;
+}
+
 function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     const admission = readManagedAdmissionState(row.admittedInput);
     const submitted = admission.submittedEffect;
@@ -234,13 +256,10 @@ function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
             ...(submitted.reviewedEffectDigest ? { reviewedEffectDigest: submitted.reviewedEffectDigest } : {}) } } : {}),
         ...(row.archivedAt !== null ? { archivedAt: row.archivedAt.getTime() } : {}),
         ...(admission.hostedLifecycle ? { hostedLifecycle: admission.hostedLifecycle } : {}),
-        // The source lifecycle selects the existing unused/drain effect. The
-        // person's ordinary retention selection remains intact when they choose Keep.
-        retention: admission.creationScopeRetention?.endedAt !== undefined
-            ? { kind: 'unused', afterMs: admission.creationScopeRetention.afterMs ?? 0, effect: admission.creationScopeRetention.effect }
-            : row.retention,
+        retention: projectManagedEffectiveRetention(row, admission),
         wakeOnAcceptedMessage: admission.creationScopeRetention?.endedAt !== undefined && admission.creationScopeRetention.effect === 'delete'
             ? false : row.wakeOnAcceptedMessage,
+        ...(admission.workflowRunId ? { workflowRunId: admission.workflowRunId } : {}),
         ...(admission.creationScopeRetention ? { creationScopeRetention: admission.creationScopeRetention } : {}),
         ...(row.cleanup !== null ? { cleanup: row.cleanup } : {}),
     };

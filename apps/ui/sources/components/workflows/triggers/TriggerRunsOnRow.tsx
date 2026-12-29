@@ -33,6 +33,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
+import { WorkflowRunComputerLine } from '../presentation/WorkflowRunComputerLine';
 import { describeWorkflowWorkspaceProblem } from '../presentation/workflowProblemPresentation';
 import { TriggerPresetCustodyRow } from './TriggerArmCustodyRow';
 import { FieldSelect } from './TriggerPopover';
@@ -169,8 +170,10 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
     const pool = props.target && isWorkflowPoolProject(props.target) ? props.target : null;
     const target = props.target && !isWorkflowPoolProject(props.target) ? props.target : null;
     const poolNote = pool ? <TriggerPoolOnEncryptedAccount testID={props.testID} accountLifetime={props.accountLifetime} /> : null;
-    const presetRule = props.copyOnceScheduleWarning && target?.sessionPlacement?.kind === 'preset'
-        ? <TriggerScheduledPresetRule testID={props.testID} placement={target.sessionPlacement} /> : null;
+    const presetRule = target?.sessionPlacement?.kind === 'preset' ? <>
+        <WorkflowRunComputerLine testID={`${props.testID}-computer-cost`} placement={target.sessionPlacement} />
+        {props.copyOnceScheduleWarning ? <TriggerScheduledPresetRule testID={props.testID} placement={target.sessionPlacement} /> : null}
+    </> : null;
     const machineLabel = useServerScopedMachineLabel(
         props.accountLifetime?.scope.serverId,
         props.target?.machineId ?? null,

@@ -83,7 +83,7 @@ function createRunComputerDraft(preset: RunPreset, pool?: Readonly<{ poolId: str
  * Recover the admitted computer before reading a mutable Preset. One that is over gives way to a
  * new request, and what is left of it goes first, as for a new Session, so a new try never leaves two.
  */
-async function takeUpRunComputer({ key, homeId, run, lifetime }: RunComputerPlace): Promise<WorkflowRunComputer & Readonly<{ admitted?: ManagedMachineReadSnapshotV1; retryInstallation?: true }>> {
+async function takeUpRunComputer({ key, homeId, run, lifetime }: RunComputerPlace, directRunId?: string): Promise<WorkflowRunComputer & Readonly<{ admitted?: ManagedMachineReadSnapshotV1; retryInstallation?: true }>> {
     const { scope } = lifetime;
     // The device draft keeps the Run id. Home can find the computer from the same creation request.
     let known = run.computers.get(key) ?? { requestId: deriveWorkflowReplacementId(['workflow.run.computer', run.runId, key]) };
@@ -91,9 +91,10 @@ async function takeUpRunComputer({ key, homeId, run, lifetime }: RunComputerPlac
     return await withRunSignal(lifetime, async signal => {
         const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: scope.serverId, expectedAccountId: scope.accountId, signal };
         for (;;) {
-            const earlier = await settleEarlierManagedCreation(execute, { ...known, selection: { homeId } }, context);
+            const earlier = await settleEarlierManagedCreation(execute, { ...known, selection: { homeId } }, context, directRunId);
             if (earlier.kind === 'none') return known;
             const { managedId } = earlier;
+            if (earlier.kind === 'continues' && earlier.machine) return { ...known, managedId, admitted: earlier.machine };
             if (earlier.kind !== 'ended') {
                 const admitted = await readManagedMachineCreation(execute, { homeId, managedId }, context);
                 if (!admitted?.preset) refuse('managed_not_found');
@@ -145,7 +146,7 @@ async function refuseFullPreset({ homeId, lifetime }: RunComputerPlace, presetId
 /** Asks for the Run's computer, so asking again finds the same one, and waits until it is ready. */
 async function makeRunComputer(preset: RunPreset | undefined, pool: Readonly<{ poolId: string; revision: number }> | undefined,
     placement: Pick<WorkflowPoolPlacementV1, 'projectFiles' | 'projectFilesSource'> & Partial<Pick<WorkflowPoolPlacementV1, 'poolId'>> & Partial<Pick<WorkflowTriggerProjectV1, 'directory'>>, computer: Awaited<ReturnType<typeof takeUpRunComputer>>,
-    place: RunComputerPlace): Promise<WorkflowRunComputerPlacement> {
+    place: RunComputerPlace, directRunId?: string): Promise<WorkflowRunComputerPlacement> {
     const { key, homeId, run, lifetime } = place;
     const { requestId, managedId, operation, retryInstallation, admitted } = computer;
     const draft = preset ? createRunComputerDraft(preset, pool) : undefined;
@@ -178,7 +179,7 @@ async function makeRunComputer(preset: RunPreset | undefined, pool: Readonly<{ p
         if (managedId) return await resumeManagedMachineCreation({ ...resume, acquisition: { ...acquisition, managedId } });
         if (!draft) refuse('managed_not_found');
         return await runManagedMachineCreation({ ...resume, draft, ...(homeStarts && !pool ? { reuse: true } : {}),
-            ...(handed ? { agentStart: handed } : {}), acquisition });
+            ...(handed ? { agentStart: handed } : {}), ...(directRunId ? { workflowRunId: directRunId } : {}), acquisition });
     });
     if (made.kind !== 'enrolled') {
         const code = made.kind === 'failed' ? made.code : 'computer_still_being_made';
@@ -192,8 +193,9 @@ async function makeRunComputer(preset: RunPreset | undefined, pool: Readonly<{ p
     }
     // The Home kept nothing of the Run, so a computer that is still off is woken from this page.
     if (name && handed && !made.machine.homeCreation && isManagedMachineAsleep(made.machine)) run.onRequest({ requestId, keepOpenFor: name });
+    const admittedStart = made.machine.workflowRunId === start.workflowRun.runId ? { ...start, ownComputer: true } : start;
     return {
-        ...bindManagedRunStartV1(start, { homeId, managedId: made.machine.id, machineId: made.machine.enrolledMachineId }),
+        ...bindManagedRunStartV1(admittedStart, { homeId, managedId: made.machine.id, machineId: made.machine.enrolledMachineId }),
         acquiredWorkflowComputer: true,
     };
 }
@@ -207,7 +209,8 @@ export async function resolveWorkflowRunPresetMachine(project: WorkflowTriggerPr
     const { homeId } = placement;
     const place = { key: JSON.stringify(['preset', homeId, placement.presetId]), homeId, run, lifetime };
     try {
-        const computer = await takeUpRunComputer(place);
+        const directRunId = run.start.workflowRun.runId;
+        const computer = await takeUpRunComputer(place, directRunId);
         const preset = computer.admitted ? undefined : await readRunPreset({ homeId, id: placement.presetId }, lifetime);
         if (preset && !project.machineId) {
             const origin = managedMachinePresetOrigin(preset, true);
@@ -217,7 +220,7 @@ export async function resolveWorkflowRunPresetMachine(project: WorkflowTriggerPr
             }
         }
         return await makeRunComputer(preset, undefined, { ...placement, directory: project.directory },
-            computer, place);
+            computer, place, directRunId);
     } catch (error) { throw toWorkflowRefusal(error); }
 }
 

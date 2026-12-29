@@ -1,3 +1,4 @@
+import { resolveWorkflowRunPresetMachine } from './managedMachineProjection';
 import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
@@ -123,6 +124,8 @@ export type HostedPresetControllerJobCapability = Readonly<{
     poolId?: string;
     hostedEscrowArmingGrantId?: string;
     privateProvision?: PrivateProvisionStart;
+    workflowComputer?: NonNullable<ReturnType<typeof resolveWorkflowRunPresetMachine>>;
+    presetRevision?: number;
 }>;
 
 export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input: Readonly<{
@@ -131,6 +134,7 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     requestId: string;
     presetId: string;
     poolId?: string;
+    workflowRun?: true;
 }>): Promise<HostedPresetControllerJobCapability> {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
         throw new ManagedMachineError('admission_unavailable');
@@ -139,24 +143,40 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
         where: { id: input.requesterAccountId },
         select: { id: true, status: true },
     });
-    const hostedPreset = await tx.managedMachinePreset.findFirst({
+    const matching = !input.poolId ? await tx.managedMachine.findUnique({
+        where: { homeId_admittedActionRequestId: { homeId: input.homeId, admittedActionRequestId: input.requestId } },
+        select: { admittedInput: true, custodianAccountId: true, presetId: true, launch: true },
+    }) : null;
+    const matchedAdmission = matching ? readManagedAdmissionState(matching.admittedInput) : undefined;
+    const retained = matching && (input.workflowRun || matchedAdmission?.workflowRunId) ? matching : null;
+    if (retained && (retained.custodianAccountId !== input.requesterAccountId || retained.presetId !== input.presetId)) {
+        throw new ManagedMachineError('request_conflict');
+    }
+    const admitted = retained ? matchedAdmission : undefined;
+    const hostedPreset = retained ? null : await tx.managedMachinePreset.findFirst({
         where: {
             id: input.presetId, homeId: input.homeId, custodianAccountId: input.requesterAccountId,
             teamId: null, controllerMachineId: null, controllerInstallationId: null, archivedAt: null,
         },
-        select: { launch: true },
+        select: { launch: true, revision: true },
     });
     if (!account || account.status !== 'active') {
         throw new ManagedMachineError('permission_denied');
     }
+    const persistedLaunch = retained?.launch ?? hostedPreset?.launch;
+    const launch = persistedLaunch ? readAdmittedOpaquePresetLaunch(persistedLaunch) : undefined;
+    const workflowComputer = retained
+        ? admitted?.workflowRunId ? { runId: admitted.workflowRunId, effect: admitted.creationScopeRetention?.effect ?? 'keep' as const } : null
+        : resolveWorkflowRunPresetMachine(launch, input.workflowRun && !input.poolId ? input.requestId : undefined);
     let hostedEscrowArmingGrantId: string | undefined;
     let privateProvision: PrivateProvisionStart | undefined;
-    if (hostedPreset && readAdmittedOpaquePresetLaunch(hostedPreset.launch).contentEncryptionMode === 'e2ee') {
+    if (launch?.contentEncryptionMode === 'e2ee') {
         const start = await readArmedWorkflowStartForRunInTx(tx, {
             accountId: input.requesterAccountId, runId: input.requestId,
         });
         if ('privateProvision' in start && start.privateProvision) {
             privateProvision = start.privateProvision;
+            if (workflowComputer && privateProvision.arm.funding.kind === 'home') throw new ManagedMachineError('acquisition_disabled');
             if (privateProvision.arm.homeId !== input.homeId || privateProvision.arm.presetId !== input.presetId) {
                 throw new ManagedMachineError('automation_rearm_required');
             }
@@ -177,6 +197,7 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
         ...(input.poolId ? { poolId: input.poolId } : {}),
         ...(hostedEscrowArmingGrantId ? { hostedEscrowArmingGrantId } : {}),
         ...(privateProvision ? { privateProvision } : {}),
+        ...(workflowComputer ? { workflowComputer, ...(hostedPreset ? { presetRevision: hostedPreset.revision } : {}) } : {}),
     });
 }
 
@@ -348,6 +369,8 @@ export async function admitHostedPresetSandbox(input: Readonly<{
     const requestEnvelopeDigest = computeHostedPresetAcquireRequestEnvelopeDigest(job);
     return await admitManagedAcquire({
         hostedPreset: true,
+        ...(job.workflowComputer ? { hostedWorkflowComputer: job.workflowComputer } : {}),
+        ...(job.presetRevision === undefined ? {} : { hostedPresetRevision: job.presetRevision }),
         ...(job.hostedEscrowArmingGrantId ? { hostedEscrowArmingGrantId: job.hostedEscrowArmingGrantId } : {}),
         ...(job.privateProvision ? { privateProvisionAllocationId:
             derivePrivateProvisionBrokerIdsV1(job.privateProvision.arm, job.privateProvision.scheduledFor).managedId } : {}),
@@ -1144,7 +1167,7 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
         const failedForRun = admitted.homeCreation?.errorCode && admitted.computeInput && 'reuse' in admitted.computeInput;
         // One their own Pool made is for whatever work comes next, once it is set up.
         const readyInPool = candidate.machinePoolId && !admitted.homeCreation?.pending && !admitted.homeCreation?.errorCode;
-        if (admitted.privateProvisionBroker !== undefined || admitted.homeCreation && !failedForRun && !readyInPool) return false;
+        if (admitted.workflowRunId || admitted.privateProvisionBroker !== undefined || admitted.homeCreation && !failedForRun && !readyInPool) return false;
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) return false;
         // A restricted one serves only the Run it was made for.
         if (!takesMachinePoolWork(input.requesterAccountId, candidate.enrolledMachine)) return false;

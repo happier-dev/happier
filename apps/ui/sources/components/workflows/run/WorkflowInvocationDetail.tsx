@@ -393,7 +393,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     const recoveryDescription = recovery.repairGuidance ?? (choiceOffered ? t('workflows.recovery.keptBody') : undefined);
     // With no choice of its own, a step the Run can replay puts Run again right under its failure: the line then
     // says only why, and the button is the way forward.
-    const runAgainShown = noChoices && usageLimitWait === null && unavailableMachine === null && props.noChoicesNext === 'run_again'
+    const runAgainShown = noChoices && usageLimitWait === null && (unavailableMachine === null || unavailableMachine.gone?.runAgainMakesNew === true) && props.noChoicesNext === 'run_again'
         && props.onRunAgain !== undefined;
     // A failure only a Machine setting can fix leads to that setting; Run again stays beside it, quieter.
     const remedy = noChoices && props.onOpenMachineRemedy !== undefined ? recovery.remedy ?? null : null;

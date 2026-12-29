@@ -627,6 +627,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
         presetContentOverride: z.ZodMiniOptional<typeof ManagedMachinePresetLaunchNameOverrideV1Schema>;
         agentStart: z.ZodMiniOptional<typeof ManagedAcquireStartV1Schema>;
         reuse: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+        workflowRunId: z.ZodMiniOptional<ReturnType<typeof id>>;
         homeFunding: z.ZodMiniOptional<typeof HomeComputerFundingV1Schema>;
         keepReady: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     }, z.core.$strict>,
@@ -640,6 +641,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
     agentStart: z.optional(ManagedAcquireStartV1Schema),
     /** For a Run: the Preset's own free computer, asleep or idle, before a new one; a new one then serves later Runs too. */
     reuse: z.optional(z.literal(true)), homeFunding: z.optional(HomeComputerFundingV1Schema),
+    workflowRunId: z.optional(id()),
     /** Asks the Home to fill its current Pool target, including computers still being created. */
     keepReady: z.optional(z.literal(true)) }),
 ]));

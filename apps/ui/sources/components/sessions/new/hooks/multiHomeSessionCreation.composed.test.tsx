@@ -1244,7 +1244,7 @@ describe('multi-Home Session creation composition', () => {
                 },
             });
             return ManagedMachinePresetV1Schema.parse({ ...preset, revision, owner: { kind: 'account', accountId: scope.accountId },
-                ...(personalEncryptedPreset ? { controller } : {}), contentEncryptionMode: 'e2ee', ...sealed });
+                ...(personalEncryptedPreset ? { controller } : { workflowRunEndEffect: 'delete' }), contentEncryptionMode: 'e2ee', ...sealed });
         };
         let savedPreset = encryptedPreset ? await sealPreset(1, launch.name) : plainPreset;
         const chosenName = 'My controller machine';

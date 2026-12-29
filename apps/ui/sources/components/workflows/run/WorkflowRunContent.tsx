@@ -211,6 +211,8 @@ export type WorkflowRunContentProps = Readonly<{
     computerStart?: string | null;
     /** The hours that a computer made for only this Run uses while it is on (`readWorkflowRunOwnComputerHours`). */
     ownComputerHours?: ManagedMachineIncludedHoursV1 | null;
+    /** A failed Run's computer that is still there because the Run never started on it, with the one step that ends it. */
+    failedStartComputer?: Readonly<{ line: string; action?: Readonly<{ label: string; busy?: boolean; onPress: () => void }> }> | null;
     /** No map can be shown: its content is sealed from this device, or there is none to show. */
     mapUnavailable?: 'locked' | 'absent';
     /** Occurrence-owned delivery recovery and immutable cause/history, within this page's scroll owner. */
@@ -1839,6 +1841,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {failureRecoveryInstruction ? <Text testID={`${testIDPrefix}-failure-next`} style={[styles.provenance, styles.outcomeDetail]}>
                     {failureRecoveryInstruction}
                 </Text> : null}
+                {props.failedStartComputer ? <View style={styles.outcomeStateLine}><SurfaceStateCard testID={`${testIDPrefix}-computer-left`} size="line" lineLayout="notice"
+                    kind={props.failedStartComputer.action ? 'warning' : 'loading'} title={props.failedStartComputer.line}
+                    {...(props.failedStartComputer.action ? { action: { testID: `${testIDPrefix}-computer-left-end`, ...props.failedStartComputer.action } } : {})} /></View> : null}
                 {/* Contact loss is all that is known; resume choices come from
                     the recovery owner once the current state is. */}
                 {props.machineReachable === false && (!props.machineStatus || props.machineStatus.bucket === 'offline') && !isTerminalWorkflowRunState(props.run.state)

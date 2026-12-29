@@ -44,10 +44,12 @@ type WorkflowRunReplayAvailability = Readonly<{
      * the replay would fail the same way: the page's one next step is its reconnect, not a second button.
      */
     machineReachable?: boolean;
+    /** The Run's own computer is gone, and running again makes a new one: there is no reconnect to wait for. */
+    makesNewMachine?: boolean;
 }>;
 
 function canReplayWorkflowRun(params: WorkflowRunReplayAvailability): boolean {
-    return params.testStep === undefined && params.run.machineId !== null && params.machineReachable !== false
+    return params.testStep === undefined && params.run.machineId !== null && (params.machineReachable !== false || params.makesNewMachine === true)
         && params.canEdit && params.hasAcceptedContext
         && !isWorkflowRunStopPending({ ...params.run, cancelRequested: params.cancelRequested });
 }

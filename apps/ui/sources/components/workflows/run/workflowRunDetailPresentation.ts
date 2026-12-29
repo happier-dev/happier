@@ -175,6 +175,9 @@ const FAILURE_REMEDY_BY_REASON_CODE: ReadonlyMap<string, WorkflowFailureRemedy> 
     ['native_check_unsupported', 'review_machine_setup'],
 ]);
 
+/** The provider confirmed the end of this Run's own computer; a new Run gets a new one only where it is placed on a preset. */
+export type WorkflowRunMachineGone = Readonly<{ runAgainMakesNew: boolean }>;
+
 export type WorkflowInvocationRecoveryPresentation = Readonly<{
     /** Opened owner evidence, without attributing a workspace/admission refusal to the Agent. */
     failureCause?: Readonly<{
@@ -201,7 +204,7 @@ export type WorkflowInvocationRecoveryPresentation = Readonly<{
     /** A required manual repair the person completes before starting another attempt. */
     repairGuidance?: string | null;
     /** Connectivity is separate from the recorded failure and exact recovery eligibility. */
-    unavailableMachine?: Readonly<{ name: string; lastSeenAt: number | null; ended?: true }> | null;
+    unavailableMachine?: Readonly<{ name: string; lastSeenAt: number | null; ended?: true; gone?: WorkflowRunMachineGone }> | null;
     canInspectExecution: boolean;
     canReattach: boolean;
     canRetrySameConversation: boolean;
@@ -262,7 +265,7 @@ export function formatWorkflowWorkspaceSourceLabel(
  * with workspace/custody evidence and withholds quota-bound offers while the
  * retained provider limit calls for waiting; mutations still authorize submission.
  */
-export function projectWorkflowInvocationRecovery(params: Readonly<{
+export function projectWorkflowInvocationRecovery(input: Readonly<{
     run: WorkflowRunSummaryV1;
     invocation: WorkflowRunInvocationIndexV1 | null;
     progress: WorkflowProgressEnvelopeV1 | null;
@@ -270,10 +273,12 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
     invocations?: readonly WorkflowRunInvocationIndexV1[];
     invocationHistoryComplete?: boolean;
     recoveryAvailability?: WorkflowInvocationRecoveryAvailabilityV1 | null;
-    machine?: Readonly<{ name: string; reachable: boolean; lastSeenAt?: number | null }>;
+    machine?: Readonly<{ name: string; reachable: boolean; lastSeenAt?: number | null; gone?: WorkflowRunMachineGone }>;
     machineName?: string | null;
     nowMs?: number;
 }>): WorkflowInvocationRecoveryPresentation {
+    // Every one of those offers goes on on this computer; once it is gone there is none left, and no order is placed quietly.
+    const params = input.machine?.gone ? { ...input, recoveryAvailability: null } : input;
     const workspaceUnavailable = params.progress?.reason?.code !== undefined
         && WORKSPACE_UNAVAILABLE_REASON_CODES.has(params.progress.reason.code);
     const descriptor = params.progress?.workspace?.descriptor;
@@ -344,7 +349,7 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
     const unavailableMachine = params.machine?.reachable === false
         ? { name: params.machine.name, lastSeenAt: typeof lastSeenAt === 'number' && Number.isFinite(lastSeenAt) && lastSeenAt > 0
             ? lastSeenAt : null,
-            ...(params.run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1 ? { ended: true as const } : {}) } : null;
+            ...(params.run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1 ? { ended: true as const } : {}), ...(params.machine.gone ? { gone: params.machine.gone } : {}) } : null;
     // A step runs in its Workflow's own Session: the person retries the step or the Run, never restarts that Session.
     const issue = presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: 'unavailable' });
     const deploymentRefusal = reason?.code === 'deployment_unavailable'
@@ -583,7 +588,9 @@ export function resolveWorkflowRecoveryChoices(recovery: WorkflowInvocationRecov
         || (recovery.remainingNotStartedSiblingCount ?? 0) > 0);
     // With nothing to choose yet, the one line saying when choices appear: a usage limit's reset, else the Machine's
     // return. The step's recovery card and the Run page (a phone, or no step open beside it) both read it.
-    const waitLine = !noChoices ? null : recovery.usageLimitWait ?? (recovery.unavailableMachine && !recovery.unavailableMachine.ended
+    const gone = recovery.unavailableMachine?.gone;
+    const waitLine = !noChoices ? null : gone ? t(gone.runAgainMakesNew ? 'cloudComputers.runComputerGone' : 'cloudComputers.runComputerGoneOnly')
+        : recovery.usageLimitWait ?? (recovery.unavailableMachine && !recovery.unavailableMachine.ended
         ? t('workflows.recovery.choicesOnReconnect', { machine: recovery.unavailableMachine.name }) : null);
     return { prepared, reattach, retrySame, retryFresh, retry, replacement, restore, reviewed, another, offered, choiceOffered,
         noChoices, waitLine };

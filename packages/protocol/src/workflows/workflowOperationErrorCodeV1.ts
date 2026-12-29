@@ -20,6 +20,7 @@ export function isWorkflowNotSetUpCodeV1(code: string | null | undefined): boole
     || TEST_INBOX_NOT_SET_UP_CODES_V1.some(inboxCode => inboxCode === code);
 }
 export const WORKFLOW_PR_HEAD_UNAVAILABLE_V1 = 'pull_request_head_unavailable';
+export const WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER = 'placement_preset_managed_by_other_member';
 export const PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE = 'project_files_clone_source_unavailable';
 
 export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
@@ -51,7 +52,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   // This Home has no Broker at all, so it can start no cloud computer for an encrypted Workflow.
   'automation_broker_not_set_up',
   // Another Team member's computer creates the Preset's computers, and it starts no Workflow for this Account by itself.
-  'placement_preset_managed_by_other_member',
+  WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER,
   // The new computer could not reach the Home.
   'home_not_guest_reachable',
   // The Home has no fixed sign-in address for the new computer.

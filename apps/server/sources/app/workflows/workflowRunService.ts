@@ -542,7 +542,8 @@ async function markWorkflowRunChangedTx(
     }
     if (run?.workflowCustodyState !== null && isTerminal) {
         await applyManagedCreationScopeEndInTx(tx, { managedId: run.managedCreationId, accountId,
-            source: { kind: 'run', source: { kind: 'workflow_run', runId } }, endedAt: (run.finishedAt ?? new Date()).getTime() });
+            source: { kind: 'run', source: { kind: 'workflow_run', runId } }, endedAt: (run.finishedAt ?? new Date()).getTime(),
+            cancelled: run.state === 'cancelled', failedBeforeStart: run.state === 'failed' && run.claimedByMachineId === null });
         await invalidateRunFollowDestinationsInTx(tx, { kind: 'workflow_run', runId });
     }
     // The end of an Automation's Run does this for every kind of Run. A stopped one keeps the next waiting until its computer has ended it.
@@ -4583,7 +4584,13 @@ export async function cancelWorkflowRunTx(
             // Stop targets the same Run across claim/progress writes. Unlike
             // replacement/recovery, it does not depend on the viewed content.
             revision: { gte: params.expectedRevision },
-            state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+            OR: [
+                { state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+                ...(!params.cause && !params.machineId ? [{
+                    state: 'failed' as const, claimedByMachineId: null, managedCreationId: { not: null },
+                    assignments: { none: {} },
+                }] : []),
+            ],
         },
         select: {
             ...workflowRunProjectionSelect,
@@ -4594,6 +4601,14 @@ export async function cancelWorkflowRunTx(
         },
     });
     if (!current) throw new WorkflowRunServiceError("currentness_conflict");
+    if (current.state === 'failed') {
+        const ended = await applyManagedCreationScopeEndInTx(tx, {
+            managedId: current.managedCreationId, accountId: params.accountId, endedAt: Date.now(),
+            source: { kind: 'run', source: { kind: 'workflow_run', runId: current.id } }, cancelled: true, onlyWorkflowBirth: true,
+        });
+        if (!ended) throw new WorkflowRunServiceError("currentness_conflict");
+        return { row: current, intent: "cancelled" as const };
+    }
     if (current.cloudJobKind === 'workflow_template') {
         const cancelled = await cancelCloudAutomationRunInTx(tx, {
             runId: params.runId, accountId: params.accountId, now: new Date(),
@@ -4614,6 +4629,10 @@ export async function cancelWorkflowRunTx(
             stoppedByMachineOwner: params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1,
         });
         if (!cancelled) throw new WorkflowRunServiceError("currentness_conflict");
+        if (cancelled.state === 'cancelled') await applyManagedCreationScopeEndInTx(tx, {
+            managedId: current.managedCreationId, accountId: params.accountId, endedAt: Date.now(),
+            source: { kind: 'run', source: { kind: 'workflow_run', runId: current.id } }, cancelled: true, onlyWorkflowBirth: true,
+        });
         return { row: { ...current, ...cancelled }, intent: "cancelled" as const };
     }
     const deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, current);

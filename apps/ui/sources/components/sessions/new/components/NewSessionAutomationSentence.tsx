@@ -11,6 +11,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { MenuRowValue } from '@/components/ui/lists/SelectableRow';
 import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/overlays/FloatingOverlay';
 import { Text } from '@/components/ui/text/Text';
+import { WorkflowRunComputerLine } from '@/components/workflows/presentation/WorkflowRunComputerLine';
 import { useScheduledPresetRule } from '@/components/settings/machines/managed/useScheduledPresetRule';
 import { WorkflowSentenceChip, WorkflowSentenceUnit } from '@/components/workflows/sentence/WorkflowSentenceChip';
 import { workflowSentenceStyles } from '@/components/workflows/sentence/workflowSentenceStyles';
@@ -338,7 +339,8 @@ export function NewSessionAutomationSentence(props: Readonly<{
                     <Text testID={`${testID}-summary`} variant="body" style={styles.summaryRule}
                         accessibilityLiveRegion="polite">{summary}</Text>
                     {!here && refusal === null && complete && controls?.presetPlacement
-                        ? <ScheduledPresetRule testID={`${testID}-scheduled-rule`} placement={controls.presetPlacement} /> : null}
+                        ? <><ScheduledPresetRule testID={`${testID}-scheduled-rule`} placement={controls.presetPlacement} />
+                            <WorkflowRunComputerLine testID={`${testID}-computer-cost`} placement={controls.presetPlacement} /></> : null}
                 </View>
             </View>
         </View>

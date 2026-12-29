@@ -170,6 +170,7 @@ export function buildManagedMachineAcquireInput(
     agentStart?: ManagedAcquireStartV1,
     reuse?: true,
     keepReady?: true,
+    workflowRunId?: string,
 ): ManagedAcquireInputV1 | null {
     const common = {
         ...(draft.archiveEffect && draft.archiveEffect !== 'keep' ? { creationScopeRetention: { effect: draft.archiveEffect } } : {}),
@@ -178,10 +179,11 @@ export function buildManagedMachineAcquireInput(
     };
     if (isDeferredManagedMachineAuthorPresetDraft(draft) && draft.presetOrigin.homeFunding) {
         if (reuse) return null;
-        return { selection: draft.selection, homeFunding: draft.presetOrigin.homeFunding };
+        return { selection: draft.selection, homeFunding: draft.presetOrigin.homeFunding,
+            ...(workflowRunId ? { workflowRunId } : {}) };
     }
     const candidate = isDeferredManagedMachineAuthorPresetDraft(draft)
-        ? { ...common, ...(keepReady ? { keepReady } : {}), selection: draft.selection, controller: draft.presetOrigin.controller,
+        ? { ...common, ...(keepReady ? { keepReady } : {}), ...(workflowRunId ? { workflowRunId } : {}), selection: draft.selection, controller: draft.presetOrigin.controller,
             ...(draft.presetOrigin.retention ? { retention: draft.presetOrigin.retention } : {}),
             ...(draft.presetOrigin.wakeOnAcceptedMessage !== undefined ? { wakeOnAcceptedMessage: draft.presetOrigin.wakeOnAcceptedMessage } : {}),
             presetContentOverride: draft.presetContentOverride }
@@ -278,7 +280,8 @@ export async function settleEarlierManagedCreation(
     execute: FrontDoorActionExecute,
     acquisition: Pick<ManagedMachineAcquisitionDraft, 'requestId' | 'managedId' | 'operation'> & Readonly<{ selection: Readonly<{ homeId: string }> }>,
     context: ManagedMachineReadContext,
-): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'leftover' | 'installation' | 'continues'; managedId: string }>
+    workflowRunId?: string,
+): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'leftover' | 'installation' | 'continues'; managedId: string; machine?: ManagedMachineReadSnapshotV1 }>
     | Readonly<{ kind: 'start'; managedId: string; refused: boolean }>> {
     const { homeId } = acquisition.selection;
     let machine: ManagedMachineReadSnapshotV1 | null;
@@ -292,6 +295,10 @@ export async function settleEarlierManagedCreation(
     }
     if (!machine) return { kind: 'none' };
     const managedId = machine.id;
+    if (workflowRunId !== undefined && machine.workflowRunId === workflowRunId) {
+        if (isManagedMachineGone(machine)) throw new ManagedMachineReadError('managed_not_found');
+        return { kind: 'continues', managedId, machine };
+    }
     if (isManagedMachineGone(machine)) return { kind: 'ended', managedId };
     // Retry removes only a computer that was made for this person.
     const own = (machine.enrollmentAccountId ?? machine.custodianAccountId) === context.expectedAccountId;
@@ -347,6 +354,7 @@ type ManagedMachineCreationRun = Readonly<{
     /** For a Run: the Preset's own free computer before a new one. */
     reuse?: true;
     workflowComputerStart?: true;
+    workflowRunId?: string;
     acquireOnly?: true;
     keepReady?: true;
     reviewEnrolledDelete?: true;
@@ -625,7 +633,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
         const actionId = input.retryInstallation ? 'machines.managed.bootstrap.retry' as const : 'machines.managed.acquire' as const;
         const actionInput = input.retryInstallation && alreadyAdmitted
             ? buildManagedInstallationRetryInput(alreadyAdmitted)
-            : draft && buildManagedMachineAcquireInput(draft, input.agentStart, input.reuse, input.keepReady);
+            : draft && buildManagedMachineAcquireInput(draft, input.agentStart, input.reuse, input.keepReady, input.workflowRunId);
         if (!actionInput) return fail('content_unavailable');
         const accepted = await awaitActionApprovalResult<ManagedAcceptedV1, { kind: 'accepted'; value: ManagedAcceptedV1 }
             | { kind: 'failed'; code: string; diagnosticDetail?: string; failure?: ActionExecuteFailure }>({

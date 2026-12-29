@@ -123,6 +123,8 @@ import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './use
 import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
+import { WorkflowRunComputerLine } from '../presentation/WorkflowRunComputerLine';
+import { readWorkflowRunPresetPlacement } from '../presentation/workflowRunComputer';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
 import { WorkflowStartComputerOffline } from './WorkflowStartComputerOffline';
 import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
@@ -851,7 +853,9 @@ export function WorkflowRunComposer(
   const poolScopes = React.useMemo(() => offersPools && props.serverId ? [{ serverId: props.serverId, machines: scopedPlacementMachines ?? [] }]
     : NO_POOL_SCOPES, [offersPools, props.serverId, scopedPlacementMachines]);
   const pools = useMachinePoolProjections(poolScopes)[0];
-  const settling = visibility.status === 'loading' || (!acceptedRepeat && roleDraft.status === 'loading')
+  // Where every Run makes its own computer, this sheet is the one place that says what that costs before the press.
+  const freshComputer = retained === null ? readWorkflowRunPresetPlacement(copyTarget) : null;
+  const settling = visibility.status === 'loading' || startPlace.presetLoading || (!acceptedRepeat && roleDraft.status === 'loading')
     || (pools !== undefined && !pools.ready && pools.featureStatus !== 'error' && pools.status !== 'error');
   const nothingToChoose = !disabled && retained === null && props.startProblem == null
     && personFields.length === 0
@@ -861,7 +865,8 @@ export function WorkflowRunComposer(
     // The computer and folder are known.
     && (props.startPlacement?.pool != null || (!!props.machineId && !!props.directory?.trim()))
     // What the sheet has to say first: a notice, a further choice, or whose computer this is.
-    && !props.notice && !props.extraActionChips?.length && requesterDisclosure === null;
+    && !props.notice && !props.extraActionChips?.length && requesterDisclosure === null
+    && (freshComputer === null || startPlace.preset !== null && startPlace.preset.workflowRunEndEffect === undefined);
   const openingPressSettled = React.useRef(props.startWhenNothingToChoose !== true || props.choosingTests === true);
   React.useEffect(() => {
     if (openingPressSettled.current || settling) return;
@@ -1433,6 +1438,7 @@ export function WorkflowRunComposer(
             {/* A host's own composer already says it for its draft; after a refused press the refusal says it. */}
             {runsOnMachineId && !composerHosted && !props.pending && !props.startProblem ? <WorkflowStartComputerOffline use="run" testID={`${prefix}-computer-offline`}
               serverId={startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? ''} machineId={runsOnMachineId} /> : null}
+            {freshComputer && !props.pending ? <WorkflowRunComputerLine testID={`${prefix}-computer-cost`} placement={freshComputer} /> : null}
             {copySource ? <WorkflowStartComputerOffline use="copy" testID={`${prefix}-copy-source-offline`}
               serverId={copySource.serverId} machineId={copySource.machineId} /> : null}
             {notice ? (

@@ -1,3 +1,7 @@
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
+import { transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { projectManagedMachine, readManagedAdmissionState } from './managedRows';
@@ -22,7 +26,7 @@ import {
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ManagedMetadataControlAdmissionOutputV1Schema, type ManagedCommittedIdleEvidenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent } from './managedMutations';
+import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent, submitManagedIntent } from './managedMutations';
 import { classifyLayout1SessionCreateThrow } from '@/app/session/create/createFreshBoundLayout1Session';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSessionArchiveRoutes } from '@/app/api/routes/session/registerSessionArchiveRoutes';
@@ -416,7 +420,7 @@ describe('creation scope retention at the real archive owner', () => {
         expect(settled.machine.allocation).toBe(effect === 'delete' ? 'confirmed-absent' : 'bound');
     });
 
-    it('D-h: server admits unused retention sweep (signed idle drain & ended bound session) while rejecting until-delete with permission_denied', async () => {
+    it.each(['retention policy', 'marked Workflow completion'] as const)('uses the controller and signed guest idle evidence for %s', async scenario => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controllerKeys = tweetnacl.sign.keyPair();
         const controller = await db.machine.create({
@@ -557,6 +561,71 @@ describe('creation scope retention at the real archive owner', () => {
                 }),
             };
         };
+
+        if (scenario === 'marked Workflow completion') {
+            const guest = await makeGuest();
+            const runId = randomUUID();
+            const scope = { effect: 'delete' as const, source: { kind: 'run' as const,
+                source: { kind: 'workflow_run' as const, runId } } };
+            const row = await db.managedMachine.create({ data: {
+                homeId, custodianAccountId: custodian.id, enrolledMachineId: guest.machineId,
+                controllerMachineId: controller.id, controllerInstallationId: controllerRef.installationId,
+                admittedActionRequestId: randomUUID(),
+                admittedInput: { enrollmentAccountId: custodian.id, workflowRunId: runId, creationScopeRetention: scope },
+                launch, resource, allocation: 'bound', creationState: 'active', desired: 'start',
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            } });
+            const now = new Date();
+            const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition: {
+                    version: 1, inputs: [],
+                    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+                    blocks: [{ kind: 'step', id: 'step', document: { text: 'Work', references: [], attachments: [] },
+                        input: [], result: { kind: 'text' } }],
+                },
+                context: {
+                    source: { kind: 'inline' }, inputs: {}, machineId: guest.machineId, executionTarget: { kind: 'session' },
+                    workspaceTarget: { project: { machineId: guest.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                    origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+                },
+            });
+            const run = await db.automationRun.create({ data: {
+                id: runId, accountId: custodian.id, originKind: 'direct', causeKind: null, scheduledAt: now, dueAt: now,
+                workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                    mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: custodian.id, runId }, acceptedSnapshot,
+                })),
+                claimedAt: now, startedAt: now, claimedByMachineId: guest.machineId, attempt: 1, state: 'running',
+                managedCreationId: row.id, workflowCustodyState: 'pending', assignments: { create: { machineId: guest.machineId } },
+            } });
+            const account = await db.account.findUniqueOrThrow({ where: { id: custodian.id }, select: automationAccountCurrentnessSelect });
+            const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
+            if (!accountCurrentness) throw new Error('Expected the current Workflow Account');
+            const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: custodian.id, runId },
+                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: randomUUID(), nextSequence: '0',
+                    frontier: { nextBlockOrdinal: 0, paused: false } },
+            }));
+            expect(projectManagedMachine(row).retention).toEqual({ kind: 'until-delete' });
+            await expect(transitionWorkflowRun({
+                accountId: custodian.id, runId, machineId: guest.machineId, parentAttempt: run.attempt,
+                expectedRevision: run.revision, state: 'succeeded', custodyState: 'settled', checkpointEnvelope, accountCurrentness,
+            })).resolves.toMatchObject({ state: 'succeeded' });
+            const ended = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+            expect(projectManagedMachine(ended).creationScopeRetention).toEqual({ ...scope, endedAt: expect.any(Number) });
+            const admitted = await admitManagedPolicy({ custodianAccountId: custodian.id, input: {
+                homeId, managedId: row.id, expectedIntentRevision: ended.intentRevision, requestId: randomUUID(),
+                controller: controllerRef, purpose: { kind: 'retention', evidence: signIdleEvidence(guest, row.id,
+                    { kind: 'idle', since: 1_000, confirmedAt: 61_000 }, ended.intentRevision) },
+            } });
+            expect(admitted.machine).toMatchObject({ desired: 'delete', desiredWhen: 'now', allocation: 'bound' });
+            const currentness = { homeId, managedId: row.id, controller: controllerRef, requestId: admitted.requestId,
+                expectedIntentRevision: admitted.machine.intentRevision };
+            await expect(submitManagedIntent(currentness)).resolves.toMatchObject({ submitted: true });
+            await expect(reportManagedIntent({ ...currentness, result: { kind: 'confirmed' }, observation: {
+                availability: 'absent', storage: 'lost', observedAt: Date.now(),
+            } })).resolves.toMatchObject({ machine: { allocation: 'confirmed-absent' } });
+            return;
+        }
 
         // 1) Enrolled guests: unused (afterMs: 60_000, effect: 'stop') vs until-delete on the same controller.
         const unusedGuest = await makeGuest();

@@ -42,6 +42,26 @@ import { buildCloudComputerOffers, buildCloudComputerReadRow, cloudComputerName 
 import { buildManagedMachineSelectionOffers, managedOneOffEditContinuation, type ManagedMachineConfigurationContinuation, type ManagedMachineDestinationProjection, type ManagedMachineSelectionOffer, type ManagedMachineUse, type ManagedPresetChoice } from './managedMachineSelection';
 
 /** What the "New machine" review needs: the same body whether it stands alone or a host presents it in place. */
+export type WorkflowMachinePresetReview = Readonly<{
+    name: string;
+    funding?: CloudComputerFunding;
+    onSaved: ManagedPresetChoice;
+    renderEndEffect?: (field: Readonly<{
+        value: NonNullable<OpenedManagedMachinePresetV1['workflowRunEndEffect']>;
+        onChange: (effect: NonNullable<OpenedManagedMachinePresetV1['workflowRunEndEffect']>) => void;
+        disabled: boolean;
+        /** What this computer's provider can do then, the usual one first. */
+        effects: readonly NonNullable<OpenedManagedMachinePresetV1['workflowRunEndEffect']>[];
+        /** What a stopped one keeps and costs, from the provider's own billing. */
+        stopMeans: string;
+        /** `false`: it runs on a computer of the person, so nobody bills it. */
+        costs: boolean;
+    }>) => React.ReactNode;
+}>;
+
+/** Written by the Workflow authoring Where once its Run can honor the saved effect. */
+export const WorkflowMachinePresetReviewContext = React.createContext<Pick<WorkflowMachinePresetReview, 'name' | 'renderEndEffect'> | undefined>(undefined);
+
 export type ManagedMachineConfigurationRequest = Readonly<{
     serverId: string;
     preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null;
@@ -49,6 +69,7 @@ export type ManagedMachineConfigurationRequest = Readonly<{
     /** The Account that opened it: the review closes once the Home is bound to another one. */
     accountId: string;
     onUse: ManagedMachineUse;
+    workflowPreset?: WorkflowMachinePresetReview;
     startsSession: boolean;
     /** What the machine is created for: its archive choice names that end, and a schedule follows its preset. */
     creationScope?: ManagedMachineCreationScope;
@@ -101,7 +122,7 @@ type OffersProps = Readonly<{
     allowPrewarm?: boolean;
 }>;
 
-type ManagedMachineConfigureOptions = Readonly<{ creationScope?: ManagedMachineCreationScope; poolId?: string; startsSession?: boolean }>;
+type ManagedMachineConfigureOptions = Readonly<{ creationScope?: ManagedMachineCreationScope; poolId?: string; startsSession?: boolean; funding?: CloudComputerFunding }>;
 
 /**
  * Opens the "New machine" configurator for a preset or a one-off. The modal owns its own lifetime:
@@ -118,9 +139,11 @@ export function useManagedMachineConfigurator(input: Readonly<{
     startsSession?: () => boolean;
     allowPrewarm?: boolean;
     presentConfiguration?: PresentManagedMachineConfiguration;
+    workflowName?: string;
+    renderWorkflowEndEffect?: WorkflowMachinePresetReview['renderEndEffect'];
 }>): (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null,
     options?: ManagedMachineConfigureOptions) => void {
-    const { binding, serverId, initialConfiguration } = input;
+    const { binding, serverId, initialConfiguration, workflowName, renderWorkflowEndEffect } = input;
     const hostScope = React.useContext(ManagedMachineCreationScopeContext);
     // Host handlers are per render; only the Account binding and target identify the configurator.
     const onUse = useEventCallback((...use: Parameters<ManagedMachineUse>) => input.onUse?.(...use));
@@ -134,7 +157,8 @@ export function useManagedMachineConfigurator(input: Readonly<{
         options?: ManagedMachineConfigureOptions) => {
         if (!binding?.isCurrent() || preset && !hasOpenedManagedMachinePresetCreationV1(preset)) return;
         onConfigure();
-        if (choosesPreset) {
+        const workflowPreset = choosesPreset && !preset && workflowName !== undefined && options?.poolId === undefined;
+        if (choosesPreset && !workflowPreset) {
             if (preset) choosePreset(preset);
             return;
         }
@@ -143,7 +167,11 @@ export function useManagedMachineConfigurator(input: Readonly<{
         // Whether a prompt is drafted is read once, as it opens: the review never subscribes to the composer's text.
         const poolId = options?.poolId;
         const request: ManagedMachineConfigurationRequest = {
-            serverId, preset, initialConfiguration, accountId: binding.accountId,
+            serverId, preset, initialConfiguration: workflowPreset ? undefined : initialConfiguration, accountId: binding.accountId,
+            ...(workflowPreset ? { workflowPreset: { name: workflowName, onSaved: choosePreset,
+                ...(options?.funding ? { funding: options.funding } : {}),
+                ...(renderWorkflowEndEffect ? { renderEndEffect: renderWorkflowEndEffect } : {}),
+            } } : {}),
             // The Pool chose this setup, so its creation says so and counts towards the Pool's own maximum.
             onUse: !poolId ? onUse : (draft, useOptions) => onUse(draft.selection.kind === 'preset' && draft.selection.id === preset?.id
                 ? { ...draft, selection: { ...draft.selection, poolId } } as ManagedMachineSelectionDraft : draft, useOptions), startsSession: options?.startsSession ?? (startsSession() === true), allowPrewarm: input.allowPrewarm,
@@ -151,7 +179,7 @@ export function useManagedMachineConfigurator(input: Readonly<{
         };
         if (hostPresents) presentInHost(request);
         else presentManagedOneOffMachineFlow(request);
-    }, [binding, serverId, initialConfiguration, onUse, choosesPreset, choosePreset, onConfigure, startsSession, input.allowPrewarm, hostPresents, presentInHost, hostScope]);
+    }, [binding, serverId, initialConfiguration, onUse, choosesPreset, choosePreset, onConfigure, startsSession, input.allowPrewarm, hostPresents, presentInHost, hostScope, workflowName, renderWorkflowEndEffect]);
 }
 
 /** Mounted only by an open creation-capable picker; Account opt-out precedes every preset read. */
@@ -243,12 +271,14 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
     homeId: string | null | undefined;
     presets: readonly ManagedMachinePresetListEntryV1[] | undefined;
     requestApproval: NonNullable<Parameters<typeof useMachinePresets>[1]>;
+    configureFreshPreset?: (funding: CloudComputerFunding) => void;
 }>) {
     const { binding, homeId, presets, serverId } = input;
     const phone = useDeviceType() === 'phone';
     const { offer, loading: offerLoading, failed, retry, readPending, readFailed } = useCloudComputerOffer(binding);
     const choosesPreset = input.onChoosePreset !== undefined;
-    const running = useRunningCloudComputers(offer?.sources.length ? serverId : null, binding.accountId);
+    const separatesFreshPreset = input.configureFreshPreset !== undefined;
+    const running = useRunningCloudComputers(!separatesFreshPreset && offer?.sources.length ? serverId : null, binding.accountId);
     const router = useRouter();
     const runningNames = useMachineDisplayNamesById(running.map(computer => computer.enrolledMachineId), { serverId });
     const openRunning = useEventCallback((managedId: string) => {
@@ -275,6 +305,10 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
     };
     const choose = useEventCallback(async (funding: CloudComputerFunding, existing: OpenedManagedMachinePresetV1 | null, poolId?: string) => {
         if (making.current || !binding.isCurrent()) return;
+        if (!existing && poolId === undefined && input.configureFreshPreset) {
+            input.configureFreshPreset(funding);
+            return;
+        }
         making.current = true;
         try {
             // Creating the first encrypted Preset requires a key too. Leave the actual rental proof to Start.
@@ -311,7 +345,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
         fireAndForget(choose(funding, preset, poolId), { tag: 'ManagedMachineSelectionOffers.cloudComputer' });
     }, [choose]);
     const read = loading ? 'pending' as const : failed ? 'failed' as const : null;
-    const offers = React.useMemo(() => !homeId ? NO_CLOUD_OFFERS : read ? [buildCloudComputerReadRow(homeId, read, retry)] : buildCloudComputerOffers({ homeId, offer: choosesPreset && offer?.encrypted ? null : offer, compact: phone, presets: presets ?? [],
+    const offers = React.useMemo(() => !homeId ? NO_CLOUD_OFFERS : read ? [buildCloudComputerReadRow(homeId, read, retry)] : buildCloudComputerOffers({ homeId, offer: choosesPreset && offer?.encrypted ? null : offer, separatesFreshPreset, compact: phone, presets: presets ?? [],
         homeName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId), accountId: binding.accountId,
         projectTeamId: project.teamId, running, runningNames, onOpenRunning: openRunning, nowMs: Date.now(),
         partsFor: size => ({
@@ -320,7 +354,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
                 : <MachineSizeColumns size={cloudComputerSizeFacts(size)} metrics={MACHINE_PICKER_METRICS} />,
         }),
         onChoose: choosePreset,
-    }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choosePreset, running, runningNames, openRunning, choosesPreset]);
+    }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choosePreset, running, runningNames, openRunning, choosesPreset, separatesFreshPreset]);
     const poolPresetId = input.poolPresetId;
     const poolOffer = React.useMemo(() => {
         if (!homeId || !poolPresetId || readPending || readFailed) return undefined;
@@ -355,16 +389,19 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
     }] : [], { foregroundOverlay: props.currentUiContextForegroundOverlay, contextKey: scopeKey });
     const onUse: ManagedMachineUse | undefined = props.expectedAccountId === undefined
         ? props.onUse : (draft, options) => props.onUse?.(draft, options, props.serverId);
+    const workflowReview = React.useContext(WorkflowMachinePresetReviewContext);
     const configure = useManagedMachineConfigurator({ serverId: props.serverId, binding,
         initialConfiguration, onUse, onChoosePreset: props.onChoosePreset, onConfigure: props.onConfigure, startsSession: props.startsSession, allowPrewarm: props.allowPrewarm,
-        presentConfiguration: props.presentConfiguration });
+        presentConfiguration: props.presentConfiguration, workflowName: workflowReview?.name, renderWorkflowEndEffect: workflowReview?.renderEndEffect });
     const allOffers = useManagedMachineSelectionOffers({ homeId, binding, serverId: props.serverId,
         presets: presets.presetsByServerId[props.serverId], configure });
     const choosesPreset = props.onChoosePreset !== undefined;
+    const workflowAuthoring = choosesPreset && workflowReview !== undefined;
     const cloud = useCloudComputerSelectionOffers({ ...props, onUse, homeId, presets: presets.presetsByServerId[props.serverId],
-        requestApproval: approval.requestApproval });
-    const offers = React.useMemo(() => [...cloud.offers, ...(choosesPreset ? allOffers.filter(offer => offer.kind === 'preset') : allOffers)],
-        [allOffers, choosesPreset, cloud.offers]);
+        requestApproval: approval.requestApproval,
+        ...(workflowAuthoring ? { configureFreshPreset: funding => configure(null, { funding }) } : {}) });
+    const offers = React.useMemo(() => [...cloud.offers, ...(choosesPreset && !workflowAuthoring ? allOffers.filter(offer => offer.kind === 'preset') : allOffers)],
+        [allOffers, choosesPreset, workflowAuthoring, cloud.offers]);
     React.useEffect(() => { props.onOffers(props.serverId, offers, {
         state: !binding?.isCurrent() || cloud.loading || state?.loading !== false || !!state?.error ? 'pending' : 'available', rowCount: offers.length,
     }, cloud.poolOffer); }, [offers, binding, cloud.loading, cloud.poolOffer, state?.loading, state?.error, props.serverId, props.onOffers]);

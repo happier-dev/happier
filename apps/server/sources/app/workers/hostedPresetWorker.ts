@@ -1,3 +1,4 @@
+import { WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { isManagedProviderResourceObservationAuthoritativeV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { Prisma } from '@prisma/client';
 import { DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
@@ -9,7 +10,7 @@ import {
     runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision, startEnrolledHostedGuest,
 } from './hostedMachineProviderEffectHost';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
-import { isFundedHostedMachine, isHostedBootstrapLoginRetirement, NEVER_REPORTED_MACHINE, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readHostedCredentialRef, type HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
+import { projectManagedEffectiveRetention, isFundedHostedMachine, isHostedBootstrapLoginRetirement, NEVER_REPORTED_MACHINE, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readHostedCredentialRef, type HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import {
@@ -67,7 +68,7 @@ import {
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
-import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
+import { createHostedMachineMaterializer, readDeclaredHostedRetentionForProvider, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { retireHostedBootstrapLogin } from './hostedBootstrapLogin';
 import { findHostedGuestUpdate, startHostedGuest, updateHostedGuest } from './hostedGuestUpdate';
 import { openHostedServerGuest, readHostedHomeAddress, readHostedHomeConnectionDescriptor } from './hostedServerGuest';
@@ -104,7 +105,7 @@ type HostedReadyRunGrant = MachineAutomationRunSecretGrantV1 & { originProof?: u
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
-import { RetentionV1Schema, type RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
+import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import {
     MachineProvisionerObservationV1Schema,
@@ -153,6 +154,8 @@ const DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES = new Set<ManagedMachine
     'team_compute_policy_excluded',
     'account_mode_mismatch',
     'acquisition_disabled',
+    'native_intent_unsupported',
+    WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER,
     'cloud_runs_required',
     'preset_not_found',
     'preset_archived',
@@ -184,6 +187,7 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
                     { desired: 'start' },
                     { desired: 'resume', observation: jsonPathEquals(['power'], 'running') },
                     { desired: 'stop', retention: jsonPathEquals(['effect'], 'delete') },
+                    { desired: 'stop', admittedInput: jsonPathEquals(['creationScopeRetention', 'effect'], 'delete') },
                     { desired: 'stop', launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') },
                     { desired: 'stop', admittedInput: jsonPathEquals(['homeFunding', 'kind'], 'home') },
                     { desired: 'stop', admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'funding', 'kind'], 'home') },
@@ -453,6 +457,8 @@ async function reapHostedPresetOrphans(input: Readonly<{
         }
         await Promise.all(eligible.map(async row => {
             if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
+            if (readManagedAdmissionState(row.admittedInput).workflowRunId
+                && row.creationState !== 'canceled' && row.desired !== 'delete') return;
             if (row.allocation === 'may-exist' && input.activeRunIds?.has(row.admittedActionRequestId)) {
                 // Its create call may still be under way, so "not found" doesn't mean yet that there is no computer.
                 const tryAt = endedAt().getTime() + input.retryDelayMs;
@@ -713,12 +719,6 @@ async function readDeclaredHostedRetention(row: Parameters<typeof readHostedNati
     return readDeclaredHostedRetentionForProvider((await readHostedNativeTarget(row))?.provider);
 }
 
-async function readDeclaredHostedRetentionForProvider(provider: NonNullable<Awaited<ReturnType<typeof readHostedNativeTarget>>>['provider'] | undefined) {
-    const key = provider && readHostedMachineProvisionerTargetKey(provider.pluginId, provider.localId);
-    if (!key) return undefined;
-    const { localId, load } = hostedMachineProvisionerTargets[key]!;
-    return (await load()).PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === localId)?.retention;
-}
 
 /** Some providers can only delete a computer, so ending its start leaves it to the time the preset gives it. */
 async function canStopHostedMachine(row: Parameters<typeof readHostedNativeTarget>[0]): Promise<boolean> {
@@ -874,7 +874,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             // Whatever a person has done to it since that Run makes it theirs to stop.
             if (!isFunded && !admission.homeCreation && admission.currentAdmission === undefined && row.desired === 'start'
                 && !input.activeRunIds?.has(row.admittedActionRequestId) && isNeverReportedMachine(row.enrolledMachine)
-                && !isManagedMachineObservedAsleep(row) && isRecord(row.retention) && row.retention.kind === 'until-delete') {
+                && !isManagedMachineObservedAsleep(row) && projectManagedEffectiveRetention(row, admission).kind === 'until-delete') {
                 firstSetupRuns.set(row.id, row.admittedActionRequestId);
             }
             if (isFunded) fundedAccountIds.push(row.custodianAccountId);
@@ -962,9 +962,11 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const lapseState = isFunded && !lease?.teamId ? lapseByAccountId?.get(row.custodianAccountId) : undefined;
                 const machine = row.enrolledMachine;
                 // A person waits for a Run on it. Keeping it says nothing about how long they wait for a Happier that doesn't answer.
-                const retention: RetentionV1 = !isFunded && !machine.active && !isNeverReportedMachine(machine)
+                const endedScope = admission.creationScopeRetention?.endedAt !== undefined;
+                const retention: RetentionV1 = !endedScope && !isFunded && !machine.active && !isNeverReportedMachine(machine)
                     && admission.homeCreation?.pending && readHeldRunStart(admission.homeCreation.agentStart)
-                    ? { kind: 'unused', afterMs: 0, effect: 'stop' } : RetentionV1Schema.parse(row.retention);
+                    ? { kind: 'unused', afterMs: 0, effect: 'stop' } : projectManagedEffectiveRetention(row, admission);
+                const deletesEndedScope = endedScope && retention.kind === 'unused' && retention.effect === 'delete';
                 // Nothing to stop yet: the Run that claimed this stopped computer is starting it. It can report in before that
                 // start is recorded, and how long it was idle before says nothing about this Run.
                 if (startingRunIds.has(row.admittedActionRequestId)
@@ -1028,7 +1030,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         // A Start whose answer never came still holds hours, and the computer may be on.
                         || (isFunded && lease?.status === 'reserved'))) {
                     decision = { kind: 'stop', ...(isFunded ? { deleteAt: hostedLifecycle?.deleteAt ?? leaseNow + HOSTED_SANDBOX_DELETE_AFTER_MS } : {}) };
-                } else if (isFunded && (row.desired === 'stop' || lapseState?.lapsed)) {
+                } else if (isFunded && (row.desired === 'stop' || lapseState?.lapsed)
+                    && !(deletesEndedScope && row.desired === 'stop' && isManagedMachineObservedAsleep(row))) {
                     const lapsedAt = lapseState?.lapsed ? hostedLifecycle?.lapsedAt ?? lapseState.lapsedAt.getTime() : undefined;
                     const observedAt = (row.observation as { observedAt?: unknown } | null)?.observedAt;
                     const stoppedAt = hostedLifecycle?.stoppedAt
@@ -1490,7 +1493,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     input.guestUpdates.running.delete(row.id);
                     const quietSince = row.enrolledMachine?.managedActivityIdleSince?.getTime();
                     const heldUntil = leaseByManagedId?.get(row.id)?.expiresAt.getTime();
-                    if (stopReason === 'quiet' && !updating && quietSince !== undefined && RetentionV1Schema.parse(row.retention).kind === 'unused'
+                    if (stopReason === 'quiet' && !updating && quietSince !== undefined && projectManagedEffectiveRetention(row).kind === 'unused'
                         && (!isFunded || heldUntil !== undefined && heldUntil - leaseNow > 2 * presenceTimeoutMs)) {
                         input.changePower(row.enrolledMachineId!, async () => {
                             if (!await updateQuietGuest(row, quietSince)) await stop();
@@ -1863,7 +1866,7 @@ export function startHostedPresetWorker(options: Readonly<{
         return changing;
     }
 
-    /** Every way to notice a missing computer ends here: it is recorded as deleted, and a Run that waited for it gets another. */
+    /** Record the provider's confirmed absence and wake the Run that waited for the computer. */
     async function settleIfGone(error: unknown, signal = controller.signal): Promise<boolean> {
         if (!(error instanceof HostedMachineGoneError) || signal.aborted) return false;
         try {
@@ -1999,7 +2002,7 @@ export function startHostedPresetWorker(options: Readonly<{
     }
 
     function isSilentTooLong(row: StoredManagedMachine & Readonly<{ enrolledMachine: Readonly<{ lastActiveAt: Date }> | null }>): boolean {
-        const kept = RetentionV1Schema.parse(row.retention);
+        const kept = projectManagedEffectiveRetention(row);
         const retention = row.enrolledMachineId ? { kind: 'unused', afterMs: 0, effect: 'stop' } as const
             // Keeping it until deleted is a promise about a computer someone uses. Nobody ever got this one.
             : kept.kind === 'until-delete' ? { kind: 'unused', afterMs: DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, effect: 'delete' } as const : kept;
@@ -2035,7 +2038,8 @@ export function startHostedPresetWorker(options: Readonly<{
         const settled = await inTx(async tx => {
             if (!await settleInTx(tx)) return false;
             // Somebody's own Stop needs no reason. A computer changed meanwhile is looked at again: nobody else would turn it off.
-            if (machineId && unheard.desired === 'start' && !await withdrawHostedStartInTx(tx, unheard, errorCode)) throw new ManagedMachineError('intent_changed');
+            if (machineId && unheard.desired === 'start' && !readManagedAdmissionState(unheard.admittedInput).workflowRunId
+                && !await withdrawHostedStartInTx(tx, unheard, errorCode)) throw new ManagedMachineError('intent_changed');
             return true;
         });
         if (settled && machineId) wake({ kind: 'machine', machineId });
@@ -2324,6 +2328,7 @@ export function startHostedPresetWorker(options: Readonly<{
 
     async function processJob(homeId: string, candidate: Candidate, signal: AbortSignal): Promise<void> {
         let managedId: string | undefined;
+        let ownsWorkflowComputer = false;
         /** The retries of a waiting Run write only when what it waits for changed. */
         const setWait = async (errorCode: typeof WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 | null): Promise<void> => {
             if (candidate.errorCode === errorCode) return;
@@ -2334,9 +2339,9 @@ export function startHostedPresetWorker(options: Readonly<{
             const { job, reusableCandidate, claimed } = await inTx(async tx => {
                 const issuedJob = await issueHostedPresetControllerJobCapabilityInTx(tx, {
                     homeId, requesterAccountId: candidate.requesterAccountId,
-                    requestId: candidate.runId, presetId: candidate.presetId, poolId: candidate.poolId,
+                    requestId: candidate.runId, presetId: candidate.presetId, poolId: candidate.poolId, workflowRun: true,
                 });
-                const reusable = issuedJob.hostedEscrowArmingGrantId || issuedJob.privateProvision ? null
+                const reusable = issuedJob.workflowComputer || issuedJob.hostedEscrowArmingGrantId || issuedJob.privateProvision ? null
                     : await findReusableHostedPresetMachineCandidateInTx(tx, {
                         homeId,
                         requesterAccountId: candidate.requesterAccountId,
@@ -2352,10 +2357,11 @@ export function startHostedPresetWorker(options: Readonly<{
                     }) : null;
                 return { job: issuedJob, reusableCandidate: reusable, claimed: claim };
             });
+            ownsWorkflowComputer = job.workflowComputer !== undefined;
             // One that is still shutting down goes off first: started now, it would go off under this Run.
             if (claimed) await powering.get(claimed.enrolledMachineId);
             if (signal.aborted) return;
-            if (!reusableCandidate && !job.hostedEscrowArmingGrantId && !job.privateProvision && await waitsForSilentComputer({
+            if (!reusableCandidate && !job.workflowComputer && !job.hostedEscrowArmingGrantId && !job.privateProvision && await waitsForSilentComputer({
                 homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId, poolId: candidate.poolId, runId: candidate.runId })) {
                 retryPending = true;
                 scheduleRecovery();
@@ -2483,6 +2489,9 @@ export function startHostedPresetWorker(options: Readonly<{
                 throw error;
             });
             managedId = admitted.machine.id;
+            if (ownsWorkflowComputer && admitted.machine.allocation === 'confirmed-absent') {
+                throw new ManagedMachineNativeRefusal('resource_absent');
+            }
             await setWait(null);
             if (signal.aborted) return;
             if (job.privateProvision) {
@@ -2604,10 +2613,10 @@ export function startHostedPresetWorker(options: Readonly<{
         } catch (error) {
             if (signal.aborted) return;
             onError(error);
-            // One computer less each time, so this ends at a free one or a new one.
-            if (await settleIfGone(error)) return await processJob(homeId, candidate, signal);
-            // Still being deleted at the provider: the Run was let go already and looks again after that.
-            let errorCode = error instanceof HostedMachineGoneError ? undefined : readHostedCreationRefusalCode(error);
+            const gone = await settleIfGone(error);
+            if (gone && !ownsWorkflowComputer) return await processJob(homeId, candidate, signal);
+            let errorCode = gone ? 'resource_absent'
+                : error instanceof HostedMachineGoneError ? undefined : readHostedCreationRefusalCode(error);
             const unheard = managedId ? await readNeverConnected(managedId, candidate.runId) : null;
             if (!errorCode && unheard?.overdue) errorCode = readOverdueCode(unheard, error);
             if (errorCode) {

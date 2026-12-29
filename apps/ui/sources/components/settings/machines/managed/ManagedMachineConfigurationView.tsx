@@ -65,7 +65,7 @@ import { getPreferredLanguage, t } from '@/text';
 import { useManagedConfigurationProvisioners } from './useManagedProvisioners';
 import { useManagedMachineAccountSettings } from './useManagedMachineAccountSettings';
 import { isPresetManagedBySomebodyElse, useGetsFullAccessDespiteRestricted } from './cloudMachineDefaultAccess';
-import { describeManagedProvisionerFailure, ManagedPresetMark, MANAGED_PROVISIONER_MARK_SIZE, ManagedProvisionerRepairFailureNotice, useManagedProvisionerPresentation, projectManagedPresetProvisioner, type ManagedProvisionerRepairFailure } from './useManagedProvisionerPresentation';
+import { CloudComputerMark, describeManagedProvisionerFailure, ManagedPresetMark, MANAGED_PROVISIONER_MARK_SIZE, ManagedProvisionerRepairFailureNotice, useManagedProvisionerPresentation, projectManagedPresetProvisioner, type ManagedProvisionerRepairFailure } from './useManagedProvisionerPresentation';
 import { createPluginSurfaceActionFailure } from '@/components/plugins/surfaces/actionFailure';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useManagedProvisionerOptionsInput } from './useManagedProvisionerOptionsInput';
@@ -112,7 +112,12 @@ import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
     managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorStoredChoices, managedConfiguratorFieldDimension, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
     managedConfiguratorRefusedSelectorPath, isBlankInput, type ManagedConfiguratorDimension, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
-import { describeKeepCosts, describeRetentionConsequence, describeRetainedWorkspaceComputer, describeScheduledPresetRule, isLeftToItsPerson, offeredRetentionEffects, withoutDeleteDefaults } from './managedRetentionPresentation';
+import { cloudComputerDisclosure } from '@/components/sessions/new/components/machineSelection/cloudComputerOffers';
+import { describeCloudComputerHours } from './cloudComputerPresentation';
+import { cloudComputerSizeText } from './managedSizePresentation';
+import { useCloudComputerOffer } from './useCloudComputerOffer';
+import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
+import { describeKeepCosts, describeRetentionConsequence, describeRetainedWorkspaceComputer, describeScheduledPresetRule, describeArchiveChoiceConsequence, describeStopDeletion, isLeftToItsPerson, offeredRetentionEffects, offeredWorkflowRunEndEffects, withoutDeleteDefaults, type WorkflowRunEndEffect } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
 import { countryName } from './managedMachineDisplay';
 import { formatProviderAmount, formatPriceUnit, presentManagedCost } from '@/components/ui/presentation/providerCostPresentation';
@@ -186,6 +191,7 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
      * a session", which uses the machine and asks the composer's own Send to run (`{ send: true }`).
      */
     startsSession?: boolean;
+    workflowPreset?: import('@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers').WorkflowMachinePresetReview;
     /**
      * What a composer's Use creates the machine for, so its archive choice names that end (a Workflow's task). A schedule
      * keeps no rule of its own: its review says the preset's instead of offering a choice.
@@ -281,6 +287,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const approvalHandler = React.useRef<(registration: ActionApprovalRegistration) => void>(() => {});
     const onApprovalPending = React.useCallback((registration: ActionApprovalRegistration) => approvalHandler.current(registration), []);
     const router = useRouter();
+    const workflowPreset = props.workflowPreset;
+    const workflowFunding = workflowPreset?.funding;
+    const [workflowEffect, setWorkflowEffect] = React.useState<WorkflowRunEndEffect>('delete');
+    const [fundedWorkflowName, setFundedWorkflowName] = React.useState(workflowPreset?.name ?? '');
     const compact = useViewportClass() === 'compact';
     const machineListSettled = useIsMachineListSettled(props.serverId);
     const [draft, setDraft] = React.useState<ManagedConfiguratorDraft | null>(null);
@@ -348,7 +358,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const catalog = useManagedConfigurationProvisioners({ serverId: props.serverId, provisionerKey: props.provisioner,
         catalogContributionKey: props.provisioner, onApprovalPending,
         presetOnly: props.presetOnly === true, standalone: !props.presetOnly && !props.presetId, pooled: pooledDraft,
-        enabled: !setupOnlyEdit && !delegatedPreset && (!props.presetId || !!creationPreset),
+        enabled: !workflowFunding && !setupOnlyEdit && !delegatedPreset && (!props.presetId || !!creationPreset),
         controllerCandidate, controllerIsNamed: scope.controllerIsNamed });
     const { accountAcquire, accountHost, hostAvailability, presetReads, requestedController, catalogController, catalogPlacementAvailable,
         provisioner: catalogProvisioner } = catalog;
@@ -725,7 +735,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const initial = homeRunsPreset && !props.initialController ? undefined : props.presetOnly ? requestedController : catalogController;
         setDraft(current => current ?? createManagedConfiguratorDraft({ provisioner, controller: initial,
             // A new preset started from a Store door has no name yet: it takes the provider's, as Add does.
-            name: props.initialName || continuation?.draft.name || title,
+            name: props.workflowPreset?.name ?? (props.initialName || continuation?.draft.name || title),
             ...(props.initialCredentials?.length ? { credentials: props.initialCredentials } : {}),
             optionsSelectors: props.initialOptionsSelectors, enrollmentIdentity: props.initialEnrollmentIdentity,
             ...(continuation ? { setup: continuationSeed, preparation: continuation.draft.preparation } : {}) }));
@@ -733,7 +743,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             continuationEntered.current = true;
             if (continuationSetup?.ok === false) setError('machine_setup_conflict', 'save');
         }
-    }, [props.presetOnly, homeRunsPreset, homeRunsPresetPending, props.initialController, presetQuery.sameScope, requestedController, catalogController, catalogPlacementAvailable, catalog.placementPending, accountHostPending, accountHostUnreadable, props.presetId, props.initialOptionsSelectors, props.initialEnrollmentIdentity, props.initialName, props.initialCredentials, provisioner, title, continuation, continuationSeed, continuationSetup, setError]);
+    }, [props.presetOnly, homeRunsPreset, homeRunsPresetPending, props.initialController, presetQuery.sameScope, requestedController, catalogController, catalogPlacementAvailable, catalog.placementPending, accountHostPending, accountHostUnreadable, props.presetId, props.initialOptionsSelectors, props.initialEnrollmentIdentity, props.initialName, props.workflowPreset?.name, props.initialCredentials, provisioner, title, continuation, continuationSeed, continuationSetup, setError]);
     React.useEffect(() => {
         const base = preset;
         if (!presetQuery.sameScope || hasDraft || !hasOpenedManagedMachinePresetCreationV1(base) || !provisioner || teamDenied) return;
@@ -985,6 +995,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const controllerSentence = !pooledDraft ? controllerName : poolName ? t('machinePresets.controllerPoolIn', { pool: poolName })
         : t('machinePresets.controllerPoolInUnnamed');
     const activeBinding = catalog.binding;
+    const fundedOffer = useCloudComputerOffer(activeBinding, { enabled: workflowFunding !== undefined });
+    const fundedHoursHeld = useCloudComputerHoldsHours(props.serverId, activeBinding?.accountId, workflowFunding ?? null);
     const repairTarget = catalogCurrent && activeBinding && catalogProvisioner && (catalogController || accountAcquire)
         ? { binding: activeBinding, controller: catalogController, occurrenceId: catalogProvisioner.occurrenceId } : undefined;
     const currentRepairTarget = React.useRef(repairTarget);
@@ -1065,9 +1077,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : !(teamId || preset?.owner.kind === 'team') || !!draft?.controller;
     const isolationPlacementUnavailable = props.presetFor === 'isolation' && presetLaunch !== null
         && (!catalogProvisioner || readMachineProvisionerSessionPlacementV1(catalogProvisioner.descriptor, presetLaunch.choices)?.kind !== 'controller-local');
-    const maySave = !!saveLaunch && saveTargetAvailable && !isolationPlacementUnavailable
-        && (props.presetOnly ? catalogCurrent : draft?.optionsSelectorsEdited !== true && (draft?.optionsSelectors === undefined || selectors !== null))
-        && !!activeBinding?.isCurrent() && teamWritable && !busy;
+    const maySave = !!activeBinding?.isCurrent() && !busy && (workflowFunding
+        ? !!fundedWorkflowName.trim() && !!presetClient
+        : !!saveLaunch && saveTargetAvailable && !isolationPlacementUnavailable && teamWritable
+            && (props.presetOnly ? catalogCurrent : draft?.optionsSelectorsEdited !== true && (draft?.optionsSelectors === undefined || selectors !== null)));
     // Why Save is off, in the words Create uses; only who may write the Preset is Save's alone.
     const authoringUnavailableReason = !props.presetOnly ? null : busy ? t('common.loading')
         : !activeBinding?.isCurrent() || !catalogCurrent ? t('common.unavailable')
@@ -1079,7 +1092,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : t(team.kind === 'bound' && team.state.kind === 'unavailable' ? 'common.unavailable' : 'common.loading'));
     // Only the person's own preset, which no machine or pool of theirs creates from, can run from the Home.
     // On the creation step that is the preset "Also save as a preset" makes, where no machine of theirs creates.
-    const cloudRunsAccount = (props.presetOnly ? !draft?.controller : flowSavesPreset && accountAcquire && !!props.flowHeading)
+    const cloudRunsAccount = !workflowPreset && (props.presetOnly ? !draft?.controller : flowSavesPreset && accountAcquire && !!props.flowHeading)
         && draft && !pooledDraft && !teamId && preset?.owner.kind !== 'team'
         ? readHomeRunnableProviderAccount(draft.provisioner.contribution, draft.credentials, hostedMode) : null;
     const savedCloudRunsAccount = preset?.launch ? readHomeRunnableProviderAccount(preset.launch.provider, preset.launch.credentials, hostedMode) : null;
@@ -1107,6 +1120,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         if (value.kind === 'saved') {
             const savedPreset = { id: value.preset.id, name: value.preset.name, serverId: activeBinding.serverId };
             setError(null);
+            if (workflowPreset) return;
             if (continuation) {
                 continuation.onReturn(savedPreset);
                 return;
@@ -1145,8 +1159,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             if (isCurrent()) setRepairFailure({ target, outcome: createPluginSurfaceActionFailure('unavailable', 'unavailable') });
         } }
     };
+    // A provider that can't stop it doesn't offer that, and what isn't offered is never saved.
+    const runEndEffects = offeredWorkflowRunEndEffects(workflowFunding ? 'home' : retentionCapabilities?.supportedIntents ?? []);
+    const runEndEffect = runEndEffects.includes(workflowEffect) ? workflowEffect : runEndEffects[0]!;
     const save = async (then?: (saved: OpenedManagedMachinePresetV1) => void) => {
-        if (!saveLaunch || !catalog.homeId || !activeBinding?.isCurrent() || !presetClient || !maySave) return;
+        if (!catalog.homeId || !activeBinding?.isCurrent() || !presetClient || !maySave) return;
+        if (workflowFunding && workflowPreset) {
+            await submitDraft({ name: fundedWorkflowName.trim(), funding: workflowFunding, workflowRunEndEffect: runEndEffect }, workflowPreset.onSaved);
+            return;
+        }
+        if (!saveLaunch) return;
         let cloudRunsPin = cloudRuns ? savedCloudRuns : null;
         if (cloudRunsAsked && cloudRunsAccount) {
             setBusy(then ? 'creating' : true); setError(null); setCloudRunsFailure(null);
@@ -1161,7 +1183,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         // Preserve the saved launch name on a choices-only edit. The explicit Rename control still updates both names.
         const base = props.presetOnly ? preset : null;
         const existingLaunchName = base?.name === saveLaunch.name ? base.launch?.name : undefined;
-        const saveDraft: MachinePresetEditDraft = { name: saveLaunch.name, setup: draft?.setup, preparation: draft?.preparation,
+        const saveDraft: MachinePresetEditDraft = { name: saveLaunch.name, setup: draft?.setup, ...(workflowPreset
+                ? { workflowRunEndEffect: runEndEffect } : { preparation: draft?.preparation }),
             ...((props.presetOnly || cloudRunsAccount) && cloudRunsPin ? { hostedProviderSecretRef: cloudRunsPin } : {}),
             creation: { launch: existingLaunchName === undefined ? saveLaunch : { ...saveLaunch, name: existingLaunchName },
                 ...(draft?.controllerPoolId ? { controllerPoolId: draft.controllerPoolId }
@@ -1170,7 +1193,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 ...((draft?.override?.wakeOnAcceptedMessage ?? draft?.preset?.wakeOnAcceptedMessage) !== undefined
                     ? { wakeOnAcceptedMessage: draft?.override?.wakeOnAcceptedMessage ?? draft?.preset?.wakeOnAcceptedMessage } : {}),
                 ...(limit ? { simultaneousLimit: { maximum: limit } } : {}) } };
-        await submitDraft(saveDraft, then);
+        await submitDraft(saveDraft, workflowPreset?.onSaved ?? then);
     };
     // The one Save: the edited draft goes to the existing Preset CRUD owner (update of this preset, or a new one).
     const submitDraft = async (saveDraft: MachinePresetEditDraft, then?: (saved: OpenedManagedMachinePresetV1) => void) => {
@@ -1200,7 +1223,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             }, { ...callbacks, preset: currentPreset })
             : await presetClient.saveDraft({ draft: savedDraft, ...(currentPreset ? { preset: currentPreset }
                 : then && flowSavedPreset.current ? { preset: flowSavedPreset.current }
-                    : { id: randomUUID(), owner: teamId ? { kind: 'team' as const, teamId }
+                    : { id: randomUUID(), owner: !workflowPreset && teamId ? { kind: 'team' as const, teamId }
                         : { kind: 'account' as const, accountId: activeBinding.accountId } }) }, callbacks);
         if (!abort.signal.aborted) { if (result.kind === 'succeeded') completed(result.value); else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail, result.failure); }
         } catch { if (!abort.signal.aborted) failed('unavailable', 'save'); }
@@ -1413,6 +1436,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const keepAs = <T extends NonNullable<typeof defaultPolicy | typeof facts>>(policy: T, inherited: boolean): T => (flowSavesPreset ? createsFromSavedPreset : cloudRuns)
         ? { ...policy, retention: resolveHomeMadeMachineRetentionV1(inherited ? undefined : policy.retention, preset?.stopWhenQuiet) } : policy;
     const receiptAtHome = homeManages || homeCreates || cloudRunsStartAccount !== null || (flowSavesPreset && createsFromSavedPreset);
+    const endBilling = { ...(receiptFacts?.billing ?? billing ?? { location: 'unknown' as const, stoppedBilling: 'unknown' as const }), provider: title };
     const receipt: ManagedReceiptModel = {
         ...(receiptFacts ? buildManagedConfigurationReceipt({ caption: receiptCaption, launch: receiptFacts.launch, reviewedFacts: receiptFacts, providerTitle: title, controllerName: receiptAtHome ? homeName : delegatedPreset || pooledDraft ? controllerName : knownControllerName, homeName, mark: receiptMark, localized,
             ...(draft?.preset && presentation.descriptor ? { savedLaunchPresentation: {
@@ -1462,8 +1486,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             canWake: retentionCapabilities !== undefined && isMachineRetainedWakeEligibleV1({ kind: 'until-delete' }, retentionCapabilities),
             costs: describeKeepCosts(receiptFacts?.prices),
             consequence: retention => describeRetentionConsequence(retention, {
-                ...(receiptFacts?.billing ?? billing ?? { location: 'unknown', stoppedBilling: 'unknown' }),
-                provider: title, leftToItsPerson, workspaceComputer: describeRetainedWorkspaceComputer(
+                ...endBilling, leftToItsPerson, workspaceComputer: describeRetainedWorkspaceComputer(
                     { controller: receiptController }, retentionCapabilities, () => knownControllerName),
             }),
             onChange: policy => editDraft(current => current ? { ...current, override: policy } : current),
@@ -1477,13 +1500,13 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             testID: 'managed-config.flow.try-again',
             // A refused read sent nothing; only a refused Start leaves a message unsent.
             ...(props.startsSession && flowFailure.during !== 'read' ? { footnote: t('managedOneOff.messageNotSent') } : {}) }
-        : { label: reviewsSetup ? t('managedMachines.receipt.reviewAndCreate')
+        : { label: workflowPreset ? t('common.use') : reviewsSetup ? t('managedMachines.receipt.reviewAndCreate')
             : props.flowHeading && !props.presetOnly ? flowPrimaryLabel
             : props.presetOnly ? t('common.save') : props.onUse && !props.createOnUse ? props.startsSession && !(canPrewarm && prewarm) ? t('managedMachines.receipt.createAndStart') : t('common.use') : provisioner?.descriptor.kindTitle
             ? t('managedMachines.receipt.createKind', { kind: localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) }) : t('managedMachines.add.create'),
             onPress: () => { if (props.presetOnly) void save(); else if (reviewsSetup) openCreationReview(); else start(); },
             // Ticked, "Also save as a preset" is part of what Start does: Start waits until the preset can be saved too.
-            disabled: props.presetOnly ? !maySave : !mayCreate || flowSavesPreset && !maySave, loading: busy, testID: props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
+            disabled: props.presetOnly ? !maySave : !mayCreate || flowSavesPreset && !maySave, loading: busy, testID: workflowPreset || props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
             // Why the action is off, or who bills, under the action that starts the billing.
             ...(props.presetOnly ? saveUnavailableReason ? { footnote: saveUnavailableReason } : {}
                 // The step itself says it needs one of your machines; the footer doesn't say it again.
@@ -1688,6 +1711,21 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 }} />
                 : error ? null : <ItemGroup surface="none"><SurfaceStateCard kind="loading" size="line" title={t('machinePresets.loading')}
                     testID="managed-config.preset-loading" /></ItemGroup>}
+        </ManagedMachineConfigurator>;
+    }
+    if (workflowFunding && workflowPreset) {
+        const name = fundedWorkflowName;
+        return <ManagedMachineConfigurator title={name} mark={null} compact={compact} testID="managed-config" sheetFooter={props.sheetFooter}
+            flowStep={!!props.flowHeading} receiptIsBody summary={{ value: '', unit: '', spec: '' }}
+            receipt={{ caption: '', name: t('cloudComputers.title'), mark: <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.receipt} />,
+                spec: cloudComputerSizeText(workflowFunding.size), facts: describeCloudComputerHours(workflowFunding, fundedOffer, fundedHoursHeld), cost: null, primary: { label: t('common.use'), testID: 'managed-config.use',
+                disabled: !maySave, loading: busy, onPress: () => { void save(); } } }}>
+            <ManagedFlowNameField value={name} onChange={setFundedWorkflowName} disabled={busy} />
+            {workflowPreset.renderEndEffect?.({ value: runEndEffect, onChange: setWorkflowEffect, disabled: busy, effects: runEndEffects,
+                stopMeans: describeStopDeletion(undefined, { deleteAt: null }) ?? '', costs: true })}
+            <ManagedFlowFactLine testID="managed-config.operator" text={cloudComputerDisclosure({ home: homeName, encrypted: false, place: 'picker', several: true })} />
+            {approval.approvalId ? <ManagedConfigurationApprovalNotice approvalId={approval.approvalId} serverId={props.serverId} /> : null}
+            {errorNotice}
         </ManagedMachineConfigurator>;
     }
     if (!presetQuery.sameScope || !provisioner) {
@@ -2148,7 +2186,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             declared={draft.enrollmentIdentityDefaulted ? managedConfiguratorEnrollmentDefault(draft) : undefined}
             onChange={next => editDraft(current => current ? { ...current, enrollmentIdentity: next } : current)} /> : null}
         {/* Who can use it comes right after what it is: for a Team admin it's the next decision (lab m-presets). */}
-        {draft && props.presetOnly && props.presetFor !== 'isolation' ? <ItemGroup title={t('machinePresets.audience')}>
+        {draft && props.presetOnly && !workflowPreset && props.presetFor !== 'isolation' ? <ItemGroup title={t('machinePresets.audience')}>
             <ManagedFieldRow testID="managed-config.audience" row={{ title: t('machinePresets.canUse'),
                 choices: [{ id: '', title: t('machinePresets.ownerPersonal') },
                     ...teams.rows.filter(row => row.team.capabilities.manageSettings).map(row => ({ id: row.team.id, title: row.team.name })),
@@ -2174,8 +2212,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         {draft && props.presetOnly ? <MachineSetupSection testID="managed-config.setup" setup={draft.setup} name={draft.name}
             editable={!!catalogProvisioner && catalogPlacementAvailable && !busy} scope={activeBinding?.scope ?? null}
             onChange={setup => editDraft(current => current ? { ...current, setup } : current)} /> : null}
+        {workflowPreset?.renderEndEffect?.({ value: runEndEffect, onChange: setWorkflowEffect, disabled: busy, effects: runEndEffects,
+            stopMeans: describeArchiveChoiceConsequence('stop', endBilling), costs: endBilling.location !== 'local' })}
         {/* The saved preset's Prepare ahead section; a provider charge is said only where the receipt bills (L12 A-1). */}
-        {draft && props.presetOnly && catalogProvisioner?.descriptor.preparation ? <ItemGroup testID="managed-config.prepare"
+        {draft && props.presetOnly && !workflowPreset && catalogProvisioner?.descriptor.preparation ? <ItemGroup testID="managed-config.prepare"
             title={t('machinePresets.prepareSection')}
             description={t(receipt.cost?.kind === 'local' ? 'machinePresets.prepareSectionHelpLocal' : 'machinePresets.prepareSectionHelp')}>
             <Item testID="managed-config.prepare.row" title={t('machinePresets.prepareKeep')} subtitle={isLimaPreparedDefaultV1(catalogProvisioner.contribution)

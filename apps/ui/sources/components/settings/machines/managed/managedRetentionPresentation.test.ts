@@ -12,6 +12,7 @@ import {
   describeDefaultPolicy,
   describeArchiveChoiceConsequence,
   keepOffersWake,
+  offeredWorkflowRunEndEffects,
 } from './managedRetentionPresentation';
 import { formatPriceUnit, formatProviderAmount } from '@/components/ui/presentation/providerCostPresentation';
 
@@ -28,6 +29,18 @@ describe('describeScheduledPresetRule', () => {
   ] as const)('says what really happens: %s', (_name, preset, intents, key, afterMs) => {
     expect(describeScheduledPresetRule(preset, [...intents]))
       .toBe(key === 'presetRuleKeeps' ? t(`managedOneOff.${key}`) : t(`managedOneOff.${key}`, { duration: formatRetentionDuration(afterMs) }));
+  });
+});
+
+describe('offeredWorkflowRunEndEffects', () => {
+  it.each([
+    ['one that can do both', ['stop', 'delete'], ['delete', 'stop', 'keep']],
+    ['one that suspends instead of stopping', ['suspend', 'delete'], ['delete', 'stop', 'keep']],
+    ['one that only deletes', ['delete'], ['delete', 'keep']],
+    ['one that does neither', [], ['keep']],
+    ['a computer the Home provides', 'home', ['delete', 'stop', 'keep']],
+  ] as const)('offers what the provider can do when a Run ends, the usual one first: %s', (_name, provider, effects) => {
+    expect(offeredWorkflowRunEndEffects(provider === 'home' ? provider : [...provider])).toEqual(effects);
   });
 });
 

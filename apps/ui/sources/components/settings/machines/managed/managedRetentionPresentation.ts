@@ -7,6 +7,7 @@ import {
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveHomeMadeMachineRetentionV1, resolveMachineRetentionNativeIntentV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedHomeOwnedControlV1, type ManagedMachineV1, type RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { describeRetention as describeSharedRetention, formatRetentionDuration as formatSharedRetentionDuration,
   type ManagedDurationLabels } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -76,6 +77,19 @@ export function offeredRetentionEffects(
   supportedIntents: Parameters<typeof supportedMachineRetentionEffectsV1>[0], leftToItsPerson: boolean,
 ): readonly RetentionEffect[] {
   return supportedMachineRetentionEffectsV1(supportedIntents).filter(effect => effect !== 'delete' || !leftToItsPerson);
+}
+
+export type WorkflowRunEndEffect = NonNullable<ManagedMachinePresetV1['workflowRunEndEffect']>;
+
+/**
+ * What may happen to a Run's own computer once the Run ends, the usual one first. The Home or the machine that made it
+ * carries it out, so only the provider decides: one that can't stop it doesn't offer that. The Home's own can do both.
+ */
+export function offeredWorkflowRunEndEffects(
+  provider: 'home' | Parameters<typeof supportedMachineRetentionEffectsV1>[0],
+): readonly WorkflowRunEndEffect[] {
+  const supported = provider === 'home' ? ['delete', 'stop'] : supportedMachineRetentionEffectsV1(provider);
+  return [...(['delete', 'stop'] as const).filter(effect => supported.includes(effect)), 'keep'];
 }
 
 /** A saved rule of deleting that nobody carries out. */

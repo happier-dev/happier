@@ -213,6 +213,8 @@ const StoredManagedAdmissionSchema = z.strictObject({
     reuseIdle: z.optional(z.literal(true)),
     resourceBoundSessionEnded: z.optional(z.literal(true)),
     bootstrapInstalled: z.optional(z.literal(true)),
+    /** This direct Run owns the computer even when its end effect is Keep. */
+    workflowRunId: z.optional(z.string().check(z.minLength(1))),
     creationScopeRetention: z.optional(ManagedCreationScopeRetentionV1Schema),
     hostedLifecycle: z.optional(ManagedHostedLifecycleV1Schema),
     enrollmentAccountId: z.optional(z.string().check(z.minLength(1))),

@@ -3,7 +3,7 @@ import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-import { Alert, StyleSheet, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import type { WebViewMessageEvent } from 'react-native-webview';
 import { invokeTestInstanceHandler, renderScreen as renderTestScreen } from '@/dev/testkit/render/renderScreen';
 import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
@@ -3761,6 +3761,84 @@ describe('editor workflow composer', () => {
         } });
     });
 
+    it.each([undefined, 'stop', 'keep'] as const)('saves and reopens a Workflow computer preset with end effect %s without starting a computer', async effect => {
+        const { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetV1Schema, MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } =
+            await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+        const { createMachinePresetCollectionClient } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const serverId = appliedHome.serverId;
+        const homeId = 'srv_composer-server-a-example';
+        const accountId = 'account-a';
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000022';
+        const name = 'Review the deployment';
+        const funding = { kind: 'home', size: 'small' } as const;
+        getStorage().getState().applySettingsLocal({ managedMachineCreationEnabled: true });
+        home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 } });
+        await home.setActionPolicy(serverId, ['machines.presets.create'], 'ui', 'allowed');
+        home.answer(serverId, '/v1/machines/managed/cloud-computers', { body: {
+            sizes: ['small'], sources: [{ includedMillicredits: 30_000, availableMillicredits: 24_000 }],
+        } });
+        home.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] } });
+        const stored: { preset?: ReturnType<typeof ManagedMachinePresetV1Schema.parse> } = {};
+        home.answer(serverId, '/v1/machines/presets/list', { select: () => ({ body: { kind: 'listed', presets: stored.preset ? [stored.preset] : [] } }) });
+        home.answer(serverId, '/v1/machines/presets/create', { select: input => {
+            stored.preset = ManagedMachinePresetV1Schema.parse({ ...ManagedMachinePresetCreateInputV1Schema.parse(input), revision: 1 });
+            return { body: { kind: 'saved', preset: stored.preset } };
+        } });
+        home.answer(serverId, '/v1/machines/presets/get', { select: input => (input as { id: string }).id === stored.preset?.id
+            ? { body: { kind: 'found', preset: stored.preset } } : { body: { kind: 'refused', code: 'preset_not_found' } } });
+        await seedSavedDefinition(definitionId, savedAgentDefinition(), name);
+        const view = <AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>;
+        const screen = await renderScreen(view, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        const row = `workflow-editor-machine-managed-machine:${homeId}:cloud:own`;
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-editor-view:steps')).not.toBeNull());
+            await screen.pressByTestIdAsync('workflow-editor-view:steps');
+            if (!screen.findByTestId('agent-input-machine-chip')) await screen.pressByTestIdAsync('workflow-editor-how-where-caret');
+            await screen.pressByTestIdAsync('agent-input-machine-chip');
+            await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+            await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+            await screen.pressByTestIdAsync(row);
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('workflow-run-end-effect:delete')).not.toBeNull();
+                const use = screen.findByTestId('managed-config.use');
+                expect(use).not.toBeNull();
+                expect(use?.props.disabled).not.toBe(true);
+            });
+            expect(home.requestsFor('/v1/machines/presets/create')).toHaveLength(0);
+            // Before saving, the choice says what goes with the computer; only the chosen one says what it means.
+            expect(screen.findByTestId('workflow-run-end-effect-means:delete')).not.toBeNull();
+            if (effect) await screen.pressByTestIdAsync(`workflow-run-end-effect:${effect}`);
+            expect(screen.findByTestId(`workflow-run-end-effect-means:${effect ?? 'delete'}`)).not.toBeNull();
+            if (effect) expect(screen.findByTestId('workflow-run-end-effect-means:delete')).toBeNull();
+            await screen.pressByTestIdAsync('managed-config.use');
+            await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.projectTarget?.sessionPlacement)
+                .toEqual({ kind: 'preset', homeId, presetId: stored.preset?.id }));
+            expect(stored.preset).toMatchObject({ owner: { kind: 'account', accountId }, workflowRunEndEffect: effect ?? 'delete',
+                content: { t: 'plain', v: { name, funding } } });
+            expect(stored.preset).not.toHaveProperty('retention');
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.savePending).toBe(false));
+        } finally { await screen.unmount(); }
+        const preset = stored.preset;
+        if (!preset) throw new Error('Expected the Home to save a preset');
+        const reopened = await renderScreen(view);
+        try {
+            await waitForHomeGovernance(() => expect(reopened.root.findByType(WorkflowEditorBody).props.projectTarget?.sessionPlacement)
+                .toEqual({ kind: 'preset', homeId, presetId: preset.id }));
+            const read = await createMachinePresetCollectionClient({ serverId, accountId }, homeId)
+                .read('machines.presets.get', { homeId, id: preset.id });
+            expect(read).toMatchObject({ kind: 'succeeded', value: { kind: 'found', preset: { name, workflowRunEndEffect: effect ?? 'delete' } } });
+        } finally { await reopened.unmount(); }
+        expect(home.requestsFor(MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1)).toHaveLength(0);
+        // The Home inventory lists via POST. Other managed-machine calls here could enter paid paths.
+        expect(home.requests.filter(request => request.method !== 'GET' && request.path.startsWith('/v1/machines/managed/')
+            && request.path !== '/v1/machines/managed/actions/list')).toEqual([]);
+        expect(runStart).not.toHaveBeenCalled();
+    });
+
     it('runs a Workflow whose only place is a saved cloud computer', async () => {
         appliedHome.serverUrl = 'https://workflow.example';
         appliedHome.serverId = (await addComposerHome('Workflow Home', appliedHome.serverUrl)).id;
@@ -3772,7 +3850,7 @@ describe('editor workflow composer', () => {
         const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
         const preset = createPlainManagedMachinePresetFixture({ id: 'cloud', homeId, revision: 1, name: 'Cloud', launch: {
             provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud', choices: {} },
-            owner: { kind: 'account', accountId: 'account-a' }, hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } });
+            owner: { kind: 'account', accountId: 'account-a' }, hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 }, workflowRunEndEffect: 'delete' });
         const machine = ManagedMachineV1Schema.parse({ id: 'cloud-machine', homeId, custodianAccountId: 'account-a', enrolledMachineId: 'machine-1',
             preset: { id: preset.id, revision: 1, contentEncryptionMode: 'plain' }, homePower: true, allocation: 'bound', creationState: 'active',
             desired: 'stop', desiredWhen: 'now', intentRevision: 2, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
@@ -3812,6 +3890,9 @@ describe('editor workflow composer', () => {
         expect(screen.root.findByType(WorkflowEditorBody).props.projectTarget).toEqual(place);
         await screen.pressByTestIdAsync('workflow-editor-run-now');
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        // Each press makes a computer of its own: the sheet says so and what it costs, and starts nothing by itself.
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-computer-cost')).not.toBeNull());
+        expect(runId).toBe('');
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         // While the start waits, the panel says what happens to the computer it waits for, as the Home pushes it.
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');

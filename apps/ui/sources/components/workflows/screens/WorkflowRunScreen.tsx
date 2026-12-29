@@ -7,7 +7,8 @@ import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { openSideChatFromUi, presentSideChatOpenResult } from '@/components/sessions/sideChat/openSideChatFromUi';
 import * as React from 'react';
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
-import { readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
+import { readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart, useWorkflowRunFailedStartComputer } from '../presentation/useWorkflowRunComputerStart';
+import { readWorkflowRunAgainOnNewComputer } from '../presentation/workflowRunComputer';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
 import { View, type ColorValue } from 'react-native';
@@ -1214,8 +1215,15 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }) ?? undefined : undefined;
     const computerStart = useWorkflowRunComputerStart(activeAccountScope?.serverId, summary,
         activelyViewed && !historyOnly && summary?.state === 'queued');
+    const failedStartComputer = useWorkflowRunFailedStartComputer(activeAccountScope?.serverId, summary, activelyViewed && !historyOnly);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
+    // Only once its provider confirmed it: this Run's own computer is gone, so nothing in it can be tried again there.
+    const runMachineEnded = runManagedMachine?.allocation === 'confirmed-absent';
+    const runAgainOnNew = React.useMemo(() => readWorkflowRunAgainOnNewComputer(runManagedMachine, visibleAcceptedContext?.workspaceTarget),
+        [runManagedMachine, visibleAcceptedContext]);
+    const runAgainMakesNew = runAgainOnNew !== null;
+    const runMachineGone = React.useMemo(() => runMachineEnded ? { runAgainMakesNew } : null, [runAgainMakesNew, runMachineEnded]);
     const calledWorkflowNames = useCalledWorkflowNames(visibleDefinition, accountLifetime);
     const subject = visibleAcceptedContext && 'subject' in visibleAcceptedContext ? visibleAcceptedContext.subject : undefined;
     const task = subject && isInternalTaskReferenceV1(subject) ? subject : undefined;
@@ -1538,13 +1546,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         structure: invocationStructure, projection: announcementProjection,
         machineName: runMachineName,
         machineHomeDirectory: runMachineHomeDir ?? null,
-        ...(summary.machineId === null || runMachineReachable === undefined ? {} : { machine: {
-            name: runMachineName ?? summary.machineId, reachable: runMachineReachable, lastSeenAt: runMachineLastSeenAt,
+        ...(summary.machineId === null || runMachineReachable === undefined && !runMachineGone ? {} : { machine: {
+            name: runMachineName ?? summary.machineId, reachable: runMachineReachable === true && !runMachineGone, ...(runMachineGone ? { gone: runMachineGone } : {}), lastSeenAt: runMachineLastSeenAt,
         } }),
         invocations: allInvocations,
         invocationHistoryComplete: invocationWindow?.loaded === true && invocationWindow.nextCursor == null,
     }), [summary, failureInvocation, visibleProgressByInvocationId, recoveryAvailabilityByInvocationId, invocationStructure,
-        announcementProjection, runMachineName, runMachineHomeDir, runMachineReachable, runMachineLastSeenAt, allInvocations, invocationWindow?.loaded, invocationWindow?.nextCursor]);
+        announcementProjection, runMachineName, runMachineHomeDir, runMachineReachable, runMachineGone, runMachineLastSeenAt, allInvocations, invocationWindow?.loaded, invocationWindow?.nextCursor]);
     // Open the same exact outcome/attention identity the Run already presents. Wait for terminal
     // failure discovery so a completed output cannot briefly displace the failed step.
     const openingAdmissionReviewId = summary?.state === 'waiting_for_review' && summary.heldStep?.invocationId === workflowAdmissionReviewIdV1(summary.id)
@@ -2208,14 +2216,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 : recoveryAvailabilityByInvocationId.get(selectedInvocationId) ?? null,
             machineName: runMachineName,
             machineHomeDirectory: runMachineHomeDir ?? null,
-            ...(summary.machineId === null || runMachineReachable === undefined ? {} : { machine: {
-                name: runMachineName ?? summary.machineId, reachable: runMachineReachable,
+            ...(summary.machineId === null || runMachineReachable === undefined && !runMachineGone ? {} : { machine: {
+                name: runMachineName ?? summary.machineId, reachable: runMachineReachable === true && !runMachineGone, ...(runMachineGone ? { gone: runMachineGone } : {}),
                 lastSeenAt: runMachineLastSeenAt,
             } }),
             invocations: allInvocations,
             invocationHistoryComplete: (invocationWindow?.loaded ?? false) && invocationWindow?.nextCursor == null,
         })
-    ), [allInvocations, invocationWindow, recoveryAvailabilityByInvocationId, runMachineName, runMachineHomeDir, runMachineReachable, runMachineLastSeenAt, selectedInvocation, selectedInvocationId, selectedProgress, summary]);
+    ), [allInvocations, invocationWindow, recoveryAvailabilityByInvocationId, runMachineName, runMachineHomeDir, runMachineReachable, runMachineGone, runMachineLastSeenAt, selectedInvocation, selectedInvocationId, selectedProgress, summary]);
     const selectedRelatedExecution = React.useMemo(() => {
         if (!selectedOpenPrContext || !summary || !selectedOpinionInvocation || !selectedRelatedProgress?.execution) return null;
         const recovery = projectWorkflowInvocationRecovery({ run: summary, invocation: selectedOpinionInvocation,
@@ -2353,12 +2361,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             // "Run again" repeats this Run. Its accepted runtime is part of what
             // it was: dropping it would silently repeat effectful work under
             // different execution, approval and lifecycle semantics.
-            ...(prepared.project ? { project: projectAcceptedWorkflowRunTarget(prepared.project) } : {}),
+            ...(runAgainOnNew ? { project: runAgainOnNew } : prepared.project ? { project: projectAcceptedWorkflowRunTarget(prepared.project) } : {}),
         });
         if (admitted === null || !isContentIdentityCurrent(requestIdentity)) return;
         setRunAgainInputOpen(false);
         router.push(createWorkflowRunRoute(admitted.run.id, activeAccountScope?.serverId) as never);
-    }, [activeAccountScope, anotherRoundStart, contentIdentity, isContentIdentityCurrent, router, runNow, runAgainAgentOverride, summary, visibleAcceptedContext, visibleDefinition]);
+    }, [activeAccountScope, anotherRoundStart, contentIdentity, isContentIdentityCurrent, router, runNow, runAgainAgentOverride, runAgainOnNew, summary, visibleAcceptedContext, visibleDefinition]);
 
     const requestRunAgain = React.useCallback(async () => {
         if (visibleDefinition === null || visibleAcceptedContext === null) return;
@@ -2376,7 +2384,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
 
     const replayAvailability = {
         canEdit, cancelRequested, hasAcceptedContext: visibleAcceptedContext !== null,
-        machineReachable: runMachineReachable, testStep: visibleTestStep,
+        machineReachable: runMachineReachable, makesNewMachine: runMachineGone?.runAgainMakesNew === true, testStep: visibleTestStep,
     };
     const canRunAgain = summary !== null && canStartWorkflowRunAgain({ run: summary, ...replayAvailability });
     const runAgainIntent = readWorkflowRunAgainIntent(params);
@@ -2725,7 +2733,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         return { sourceKey, blockId, engine,
             step: describeReplayOverrideStep(visibleDefinition, visibleAcceptedContext, retainedAgentOverride) };
     }, [retainedAgentOverride, runAgainAgentOverride, runAgainRetained, visibleAcceptedContext, visibleDefinition]);
-    const runAgainTarget = runAgainRetained?.project ?? visibleAcceptedContext?.workspaceTarget?.project ?? null;
+    const runAgainTarget = runAgainRetained?.project ?? runAgainOnNew ?? visibleAcceptedContext?.workspaceTarget?.project ?? null;
     const runAgainModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(
         () => visibleDefinition === null || visibleAcceptedContext?.workspaceTarget == null ? null : ({
             definition: visibleDefinition,
@@ -2855,6 +2863,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 starterLabel={starterLabel}
                 teamAccessLabel={teamAccessLabel}
                 computerStart={computerStart}
+                failedStartComputer={failedStartComputer === null ? null : failedStartComputer.ending
+                    ? { line: t('cloudComputers.runComputerEnding', { computer: failedStartComputer.name }) }
+                    : { line: t('cloudComputers.runComputerLeft', { computer: failedStartComputer.name }),
+                        ...(!canStop ? {} : { action: failedStartComputer.cancelDeletes
+                            ? { label: t('cloudComputers.runEndDelete'), busy: pendingOperation?.kind === 'cancel', onPress: () => { void submitControl('cancel'); } }
+                            : { label: t('workflows.destination.now.open'), onPress: () => router.push(`/settings/machines/managed/${encodeURIComponent(failedStartComputer.managedId)}?serverId=${encodeURIComponent(activeAccountScope!.serverId)}` as never) } }) }}
                 ownComputerHours={readWorkflowRunOwnComputerHours(runManagedMachine, summary.id)}
                 sessionPlacement={visibleAcceptedContext?.workspaceTarget?.sessionPlacement}
                 machineNamePending={summary.machineId !== null && runMachineName === undefined}

@@ -1,3 +1,4 @@
+import { WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER } from '../../workflows/workflowOperationErrorCodeV1.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -28,7 +29,7 @@ export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   'enrollment_identity_review_required', 'enrollment_attendance_required', 'terms_acceptance_required', 'plan_lapsed',
   'insufficient_credits', 'spend_limit_reached', CONCURRENT_COMPUTER_LIMIT_REACHED, 'lease_unavailable',
   // Happier only works on this computer; it was made elsewhere and is changed and deleted there.
-  'native_intent_unsupported',
+  'native_intent_unsupported', WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER,
   // The provider account's browser sign-in ran out and its provider refused to renew it: only its owner can sign in again.
   'connected_service_credential_reconnect_required',
   // The Home can't open its sealed copy of what this computer is, so it doesn't know which one to ask its provider for.

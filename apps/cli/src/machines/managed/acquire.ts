@@ -3,7 +3,7 @@ import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machin
 import { projectAdmittedManagedMachinePresetForRecipientV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentCarrierV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { ManagedWorkspaceLocatorV2, ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { isManagedPowerAsleepV1, resolveMachineRetentionPolicyV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isManagedPowerAsleepV1, resolveMachineRetentionNativeIntentV1, resolveMachineRetentionPolicyV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { managedMachineSetupHasWorkV1, prepareManagedOpaquePresetAcquireV1 } from '@happier-dev/cli-common/machines/managed';
 import { resolvePublicReleaseRingLabelForId } from '@happier-dev/release-runtime/releaseRings';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
@@ -281,10 +281,18 @@ async function openManagedPresetAdmissionWithHydrator(params: Readonly<{
         || (admission.replayed && preparation !== undefined
             && admission.machine.preset.configurationRevision === preparation.configurationRevision);
     if (!matchesRevision) throw new ManagedMachineControllerError('request_conflict');
+    const checkPrivateRunEndEffect = (provisioner: MachineProvisionerContributionV1) => {
+        const { allocation, creationScopeRetention, preset, workflowRunId } = admission.machine;
+        if (workflowRunId && preset.contentEncryptionMode === 'e2ee' && allocation === 'unsubmitted' && creationScopeRetention
+            && !resolveMachineRetentionNativeIntentV1(creationScopeRetention.effect, provisioner.retention.supportedIntents)) {
+            throw new ManagedMachineControllerError('native_intent_unsupported');
+        }
+    };
     const definition = preparation?.admittedDefinition;
     if (definition && admission.machine.preset.contentEncryptionMode !== definition.mode) throw new ManagedMachineControllerError('request_conflict');
     // Once submitted, a replay needs the retained snapshot's native progress.
-    if (definition && (!admission.replayed || admission.machine.allocation === 'unsubmitted')) {
+    if (preparation && definition && (!admission.replayed || admission.machine.allocation === 'unsubmitted')) {
+        checkPrivateRunEndEffect(preparation.provisioner);
         const { content, opened } = definition.prepared;
         params.hydrator.retainOpenedSnapshot(admission.machine, content, definition.recipients, opened);
         return params.hydrator.normalize(admission.machine);
@@ -300,7 +308,8 @@ async function openManagedPresetAdmissionWithHydrator(params: Readonly<{
     const automatic = saved ? { owner: saved.owner } : undefined;
     const opened = await params.hydrator.openSnapshot(admission.machine, admission.presetContent, params.signal, heldOpen, automatic);
     if (!opened.launch) throw new ManagedMachineControllerError('credential_unavailable');
-    const provisioner = params.preparation?.provisioner ?? await qualifyManagedPresetAcquire(params.input, { launch: opened.launch });
+    const provisioner = preparation?.provisioner ?? await qualifyManagedPresetAcquire(params.input, { launch: opened.launch });
+    checkPrivateRunEndEffect(provisioner);
     return await params.hydrator.prepareAdmissionAcquire(admission.machine, admission.presetContentOverride,
         provisioner, params.signal, heldOpen, automatic);
 }

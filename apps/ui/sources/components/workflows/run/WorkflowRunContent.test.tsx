@@ -727,6 +727,17 @@ describe('WorkflowRunContent', () => {
     else expect(line?.props.children).toBe(`cloudComputers.staysOnForRun:${JSON.stringify(said)}`);
   });
 
+  it('offers to end the computer a failed Run left behind, and only says so once it is being deleted', async () => {
+    const end = vi.fn();
+    const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+    const screen = await renderContent({ run, failedStartComputer: { line: 'Nightly may still cost money', action: { label: 'Delete the computer', onPress: end } } });
+    await screen.pressByTestIdAsync('workflow-run-computer-left-end');
+    expect(end).toHaveBeenCalledOnce();
+    const ending = await renderContent({ run, failedStartComputer: { line: 'Nightly is being deleted' } });
+    expect(ending.findByTestId('workflow-run-computer-left')).not.toBeNull();
+    expect(ending.findByTestId('workflow-run-computer-left-end')).toBeNull();
+  });
+
   it('no longer says it once the Run was told to stop', async () => {
     const screen = await renderContent({ run: createWorkflowRunSummaryFixture({ state: 'paused' }), cancelRequested: true,
       ownComputerHours: { kind: 'home', size: 'small' } });

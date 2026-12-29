@@ -70,6 +70,8 @@ import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnR
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { describeWorkflowOperationProblem, formatWorkflowVisibilityTeamFailure } from '../presentation/workflowProblemPresentation';
 import { isWorkflowPersonInput } from '../presentation/workflowBuiltinInputPresentation';
+import { WorkflowRunComputerLine } from '../presentation/WorkflowRunComputerLine';
+import { readWorkflowRunPresetPlacement } from '../presentation/workflowRunComputer';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
 import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
@@ -836,6 +838,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 readInputSchema: () => readTriggerInputSchema(item.when),
                 renderRows: () => blocks[rows.length + index] })),
     ] : [];
+    // The runs-on row says it where it is shown; without that row this is the only place that names what a trigger's Runs cost.
+    const eachRunPlacement = rows.length > 0 ? readWorkflowRunPresetPlacement(runsOn) : null;
+    const eachRunCost = eachRunPlacement ? <View style={styles.runsOn}>
+        <WorkflowRunComputerLine testID={`${props.testIDPrefix}-trigger-computer-cost`} placement={eachRunPlacement} /></View> : null;
     if (props.presentation === 'sentence') {
         return (
             <View ref={scheduleAnchor} collapsable={false}>
@@ -848,7 +854,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                         runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                         copyOnceScheduleWarning={hasSchedule}
-                        onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null)}
+                        onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : eachRunCost)}
                 {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
                 {sessionRows.length === 0 && sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
                     <ItemGroup header="none" surface="none">{sessionRows}{sharedRows}{sharedReadFailure}{rows.length === 0 ? null
@@ -880,7 +886,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                     copyOnceScheduleWarning={hasSchedule}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
-            ) : null)}
+            ) : eachRunCost)}
             {setStateCard ?? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />}
             {scheduleNotice}
             {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}

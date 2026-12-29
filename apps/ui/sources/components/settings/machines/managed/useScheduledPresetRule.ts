@@ -19,6 +19,7 @@ export function useScheduledPresetRule(placement: WorkflowPresetPlacement): stri
     const { descriptor } = useManagedProvisionerPresentation({ serverId, accountScope: binding?.scope, purpose: 'mark',
         controller: preset && !preset.teamAcquireDelegated ? preset.controller : undefined,
         provider: preset?.launch.provider, schemaVersion: preset?.launch.schemaVersion });
-    return preset && descriptor && !descriptor.retention.finiteOnly
+    // A Run's own computer follows the Run's end instead.
+    return preset && !preset.workflowRunEndEffect && descriptor && !descriptor.retention.finiteOnly
         ? describeScheduledPresetRule(preset, descriptor.retention.supportedIntents) : null;
 }

@@ -273,6 +273,8 @@ describe('canStartWorkflowRunAgain', () => {
         expect(canStartWorkflowRunAgain(base)).toBe(true);
         expect(canStartWorkflowRunAgain({ ...base, machineReachable: true })).toBe(true);
         expect(canStartWorkflowRunAgain({ ...base, machineReachable: false })).toBe(false);
+        // A Run whose own computer is gone gets a new one, so there is nothing to reconnect first.
+        expect(canStartWorkflowRunAgain({ ...base, machineReachable: false, makesNewMachine: true })).toBe(true);
         expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true })).toBe(true);
         expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true, machineReachable: false })).toBe(false);
     });

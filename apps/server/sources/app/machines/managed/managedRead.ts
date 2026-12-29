@@ -1,3 +1,4 @@
+import { applyManagedCreationScopeEndInTx } from './managedCreationBirth';
 import { resolveManagedMachineRoles, type ManagedMachineRoles } from './managedRole';
 import { doesHomeDeleteManagedMachine, hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
 import { type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -564,6 +565,14 @@ export async function cancelManagedWaitingRun(actorAccountId: string, input: Rea
                 return { machine: await cancelManagedCreationInTx(tx, row, actorAccountId, row.intentRevision, {}, stoppedAdmission) };
             }
             const current = await tx.managedMachine.update({ where: { id: row.id }, data: { admittedInput: stoppedAdmission } });
+            if (admitted.workflowRunId === input.runId) {
+                await applyManagedCreationScopeEndInTx(tx, {
+                    managedId: row.id, accountId: actorAccountId, endedAt: Date.now(),
+                    source: { kind: 'run', source: { kind: 'workflow_run', runId: input.runId } }, cancelled: true,
+                });
+                const ended = await readManagedMachineInTx(tx, input);
+                return { machine: await projectManagedMachineForActorInTx(tx, ended, actorAccountId) };
+            }
             await invalidateManagedMachineInTx(tx, current);
             return { machine: await projectManagedMachineForActorInTx(tx, current, actorAccountId) };
         }

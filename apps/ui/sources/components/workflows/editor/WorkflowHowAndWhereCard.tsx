@@ -39,6 +39,7 @@ import {
 import { WorkflowInputsEditor } from './WorkflowInputsEditor';
 import { WorkflowCardGutterRow, WorkflowKindCard } from './WorkflowKindCard';
 import { WorkflowMoreSettings, type WorkflowTriggerDispatchControl } from './WorkflowMoreSettings';
+import { WorkflowMachinePresetReviewProvider } from './WorkflowRunEndEffectField';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import {
   useWorkflowPlace,
@@ -290,6 +291,7 @@ export function WorkflowHowAndWhereCard(
             {t('workflows.page.sections.whereTitle')}
           </Text>
           <View testID={`${props.testIDPrefix}-where-chips`} style={styles.whereRows}>
+          <WorkflowMachinePresetReviewProvider draftStore={props.draftStore}>
           <WorkflowProjectTargetControl
             accountLifetime={props.accountLifetime}
             purpose="workflow"
@@ -307,6 +309,7 @@ export function WorkflowHowAndWhereCard(
               : { onChange: props.onChangeProjectTarget })}
             testIDPrefix={props.testIDPrefix}
           />
+          </WorkflowMachinePresetReviewProvider>
           </View>
         </View>
         {!props.showsWorkflowAgent && props.usesApprovalProfile !== true ? null : (

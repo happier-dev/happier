@@ -14,7 +14,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { t } from '@/text';
 import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
-import { readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart } from './useWorkflowRunComputerStart';
+import { readWorkflowRunFailedStartComputer, readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart } from './useWorkflowRunComputerStart';
 
 installApprovalCommonModuleMocks();
 
@@ -36,6 +36,23 @@ it.each([
 ] as const)('reads the hours only of a computer that ends with the Run: %s', async (_case, facts, hours) => {
     const computer = await openHomeProvidedComputer({ homePower: undefined, homeStop: true, creationRequestId: 'run-1', ...facts });
     expect(readWorkflowRunOwnComputerHours(computer, 'run-1')).toEqual(hours);
+});
+
+it.each([
+    ['ordered, the answer lost', {}, { ending: false, cancelDeletes: true }],
+    ['ordered for another Run', { workflowRunId: 'run-2' }, null],
+    ['its Delete accepted', { desired: 'delete' }, { ending: true, cancelDeletes: true }],
+    ['its order cancelled, not confirmed', { creationState: 'canceled' }, { ending: true, cancelDeletes: true }],
+    ['confirmed gone', { creationState: 'canceled', allocation: 'confirmed-absent' }, null],
+    ['there, with another ending', { allocation: 'bound', enrolledMachineId: 'guest',
+        creationScopeRetention: { source: { kind: 'run', source: { kind: 'workflow_run', runId: 'run-1' } }, effect: 'stop' } }, { ending: false, cancelDeletes: false }],
+] as const)('names the computer a failed Run left behind: %s', (_case, facts, left) => {
+    const machine = ManagedMachineV1Schema.parse({ id: 'managed-one', homeId: 'srv_left', custodianAccountId: 'owner', workflowRunId: 'run-1',
+        launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Nightly', choices: {} },
+        allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+        ...('enrolledMachineId' in facts ? { resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } } } : {}),
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, ...facts });
+    expect(readWorkflowRunFailedStartComputer([machine as never], 'run-1')).toEqual(left && { managedId: 'managed-one', name: 'Nightly', ...left });
 });
 
 it('follows the computer made for a waiting Run through each step as the Home pushes it', async () => {
