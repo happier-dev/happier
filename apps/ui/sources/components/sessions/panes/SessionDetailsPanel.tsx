@@ -284,6 +284,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         openTab: openDetailsTab,
         openOverlay: controlledDestination ? undefined : pane.openDetailsOverlay,
         closeTab: closeDetailsTab,
+        focusTab: pane.setActiveDetailsTab,
         pinTab: controlledDestination ? undefined : pane.pinDetailsTab,
         unpinTab: controlledDestination ? undefined : pane.unpinDetailsTab,
         replaceTab: replaceDetailsTab,
@@ -293,6 +294,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         pane.openDetailsOverlay,
         openDetailsTab,
         pane.pinDetailsTab,
+        pane.setActiveDetailsTab,
         replaceDetailsTab,
         pane.unpinDetailsTab,
     ]);

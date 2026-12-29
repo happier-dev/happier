@@ -65,7 +65,8 @@ export function createTemporaryPreviewRoutes(input: TemporaryPreviewInput, custo
                 await entry.handle.stop().catch(error => recordFailureCause(error, 'local_service.temporary_preview.stop', undefined));
             }
         });
-        if (state === 'stopped' && entry.actor && input.publishStopped) {
+        // Both connector exit and explicit revocation invalidate other readers' snapshots.
+        if ((state === 'stopped' || (state === 'revoked' && !input.signal.aborted)) && entry.actor && input.publishStopped) {
             try {
                 input.publishStopped({ actorAccountId: entry.actor, previewId: entry.exposure.previewId,
                     exposureId: entry.exposure.exposureId });

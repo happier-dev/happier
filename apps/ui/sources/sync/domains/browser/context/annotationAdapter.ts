@@ -168,11 +168,14 @@ export function createBrowserContextAnnotationAdapter(input: Readonly<{
                     return { status: 'cancelled', state };
                 }
                 case 'setDraftComment': {
+                    if (!readFrozenBrowserAnnotationDraft(binding.state, binding.view.viewId)) {
+                        return { status: 'unavailable', reason: 'browser_context_annotation_inactive' };
+                    }
                     const next = setBrowserAnnotationDraftComment(binding.state, {
                         viewId: binding.view.viewId,
                         comment: request.comment,
                     });
-                    input.onStateChange(next);
+                    if (next !== binding.state) input.onStateChange(next);
                     return { status: 'draftUpdated', state: next };
                 }
                 case 'attachDraft':

@@ -193,6 +193,7 @@ export function BrowserScopedWorkspace(props: Readonly<{
     const callbacks = React.useMemo(() => createDetailsSurfacePaneCallbacks({
         openTab: pane.openDetailsTab,
         closeTab: pane.closeDetailsTab,
+        focusTab: pane.setActiveDetailsTab,
         pinTab: pane.pinDetailsTab,
         unpinTab: pane.unpinDetailsTab,
         replaceTab: (tabKey, tab, options) => pane.replaceDetailsTab(tabKey, tab, {
@@ -204,6 +205,7 @@ export function BrowserScopedWorkspace(props: Readonly<{
         pane.openDetailsTab,
         pane.pinDetailsTab,
         pane.replaceDetailsTab,
+        pane.setActiveDetailsTab,
         pane.unpinDetailsTab,
     ]);
 

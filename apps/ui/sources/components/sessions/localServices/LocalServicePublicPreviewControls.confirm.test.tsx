@@ -1035,14 +1035,17 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         await result.unmount();
     });
 
-    it('keeps the provider exit visible, disables copy and lets the person choose a replacement', async () => {
+    it.each([
+        { exposure: { state: 'stopped', stopReason: 'connector_exited' }, subtitle: 'localServices.publicPreview.temporary.providerExited' },
+        { exposure: { state: 'revoked' }, subtitle: 'localServices.publicPreview.temporary.stopped' },
+    ] as const)('shows a $exposure.state temporary route with Copy disabled and a replacement available', async ({ exposure, subtitle }) => {
         const now = Date.now();
         const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
             ...snapshot,
             policy: { ...snapshot.policy, enabled: false },
             temporaryOffers: [{ provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' }],
             exposures: [{ ...activeCurrentPreviewExposure, issuedAt: now - 60_000, expiresAt: now + 60_000, mode: 'tailnet',
-                rateLimitProfileId: undefined, state: 'stopped', stopReason: 'connector_exited',
+                rateLimitProfileId: undefined, ...exposure,
                 temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false } }],
         });
         const screen = await renderScreen(
@@ -1050,7 +1053,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
                 actions={{ create: vi.fn(), copyUrl: vi.fn(), revoke: vi.fn() }} shareInActionLine />,
         );
         expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.tailnet'));
-        expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.providerExited'));
+        expect(screen.getTextContent()).toContain(t(subtitle));
         expect(screen.findByTestId('local-service-public-preview-controls-exposure:public_preview_1-copy')?.props.disabled).toBe(true);
         expect(screen.getTextContent()).not.toContain(t('localServices.publicPreview.temporary.reachTailnet'));
         expect(resolveLocalServicePublicLinkOffer({ state, launchTarget: target })?.kind).toBe('create');

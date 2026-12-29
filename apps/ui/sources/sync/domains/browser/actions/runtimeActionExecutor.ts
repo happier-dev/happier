@@ -71,7 +71,7 @@ export type BrowserRuntimeControlAdapter = Readonly<{
     saveDownload?: (input: Readonly<{ machineId: string; viewId: string; downloadId: string; fileName: string; signal?: AbortSignal }>) => Promise<Readonly<{ status: 'saved' | 'canceled' }>>;
     /** Resolve preview access through its current Service facts and existing Home admission. */
     resolveOpenExternalUrl?: (view: BrowserControlViewState, signal?: AbortSignal) => Promise<BrowserOpenExternalUrlResult>;
-    applyDispatchResult: (result: BrowserControlCommandDispatchResult) => void | Promise<void>;
+    applyDispatchResult: (result: BrowserControlCommandDispatchResult) => void | BrowserRuntimeActionFailure | Promise<void | BrowserRuntimeActionFailure>;
     /** Project authoritative Machine events through the mounted host's existing reducer. */
     applyDaemonEvents?: (events: readonly BrowserEventV1[]) => void | Promise<void>;
     sendDaemonCommand?: (command: BrowserCommandV1) => Promise<BrowserDaemonControlDispatchClientResult>;
@@ -527,8 +527,8 @@ async function executeBrowserControlAction(
         return browserRuntimeActionDisabledResult('browser_adapter_unavailable');
     }
 
-    await control.applyDispatchResult(result);
-    return serializedResult;
+    const failure = await control.applyDispatchResult(result);
+    return failure ?? serializedResult;
 }
 
 async function executeBrowserAutomationAction(

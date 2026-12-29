@@ -187,7 +187,9 @@ export function BrowserShellPresence(props: Readonly<{
     // A refused hand back leaves the person in control, so its reason stands until they try again or control moves.
     const [handBackFailure, setHandBackFailure] = React.useState<Readonly<{ reason: string | null }> | null>(null);
     const personControls = presence.kind === 'human';
-    React.useEffect(() => { if (!personControls) setHandBackFailure(null); }, [personControls]);
+    const otherViewerControls = personControls && props.viewerControlling === false;
+    const thisViewerControls = personControls && !otherViewerControls;
+    React.useEffect(() => { if (!thisViewerControls) setHandBackFailure(null); }, [thisViewerControls]);
     const handBack = React.useCallback(() => {
         setHandBackFailure(null);
         void (async () => {
@@ -238,7 +240,6 @@ export function BrowserShellPresence(props: Readonly<{
 
     // A person drives the page, but from another screen: this viewer watches and may ask for control;
     // the hand back is theirs to give.
-    const otherViewerControls = presence.kind === 'human' && props.viewerControlling === false;
     const controls = React.useMemo(() => ({
         ...(otherViewerControls ? { humanTitle: t('browserPresence.interaction.otherViewerTitle'),
             humanDetail: t('browserPresence.interaction.otherViewerDetail') }

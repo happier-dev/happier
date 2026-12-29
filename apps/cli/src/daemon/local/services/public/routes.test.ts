@@ -75,7 +75,7 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
         expect(open).not.toHaveBeenCalled();
     });
 
-    it('opens an explicitly selected temporary route against the admitted preview and settles on connector exit', async () => {
+    it.each(['connector exit', 'revoke'] as const)('publishes the temporary route change after %s so another client can refresh', async termination => {
         const origin = new AbortController();
         const { promise: settled, resolve: settle } = createDeferred<{ reason: 'connector_exited' }>();
         const close = vi.fn(async () => {});
@@ -84,12 +84,13 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
             route: { url: 'https://macbook.fixture.ts.net', audience: 'tailnet' as const, testOnly: false },
             settled, stop: async () => ({ reason: 'stopped_by_request' as const }),
         } }));
+        const publishStopped = vi.fn();
         const post = vi.fn(async () => { throw new Error('Unexpected Home HTTP request'); });
         const routes = createLocalServicePublicPreviewServerRoutes({ token: 'fixture-token', accountId: 'account_owner', homeEnabled: () => false,
             http: { post, async delete() { throw new Error('Unexpected revoke'); } },
             temporary: { machineId: exposure.machineId, signal: origin.signal, isEnabled: provider => provider === 'tailscaleServe',
                 describe: id => getTemporaryRelayAccessOffer({ kind: 'builtin', id }),
-                acquire, open, inspect: async () => ({ kind: 'available' }), now: () => 5_000 },
+                acquire, open, inspect: async () => ({ kind: 'available' }), now: () => 5_000, publishStopped },
         });
         const binding = { machineId: exposure.machineId, sessionId: exposure.sessionId, previewId: exposure.previewId };
         const available = DaemonLocalServicePublicPreviewStatusResponseV1Schema.parse({
@@ -108,11 +109,21 @@ describe('createLocalServicePublicPreviewServerRoutes', () => {
             target: { ...binding, exposureId: created.exposure.exposureId },
         }]);
         expect(routes.readNativeRoutes?.('account_other')).toEqual([{ kind: 'restricted' }]);
+        const route = { ...binding, exposureId: created.exposure.exposureId };
+        const finalExposure = termination === 'revoke'
+            ? { state: 'revoked', revokedAt: 5_000 }
+            : { state: 'stopped', stopReason: 'connector_exited' };
+        if (termination === 'revoke') {
+            await expect(routes.revokeExposure(route)).resolves.toMatchObject({ revokedAt: 5_000 });
+        }
         settle({ reason: 'connector_exited' });
-        const state = await routes.getStatus(binding);
-        expect(state.exposures).toEqual([expect.objectContaining({ state: 'stopped', stopReason: 'connector_exited' })]);
+        const refreshed = await routes.getStatus(route);
+        expect(publishStopped).toHaveBeenCalledExactlyOnceWith({
+            actorAccountId: 'account_owner', previewId: route.previewId, exposureId: route.exposureId,
+        });
+        expect(refreshed.exposures).toEqual([expect.objectContaining(finalExposure)]);
         expect(routes.readNativeRoutes?.('account_owner')).toEqual([]);
-        await expect(routes.copyUrl({ ...binding, exposureId: created.exposure.exposureId })).rejects.toThrow();
+        await expect(routes.copyUrl(route)).rejects.toThrow();
         expect(close).toHaveBeenCalledOnce();
         expect(post).not.toHaveBeenCalled();
     });

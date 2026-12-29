@@ -6,6 +6,7 @@ import type {
     PluginUiInstanceKeyV1,
 } from '@happier-dev/protocol/plugins/ui';
 
+import type { AppPaneScopeApi } from '../../hooks/useAppPaneScope';
 import type { DetailsTab, DetailsTabState } from '../workspace/detailsWorkspaceTypes';
 
 export type DetailsSurfaceScopeV1 =
@@ -80,6 +81,7 @@ export type DetailsSurfaceHostCallbacksV1 = Readonly<{
         instanceKey?: PluginUiInstanceKeyV1;
     }>) => boolean | Promise<boolean>;
     closeTab?: (tabKey: string) => void;
+    focusTab?: AppPaneScopeApi['setActiveDetailsTab'];
     pinTab?: (tabKey: string) => void;
     unpinTab?: (tabKey: string) => void;
     replaceTab?: (tabKey: string, tab: DetailsTab, options?: Readonly<{

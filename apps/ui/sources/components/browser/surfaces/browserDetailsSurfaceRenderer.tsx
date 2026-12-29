@@ -210,6 +210,7 @@ export function BrowserDetailsSurface(props: Readonly<{
      */
     onOpenNewTab?: () => void;
     onCloseTab?: () => void;
+    onFocusTab?: React.ComponentProps<typeof BrowserSurfaceHost>['onFocusTab'];
     productModels?: BrowserSurfaceProductModels;
     browserFeatureDecision?: FeatureDecision | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
@@ -377,6 +378,7 @@ export function BrowserDetailsSurface(props: Readonly<{
             onOpenTarget={props.onOpenTarget}
             onOpenNewTab={props.onOpenNewTab}
             onCloseTab={props.onCloseTab}
+            onFocusTab={props.onFocusTab}
             browserFeatureDecision={browserFeatureDecision}
             desktopWebViewAvailability={desktopWebViewAvailability}
             allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
@@ -441,6 +443,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     currentUrl: viewResource!.currentUrl,
                     engineOverride: viewResource!.engineOverride,
                 };
+            const { focusTab } = input.callbacks;
             const handleViewTargetChange = (viewResource || launchpadResource) && input.callbacks.replaceTab
                 ? (change: BrowserDetailsSurfaceViewTargetChange) => {
                     input.callbacks.replaceTab?.(
@@ -516,6 +519,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     onOpenNewTab={options.onOpenNewTab}
                     // A view-closed receipt removes the Details tab through its workspace owner.
                     onCloseTab={input.callbacks.closeTab ? () => input.callbacks.closeTab?.(input.tab.key) : undefined}
+                    onFocusTab={focusTab && (() => focusTab(input.tab.key))}
                     onViewTargetChange={handleViewTargetChange}
                     onViewStateChange={handleViewStateChange}
                     targetSwitcher={options.targetSwitcher}

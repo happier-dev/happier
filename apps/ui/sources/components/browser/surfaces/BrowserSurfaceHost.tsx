@@ -19,6 +19,7 @@ import * as React from 'react';
 import { randomUUID } from '@/platform/randomUUID';
 
 import { BrowserShell } from '@/components/browser/BrowserShell';
+import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { BrowserAutomationTimelineV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import type { ReadBrowserAutomationTimeline } from '@/components/browser/diagnostics/BrowserAutomationTimelinePanel';
 import { alertPluginActionFailure } from '@/components/plugins/actions/openPluginContributedAction';
@@ -34,7 +35,7 @@ import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { applyBrowserControlEvent, refreshBrowserNativeViewCaptureCapabilities } from '@/sync/domains/browser/control/reducer';
 import { browserViewLifecycleEvent } from '@/sync/domains/browser/control/lifecycle';
 import { isManagedBrowserView } from '@/sync/domains/browser/control/commands';
-import type { BrowserControlCommandDispatchResult, BrowserControlCommandEffect, BrowserControlState, BrowserControlViewState, BrowserViewLifecycleSignal, BrowserViewLifecycleTarget } from '@/sync/domains/browser/control';
+import type { BrowserControlCommandEffect, BrowserControlState, BrowserControlViewState, BrowserViewLifecycleSignal, BrowserViewLifecycleTarget } from '@/sync/domains/browser/control';
 import { publishRegisteredBrowserViews, registerBrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { closeBrowserAnnotationView } from '@/sync/domains/browser/context/annotationDraft';
 import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
@@ -247,6 +248,7 @@ type BrowserSurfaceHostProps = Readonly<{
      */
     onOpenNewTab?: () => void;
     onCloseTab?: () => void;
+    onFocusTab?: () => ReturnType<AppPaneScopeApi['setActiveDetailsTab']>;
     browserFeatureDecision?: FeatureDecision | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
     allowExternalUrlBrowsing?: boolean;
@@ -715,8 +717,12 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         && browserActionAccountLifetime?.isCurrent()
         && (!browserActionServerId || areServerProfileIdentifiersEquivalent(browserActionServerId, browserActionAccountLifetime.scope.serverId))),
     [browserActionAccountLifetime, browserActionServerId, resetKey]);
-    const applyRuntimeDispatchResult = React.useCallback((result: BrowserControlCommandDispatchResult) => {
+    const applyRuntimeDispatchResult = React.useCallback<BrowserRuntimeControlAdapter['applyDispatchResult']>((result) => {
         if (!isBrowserActionCurrent()) return;
+        if (props.onFocusTab && result.effects.some(effect => effect.kind === 'clientLocalFocus')) {
+            const focus = props.onFocusTab();
+            if (!focus.ok) return { ok: false, errorCode: focus.code, error: focus.code };
+        }
         const next = {
             ...surfaceStateRef.current,
             browserState: result.state,
@@ -733,7 +739,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                     viewId: effect.command.viewId, target: effect.command.target });
             }
         }
-    }, [isBrowserActionCurrent, props.onViewTargetChange, releaseClosedView]);
+    }, [isBrowserActionCurrent, props.onFocusTab, props.onViewTargetChange, releaseClosedView]);
 
     const daemonCommandSender = props.sendDaemonCommand ?? productModels?.browserContext?.daemonControl?.sendCommand;
     const receiveDaemonEvents = React.useCallback((events: readonly BrowserEventV1[]) => {
