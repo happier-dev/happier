@@ -45,11 +45,11 @@ const sql = 'SELECT 73142 AS connect_once_result';
 const address = 'postgresql://fixture:synthetic@db.test/postgres';
 const transportRefusalReason = 'The selected computer could not open a database connection.';
 
-function postgresFixture(extension: { installed: boolean }): DatabaseEnginesServiceV1 {
+function postgresFixture(extension: { installed: boolean }, queryOnly: boolean): DatabaseEnginesServiceV1 {
   const basis = { bindingKey: 'fixture', databaseIdentity: 'postgres', selectionKey: 'statements' };
   return {
     list: () => [{ id: 'fixture', engineId: 'postgresql', scheme: 'postgresql',
-      capabilities: builtinDatabaseCapabilities('postgresql') }],
+      capabilities: queryOnly ? [{ operation: 'statement.run', available: true }] : builtinDatabaseCapabilities('postgresql') }],
     async open(engine, { connectionString, access }) {
       if (connectionString !== address) throw new Error('The database did not receive its address');
       let hadExtension = false;
@@ -199,6 +199,7 @@ async function startRefusingDatabase(refusal: keyof typeof databaseRefusals) {
 }
 
 it.each([
+  { mode: 'query only', container: 'servicesPanel', initialMachine: 'ready' },
   { mode: 'already enabled', container: 'servicesPanel', initialMachine: 'ready' },
   { mode: 'enabled from Insights', container: 'rightSidebarTab', initialMachine: 'pending' },
   { mode: 'already enabled', container: 'rightSidebarTab', initialMachine: 'unavailable' },
@@ -212,9 +213,10 @@ it.each([
 ] as const)(
   'keeps Connect once from $container with Machine initially $initialMachine and statistics $mode', async ({ mode, container, initialMachine }) => {
     const extension = { installed: mode === 'already enabled' };
-    const refusal = mode === 'already enabled' || mode === 'enabled from Insights' || mode === 'enabled externally'
+    const queryOnly = mode === 'query only';
+    const refusal = queryOnly || mode === 'already enabled' || mode === 'enabled from Insights' || mode === 'enabled externally'
       ? undefined : mode;
-    const databaseEngines = refusal ? computerOwnerEngines : postgresFixture(extension);
+    const databaseEngines = refusal ? computerOwnerEngines : postgresFixture(extension, queryOnly);
     type Producer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
     const subscriptions = new Map<string, Producer>();
     const retired: Promise<void>[] = [];
@@ -448,6 +450,26 @@ it.each([
       }
       await vi.waitFor(async () => expect(await form.queryByRole('button', { name: 'Connect once' }), actionFailure).toBeUndefined());
       await form.dispose();
+      if (queryOnly) {
+        await page.findByRole('button', { name: 'Run' });
+        expect(await page.queryByRole('button', { name: 'Insights' })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Overview' })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Save connection' })).toBeTruthy();
+        await vi.waitFor(() => expect(controls.presentation('Run')?.disabled).toBe(false));
+        await act(async () => controls.press('Run'));
+        await vi.waitFor(() => {
+          const ran = results.some(result => {
+            if (!result.ok || result.operation !== 'statement.run') return false;
+            const cell = result.results[0]?.rows[0]?.cells[0];
+            return cell?.type === 'integer' && cell.value === '73142';
+          });
+          expect(ran, actionFailure).toBe(true);
+        });
+        expect(results.filter(result => result.ok && result.operation !== 'describe' && result.operation !== 'statement.run'))
+          .toEqual([]);
+        expect(disclosed).toBe(false);
+        return;
+      }
       await page.updatePageLocation(`${route}/insights`);
       const hasStatistics = () => results.filter(result => result.ok && result.operation === 'stats.read'
         && result.observation.status === 'available' && result.observation.group === 'statements').length;

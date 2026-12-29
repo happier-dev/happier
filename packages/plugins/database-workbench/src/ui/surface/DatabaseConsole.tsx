@@ -429,7 +429,9 @@ type SavedQueryFlow = Readonly<{
 }>;
 
 /** SQL against this database: read by default, write only by choice, Explain beside Run. */
-export function DatabaseConsole({ targetKey, oneTimeOrigin }: Readonly<{ targetKey: string; oneTimeOrigin?: WorktreeScope }>) {
+export function DatabaseConsole({ targetKey, oneTimeOrigin, databaseActions }: Readonly<{
+  targetKey: string; oneTimeOrigin?: WorktreeScope; databaseActions?: React.ReactNode;
+}>) {
   const [flow, setFlow] = React.useState<SavedQueryFlow | null>(null);
   const close = React.useCallback(() => setFlow(null), []);
   const savedQuery = useDatabaseSavedQuery(targetKey);
@@ -446,7 +448,7 @@ export function DatabaseConsole({ targetKey, oneTimeOrigin }: Readonly<{ targetK
   } else if (flow?.kind === 'share' && saved) {
     return <ShareSavedQuery query={saved} team={flow.retryTeam} step={flow.retryTeam !== undefined} onDone={close} onCancel={close} />;
   }
-  return <DatabaseConsoleBody targetKey={targetKey} savedQuery={savedQuery} oneTimeOrigin={oneTimeOrigin}
+  return <DatabaseConsoleBody targetKey={targetKey} savedQuery={savedQuery} oneTimeOrigin={oneTimeOrigin} databaseActions={databaseActions}
     onFlow={(kind, query = saved ?? undefined) => setFlow({ kind, targetKey, queryKey: query ? savedQueryRowKey(query) : null })} />;
 }
 
@@ -460,7 +462,13 @@ function SaveOneTimeConnection({ scope, name }: Readonly<{ scope: WorktreeScope;
   </>;
 }
 
-function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; oneTimeOrigin?: WorktreeScope; onFlow(flow: 'save' | 'share', query?: SavedQuery): void }>) {
+function DatabaseConsoleBody(props: Readonly<{
+  targetKey: string;
+  savedQuery: ReturnType<typeof useDatabaseSavedQuery>;
+  oneTimeOrigin?: WorktreeScope;
+  databaseActions?: React.ReactNode;
+  onFlow(flow: 'save' | 'share', query?: SavedQuery): void;
+}>) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const sql = useDatabaseConsole(props.targetKey);
@@ -640,7 +648,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
             ...(savedQuery.badge === 'verified' ? { icon: 'shield' as const } : {}) }] : []),
         ]}
         actions={
-          <Row gap="small" align="center">
+          <Row gap="small" align="center" wrap={props.databaseActions !== undefined}>
+            {props.databaseActions}
             {stacked ? null : folded ? (
               <Button variant="secondary" disabled={sql.history.length === 0} onPress={() => setHistoryOpen(true)}
                 title={sql.history.length === 0

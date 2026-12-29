@@ -55,7 +55,7 @@ export type RailIntent = Readonly<
 
 /** The access word, once, at the database identity (decision E); the Popover says what it means. */
 export function AccessWord(
-  props: Readonly<{ descriptor: DatabaseDescriptorV1 }>,
+  props: Readonly<{ descriptor: DatabaseDescriptorV1; queryOnly?: boolean }>,
 ) {
   const translate = usePluginTranslation();
   const host = useHostDatabaseWorkbench();
@@ -100,7 +100,7 @@ export function AccessWord(
             : translate('plugins.database.access.readUnavailable', 'Database access could not be read'))}
           details={failure?.code}
           onRetry={selected.refresh} retryLabel={translate('plugins.database.retry', 'Try again')} /> :
-          <Text value={databaseAccessLine(translate, access, environmentTarget !== null)} />}
+          <Text value={databaseAccessLine(translate, access, environmentTarget !== null, props.queryOnly)} />}
         {open && selected.status === 'loading' ? <LoadingState layout="line" rows={1} /> : null}
         {open && !unavailable && selected.value?.setBy === 'machine'
           ? <MachineAgentAccess key={targetKey} targetKey={targetKey} current={selected.value} /> : null}
@@ -121,12 +121,14 @@ export function AccessWord(
   );
 }
 
-function databaseAccessLine(t: PluginTranslate, access: DatabaseAccessSummaryV1, isEnvironment: boolean): string {
+function databaseAccessLine(t: PluginTranslate, access: DatabaseAccessSummaryV1, isEnvironment: boolean, queryOnly?: boolean): string {
   if (access.canWrite) {
     return t('plugins.database.access.canEditLine', 'You can edit rows here. Every change is reviewed before it’s applied.');
   }
   return databaseWriteAccessReason(t, access.reason, isEnvironment)
-    ?? t('plugins.database.access.readOnlyLine', 'You can browse tables and run read-only SQL.');
+    ?? (queryOnly
+      ? t('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
+      : t('plugins.database.access.readOnlyLine', 'You can browse tables and run read-only SQL.'));
 }
 
 const setAgentAccess = databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1);
@@ -202,6 +204,7 @@ export function DatabaseIdentity(
     descriptor: DatabaseDescriptorV1;
     /** The rail picker renders the access control beside its own trigger. */
     hideAccess?: boolean;
+    queryOnly?: boolean;
     /** The navigation bar above already names the database (a phone's root): the facts and access stand alone. */
     nameInChrome?: boolean;
   }>,
@@ -209,7 +212,7 @@ export function DatabaseIdentity(
   return (
     <DatabaseIdentityLines name={props.descriptor.label} facts={databaseFacts(props.descriptor)}
       nameInChrome={props.nameInChrome}
-      access={props.hideAccess ? undefined : <AccessWord descriptor={props.descriptor} />} />
+      access={props.hideAccess ? undefined : <AccessWord descriptor={props.descriptor} queryOnly={props.queryOnly} />} />
   );
 }
 
@@ -492,6 +495,7 @@ export function WorkbenchRailList(
     }> | null;
     onOpen: (intent: RailIntent) => void;
     showOverview: boolean;
+    queryOnly?: boolean;
     /** The page's saved queries for this database, between its own pages and its schemas (lab data-views v1). */
     savedQueries?: React.ReactNode;
     /** A saved query is open in the Console: its rail row, not Console, is selected. */
@@ -503,6 +507,19 @@ export function WorkbenchRailList(
     pageDescriptor?: DatabaseDescriptorV1;
   }>,
 ) {
+  if (props.queryOnly) {
+    return (
+      <NavigationList rovingFocus titleControl={props.header}>
+        <WorkbenchPlaces mode={props.selected?.mode} onOpen={props.onOpen}
+          showOverview={props.showOverview} savedQueryOpen={props.savedQueryOpen} />
+        {props.savedQueries}
+      </NavigationList>
+    );
+  }
+  return <WorkbenchCatalogueRail {...props} />;
+}
+
+function WorkbenchCatalogueRail(props: Parameters<typeof WorkbenchRailList>[0]) {
   const translate = usePluginTranslation();
   const { schemas, status, error, refresh, nextPage, previousPage } = useDatabaseRelations(
     props.targetKey,
@@ -607,6 +624,7 @@ export function WorkbenchRail(props: Readonly<{
   targetKey: string;
   /** The rail is the whole page (a phone): its presses push, and a navigation bar that shows the title names it. */
   pushes?: boolean;
+  queryOnly?: boolean;
 }>) {
   const instance = useWorkbenchInstance();
   const selected = useWorkbenchPlace();
@@ -628,8 +646,8 @@ export function WorkbenchRail(props: Readonly<{
   const openConsole = React.useCallback(() => open({ mode: 'console' }), [open]);
   const rail = {
     targetKey: props.targetKey,
-    header: <DatabaseIdentity descriptor={descriptor} nameInChrome={nameInChrome} />,
-    selected, onOpen: open, showOverview: true, pageDescriptor: descriptor,
+    header: <DatabaseIdentity descriptor={descriptor} nameInChrome={nameInChrome} queryOnly={props.queryOnly} />,
+    selected, onOpen: open, showOverview: !props.queryOnly, queryOnly: props.queryOnly, pageDescriptor: descriptor,
   } as const;
   // Queries are saved against a saved connection; a Dev servers database has none and reads nothing for them.
   return descriptor.target.kind === 'connection'

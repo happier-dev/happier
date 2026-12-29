@@ -55,7 +55,7 @@ import { MachineOfflineState, workbenchTargetName, worktreeMachine } from './Mac
 import { ConnectDatabaseSheet, DatabaseForget, SaveDatabaseForTeam } from './DatabaseConnection.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
 import { TableDirectory } from './TableDirectory.js';
-import { type RailIntent, UnreachedWorkbenchRail, WorkbenchRail } from './WorkbenchRail.js';
+import { AccessWord, type RailIntent, UnreachedWorkbenchRail, WorkbenchRail } from './WorkbenchRail.js';
 import { createHostTargetCatalogueClient, replaceWorkbenchPageLocation } from './hostClient.js';
 import {
   databaseTargetKey,
@@ -75,17 +75,20 @@ import { isSavedConnectionTarget, workbenchTargetKey } from '../../targetIdentit
 import { databaseEngineName, databaseFacts } from './engines.js';
 
 /** Where its owner shares or removes a database connected by hand, last and quiet; the Action's review confirms it. */
-function ConnectionSection({ target, machineId, onForgot }: Readonly<{ target: DatabaseTargetV1; machineId: string; onForgot: () => void }>) {
+function ConnectionSection({ target, machineId, onForgot, inline }: Readonly<{
+  target: DatabaseTargetV1; machineId: string; onForgot: () => void; inline?: boolean;
+}>) {
   const t = usePluginTranslation();
   const viewer = useSurfaceContext().accountScope?.accountId;
   // A one-time connection has nothing saved to share or remove; closing the page forgets it.
   // A teammate it was shared with can do neither.
   if (!isSavedConnectionTarget(target)
     || (viewer !== undefined && viewer !== target.ownerAccountId)) return null;
-  return (
+  const controls = <><SaveDatabaseForTeam target={target} machineId={machineId} /><DatabaseForget target={target} onForgot={onForgot} /></>;
+  return inline ? controls : (
     <ItemGroup surface="none" title={t('plugins.database.connect.section', 'Connection')}
       description={t('plugins.database.connect.sectionDescription', 'Share it with a Team or remove it from Happier.')}>
-      <Row align="flex-start"><SaveDatabaseForTeam target={target} machineId={machineId} /><DatabaseForget target={target} onForgot={onForgot} /></Row>
+      <Row align="flex-start">{controls}</Row>
     </ItemGroup>
   );
 }
@@ -134,7 +137,8 @@ export function WorkbenchMain(props: Readonly<{
   targetKey: string;
   root?: boolean;
   oneTimeOrigin?: WorktreeScope;
-  /** The page's own Overview offers Forget database; a rail's details never do. */
+  queryOnly?: boolean;
+  /** The database page offers Forget database; a rail's details never do. */
   onForgot?: () => void;
 }>) {
   const { mode, relation } = useWorkbenchPlace();
@@ -152,13 +156,20 @@ export function WorkbenchMain(props: Readonly<{
     restoreFocusToReceipt.current = false;
     receiptFocus.focus();
   }, [receiptFocus, reviewing]);
-  const label = useWorkbenchInstance().target(props.targetKey).label;
+  const descriptor = useWorkbenchInstance().target(props.targetKey);
+  const label = descriptor.label;
   // The root on a phone presents only the rail. The explicit Overview route and
   // the wide split still own the Size tile and its stats read. The page still names the
   // database: the navigation bar shows its header's title, and the rail leaves the name to it.
   if (props.root && layout?.mode !== 'split') return <PageHeader title={label} />;
-  if (mode === 'console')
-    return <DatabaseConsole targetKey={props.targetKey} oneTimeOrigin={props.oneTimeOrigin} />;
+  if (mode === 'console') {
+    const databaseActions = props.queryOnly ? <>
+      {layout?.mode === 'stacked' ? <AccessWord descriptor={descriptor} queryOnly /> : null}
+      {props.onForgot ? <ConnectionSection target={descriptor.target} machineId={descriptor.placement.machineId}
+        onForgot={props.onForgot} inline /> : null}
+    </> : undefined;
+    return <DatabaseConsole targetKey={props.targetKey} oneTimeOrigin={props.oneTimeOrigin} databaseActions={databaseActions} />;
+  }
   if (mode === 'insights')
     return <InsightsPane targetKey={props.targetKey} />;
   // The pane clips what it holds. A place made of blocks down the page (Overview, Structure) scrolls here; one with its
@@ -432,7 +443,9 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
     readState={readState} openedAttempt={linked.openedAttempt} oneTimeOrigin={linked.originScope} />;
 }
 
-function MountedWorkbenchPage({ context, launch, place, root, client, filePreview = false, savedQuery, readState, openedAttempt, oneTimeOrigin }: Readonly<{
+const CONSOLE_PLACE = { mode: 'console' } as const;
+
+function MountedWorkbenchPage({ context, launch, place: addressPlace, root, client, filePreview = false, savedQuery, readState, openedAttempt, oneTimeOrigin }: Readonly<{
   context: RenderContext;
   savedQuery?: WorkbenchSavedQueryIntent;
   launch: WorkbenchLaunchInput | null;
@@ -447,6 +460,9 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
 }>) {
   const translate = usePluginTranslation();
   const descriptor = launch?.descriptor;
+  const queryOnly = descriptor?.capabilities.some(({ operation, available }) => operation === 'statement.run' && available) === true
+    && descriptor.capabilities.every(({ operation, available }) => operation === 'statement.run' || !available);
+  const place = queryOnly ? CONSOLE_PLACE : addressPlace;
   const targetKey = descriptor ? databaseTargetKey(descriptor) : null;
   const initial = React.useMemo<WorkbenchLocation | null>(
     () =>
@@ -500,7 +516,7 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
       {savedQuery ? <OpenSavedQueryIntent targetKey={targetKey} savedQuery={savedQuery} /> : null}
       {filePreview
         ? <FileWorkbenchLayout targetKey={targetKey} />
-        : <WorkbenchLayout targetKey={targetKey} root={root} place={place} oneTimeOrigin={oneTimeOrigin} />}
+        : <WorkbenchLayout targetKey={targetKey} root={root} place={place} oneTimeOrigin={oneTimeOrigin} queryOnly={queryOnly} />}
     </WorkbenchProvider>
   );
 }
@@ -600,7 +616,7 @@ function WorkbenchPageHistory({ root, place, targetKey }: Readonly<{ root: boole
 }
 
 function WorkbenchLayout(props: Readonly<{
-  targetKey: string; root: boolean; filePreview?: boolean; place?: WorkbenchPlace; oneTimeOrigin?: WorktreeScope;
+  targetKey: string; root: boolean; filePreview?: boolean; place?: WorkbenchPlace; oneTimeOrigin?: WorktreeScope; queryOnly?: boolean;
 }>) {
   const translate = usePluginTranslation();
   const label = useWorkbenchInstance().target(props.targetKey).label;
@@ -613,16 +629,17 @@ function WorkbenchLayout(props: Readonly<{
     <ListDetailLayout
       {...WORKBENCH_SPLIT}
       // A phone opens on the rail (lab tablesp) and pushes the page it picks; the host's Back returns to the rail.
-      stackedPane={props.root ? 'list' : 'detail'}
-      list={(layout) => <WorkbenchRail targetKey={props.targetKey} pushes={layout?.mode === 'stacked'} />}
+      stackedPane={props.root && !props.queryOnly ? 'list' : 'detail'}
+      list={(layout) => <WorkbenchRail targetKey={props.targetKey} pushes={layout?.mode === 'stacked'} queryOnly={props.queryOnly} />}
       detail={props.filePreview
         ? <Stack grow gap="small">
             {!props.root ? <Row><FileWorkbenchBack /></Row> : null}
             <WorkbenchMain targetKey={props.targetKey} root={props.root} />
           </Stack>
         : <>
-            {props.place ? <WorkbenchPageHistory root={props.root} place={props.place} targetKey={props.targetKey} /> : null}
-            <WorkbenchMain targetKey={props.targetKey} root={props.root} onForgot={forget} oneTimeOrigin={props.oneTimeOrigin} />
+            {props.place ? <WorkbenchPageHistory root={props.root || props.queryOnly === true} place={props.place} targetKey={props.targetKey} /> : null}
+            <WorkbenchMain targetKey={props.targetKey} root={props.root && !props.queryOnly} onForgot={forget}
+              oneTimeOrigin={props.oneTimeOrigin} queryOnly={props.queryOnly} />
           </>}
     />
   );

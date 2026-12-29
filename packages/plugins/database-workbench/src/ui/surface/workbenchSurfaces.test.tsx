@@ -344,6 +344,62 @@ it('says an empty schema has no tables instead of leaving its name bare', async 
   } finally { await page.dispose(); }
 });
 
+it.each([
+  { engine: 'clickhouse', viewport: 1100, oldTableLink: true },
+  { engine: 'bigquery', viewport: 390, oldTableLink: false },
+] as const)('opens a saved $engine database in Console at $viewport px', async ({ engine, viewport, oldTableLink }) => {
+  const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(viewport);
+  const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'query-only' } as const;
+  const connected: DatabaseDescriptorV1 = { ...descriptor, target, engine,
+    capabilities: [{ operation: 'statement.run', available: true }] };
+  const connection = connectionResourceHandlers(connected);
+  const admitted = createDeferred<void>();
+  const sql = 'SELECT 42 AS value';
+  const daemon = daemonAnswers([connected]);
+  const executeAction = vi.fn((request: PluginUiTestkitExecuteActionInput) =>
+    request.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 ? Promise.resolve({ queries: [] }) : daemon(request));
+  const run = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({ ok: true, result: {
+    ok: true, operation: 'statement.run', results: [],
+  } }));
+  const control = createPluginUiActionControlTestHost(run);
+  const page = await createPluginUiTestkit({
+    identity: { instanceId: 'query-only', mountNonce: 'query-only' },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+    subPath: oldTableLink ? encodeWorkbenchSubPath({ mode: 'data', relation: invoices }, target) : encodeWorkbenchRootSubPath(target),
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
+      localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { ...connection, executeAction, actionControl: control.handler,
+      watchResource: async () => { await admitted.promise; return connection.watchResource(); },
+      deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
+        ? { sql, history: [] } : null }),
+    },
+  });
+  const browseActions = [DATABASE_SCHEMAS_LIST_ACTION_ID_V1, DATABASE_RELATIONS_LIST_ACTION_ID_V1,
+    DATABASE_STRUCTURE_READ_ACTION_ID_V1, DATABASE_ROWS_READ_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1].map(databaseActionLocalIdV1);
+  try {
+    await settle();
+    expect(await page.queryByRole('button', { name: 'Overview' })).toBeUndefined();
+    expect(document.querySelector('textarea[aria-label="Code"]')).toBeNull();
+    await act(async () => { admitted.resolve(); });
+    await vi.waitFor(() => expect(control.presentation('Run')?.disabled).toBe(false));
+    await act(async () => control.press('Run'));
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({
+      action: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1),
+      input: expect.objectContaining({ target, mode: 'read', statement: { sql, parameters: [] } }),
+    }));
+    expect(await page.queryByRole('button', { name: 'Overview' })).toBeUndefined();
+    expect(await page.queryByRole('button', { name: 'Insights' })).toBeUndefined();
+    expect(document.querySelector('input[aria-label="Find a table"]')).toBeNull();
+    expect(executeAction.mock.calls.map(([request]) => request.action).filter(action => browseActions.some(id => id === action)))
+      .toEqual([]);
+  } finally {
+    admitted.resolve();
+    await page.dispose();
+    width.mockRestore();
+  }
+});
+
 it.each(['postgresql', 'mysql', 'sqlite', 'clickhouse'] as const)('reads a %s Console result one page at a time and keeps the page when the next one fails', async engine => {
   const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'contributed' } as const;
   const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine,
