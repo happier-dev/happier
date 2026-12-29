@@ -2873,7 +2873,8 @@ async function executeHostAction(
     let context: ActionExecutorContext & AdmittedAccountActionRequester = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
     const lifetime = input.actionAccountLifetime;
     const pressedOnOwnPage = caller !== null && isPressOnOwnComputersPage(input, binding.context);
-    const mountedDirect = getActionSpec(actionId).approvalPolicy?.mountedHostedUiDirect;
+    const spec = getActionSpec(actionId);
+    const mountedDirect = spec.approvalPolicy?.mountedHostedUiDirect;
     // The Machine gives a pressed Action's own host effects the same answer.
     if (lifetime?.isCurrent() && (input[ownMountedActionEffect] || pressedOnOwnPage) && mountedDirect) {
         context = { ...context, mountedHostedUiEffect: true };
@@ -2899,7 +2900,7 @@ async function executeHostAction(
             [admittedAccountActionRequester]: lifetime.scope,
             externalActionTarget: undefined, bypassApprovals: false,
             // The person's own page keeps the ordinary confirmations; any other page's change is asked about first.
-            ...(getActionSpec(actionId).safety === 'safe' || isPressOnOwnComputersPage(input, binding.context)
+            ...(spec.safety === 'safe' || isPressOnOwnComputersPage(input, binding.context)
                 ? {} : { requesterReviewRequired: true as const }) };
     }
     if (input.sessionAddress !== undefined) {
@@ -2911,7 +2912,7 @@ async function executeHostAction(
         const address = fromComputerSessionPicker
             ? validateContributedActionSessionAddressV1({ sessionAddress: input.sessionAddress,
                 selectionScope: lifetime, callerPluginId })
-            : validateActionSessionAddressV1({ actionId, sessionTarget: getActionSpec(actionId).sessionTarget,
+            : validateActionSessionAddressV1({ actionId, sessionTarget: spec.sessionTarget,
                 input: input.input, sessionAddress: input.sessionAddress,
                 admittedParentSessionTargets: input.admittedParentSessionTargetsV1 });
         if (!address.ok) return failure('invalid_payload', address.errorCode);
@@ -2972,7 +2973,10 @@ async function executeHostAction(
         return { ok: true, result: projectNativeJsonValueForTransport(result.result),
             ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) };
     }
-    const outcome = projectHostActionFailure(result, input.actionRequestId);
+    const projected = projectHostActionFailure(result, input.actionRequestId);
+    const outcome = spec.sideEffectClass === 'read'
+        ? actionOutcomeUnknownFailure(projected.code, true, input.input, projected) ?? projected
+        : projected;
     return result.automationNotices ? { ...outcome, automationNotices: result.automationNotices } : outcome;
 }
 

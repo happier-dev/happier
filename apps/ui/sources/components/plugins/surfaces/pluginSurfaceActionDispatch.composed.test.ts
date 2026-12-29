@@ -16412,6 +16412,13 @@ describe('external author Doc collaboration through physical SDK carriers', () =
                 body: source.replace(target.quote, proposalInput.after),
                 headerVersion: created.revision.headerVersion, bodyVersion: created.revision.bodyVersion + 1,
             });
+            const discussionId = comment.message.discussionId;
+            homes.answer(serverId, `GET /v1/discussions/${discussionId}/messages`, {
+                status: 503, body: { error: 'upstream_unavailable' },
+            });
+            await expect(carrier.api.executeAction('discussion.read', { discussionId, throughSeq: 2 }))
+                .rejects.toMatchObject({ code: 'plugin_ui_action_read_failed' });
+
             const cancellation = new AbortController(); cancellation.abort();
             const beforeCancellation = homes.requests.length;
             expect(await settleComposed(commentOnExternalDoc(carrier.api, { target, localId: 'cancelled',
