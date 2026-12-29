@@ -1,3 +1,4 @@
+/// <reference path="../../types/bidi-js.d.ts" />
 import { parseFragment, type DefaultTreeAdapterMap } from 'parse5';
 import { publicProfileFontRuns, reportFontRuns, readPublicProfileFont, REPORT_FONT_SCRIPT, REPORT_RTL_SCRIPT, type PublicProfileFontFace } from '../account/profile/render/publicProfileFonts';
 import { REPORT_CHART_LAYOUT } from './reportChartLayout';
