@@ -131,10 +131,12 @@ export function observeSessionListDocumentVersions(admission: SessionListDocumen
 }
 
 /** Layout transitions can reset the numeric revision; neither observation opens a document. */
-export function hasNewerObservedSessionMetadata(value: Readonly<{
+type SessionMetadataObservation = Readonly<{
     metadataVersion?: number; metadataLayoutVersion?: number;
     [SESSION_LIST_DOCUMENT_ADMISSION]?: SessionListDocumentAdmission;
-}>): boolean {
+}>;
+
+export function hasNewerObservedSessionMetadata(value: SessionMetadataObservation): boolean {
     const admission = value[SESSION_LIST_DOCUMENT_ADMISSION];
     return !!admission && compareSessionMetadataRevisions({
         incomingLayoutVersion: admission.observedMetadataLayoutVersion ?? admission.metadataLayoutVersion,
@@ -142,6 +144,18 @@ export function hasNewerObservedSessionMetadata(value: Readonly<{
         storedLayoutVersion: value.metadataLayoutVersion,
         storedMetadataVersion: value.metadataVersion,
     }) > 0;
+}
+
+/** The revision a full read must satisfy, whether or not its display has been opened. */
+export function readLatestSessionMetadataRevision(value: SessionMetadataObservation) {
+    const admission = value[SESSION_LIST_DOCUMENT_ADMISSION];
+    if (admission && hasNewerObservedSessionMetadata(value)) {
+        return {
+            metadataLayoutVersion: admission.observedMetadataLayoutVersion ?? admission.metadataLayoutVersion,
+            metadataVersion: admission.observedMetadataVersion,
+        };
+    }
+    return { metadataLayoutVersion: value.metadataLayoutVersion, metadataVersion: value.metadataVersion };
 }
 
 /** Only a successful readable open can issue actual display-version custody. */
