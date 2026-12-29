@@ -333,8 +333,10 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     const onTrayContentSizeChange = (width: number, height: number) => {
         props.onContentSizeChange(width, height);
         revealFocusedFacts();
-        // Each card reports its height after it mounts and the tray re-lays out; scroll once that has settled.
-        if (!revealPendingOnLayout.current || cardHeights.size !== shownRequests.length) return;
+        if (!revealPendingOnLayout.current) return;
+        // Inline question sets lay out in the tray without reporting approval-card heights.
+        const measuredCards = shownRequests.filter(item => item.kind !== 'questions').length;
+        if (cardHeights.size !== measuredCards) return;
         revealPendingOnLayout.current = false;
         trayScrollRef.current?.scrollToEnd({ animated: false });
     };

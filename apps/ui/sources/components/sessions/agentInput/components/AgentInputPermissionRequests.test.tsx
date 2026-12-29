@@ -511,14 +511,18 @@ describe('AgentInputPermissionRequests', () => {
             expect(foldExpanded(screen)).toBe(true);
         });
 
-        it('scrolls the pending approval back into view when the failures are shown above it', async () => {
+        it.each([false, true])('reveals the pending request when earlier failures are shown (question=%s)', async (hasQuestion) => {
             const { act } = await import('react-test-renderer');
             trayScrollToEnd.mockClear();
             cardsReportHeights = true;
             onTestFinished(() => { cardsReportHeights = false; });
-            const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, props([
-                approval('failed-1', 'executed'), approval('failed-2', 'executed'), approval('pending', 'open'),
-            ])));
+            const failures = [approval('failed-1', 'executed'), approval('failed-2', 'executed')];
+            const screen = await renderScreen(<AgentInputPermissionRequests
+                {...props(hasQuestion ? failures : [...failures, approval('pending', 'open')])}
+                questionRequests={hasQuestion ? [
+                    { id: 'question', kind: 'user_action', tool: 'AskUserQuestion', arguments: {}, createdAt: null },
+                ] : []}
+            />);
             const layOut = async () => {
                 const scroll = screen.findAll((node) => String(node.type) === 'ScrollView').at(0);
                 await act(async () => { scroll?.props.onContentSizeChange?.(1280, 900); });
