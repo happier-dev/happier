@@ -12,6 +12,7 @@ import {
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
+import type { ChatTranscriptListItem } from './chatListTypes';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -33,7 +34,8 @@ const { PendingMessagesTranscriptBlock } = await import('@/components/sessions/p
 
 function PendingTail(props: Readonly<{ session: Session; serverId: string }>) {
     const { internalProps } = useChatListRootState({ session: props.session, sessionSurfaceKey: props.session.id });
-    return internalProps.items.map((item) => item.kind === 'pending-queue' ? (
+    const items: readonly ChatTranscriptListItem[] = internalProps.items;
+    return items.map((item) => item.kind === 'pending-queue' ? (
         <PendingMessagesTranscriptBlock key={item.id} sessionId={props.session.id} serverId={props.serverId}
             pendingMessages={item.pendingMessages} pendingQueueContexts={item.pendingQueueContexts}
             discardedMessages={item.discardedMessages} />
