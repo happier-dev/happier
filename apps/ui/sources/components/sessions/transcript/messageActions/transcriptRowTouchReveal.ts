@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform, type GestureResponderEvent } from 'react-native';
+import { gestureTokens } from '@/components/ui/motion/gestureTokens';
 
 /**
  * Which transcript message has its timestamp and actions opened on a touch host (a phone or a
@@ -67,6 +68,7 @@ export function toggleTranscriptRowTouchActions(
 }
 
 export function closeTranscriptRowTouchActions(): void {
+  clearPendingAndroidTap();
   if (openRow !== null) publish(null);
 }
 
@@ -84,6 +86,19 @@ export function useTranscriptRowTouchOpened(key: string): boolean {
     () => openRow?.key === key,
     () => false,
   );
+}
+
+type AndroidTouch = Pick<GestureResponderEvent['nativeEvent'], 'pageX' | 'pageY' | 'timestamp'>;
+let pendingAndroidTap: Readonly<{ key: string; touch: AndroidTouch; timer: ReturnType<typeof setTimeout> }> | null = null;
+
+function clearPendingAndroidTap(): void {
+  if (!pendingAndroidTap) return;
+  clearTimeout(pendingAndroidTap.timer);
+  pendingAndroidTap = null;
+}
+
+function movedBeyondTapSlop(start: AndroidTouch, end: AndroidTouch): boolean {
+  return Math.hypot(end.pageX - start.pageX, end.pageY - start.pageY) >= gestureTokens.slopPx;
 }
 
 /**
@@ -120,7 +135,11 @@ export function isTranscriptRowBodyTap(
  */
 export function useTranscriptRowNativeTap(key: string | null) {
   const bodyTouch = React.useRef(false);
-  const startedAt = React.useRef<number | null>(null);
+  const androidStart = React.useRef<AndroidTouch | null>(null);
+  React.useEffect(() => {
+    if (Platform.OS !== 'android' || key === null) return;
+    return () => { if (pendingAndroidTap?.key === key) clearPendingAndroidTap(); };
+  }, [key]);
   const onTapEnd = React.useCallback((success: boolean) => {
     if (success && key !== null && bodyTouch.current) toggleTranscriptRowTouchActions(key);
     bodyTouch.current = false;
@@ -138,16 +157,34 @@ export function useTranscriptRowNativeTap(key: string | null) {
       },
       ...(Platform.OS === 'android' ? {
         onTouchStart: ({ nativeEvent }: GestureResponderEvent) => {
-          startedAt.current = nativeEvent.touches.length === 1 ? nativeEvent.timestamp : null;
+          const previous = pendingAndroidTap;
+          if (previous?.key === key && nativeEvent.timestamp - previous.touch.timestamp <= gestureTokens.doubleTapMs
+            && !movedBeyondTapSlop(previous.touch, nativeEvent)) {
+            // A second nearby down belongs to native text selection. Neither tap reveals actions.
+            clearPendingAndroidTap();
+            androidStart.current = null;
+            return;
+          }
+          androidStart.current = bodyTouch.current && nativeEvent.touches.length === 1 ? nativeEvent : null;
+        },
+        onTouchMove: ({ nativeEvent }: GestureResponderEvent) => {
+          if (androidStart.current && movedBeyondTapSlop(androidStart.current, nativeEvent)) androidStart.current = null;
         },
         onTouchEnd: ({ nativeEvent }: GestureResponderEvent) => {
-          const start = startedAt.current;
-          startedAt.current = null;
-          // Keep RNGH Tap's 500ms maximum. A native scroll, hold or link cancels the JS touch.
-          onTapEnd(start !== null && nativeEvent.timestamp - start < 500);
+          const start = androidStart.current;
+          androidStart.current = null;
+          bodyTouch.current = false;
+          if (!start || nativeEvent.touches.length !== 0 || nativeEvent.timestamp - start.timestamp >= gestureTokens.longPressMs
+            || movedBeyondTapSlop(start, nativeEvent)) return;
+          clearPendingAndroidTap();
+          const timer = setTimeout(() => {
+            pendingAndroidTap = null;
+            toggleTranscriptRowTouchActions(key);
+          }, gestureTokens.doubleTapMs);
+          pendingAndroidTap = { key, touch: nativeEvent, timer };
         },
         onTouchCancel: () => {
-          startedAt.current = null;
+          androidStart.current = null;
           onTapEnd(false);
         },
       } : {}),

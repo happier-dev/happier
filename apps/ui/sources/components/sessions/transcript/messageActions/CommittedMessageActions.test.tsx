@@ -8,6 +8,7 @@ import type { TranscriptForkCommon } from '../transcriptSessionCommon';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { gestureTokens } from '@/components/ui/motion/gestureTokens';
 const platformState = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'android' | 'web' }));
 vi.mock('react-native-gesture-handler', async () => (await import('@/dev/testkit/mocks/gestureHandler')).createGestureHandlerMock());
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
@@ -139,7 +140,7 @@ async function nativeTap(target: TestNode) {
     });
 }
 
-async function androidRowTouch(target: TestNode, kind: 'body' | 'markdown-link' | 'scroll') {
+async function androidRowTouch(target: TestNode, kind: 'body' | 'markdown-link' | 'scroll' | 'hold', at = 100) {
     let detector = target.parent;
     while (detector && detector.type !== 'GestureDetector') detector = detector.parent;
     if (!detector) throw new Error('Missing native message detector');
@@ -148,14 +149,15 @@ async function androidRowTouch(target: TestNode, kind: 'body' | 'markdown-link' 
     if (!host) throw new Error('Missing native message host');
     const tap = findGestureByKind(detector.props.gesture as TestGestureChain, 'tap');
     const pointer = { pageX: 35, pageY: 28 };
-    const down = { nativeEvent: { ...pointer, touches: [pointer], timestamp: 100 } };
-    const up = { nativeEvent: { ...pointer, touches: [], timestamp: 160 } };
+    const down = { nativeEvent: { ...pointer, touches: [pointer], timestamp: at } };
+    const up = { nativeEvent: { ...pointer, touches: [], timestamp: at + (kind === 'hold' ? 814 : 0) } };
 
     await act(async () => {
-        host.props.onStartShouldSetResponderCapture(down);
-        host.props.onStartShouldSetResponder(down);
+        // Responder capture and bubble run before the row sees native touch start.
+        host.props.onStartShouldSetResponderCapture?.(down);
+        host.props.onStartShouldSetResponder?.(down);
         host.props.onTouchStart?.(down);
-        if (kind !== 'body') host.props.onTouchCancel?.(down);
+        if (kind === 'markdown-link' || kind === 'scroll') host.props.onTouchCancel?.(down);
         if (kind === 'scroll') return;
 
         // Android RNGH intercepts the native UP when its row Tap activates, even with the iOS
@@ -680,11 +682,22 @@ describe('Committed row and native menu availability', () => {
             expect(opened.getCurrent()).toBe(false);
             await androidRowTouch(body, 'scroll');
             expect(opened.getCurrent()).toBe(false);
-            await androidRowTouch(body, 'body');
-            expect(opened.getCurrent()).toBe(true);
-            await androidRowTouch(body, 'body');
+            await androidRowTouch(body, 'hold');
             expect(opened.getCurrent()).toBe(false);
-        } finally { await screen.unmount(); }
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            const settleSingleTap = () => act(async () => { await vi.advanceTimersByTimeAsync(gestureTokens.doubleTapMs); });
+            await androidRowTouch(body, 'body', 1000);
+            expect(opened.getCurrent()).toBe(false);
+            await androidRowTouch(body, 'body', 1036);
+            await settleSingleTap();
+            expect(opened.getCurrent()).toBe(false);
+            await androidRowTouch(body, 'body', 1500);
+            await settleSingleTap();
+            expect(opened.getCurrent()).toBe(true);
+            await androidRowTouch(body, 'body', 1900);
+            await settleSingleTap();
+            expect(opened.getCurrent()).toBe(false);
+        } finally { vi.useRealTimers(); await screen.unmount(); }
     });
 
     it('opens a message by tap or long-press on a coarse-pointer browser', async () => {
