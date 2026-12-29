@@ -5,8 +5,6 @@ import { applyMachineAccessImpactsInTx, captureMachineAccessImpactsInTx } from '
 import type { DeleteAccountForErasureResult } from '@/app/plugins/data/accountDataErase';
 import { deleteRetiredAccountSessionsInTx } from '@/app/session/delete/deleteOwnedSession';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
-import { noteUsageWritten } from '@/app/usage/counted/noteUsageWritten';
-import { usageCountEventIdentitySelect } from '@/app/usage/counted/usageCountedSubject';
 import { readDatabaseTransactionTimeoutsFromEnv } from '@/config/databaseTransactions';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -86,14 +84,24 @@ const stages: readonly Stage[] = [
     } },
     { name: 'usage_events', begin: (tx, { accountId }) => async limit => {
         const rows = await tx.usageEvent.findMany({ where: { accountId }, take: limit,
-            select: { ...usageCountEventIdentitySelect, observedAt: true } });
+            select: { id: true, teamCredentialResourceId: true, observedAt: true } });
         await tx.usageEvent.deleteMany({ where: { id: { in: rows.map(row => row.id) } } });
-        await noteUsageWritten(tx, accountId, rows);
         const shared = rows.filter(row => row.teamCredentialResourceId !== null);
         await refreshTeamCredentialUsageCountersInTx(tx, {
             resourceIds: [...new Set(shared.map(row => row.teamCredentialResourceId!))],
             changedObservedAts: shared.map(row => row.observedAt),
         });
+        return rows.length;
+    } },
+    // After the raw rows, so nothing counts them again. Deleting a conversation deletes its counts.
+    { name: 'usage_counts', begin: (tx, { accountId }) => async limit => {
+        const rows = await tx.usageCountedConversation.findMany({ where: { accountId }, take: limit, select: { id: true } });
+        await tx.usageCountedConversation.deleteMany({ where: { id: { in: rows.map(row => row.id) } } });
+        return rows.length;
+    } },
+    { name: 'usage_count_sources', begin: (tx, { accountId }) => async limit => {
+        const rows = await tx.usageCountedSource.findMany({ where: { accountId }, take: limit, select: { id: true } });
+        await tx.usageCountedSource.deleteMany({ where: { id: { in: rows.map(row => row.id) } } });
         return rows.length;
     } },
     { name: 'plugin_materializations', begin: (tx, { accountId }) => async limit => {

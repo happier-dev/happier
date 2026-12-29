@@ -222,6 +222,8 @@ export async function eraseRetainedAccountContentInTx(
     await tx.voiceConversation.deleteMany({ where: owned });
     await tx.voicePackCreditEntry.deleteMany({ where: owned });
     await tx.usageAccountingProjection.deleteMany({ where: owned });
+    await tx.usageCountedConversation.deleteMany({ where: owned });
+    await tx.usageCountedSource.deleteMany({ where: owned });
     await tx.hostedUsageAttribution.deleteMany({ where: owned });
     await tx.usageGrant.deleteMany({ where: owned });
     await tx.planGrant.deleteMany({ where: owned });

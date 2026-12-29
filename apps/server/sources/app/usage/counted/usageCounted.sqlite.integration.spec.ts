@@ -417,7 +417,7 @@ it('recounts a dated native deletion to the same rows as a fresh build', async (
 });
 
 
-it('recounts the committed raw-delete stage before Account erasure removes the Account', async () => {
+it('removes the counts with the raw usage before Account erasure removes the Account', async () => {
     const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
     const { id: sessionId } = await db.session.create({
         data: { accountId, tag: 'counted-before-erasure', encryptionMode: 'plain', metadata: '{}' },
@@ -438,9 +438,9 @@ it('recounts the committed raw-delete stage before Account erasure removes the A
             ? { ownedSessionIds: [], scopedLifecycleSessionIds: [], machineAccountIds: [] } : null }),
     })).toEqual({ status: 'finished' });
     expect(await db.usageEvent.count({ where: { accountId } })).toBe(0);
-    await settleUsageCount(accountId);
     expect(await db.usageCountedConversation.count({ where: { accountId } })).toBe(0);
     expect(await db.usageCounted.count({ where: { accountId } })).toBe(0);
+    expect(await db.usageCountedSource.count({ where: { accountId } })).toBe(0);
 });
 
 it('keeps the most recent runtime context when replies landed in reverse order at the same instant', async () => {
