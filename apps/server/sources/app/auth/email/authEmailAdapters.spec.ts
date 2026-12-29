@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import QRCode from "qrcode";
+import { describe, expect, it, vi } from "vitest";
 
 import {
     createDisabledAuthEmailDelivery,
@@ -64,6 +65,29 @@ describe("auth email adapters", () => {
         expect(sent[0].html).toContain(reset.resetUrl);
     });
 
+    it("reports a QR rendering failure and does not send an incomplete invitation", async () => {
+        const { sent, transport } = createRecordingTransport();
+        const renderQr = vi.spyOn(QRCode, "toBuffer").mockRejectedValueOnce(new Error("PNG encoding failed"));
+        try {
+            const result = await createSmtpAuthEmailDelivery({ config, transport }).deliver({
+                kind: "invitation",
+                to: reset.to,
+                joinUrl: "https://app.happier.dev/join/" + "A".repeat(43),
+                homeName: "Home",
+                teamName: null,
+                inviterLabel: null,
+                requestedRole: null,
+                sharesSessionHistory: false,
+                emailBound: true,
+                expiresAt: new Date("2026-09-12T00:00:00.000Z"),
+            });
+            expect(result).toEqual({ status: "failed", reason: "render_failed", detail: "Auth email rendering failed" });
+            expect(sent).toHaveLength(0);
+        } finally {
+            renderQr.mockRestore();
+        }
+    });
+
     it("delivers the full invitation link when it is too long to render as a QR code", async () => {
         const { sent, transport } = createRecordingTransport();
 
@@ -86,6 +110,8 @@ describe("auth email adapters", () => {
         expect(sent[0].text.includes(joinUrl)).toBe(true);
         expect(sent[0].html.includes(`href="${joinUrl}"`)).toBe(true);
         expect(sent[0].attachments).toBeUndefined();
+        expect(sent[0].text).toContain("This invitation has no QR code.");
+        expect(sent[0].html).toContain("This invitation has no QR code.");
     });
 
     it("summarizes failures without disclosing the recipient, bearer URL, or credentials", async () => {

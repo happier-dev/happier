@@ -209,10 +209,14 @@ export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<Rend
         }
         case "invitation": {
             const cid = "invitation-qr@happier";
-            // A Home reached only at its own network addresses names all of them, which can be more than a QR code holds.
-            // The link and its button still open the invitation, so the message goes out without the picture.
             const content = await QRCode.toBuffer(message.joinUrl, { type: "png", errorCorrectionLevel: "M", scale: 6 })
-                .catch(() => null);
+                .catch((error: unknown) => {
+                    // The QR encoder provides a message, rather than a code, for URL capacity errors.
+                    if (error instanceof Error && error.message === "The amount of data is too big to be stored in a QR Code") {
+                        return null;
+                    }
+                    throw error;
+                });
             const document = renderDocument({
                 heading: message.teamName ? `Join ${message.teamName}` : `Join ${message.homeName}`,
                 paragraphs: [
@@ -230,7 +234,10 @@ export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<Rend
                 ],
                 action: { label: "Preview invitation", url: message.joinUrl },
                 ...(content ? { qrContentId: cid } : {}),
-                closing: ["Opening this link previews the invitation. You join only after choosing to accept it."],
+                closing: [
+                    "Opening this link previews the invitation. You join only after choosing to accept it.",
+                    ...(content === null ? ["This invitation has no QR code."] : []),
+                ],
             });
             return {
                 subject: message.teamName ? `Invitation to ${message.teamName}` : `Invitation to ${message.homeName}`,
