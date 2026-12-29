@@ -34,8 +34,12 @@ export async function decideApprovalHere(artifactId: string, answer: InFlightAns
     }
 }
 
+export function readApprovalAnswerInFlight(artifactId: string): InFlightAnswer | undefined {
+    return deciding.get(artifactId)?.answer;
+}
+
 export function useApprovalAnswerInFlight(artifactId: string): InFlightAnswer | undefined {
-    const read = () => deciding.get(artifactId)?.answer;
+    const read = () => readApprovalAnswerInFlight(artifactId);
     return React.useSyncExternalStore(subscribe, read, read);
 }
 

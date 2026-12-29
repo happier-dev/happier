@@ -2828,6 +2828,7 @@ export type ActionExecutorDeps = Readonly<{
     artifactId: string;
     request: ApprovalRequestV2 | TargetActionApprovalRequestV1;
     decision?: 'approve' | 'reject' | 'cancel';
+    cancelIfOpen?: true;
     triggerConsent?: z.infer<typeof ApprovalRequestDecideInputSchema>['triggerConsent'];
     narrowedInput?: z.infer<typeof ApprovalRequestDecideInputSchema>['narrowedInput'];
     /** The current deciding invocation, not the immutable native effect's authority. */
@@ -2853,6 +2854,7 @@ export type ActionExecutorDeps = Readonly<{
   targetActionApprovalReplay?: (args: Readonly<{
     artifactId: string;
     decision: 'approve' | 'reject' | 'cancel';
+    cancelIfOpen?: true;
     triggerConsent?: z.infer<typeof ApprovalRequestDecideInputSchema>['triggerConsent'];
     /** Their App answers from this person's settings; it never counts as their own yes. */
     bySettings?: true;

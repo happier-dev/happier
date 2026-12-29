@@ -5052,7 +5052,7 @@ function deferActionPort<T>(create: () => T): () => T {
       });
     },
 
-    approvalRequestApprovedReplay: async ({ artifactId, request, decision, triggerConsent, narrowedInput, context, requestId, signal, onReplayDispatched }) => {
+    approvalRequestApprovedReplay: async ({ artifactId, request, decision, cancelIfOpen, triggerConsent, narrowedInput, context, requestId, signal, onReplayDispatched }) => {
       try {
       const requesterDecision = readApprovalRequesterDecisionV1(request, decision);
       if (requesterDecision) {
@@ -5069,11 +5069,12 @@ function deferActionPort<T>(create: () => T): () => T {
         }
         accountContext.assertCurrent();
         onReplayDispatched?.();
-        const result = await actionSessionRpc<unknown, { artifactId: string; sessionId: string; decision: 'approve' | 'reject' | 'cancel'; decisionSource?: 'voice' }>({
+        const result = await actionSessionRpc<unknown, { artifactId: string; sessionId: string; decision: 'approve' | 'reject' | 'cancel'; cancelIfOpen?: true; decisionSource?: 'voice' }>({
           serverId: accountContext.serverId, sessionId: subject.personaSessionRef.sessionId,
           method: RPC_METHODS.APPROVAL_REQUEST_DECIDE,
           // Private authenticated transport metadata, not caller-authored Action input.
           payload: { artifactId, sessionId: subject.personaSessionRef.sessionId, decision,
+            ...(cancelIfOpen ? { cancelIfOpen } : {}),
             ...(context.surface === 'voice' ? { decisionSource: 'voice' as const } : {}) }, timeoutMs: null,
           ...(signal ? { signal } : {}),
         });

@@ -1160,7 +1160,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.targetActionApprovalReplay
         ? { targetActionApprovalReplay: params.targetActionApprovalReplay }
         : !machineAdmissionTransport && params.pluginActionExecutionOwner !== 'current_process'
-          ? { targetActionApprovalReplay: (async ({ artifactId, decision, bySettings, initialRead, context, callerGrant, signal, publishResult }) => {
+          ? { targetActionApprovalReplay: (async ({ artifactId, decision, cancelIfOpen, bySettings, initialRead, context, callerGrant, signal, publishResult }) => {
             // Only the App reads the settings and sends the saved data along.
             if (bySettings) return actionFailure('present_user_required');
             // Account live-only decisions use the same Artifact decision owner;
@@ -1210,7 +1210,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
                   return runWithServerHttpBaseUrl(approvalServerApiUrl, () => store.targetActionApprovalsUpdate(args));
                 },
-              })({ artifactId, decision, context, ...(callerGrant ? { callerGrant } : {}), ...(signal ? { signal } : {}) });
+              })({ artifactId, decision, context, ...(cancelIfOpen ? { cancelIfOpen } : {}),
+                ...(callerGrant ? { callerGrant } : {}), ...(signal ? { signal } : {}) });
               return result;
             }
             // Narrow the Machine branch after the local live decision above.
@@ -1225,7 +1226,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             const invocation = context ? readExternalActionRequesterInvocation(context) : undefined;
             if (!invocation) return actionFailure('admission_unavailable');
             const result = await dispatchOriginalAccountAction({ actionId: 'approval.request.decide',
-              input: { artifactId, decision, serverIdentityId: origin.serverIdentityId, originServerId: origin.serverId },
+              input: { artifactId, decision, ...(cancelIfOpen ? { cancelIfOpen } : {}),
+                serverIdentityId: origin.serverIdentityId, originServerId: origin.serverId },
               target: { kind: 'machine', machineId }, requestId: context?.actionRequestId ?? randomUUID(), credentials,
               serverHttpBaseUrl: approvalServerApiUrl, serverIdentityId: origin.serverIdentityId,
               invocation, authority: invocation.authority,
@@ -1257,7 +1259,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         ? { approvalRequestOutcomePublication: createOriginDaemonApprovalOutcomePublisher({ credentials, serverUrl: approvalServerApiUrl }) }
         : {}),
       approvalRequestApprovedReplay: async args => {
-        const { artifactId, request, decision, context, requestId, signal, onReplayDispatched } = args;
+        const { artifactId, request, decision, cancelIfOpen, context, requestId, signal, onReplayDispatched } = args;
         // A decision sent while its Ask is still open goes only to another person's Machine, so a refusal there
         // leaves the Ask to answer again. That Machine records the approval and claims the Ask before it runs it.
         const decideOnForeignMachineOnly = request.v === 2 && request.status === 'open' && context.surface === 'cli';
@@ -1287,7 +1289,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             onReplayDispatched?.();
             return await callSessionRpc({ ...transport, token: credentials.token, sessionId: transport.sessionId,
               method: `${transport.sessionId}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`,
-              request: { artifactId, sessionId: transport.sessionId, decision }, timeoutMs: null,
+              request: { artifactId, sessionId: transport.sessionId, decision, ...(cancelIfOpen ? { cancelIfOpen } : {}) }, timeoutMs: null,
               ...(signal ? { signal } : {}) });
           });
           return await readDecisionResult(result);

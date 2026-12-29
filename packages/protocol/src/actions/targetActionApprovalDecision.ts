@@ -120,7 +120,7 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
 
 function createDecision(deps: Parameters<typeof createTargetActionApprovalDecision>[0],
   settingsRefusal?: ActionExecuteFailure): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
-  return async ({ artifactId: rawArtifactId, decision, triggerConsent, bySettings, initialRead, context: decidingContext, callerGrant, signal }) => {
+  return async ({ artifactId: rawArtifactId, decision, cancelIfOpen, triggerConsent, bySettings, initialRead, context: decidingContext, callerGrant, signal }) => {
     // Nobody looked at an answer from the settings, so it carries no person's authority.
     const context = bySettings ? { ...decidingContext, authority: 'account_automation' as const } : decidingContext;
     const actionAutomations = deps.actionAutomations ?? context?.actionAutomationPort;
@@ -181,6 +181,7 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
         : { kind: 'machine' as const, machineId: executor.machineId } : null);
     if (callerGrant && !isApiTokenGrantTargetMemberV1(callerGrant, decisionTarget,
       origin?.machineId ?? (executor.kind === 'daemon' ? executor.machineId : existing.replayPlacement?.machineId))) return failure('credential_scope_denied');
+    if (cancelIfOpen && existing.status !== 'open') return failure('approval_not_open');
     if (existing.status === 'outcome_unknown') return failure('approval_execution_outcome_unknown');
     const nextTimestamp = (request: TargetActionApprovalRequestV1) => Math.max((deps.now ?? Date.now)(), request.updatedAtMs);
     const persist = async (request: TargetActionApprovalRequestV1, revalidateDecision = false,

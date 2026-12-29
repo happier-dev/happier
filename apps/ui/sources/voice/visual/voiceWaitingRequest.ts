@@ -5,6 +5,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
+import { readApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -28,9 +29,9 @@ export type VoiceWaitingRequest = Readonly<{ artifactId: string; actionId: Actio
 /** What is asked aloud, and the one sentence that names the request. */
 export type SpokenApprovalQuestion = Readonly<{ full: string; /** None when the sentence may not say what happens and where. */ short: string | null }>;
 
-/** Reports the approval an Action asked for. Without a question it takes only a tap. */
+/** Reports the approval an Action asked for and returns the lifetime of its observation, if registered. */
 export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope, spokenQuestion?: SpokenApprovalQuestion,
-    local?: Readonly<{ title: string; body: string; decide(decision: LocalDecision): Promise<ActionExecuteResult> }>) => void;
+    local?: Readonly<{ title: string; body: string; decide(decision: LocalDecision): Promise<ActionExecuteResult> }>) => AbortSignal | void;
 
 export type VoiceRequestEnd = Readonly<{ actionId: ActionId; input: unknown; result: ActionExecuteResult;
     /** The person said yes and has not stopped the work since, so Voice goes on with what they asked for. */
@@ -72,8 +73,8 @@ const TAKEN_BACK: ReadonlySet<string> = new Set(['approval_canceled', 'cancelled
 
 /**
  * The requests of one call that wait for the person, for a spoken answer or a tap. An Action that asks answers its tool call at once with
- * the open request, so the person can go on talking; how it ended is told once, when it ended. Every request lives
- * with the call and with what it speaks of.
+ * the open request, so the person can go on talking; how it ended is told once, when it ended. An unanswered request
+ * lives with the call and with what it speaks of.
  */
 export function createVoiceWaitingRequests(host: Readonly<{
     signal: AbortSignal;
@@ -136,17 +137,19 @@ export function createVoiceWaitingRequests(host: Readonly<{
                         return local.decide(decision);
                     } : undefined;
                     const withdraw = (): Promise<ActionExecuteResult> => withdrawn ??= takeBack();
-                    const takeBack = () => {
+                    const takeBack = (cancelIfOpen?: true) => {
                         if (local) {
                             forget();
                             return local.decide('cancel');
                         }
                         forget();
                         const cancel = async () => {
-                            const result = await createFrontDoorActionExecute()('approval.request.decide', { artifactId, decision: 'cancel' }, {
+                            const result = await createFrontDoorActionExecute()('approval.request.decide', {
+                                artifactId, decision: 'cancel', ...(cancelIfOpen ? { cancelIfOpen } : {}),
+                            }, {
                                 surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
                             });
-                            if (result.ok) stopRetrying();
+                            if (result.ok || cancelIfOpen && result.errorCode === 'approval_not_open') stopRetrying();
                             return result;
                         };
                         // A Home that is away, which can be why the call ended, hears it when it is back.
@@ -156,8 +159,18 @@ export function createVoiceWaitingRequests(host: Readonly<{
                         return cancel().catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' }) as const);
                     };
                     const endWith = () => { void withdraw(); };
-                    // Nobody waits for it any more: this tool call still hears how it ends.
-                    if (isGone()) return endWith();
+                    const endWithCall = () => {
+                        if (local) return endWith();
+                        if (readApprovalAnswerInFlight(artifactId) === 'approve') {
+                            // The App is still delivering this tap, so the Home may not know about it yet.
+                            forget();
+                            endCall();
+                            return call.signal;
+                        }
+                        withdrawn ??= takeBack(true);
+                    };
+                    // A request that arrives during teardown still follows the outcome of its withdrawal.
+                    if (isGone()) return host.signal.aborted ? endWithCall() : endWith();
                     signal?.removeEventListener('abort', endCall);
                     if (cardKey !== undefined) for (const card of cards) if (card.cardKey === cardKey) void waiting.get(card.artifactId)?.withdraw();
                     const guidance = spokenQuestion === undefined ? 'tap_required' : 'spoken_decision';
@@ -168,9 +181,11 @@ export function createVoiceWaitingRequests(host: Readonly<{
                         decided = result.then(({ ok, ...decision }) => ok && 'result' in decision
                             && !isVoiceActionApprovalPending(decision.result) && readRecord(decision.result).status !== 'approved', () => false);
                     } });
-                    const lives = [subject, local ? stopSignal : undefined, host.signal].filter(life => life !== undefined);
+                    const lives = [subject, local ? stopSignal : undefined].filter(life => life !== undefined);
                     for (const life of lives) life.addEventListener('abort', endWith, { once: true });
+                    host.signal.addEventListener('abort', endWithCall, { once: true });
                     forget = () => {
+                        host.signal.removeEventListener('abort', endWithCall);
                         for (const life of lives) life.removeEventListener('abort', endWith);
                         waiting.delete(artifactId);
                         if (cards.some(card => card.artifactId === artifactId)) draw(cards.filter(card => card.artifactId !== artifactId));
@@ -183,6 +198,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                                 decide: decision => fireAndForget(decideLocal(decision, false), { tag: 'Voice.approval.local' }) } } : {}) }]);
                         host.present();
                     }
+                    return call.signal;
                 };
                 const settle = async (result: ActionExecuteResult) => {
                     if (!answered) return resolve(result);
@@ -220,13 +236,12 @@ export async function settleAskedAction(input: Readonly<{
     const expected = input.scope.accountId === undefined ? undefined : input.scope;
     const outcome = classifyHomeActionOutcome(result);
     if (outcome.kind !== 'approval_pending') return result;
-    // Without a signal: a tap can still win from the withdrawal, and what it did must be found.
     const account = await captureLazyActionAccountContext(input.scope.serverId, undefined, undefined, expected);
     const scope = expected ?? account.accountLifetime.scope;
     try {
-        input.ask(outcome.artifactId, scope, await readSpokenQuestion?.(outcome.artifactId, account).catch(() => ({ full: t('voiceSurface.approvalDetailsOnScreen'), short: null })));
+        const signal = input.ask(outcome.artifactId, scope, await readSpokenQuestion?.(outcome.artifactId, account).catch(() => ({ full: t('voiceSurface.approvalDetailsOnScreen'), short: null })));
         return await waitForDeferredActionResult({ result, actionId: input.actionId, requestId: input.requestId,
-            lifetime: account.accountLifetime,
+            lifetime: account.accountLifetime, signal: signal || undefined,
             async fetchArtifact(id, reading) {
                 const artifact = await account.fetchArtifact(id, { signal: reading, prepareRecipientKeys: false });
                 if (typeof artifact?.body === 'string'

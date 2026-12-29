@@ -136,6 +136,7 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
             return local({ ...args, initialRead: { request } }, settings.connectionRefusal);
         }
         const input = { artifactId: args.artifactId, decision: args.decision,
+            ...(args.cancelIfOpen ? { cancelIfOpen: args.cancelIfOpen } : {}),
             ...(args.triggerConsent ? { triggerConsent: args.triggerConsent } : {}),
             ...(args.bySettings ? { bySettings: args.bySettings } : {}),
             serverIdentityId: route.serverIdentityId, originServerId: route.originServerId };

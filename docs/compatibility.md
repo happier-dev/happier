@@ -14575,6 +14575,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, `approval.request.decide` accepts `cancelIfOpen: true`
+with `decision: 'cancel'`. Voice uses it at call end so recorded approvals
+keep their existing execution path. Explicit Stop still uses ordinary cancel.
+Earlier strict decision readers reject this optional field. Voice requires the
+updated reader for withdrawal on those routes, since retrying with ordinary
+cancel could stop a recorded approval.
+
 In unreleased 0.3, a Workflow Step result reference may require its complete
 value in the rendered prompt with `preserveInPrompt`. The materializer returns
 the existing `workflow_input_too_large` result when that context cannot fit.

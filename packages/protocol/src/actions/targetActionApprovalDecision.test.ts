@@ -374,6 +374,9 @@ describe('target Action approval decision custody', () => {
         stored = TargetActionApprovalRequestV1Schema.parse(request);
         return { ok: true };
       } });
+    expect(await decide({ artifactId: 'unclaimed', decision: 'cancel', cancelIfOpen: true }))
+      .toMatchObject({ ok: false, errorCode: 'approval_not_open' });
+    expect(stored.status).toBe('approved');
     const canceled = await decide({ artifactId: 'unclaimed', decision: 'cancel' });
     if (claimWins) {
       expect(canceled).toMatchObject({ ok: false, errorCode: 'invalid_transition' });
