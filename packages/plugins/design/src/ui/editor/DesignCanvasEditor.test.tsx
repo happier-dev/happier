@@ -3056,8 +3056,10 @@ describe('Studio visible controls', () => {
       // The header says what the layer is and where it sits, not its tag and child count.
       expect(text.container.querySelector('.dce-ih .x span')?.textContent).toBe('Text · in Team card');
       const typography = [...text.container.querySelectorAll<HTMLElement>('.dce-sec')].find(section => section.textContent?.includes('Typography'))!;
-      // A text layer that sets no font still leads Typography with the one it inherits.
-      expect(typography.querySelector('[aria-label="Font: Inherited"]')?.textContent).toBe('Inherited');
+      // A text layer that sets no font still leads Typography with the one it inherits, by name.
+      const font = typography.querySelector('[aria-label="Font: system-ui · Inherited"]');
+      expect(font?.querySelector('.v')?.textContent).toBe('system-ui');
+      expect(font?.querySelector('.s')?.textContent).toBe('Inherited');
       // Its size and weight read once, in Typography, not again as raw CSS under Other styles.
       expect(typography.querySelector('input[aria-label="Size"]')).not.toBeNull();
       const otherStyles = [...text.container.querySelectorAll<HTMLElement>('.dce-sec')].find(section => section.textContent?.startsWith('Other styles'));
@@ -3580,6 +3582,30 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       expect(tree.roots).toEqual(ungroup ? ['child'] : ['child', 'box']);
       expect(tree.nodes.child).toMatchObject({ styles: { left: '180px', top: '150px', rotate: '105deg' } });
     } finally { await view.unmount(); }
+  });
+
+  it('draws text alignment as four marks that keep their names', async () => {
+    const work = createPricingWork();
+    const view = await studio({ work, initialSelection: { frameId, layerId: name(work, 'Headline') } });
+    try {
+      const buttons = [...view.element.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Align"] button')];
+      expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['Left', 'Center', 'Right', 'Justify']);
+      expect(buttons.map(button => button.textContent)).toEqual(['', '', '', '']);
+      expect(new Set(buttons.map(button => button.querySelector('svg')?.innerHTML)).size).toBe(4);
+    } finally { await view.unmount(); }
+  });
+
+  it('names the font of the nearest layer around, and only says Inherited when no layer names one', async () => {
+    const work = createPricingWork();
+    const frame = work.frames[frameId]!;
+    frame.layerTree = importDesignHtml('<div style="font-family:Georgia, serif"><div><p data-name="Paragraph">A heading</p></div></div><p data-name="Outside">Text</p>');
+    delete (frame.styles as Record<string, string>)['font-family'];
+    for (const [layer, label] of [['Paragraph', 'Font: Georgia · Inherited'], ['Outside', 'Font: Inherited']] as const) {
+      const view = await studio({ work, initialSelection: { frameId, layerId: name(work, layer) } });
+      try {
+        expect(view.element.querySelector(`[aria-label="${label}"]`), layer).not.toBeNull();
+      } finally { await view.unmount(); }
+    }
   });
 
   it('reads the nearest inherited text alignment without writing it into the selected layer', async () => {

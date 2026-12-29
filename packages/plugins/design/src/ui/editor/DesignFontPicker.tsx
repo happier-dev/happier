@@ -130,13 +130,16 @@ type Row = Readonly<{
 /**
  * The Typography font field (Design Lab 4 · type): the family drawn in its own face with where it comes from; it opens
  * the Font picker: this Work’s fonts, the linked System’s fonts, then Google Fonts. Picking a family from outside
- * the Work adds its faces through `fonts/add` before applying the family.
+ * the Work adds its faces through `fonts/add` before applying the family. A layer without a font of its own names the
+ * one it takes over (`inherited`), when that is known.
  */
 export function DesignFontFamilyField({
   value,
+  inherited,
   onPick,
 }: {
   value: string;
+  inherited?: string;
   onPick?: (value: string) => void;
 }) {
   const controls = useContext(DesignFontControls);
@@ -157,6 +160,9 @@ export function DesignFontFamilyField({
     return () => { active = false; updateFonts(); };
   }, [open, readSystemFonts, controls.familySet]);
   const current = designFirstFontFamily(value);
+  const inheritedFamily = current ? '' : designFirstFontFamily(inherited ?? '');
+  const shown = current || inheritedFamily || say('plugins.design.ui.inherited', 'Inherited');
+  const shownFace = { fontFamily: value || (inheritedFamily ? inherited : undefined) };
   const inWork = controls.familySet.has(current);
   const source = inWork
     ? say('plugins.design.ui.inThisWork', 'In this design')
@@ -168,9 +174,8 @@ export function DesignFontFamilyField({
   if (!onPick) {
     return (
       <span className="dce-fbox quiet dce-fontfld" aria-label={say('plugins.design.ui.font', 'Font')}>
-        <span className="v" style={{ fontFamily: value || undefined }}>
-          {current || say('plugins.design.ui.inherited', 'Inherited')}
-        </span>
+        <span className="v" style={shownFace}>{shown}</span>
+        {inheritedFamily ? <span className="s">{source}</span> : null}
       </span>
     );
   }
@@ -208,18 +213,18 @@ export function DesignFontFamilyField({
       <DesignMenu
         label={say('plugins.design.ui.font', 'Font')}
         role="dialog"
-        triggerLabel={say('plugins.design.ui.font2', 'Font: {Inherited}', { Inherited: current || say('plugins.design.ui.inherited', 'Inherited') })}
+        triggerLabel={say('plugins.design.ui.font2', 'Font: {Inherited}', { Inherited: inheritedFamily ? `${shown} · ${source}` : shown })}
         triggerClassName="dce-fbox dce-fontfld"
         menuClassName="dce-fontpop" side="beside"
         onOpen={() => { setQuery(''); setOpen(true); }}
         onClose={() => { setOpen(false); setSystemFonts(undefined); }}
         trigger={
           <>
-            <span ref={anchor} className="v" style={{ fontFamily: value || undefined }}>
-              {current || say('plugins.design.ui.inherited', 'Inherited')}
+            <span ref={anchor} className="v" style={shownFace}>
+              {shown}
             </span>
-            {/* An inherited font already says so in its name; the source names where a set family comes from. */}
-            {current ? <span className="s">{source}</span> : null}
+            {/* The source names where the family comes from; a field that only says Inherited needs no second word. */}
+            {current || inheritedFamily ? <span className="s">{source}</span> : null}
             <DesignIcon name="chevD" size={12} />
           </>
         }

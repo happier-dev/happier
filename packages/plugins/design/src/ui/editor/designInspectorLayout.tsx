@@ -19,6 +19,7 @@ import {
   designBrandLockOf,
 } from './designBrandLock.js';
 import { Field } from './designField.js';
+import { DesignIcon } from './designIcons.js';
 import { DesignImageSection, type DesignImageBackgroundRemoval } from './designImageSection.js';
 import {
   designLockEdits,
@@ -94,22 +95,25 @@ export function supportsDesignTextAlignment(layer: DesignLayerV1 | undefined): b
 }
 
 const TEXT_ALIGNMENT = [
-  ['left', 'plugins.design.ui.left', 'Left'],
-  ['center', 'plugins.design.ui.center', 'Center'],
-  ['right', 'plugins.design.ui.right', 'Right'],
-  ['justify', 'plugins.design.ui.textJustify', 'Justify'],
+  ['left', 'textLeft', 'plugins.design.ui.left', 'Left'],
+  ['center', 'textCenter', 'plugins.design.ui.center', 'Center'],
+  ['right', 'textRight', 'plugins.design.ui.right', 'Right'],
+  ['justify', 'textJustify', 'plugins.design.ui.textJustify', 'Justify'],
 ] as const;
 
-function displayedTextAlignment(frame: DesignFrameV1, layerId: string, stylesOf: DesignStylesOf): string | undefined {
+/** An inherited text property as the layer shows it: its own value, else the nearest layer around it, else the frame's. */
+export function displayedDesignTextStyle(
+  frame: DesignFrameV1, layerId: string, stylesOf: DesignStylesOf, property: 'text-align' | 'font-family',
+): string | undefined {
   const path = designLayerPath(frame, layerId);
   for (let index = path.length - 1; index >= 0; index--) {
     const id = path[index]!;
     const layer = frame.layerTree.nodes[id];
     if (layer?.kind !== 'element') continue;
-    const value = stylesOf(id, layer)['text-align'];
+    const value = stylesOf(id, layer)[property];
     if (value && value !== 'inherit' && value !== 'unset') return value;
   }
-  return frame.styles['text-align'];
+  return frame.styles[property];
 }
 
 export function DesignTextAlignment({ frame, layerIds, stylesOf, onEdit }: {
@@ -118,20 +122,20 @@ export function DesignTextAlignment({ frame, layerIds, stylesOf, onEdit }: {
   stylesOf: DesignStylesOf;
   onEdit: Edit | null;
 }) {
-  const values = new Set(layerIds.map(id => displayedTextAlignment(frame, id, stylesOf)));
+  const values = new Set(layerIds.map(id => displayedDesignTextStyle(frame, id, stylesOf, 'text-align')));
   const disabled = !onEdit || layerIds.some(id => designInspectorLock(frame, id).styleLocked);
   return (
     <div className="dce-seg" role="group" aria-label={say('plugins.design.ui.align', 'Align')}>
-      {TEXT_ALIGNMENT.map(([value, key, english]) => {
+      {TEXT_ALIGNMENT.map(([value, icon, key, english]) => {
         const label = say(key, english);
         const selected = values.size === 1 && values.has(value);
         return (
-          <button key={value} type="button" className={selected ? 'on' : ''} aria-label={label}
+          <button key={value} type="button" className={selected ? 'on' : ''} aria-label={label} title={label}
             aria-pressed={selected} disabled={disabled}
             onClick={() => onEdit?.(frame.frameId, layerIds.map(nodeId => ({
               op: 'set_styles', nodeId, styles: { 'text-align': value },
             })))}>
-            {label}
+            <DesignIcon name={icon} size={16} />
           </button>
         );
       })}

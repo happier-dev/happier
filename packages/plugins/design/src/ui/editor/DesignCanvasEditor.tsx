@@ -54,7 +54,7 @@ import {
 import { DesignAutoLayoutPad, type DesignArrange } from './designArrangeControls.js';
 import { useDesignLayerDrag, type LayerDragHandlers } from './useDesignLayerDrag.js';
 import {
-  DesignLayerBrandLock, DesignLayerFramingSections, DesignLayerLockPill, DesignMultiSelectionArrange, DesignMultiSelectionStyle, DesignTextAlignment, designInspectorLock, designSelectionLock, isDesignTypographyLayer, supportsDesignTextAlignment,
+  DesignLayerBrandLock, DesignLayerFramingSections, DesignLayerLockPill, DesignMultiSelectionArrange, DesignMultiSelectionStyle, DesignTextAlignment, designInspectorLock, displayedDesignTextStyle, designSelectionLock, isDesignTypographyLayer, supportsDesignTextAlignment,
 } from './designInspectorLayout.js';
 import type { DesignImageBackgroundRemoval } from './designImageSection.js';
 import { DESIGN_LAYOUT_CSS } from './designLayoutCss.js';
@@ -4848,9 +4848,10 @@ function StyleSections({
   ]);
   const textTag = isDesignTypographyLayer(layer);
   const textAlignment = supportsDesignTextAlignment(layer);
+  const inheritedFont = textTag && !styles['font-family'] ? resolveToken(displayedDesignTextStyle(frame, layerId, stylesOf, 'font-family'), tokens) : undefined;
   const typeRows: readonly Row[] = [
     // A text layer always names its font, inherited or set, as the first Typography row.
-    { property: 'font-family', always: textTag, node: (value) => <DesignFontFamilyField key="font-family" value={value} {...(patch ? { onPick: (family: string) => patch({ 'font-family': family }) } : {})} /> },
+    { property: 'font-family', always: textTag, node: (value) => <DesignFontFamilyField key="font-family" value={value} {...(inheritedFont && !inheritedFont.startsWith('var(') ? { inherited: inheritedFont } : {})} {...(patch ? { onPick: (family: string) => patch({ 'font-family': family }) } : {})} /> },
     field('color', colorLead(say('plugins.design.ui.text', 'Text'), styles.color, tokens), { label: say('plugins.design.ui.text', 'Text'), colorTokens: true }),
     field('font-size', say('plugins.design.ui.size', 'Size'), { normalize: asPx }),
     field('font-weight', say('plugins.design.ui.weight', 'Weight')),

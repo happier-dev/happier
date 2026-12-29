@@ -8,6 +8,10 @@ const PATHS = {
   hand: '<path d="M8 13V6.5a1.5 1.5 0 0 1 3 0V12M11 11V5a1.5 1.5 0 0 1 3 0v6M14 11V6.5a1.5 1.5 0 0 1 3 0V14c0 3.6-2.4 7-6.5 7-2.7 0-4.2-1.4-5.6-3.5L3.6 15a1.5 1.5 0 0 1 2.4-1.8L8 15.5"/>',
   frame: '<path d="M8 3.5v17M16 3.5v17M3.5 8h17M3.5 16h17"/>',
   text: '<path d="M5 7V5h14v2M12 5v14M9 19h6"/>',
+  textLeft: '<path d="M4 6h16M4 10h10M4 14h16M4 18h10"/>',
+  textCenter: '<path d="M4 6h16M7 10h10M4 14h16M7 18h10"/>',
+  textRight: '<path d="M4 6h16M10 10h10M4 14h16M10 18h10"/>',
+  textJustify: '<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>',
   draw: '<path d="M4 20l1-4L16 5l3 3L8 19l-4 1Z"/>',
   comment:
     '<path d="M12 20.5c-4.7 0-8.5-3.6-8.5-8s3.8-8 8.5-8 8.5 3.6 8.5 8c0 1.9-.7 3.6-1.8 5l.8 3-3.3-1.1c-1.2.7-2.7 1.1-4.2 1.1Z"/>',
