@@ -9,6 +9,7 @@ import type { DeploymentDomainHealthCoverageV1, DeploymentPreviewEnrollmentV1, D
 import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { HappyError } from '@/utils/errors/errors';
+import { t } from '@/text';
 
 import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/actionResult';
 
@@ -160,6 +161,12 @@ export function readDeploymentActionError(
   return { ...readDeploymentRefusal(failure.errorCode ?? 'unknown_error'), ...(progress ? { progress } : {}),
     ...(progress || failure.details !== undefined || failure.failureCause !== undefined
       || failure.effectAttempted !== undefined || failure.requestId !== undefined ? { failure } : {}) };
+}
+
+/** The computer itself refused this person: nobody shared it with them. Their access to the Environment is as it was. */
+export function readDeploymentComputerNotShared(cause: ActionExecuteFailure['failureCause'], machine: string | null): string | null {
+  return cause?.phase === 'rpc.admission.machine' && cause.errorCode === 'access_denied'
+    ? t('projects.deployments.overviewStatus.computerNotShared', { machine }) : null;
 }
 
 export function readDeploymentInventoryFailure(error: unknown): ActionExecuteFailure | null {

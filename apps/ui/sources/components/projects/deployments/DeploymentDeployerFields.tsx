@@ -49,6 +49,8 @@ export function DeploymentDeployerFields(props: PeopleFields & Readonly<{
   presentation?: 'item' | 'flow';
   /** The computer that builds this app from its code, when its owner put the app there. */
   buildsOn?: string | null;
+  /** The computer a deploy runs through, which the deployers must be able to use as well. */
+  computer?: Readonly<{ name: string; onShare: (() => void) | null }> | null;
 }>) {
   const candidates = useEnvironmentPrincipalCandidates(props);
   // Only somebody besides the owner makes the builds worth a word.
@@ -61,6 +63,9 @@ export function DeploymentDeployerFields(props: PeopleFields & Readonly<{
       readOnly={props.readOnly} onChoose={props.onModeChange} /> : <Item title={props.label ?? t('projects.deployments.deployers')}
       subtitle={hint} detail={deployersLabel(props.mode)} mode="info" />}
     {props.mode === 'chosen' ? <EnvironmentPeople {...props} {...candidates} editable={props.editable && !props.disabled && props.readOnly !== true} /> : null}
+    {props.computer && othersDeploy ? <Item testID="project-deployments.environment.permissions.computer" title={props.computer.name}
+      subtitle={t('projects.deployments.overviewStatus.deployersNeedComputer')} subtitleLines={0}
+      {...(props.computer.onShare ? { detail: t('common.share'), onPress: props.computer.onShare } : { mode: 'info' as const })} /> : null}
   </>;
 }
 

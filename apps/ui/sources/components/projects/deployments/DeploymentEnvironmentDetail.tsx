@@ -152,6 +152,7 @@ import {
   type DeploymentOutcomeController,
   type DeploymentPressCopy,
   type DeploymentRecoveryTarget,
+  readDeploymentComputerNotShared,
 } from './deploymentActionOutcome';
 import { Modal } from '@/modal';
 import { readMaintenanceApprovalDomains } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -1696,6 +1697,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             <DeployOutcomeBanner controller={banner}
               onOpenFailedReceipt={overview ? props.onOpenReceipt : undefined}
               machine={runtime?.source.kind === 'plugin' ? null : machineLabel}
+              controllerMachine={controllerMachineId ? machineNames[controllerMachineId] : null}
               machineId={runtime?.source.kind === 'plugin' || machineIds.length !== 1 ? null : machineIds[0]} />
           ) : null;
         }
@@ -2497,6 +2499,8 @@ export function DeployOutcomeBanner(
     machine: string | null;
     /** The Machine a Machine-scoped remedy opens (its Setup), when the refusal concerns one runtime Machine. */
     machineId?: string | null;
+    /** The computer the press asked to act, where the page knows its name; it may not be the one the app runs on. */
+    controllerMachine?: string | null;
     copy?: DeploymentPressCopy;
     placement?: 'inline';
     onRebindManagedDatabase?: () => void;
@@ -2632,7 +2636,7 @@ export function DeployOutcomeBanner(
           : rebind ? rebind.remedy : rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
           : unconfirmedSetting ? t('projects.deployments.settingChangeUnconfirmed')
           : unconfirmedDns ? t('projects.deployments.editors.domainDnsUnconfirmed')
-          : canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
+          : readDeploymentComputerNotShared(outcome.failure?.failureCause, props.controllerMachine ?? null) ?? canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
           ? t('projects.deployments.managersOnly')
           : outcome.reason === 'machine' && props.machine !== null
             ? t('projects.deployments.machineOffline', {

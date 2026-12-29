@@ -2,6 +2,9 @@ import type { SupportedLanguage } from '../_all';
 
 /** Environment Overview: attention slot, Servers and service row copy (DEPLOY-COMPOSE P1). */
 type DeploymentOverviewTranslations = Readonly<{
+  /** Refused at the computer itself; the name is null where the page does not know it. */
+  computerNotShared: (params: { machine: string | null }) => string;
+  deployersNeedComputer: string;
   copies: Readonly<{
     fixed: string;
     automatic: string;
@@ -183,6 +186,8 @@ type DeploymentOverviewTranslations = Readonly<{
 
 export const deploymentOverviewTranslations = {
   "en": {
+    computerNotShared: ({ machine }) => machine ? `You can’t use ${machine}, the computer this runs on. Ask its owner to share it with you.` : "You can’t use the computer this runs on. Ask its owner to share it with you.",
+    deployersNeedComputer: "Whoever deploys this app also needs to be able to use this computer.",
     copies: {
       fixed: "Fixed",
       automatic: "Automatic",
@@ -350,6 +355,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Makes a copy of this environment with its latest backup, so you can check the data. The copy stays until you delete it.",
   },
   "fr": {
+    computerNotShared: ({ machine }) => machine ? `Vous ne pouvez pas utiliser ${machine}, l’ordinateur sur lequel cela s’exécute. Demandez à son propriétaire de le partager avec vous.` : "Vous ne pouvez pas utiliser l’ordinateur sur lequel cela s’exécute. Demandez à son propriétaire de le partager avec vous.",
+    deployersNeedComputer: "Les personnes qui déploient cette app doivent aussi pouvoir utiliser cet ordinateur.",
     copies: {
       fixed: "Fixe",
       automatic: "Automatique",
@@ -517,6 +524,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Crée une copie de cet environnement avec sa dernière sauvegarde, pour vérifier les données. La copie reste jusqu’à ce que vous la supprimiez.",
   },
   "de": {
+    computerNotShared: ({ machine }) => machine ? `Du kannst ${machine} nicht nutzen, den Computer, auf dem das läuft. Bitte den Eigentümer, ihn für dich freizugeben.` : "Du kannst den Computer nicht nutzen, auf dem das läuft. Bitte den Eigentümer, ihn für dich freizugeben.",
+    deployersNeedComputer: "Wer diese App bereitstellt, muss auch diesen Computer nutzen können.",
     copies: {
       fixed: "Fest",
       automatic: "Automatisch",
@@ -684,6 +693,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Erstellt eine Kopie dieser Umgebung mit ihrer letzten Sicherung, damit du die Daten prüfen kannst. Die Kopie bleibt, bis du sie löschst.",
   },
   "es": {
+    computerNotShared: ({ machine }) => machine ? `No puedes usar ${machine}, el ordenador en el que se ejecuta. Pide a su propietario que lo comparta contigo.` : "No puedes usar el ordenador en el que se ejecuta. Pide a su propietario que lo comparta contigo.",
+    deployersNeedComputer: "Quien despliegue esta app también debe poder usar este ordenador.",
     copies: {
       fixed: "Fijo",
       automatic: "Automático",
@@ -851,6 +862,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Crea una copia de este entorno con su última copia de seguridad para que compruebes los datos. La copia se queda hasta que la elimines.",
   },
   "it": {
+    computerNotShared: ({ machine }) => machine ? `Non puoi usare ${machine}, il computer su cui è in esecuzione. Chiedi al proprietario di condividerlo con te.` : "Non puoi usare il computer su cui è in esecuzione. Chiedi al proprietario di condividerlo con te.",
+    deployersNeedComputer: "Chi distribuisce questa app deve poter usare anche questo computer.",
     copies: {
       fixed: "Fisso",
       automatic: "Automatico",
@@ -1018,6 +1031,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Crea una copia di questo ambiente con il suo ultimo backup, così puoi controllare i dati. La copia resta finché non la elimini.",
   },
   "pt": {
+    computerNotShared: ({ machine }) => machine ? `Você não pode usar ${machine}, o computador em que isto é executado. Peça ao proprietário que o compartilhe com você.` : "Você não pode usar o computador em que isto é executado. Peça ao proprietário que o compartilhe com você.",
+    deployersNeedComputer: "Quem implanta este app também precisa poder usar este computador.",
     copies: {
       fixed: "Fixo",
       automatic: "Automático",
@@ -1185,6 +1200,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Cria uma cópia deste ambiente com o backup mais recente para você verificar os dados. A cópia fica até você excluí-la.",
   },
   "ca": {
+    computerNotShared: ({ machine }) => machine ? `No pots fer servir ${machine}, l’ordinador on s’executa. Demana al propietari que el comparteixi amb tu.` : "No pots fer servir l’ordinador on s’executa. Demana al propietari que el comparteixi amb tu.",
+    deployersNeedComputer: "Qui desplega aquesta app també ha de poder fer servir aquest ordinador.",
     copies: {
       fixed: "Fix",
       automatic: "Automàtic",
@@ -1352,6 +1369,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Crea una còpia d’aquest entorn amb la seva darrera còpia de seguretat perquè en comprovis les dades. La còpia es queda fins que l’eliminis.",
   },
   "pl": {
+    computerNotShared: ({ machine }) => machine ? `Nie możesz używać ${machine}, komputera, na którym to działa. Poproś właściciela o udostępnienie go Tobie.` : "Nie możesz używać komputera, na którym to działa. Poproś właściciela o udostępnienie go Tobie.",
+    deployersNeedComputer: "Osoby wdrażające tę aplikację muszą też móc używać tego komputera.",
     copies: {
       fixed: "Stała",
       automatic: "Automatyczna",
@@ -1519,6 +1538,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Tworzy kopię tego środowiska z jego najnowszą kopią zapasową, aby można było sprawdzić dane. Kopia zostaje, dopóki jej nie usuniesz.",
   },
   "ru": {
+    computerNotShared: ({ machine }) => machine ? `Вы не можете использовать ${machine} — компьютер, на котором это работает. Попросите владельца поделиться им с вами.` : "Вы не можете использовать компьютер, на котором это работает. Попросите владельца поделиться им с вами.",
+    deployersNeedComputer: "Тем, кто развёртывает это приложение, нужен доступ и к этому компьютеру.",
     copies: {
       fixed: "Фиксированное",
       automatic: "Автоматическое",
@@ -1686,6 +1707,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "Создаёт копию этого окружения с последней резервной копией, чтобы вы проверили данные. Копия остаётся, пока вы её не удалите.",
   },
   "ja": {
+    computerNotShared: ({ machine }) => machine ? `これが動いているコンピューター ${machine} を使えません。所有者に共有を依頼してください。` : "これが動いているコンピューターを使えません。所有者に共有を依頼してください。",
+    deployersNeedComputer: "このアプリをデプロイする人は、このコンピューターも使える必要があります。",
     copies: {
       fixed: "固定",
       automatic: "自動",
@@ -1853,6 +1876,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "最新のバックアップを使ってこの環境のコピーを作成し、データを確認できます。コピーは削除するまで残ります。",
   },
   "zh-Hans": {
+    computerNotShared: ({ machine }) => machine ? `你无法使用运行它的电脑 ${machine}。请让所有者与你共享。` : "你无法使用运行它的电脑。请让所有者与你共享。",
+    deployersNeedComputer: "部署此应用的人也需要能够使用这台电脑。",
     copies: {
       fixed: "固定",
       automatic: "自动",
@@ -2020,6 +2045,8 @@ export const deploymentOverviewTranslations = {
     restoreCopyHint: "使用最新备份创建此环境的副本，供你检查数据。副本会保留，直到你将其删除。",
   },
   "zh-Hant": {
+    computerNotShared: ({ machine }) => machine ? `你無法使用執行它的電腦 ${machine}。請讓擁有者與你共用。` : "你無法使用執行它的電腦。請讓擁有者與你共用。",
+    deployersNeedComputer: "部署此應用程式的人也需要能夠使用這台電腦。",
     copies: {
       fixed: "固定",
       automatic: "自動",

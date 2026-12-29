@@ -107,6 +107,11 @@ export const DeploymentPermissionsPanel = React.memo(
     });
     const buildsOn = buildMachineId && builderOwnerId && builderOwnerId === runtimeLink?.createdByAccountId
       ? props.machineName(buildMachineId) : null;
+    const router = useRouter();
+    const canShareController = useServerScopedMachine(environment.serverId, controllerMachineId, canManageMachine);
+    const computer = controller && runtimeLink?.targetKind === 'ownServer' ? { name: controller.name,
+      onShare: canShareController ? () => router.push(machinePageHref({ door: 'rail',
+        target: { machineId: controller.id, serverId: environment.serverId }, tab: { id: 'security', page: 'sharing' } }) as never) : null } : null;
     // Picking "Chosen people" before anyone is chosen opens the list locally; the first pick saves both.
     const [choosing, setChoosing] = React.useState(false);
     const mode: DeployerMode = choosing ? 'chosen' : environment.deployerMode;
@@ -159,6 +164,7 @@ export const DeploymentPermissionsPanel = React.memo(
             owner={environment.owner}
             editable={editing !== null}
             buildsOn={buildsOn}
+            computer={computer}
             disabled={change.running}
             onModeChange={(deployerMode) => { void chooseMode(deployerMode); }}
             onChangePrincipals={writePrincipals}

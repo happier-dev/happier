@@ -2,6 +2,7 @@ import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1 } from '@happier-dev/deploy
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentConnectionPermissionRemedy, readDeploymentRefusalRecovery } from '@/components/projects/deployments/deploymentPresentation';
+import { readDeploymentComputerNotShared } from '@/components/projects/deployments/deploymentActionOutcome';
 import { readDeploymentFailureRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -326,6 +327,10 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
         && cause.nativeErrorReason === DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1) return {
         reason: t('projects.deployments.receipt.restoreAmcheckCreateDenied'),
         message: null, code: failure.errorCode, technicalDetails, recoveryAction: null,
+    };
+    const computerNotShared = scope === 'deployment' ? readDeploymentComputerNotShared(cause, null) : null;
+    if (computerNotShared) return {
+        reason: computerNotShared, message: null, code: failure.errorCode ?? null, technicalDetails, recoveryAction: null,
     };
     if (scope === 'workflowCheck' && isWorkflowOperationErrorCode(failure.errorCode ?? null)) return {
         reason: formatWorkflowProblemMessage(new WorkflowActionError({ rawCode: failure.errorCode ?? null,
