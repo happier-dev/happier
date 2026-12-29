@@ -15,7 +15,7 @@ import { projectRuntimeCompactionEvent } from './projectRuntimeCompactionEvent.j
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { resolveToolMutationClassification } from '@happier-dev/protocol/tools/toolMutationClassification';
-import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { canonicalizeGenericSubAgentToolName, isAsyncSubAgentLaunchToolResult, NATIVE_HELPER_STOP_UNCONFIRMED_CODE } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { UsageMcpBindingUsageSchema, type UsageMcpBindingIdentity } from '@happier-dev/protocol/usage/coach/usageMcpBindingUsage';
 import { buildSessionTranscriptMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionTranscriptObservationProvenanceV1, ToolNormalizationSourceV3, TurnChangeSet } from '@happier-dev/protocol';
@@ -324,13 +324,13 @@ export function createRuntimeTranscriptProjector(): (
 ) => Promise<RuntimeTranscriptProjectionResult> {
   const pendingCalls = new Map<string, {
     sessionId: string;
-    /** Only a foreground call is settled with its turn. */
     turnId?: string;
+    sidechainId?: string;
+    isHelper: boolean;
     toolCallId: string;
     createdAtMs: number;
     awaitsProcessExit: boolean;
-    /** Set while the result row holds only a placeholder: a missing result or a background launch. */
-    provisionalResultCreatedAtMs?: number;
+    provisionalResult?: { createdAtMs: number; kind: 'launch' | 'settlement' };
   }>();
   return (input) => {
     const bound = bindSessionTranscriptProjection(input);
@@ -349,24 +349,31 @@ export function createRuntimeTranscriptProjector(): (
       await params.priorProjection;
       if (event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete') {
         for (const call of pendingCalls.values()) {
-          if (call.sessionId !== event.sessionId || call.turnId !== event.turnId || call.provisionalResultCreatedAtMs !== undefined) continue;
+          if (call.sessionId !== event.sessionId || call.turnId !== event.turnId) continue;
+          const helperStopUnconfirmed = call.isHelper && event.kind === 'turn-cancelled' && event.cause === 'user';
+          if (call.sidechainId !== undefined && !helperStopUnconfirmed) continue;
+          if (call.provisionalResult && (call.provisionalResult.kind === 'settlement' || !helperStopUnconfirmed)) continue;
           if (event.kind === 'turn-complete' && call.awaitsProcessExit) continue;
           // A terminal turn settles the transcript wait, not the external effect.
           // Later native results keep the same projection identity; the existing
           // transcript transport owns revision arbitration.
-          const settlement = await projectRuntimeTranscriptEventNow({ ...params, toolRowCreatedAtMs: event.emittedAtMs, event: {
+          const createdAtMs = call.provisionalResult?.createdAtMs ?? event.emittedAtMs;
+          const settlement = await projectRuntimeTranscriptEventNow({ ...params, toolRowCreatedAtMs: createdAtMs, event: {
             kind: 'tool-result', sessionId: call.sessionId, turnId: call.turnId,
+            ...(call.sidechainId ? { sidechainId: call.sidechainId } : {}),
             toolCallId: call.toolCallId, sequence: event.sequence, emittedAtMs: event.emittedAtMs,
-            isError: true,
-            output: buildUnansweredToolResultOutput(event.kind === 'turn-cancelled' ? 'cancelled' : 'failed'),
+            isError: !helperStopUnconfirmed,
+            output: helperStopUnconfirmed
+              ? { status: 'unknown', code: NATIVE_HELPER_STOP_UNCONFIRMED_CODE }
+              : buildUnansweredToolResultOutput(event.kind === 'turn-cancelled' ? 'cancelled' : 'failed'),
           } });
-          if (settlement.projected) call.provisionalResultCreatedAtMs = event.emittedAtMs;
+          if (settlement.projected) call.provisionalResult = { createdAtMs, kind: 'settlement' };
         }
       }
       const pendingCall = event.kind === 'tool-call' || event.kind === 'tool-result'
         ? pendingCalls.get(buildRuntimeToolLocalId(event, 'tool-call'))
         : undefined;
-      let toolRowCreatedAtMs = event.kind === 'tool-call' ? pendingCall?.createdAtMs : pendingCall?.provisionalResultCreatedAtMs;
+      let toolRowCreatedAtMs = event.kind === 'tool-call' ? pendingCall?.createdAtMs : pendingCall?.provisionalResult?.createdAtMs;
       if (event.kind === 'tool-result' && !pendingCall && event.turnId === undefined) {
         // A Session-scoped launch can arrive without a matching runtime call, or be restored from Home.
         const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
@@ -378,6 +385,7 @@ export function createRuntimeTranscriptProjector(): (
         ...(toolRowCreatedAtMs === undefined ? {} : { toolRowCreatedAtMs }),
       }, cancellationMarker);
       if (result.projected && event.kind === 'tool-call' && !pendingCall) {
+        const isHelper = canonicalizeGenericSubAgentToolName(event.toolName) === 'SubAgent';
         pendingCalls.set(buildRuntimeToolLocalId(event, 'tool-call'), {
           sessionId: event.sessionId, toolCallId: event.toolCallId, createdAtMs: event.emittedAtMs,
           // A native Codex shell with a process ID can keep running after the answer.
@@ -385,11 +393,13 @@ export function createRuntimeTranscriptProjector(): (
             && typeof event.input.processId === 'string' && event.input.processId.length > 0
             && params.toolNormalizationSource?.protocol === 'native'
             && resolveBundledAgentIdFromContributionIdentity(params.toolNormalizationSource.agent) === 'codex',
-          ...(isForegroundTurnRuntimeTranscriptEvent(event) ? { turnId: event.turnId } : {}),
+          isHelper,
+          ...(isHelper || isForegroundTurnRuntimeTranscriptEvent(event) ? { turnId: event.turnId } : {}),
+          ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
         });
       } else if (result.projected && event.kind === 'tool-result') {
         const isLaunch = isAsyncSubAgentLaunchToolResult(event.output);
-        if (pendingCall && isLaunch) pendingCall.provisionalResultCreatedAtMs ??= event.emittedAtMs;
+        if (pendingCall && isLaunch) pendingCall.provisionalResult ??= { createdAtMs: event.emittedAtMs, kind: 'launch' };
         else {
           pendingCalls.delete(buildRuntimeToolLocalId(event, 'tool-call'));
           if (!pendingCall && event.turnId === undefined) {

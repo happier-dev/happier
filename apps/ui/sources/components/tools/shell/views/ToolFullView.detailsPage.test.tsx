@@ -259,6 +259,15 @@ describe('WALK19 failed tools', () => {
 });
 
 describe('ToolFullView as the tool-details page', () => {
+  it('explains an unconfirmed helper Stop in the header without displaying the raw result', async () => {
+    const code = 'native_helper_stop_unconfirmed';
+    const tool = makeToolCall({ name: 'SubAgent', state: 'completed', result: { status: 'unknown', code } });
+    const screen = await renderScreen(<ToolFullView tool={tool} owningMessageId="helper"
+      header={<ToolDetailsPageHeader tool={tool} metadata={null} />} />);
+    expect(headerOutcome(screen)).toBe('toolView.outcome.nativeHelperStopUnconfirmed');
+    expect(screen.getTextContent()).not.toContain(code);
+  });
+
   // Failure text substituted in the Claude engine host's recorded MCP and Read frames.
   // Stored results were projected by the SDK extractor, CLI outbound normalizer and App reducer.
   it.each(['mcp', 'read', 'multiline'] as const)('shows the full Claude %s reason once in the open transcript body', async (kind) => {

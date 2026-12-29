@@ -10529,6 +10529,14 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         showLessContent: '收合',
         partShown: ({ shown, total }: { shown: string; total: string }) => `共 ${total} 個字元，顯示前 ${shown} 個`,
         showNextPart: "顯示更多",
+        outcome: {
+          nativeHelperStopUnconfirmed: "已在此處停止。子代理可能仍在執行。",
+          completed: "已完成",
+          running: "執行中",
+          waiting: "等待核准",
+          blocked: "不允許",
+          pending: "進行中",
+        },
     },
 
     tools: {

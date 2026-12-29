@@ -12979,6 +12979,7 @@ localTailscale: {
     partShown: ({ shown, total }: { shown: string; total: string }) => `${total} 文字中、先頭の ${shown} 文字`,
     showNextPart: "さらに表示",
     outcome: {
+      nativeHelperStopUnconfirmed: "ここでは停止しました。サブエージェントはまだ動いている可能性があります。",
       completed: "完了",
       running: "実行中",
       waiting: "承認待ち",

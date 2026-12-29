@@ -13594,6 +13594,7 @@ const enToolView = {
   partShown: ({ shown, total }: { shown: string; total: string }) => `First ${shown} of ${total} characters`,
   showNextPart: "Show more",
   outcome: {
+    nativeHelperStopUnconfirmed: "Stopped here. The subagent may still be working.",
     completed: "Completed",
     running: "Running",
     waiting: "Waiting for approval",

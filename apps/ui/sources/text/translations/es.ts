@@ -12666,6 +12666,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     partShown: ({ shown, total }: { shown: string; total: string }) => `Primeros ${shown} de ${total} caracteres`,
     showNextPart: "Mostrar más",
     outcome: {
+      nativeHelperStopUnconfirmed: "Detenido aquí. Es posible que el subagente siga trabajando.",
       completed: "Completada",
       running: "En curso",
       waiting: "Esperando aprobación",

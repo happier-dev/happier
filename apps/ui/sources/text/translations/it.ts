@@ -12896,6 +12896,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     partShown: ({ shown, total }: { shown: string; total: string }) => `Primi ${shown} caratteri su ${total}`,
     showNextPart: "Mostra altro",
     outcome: {
+      nativeHelperStopUnconfirmed: "Interrotto qui. Il subagente potrebbe essere ancora al lavoro.",
       completed: "Completata",
       running: "In corso",
       waiting: "In attesa di approvazione",

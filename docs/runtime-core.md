@@ -233,6 +233,11 @@ tool result. The development transport and plugin declarations have no tool-call
 watchdog budget; initialization, idle and prompt-completion waits retain their
 existing owners and cancellation behavior.
 
+In 0.3 development, stopping a turn records an unconfirmed outcome for a generic
+helper launched in that turn whose terminal result is still missing. A launch
+acknowledgment leaves the helper pending. The Agent's terminal result settles
+the same card, including when it arrives after Stop.
+
 ACP `session/prompt` provider errors, including JSON-RPC internal errors (`-32603`)
 and Gemini's HTTP-shaped codes (`400`, `429`), settle a failed turn even when
 generation produced no assistant output. JSON-RPC invalid-request, method-not-found

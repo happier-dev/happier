@@ -56,7 +56,7 @@ import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } fro
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
 import { resolveToolInlineErrorDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
-import { PermissionAnswerOutcomeStatus, ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
+import { PermissionAnswerOutcomeStatus, resolveStoppedToolCallLabel, ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { readHappierActionCallId } from '@/components/sessions/transcript/references/happierActionToolResult';
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel, resolveNativePermissionAnswer } from '@/components/approvals/approvalStatusLabel';
@@ -371,7 +371,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                         historicalAgentId,
                     }) ?? t('errors.permissionDenied')
                 )
-                : statusKind === 'stopped' ? t('machineGuard.session.stopped') : null;
+                : statusKind === 'stopped' ? resolveStoppedToolCallLabel(toolForRendering) : null;
     // A native decision collapses to the exact label that was applied, who answered and when (lab mb B), unless the
     // settled catalog line below is saying it with its save state (one message per decision).
     const [catalogSettledLineShown, setCatalogSettledLineShown] = React.useState(false);

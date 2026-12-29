@@ -15,15 +15,15 @@ import { useContributedActionCallTitle } from '@/components/tools/renderers/syst
 import { toolActionOutcomeLabel } from './resolveToolActionFailure';
 import type { DeclinedApprovalDisposition, ToolStatusIndicatorKind } from './resolveToolStatusIndicatorKind';
 import { resolveToolCallOutcome } from './resolveToolCallOutcome';
-import { ToolOutcomeStatus } from './ToolOutcomeStatus';
+import { resolveStoppedToolCallLabel, ToolOutcomeStatus } from './ToolOutcomeStatus';
 import { ToolStatusIndicator } from './ToolStatusIndicator';
 
-function outcomeWord(kind: ToolStatusIndicatorKind): string | null {
+function outcomeWord(kind: ToolStatusIndicatorKind, tool: ToolCall): string | null {
   switch (kind) {
     case 'completed':
       return t('toolView.outcome.completed');
     case 'stopped':
-      return t('machineGuard.session.stopped');
+      return resolveStoppedToolCallLabel(tool);
     case 'running':
       return t('toolView.outcome.running');
     case 'permission_pending':
@@ -91,7 +91,7 @@ export const ToolDetailsPageHeader = React.memo(function ToolDetailsPageHeader(
       </View>
     );
   } else if (result.kind === 'status') {
-    const word = outcomeWord(result.indicator);
+    const word = outcomeWord(result.indicator, tool);
     outcome =
       word === null ? undefined : result.indicator === 'error' ? (
         <View style={styles.outcome}>

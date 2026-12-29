@@ -1283,9 +1283,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       if (!child.id.trim()) continue;
       const sidechainId = createAcpToolIdentity({ sessionId: request.sessionId, turnId: origin.turnId,
         sidechainId: message.localId, toolCallId: child.id }).callLocalId;
-      publish({ kind: 'tool-call', toolCallId: sidechainId, toolName: 'SubAgent', input: { sidechainId,
-        ...(label ? { label } : {}), ...(child.providerSessionId ? { providerSessionId: child.providerSessionId } : {}),
-      } }, message);
+      const observedTurnId = emittedToolCalls.get(sidechainId)?.turnId;
+      const isOriginActive = activeTurn?.turnId === origin.turnId;
+      const turnId = observedTurnId ?? (isOriginActive ? origin.turnId : undefined);
+      if (!observedTurnId || isOriginActive) {
+        publish({ kind: 'tool-call', ...(turnId ? { turnId } : {}), toolCallId: sidechainId, toolName: 'SubAgent', input: { sidechainId,
+          ...(label ? { label } : {}), ...(child.providerSessionId ? { providerSessionId: child.providerSessionId } : {}),
+        } }, message);
+        if (turnId) emittedToolCalls.set(sidechainId, { turnId, toolName: 'SubAgent', sidechainId: null });
+      }
       const terminal = status === 'completed' || status === 'failed' || status === 'aborted';
       const readReplay = terminal && dependencies.sidechainSession && child.providerSessionId
         ? backend.createRetainedChildReplayReader({ launchToolCallId: message.callId, childId: child.providerSessionId })
@@ -1302,7 +1308,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         publish({ kind: 'transcript-message-committed', messageId, role: 'assistant', text: output.text, sidechainId }, message);
       }
       if (terminal) {
-        publish({ kind: 'tool-result', toolCallId: sidechainId, output: { status },
+        publish({ kind: 'tool-result', ...(turnId ? { turnId } : {}), toolCallId: sidechainId, output: { status },
           ...(status === 'failed' ? { isError: true } : {}),
         }, message);
       }

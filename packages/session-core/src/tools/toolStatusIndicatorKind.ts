@@ -1,6 +1,6 @@
 import type { ToolCall } from "../messages/index.js";
 import { readHappierActionToolFailure } from '@happier-dev/protocol/actions/happierActionToolResult';
-import { isGenericSubAgentToolName, isStoppedSubAgentToolResult, readSubAgentToolResultStatus } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { isGenericSubAgentToolName, isNativeHelperStopUnconfirmedResult, isStoppedSubAgentToolResult, readSubAgentToolResultStatus } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
 export type ToolStatusIndicatorKind =
     | 'permission_blocked'
@@ -125,7 +125,7 @@ export function resolveToolStatusIndicatorKind(
         const status = readSubAgentToolResultStatus(result);
         if (status === 'cancelled' || status === 'interrupted') return 'stopped';
     }
-    if (isGenericSubAgentToolName(tool.name) && isStoppedSubAgentToolResult(result)) return 'stopped';
+    if (isGenericSubAgentToolName(tool.name) && (isStoppedSubAgentToolResult(result) || isNativeHelperStopUnconfirmedResult(result))) return 'stopped';
     // Sessions from 0.2 can hold a run whose outcome was never seen: claim neither success nor failure.
     if (isGenericSubAgentToolName(tool.name) && tool.state === 'completed' && readSubAgentToolResultStatus(result) === 'unknown') return 'none';
     if (tool.state === 'error') return 'error';

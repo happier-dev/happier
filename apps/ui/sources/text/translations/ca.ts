@@ -11979,6 +11979,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         partShown: ({ shown, total }: { shown: string; total: string }) => `Primers ${shown} de ${total} caràcters`,
         showNextPart: "Mostra'n més",
         outcome: {
+          nativeHelperStopUnconfirmed: "Aturat aquí. És possible que el subagent encara treballi.",
           completed: "Completada",
           running: "En curs",
           waiting: "Esperant l'aprovació",

@@ -12507,6 +12507,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     partShown: ({ shown, total }: { shown: string; total: string }) => `${shown} premiers caractères sur ${total}`,
     showNextPart: "Afficher plus",
     outcome: {
+      nativeHelperStopUnconfirmed: "Arrêté ici. Le sous-agent travaille peut-être encore.",
       completed: "Terminé",
       running: "En cours",
       waiting: "En attente d'approbation",

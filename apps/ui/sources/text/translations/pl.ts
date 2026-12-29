@@ -12504,6 +12504,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     partShown: ({ shown, total }: { shown: string; total: string }) => `Pierwsze znaki: ${shown} z ${total}`,
     showNextPart: "Pokaż więcej",
     outcome: {
+      nativeHelperStopUnconfirmed: "Zatrzymano tutaj. Subagent może nadal pracować.",
       completed: "Zakończone",
       running: "W toku",
       waiting: "Czeka na zatwierdzenie",

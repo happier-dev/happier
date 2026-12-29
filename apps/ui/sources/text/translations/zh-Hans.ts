@@ -12334,6 +12334,7 @@ export const zhHans: TranslationStructure = {
     partShown: ({ shown, total }: { shown: string; total: string }) => `共 ${total} 个字符，显示前 ${shown} 个`,
     showNextPart: "显示更多",
     outcome: {
+      nativeHelperStopUnconfirmed: "已在此处停止。子代理可能仍在运行。",
       completed: "已完成",
       running: "运行中",
       waiting: "等待批准",

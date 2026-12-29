@@ -12525,6 +12525,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     partShown: ({ shown, total }: { shown: string; total: string }) => `Первые символы: ${shown} из ${total}`,
     showNextPart: "Показать ещё",
     outcome: {
+      nativeHelperStopUnconfirmed: "Здесь остановлено. Субагент, возможно, ещё работает.",
       completed: "Выполнено",
       running: "Выполняется",
       waiting: "Ждёт подтверждения",

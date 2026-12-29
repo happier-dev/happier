@@ -131,7 +131,7 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
         ...projectOpenCodeRuntimeScope(params.scope),
         ...outputScope,
         toolCallId: params.part.callID,
-        toolName: question?.toolName ?? toolName,
+        toolName: question?.toolName ?? (params.part.nativeChildLaunch ? 'SubAgent' : toolName),
         toolInput: question?.toolInput ?? toolInput,
         emittedAtMs,
       });

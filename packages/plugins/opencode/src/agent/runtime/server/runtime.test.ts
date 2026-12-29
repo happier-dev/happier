@@ -2211,7 +2211,7 @@ describe('createOpenCodeServerRuntime', () => {
       const normalized = normalizeOpenCodeV2Event(type, data);
       await runtime.handleProviderEvent({ payload: { type: normalized.type, properties: normalized.properties } });
     }
-    expect(nativeEvents).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'native-launch', toolName: 'subagent',
+    expect(nativeEvents).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'native-launch', toolName: 'SubAgent',
       input: { agent: 'explore', prompt: 'Work', background: true, sidechainId: 'late-child' } }));
     expect(nativeEvents.find((event) => event.kind === 'tool-call' && event.toolCallId === 'native-launch')).not.toHaveProperty('turnId');
     await runtime.cancelTurn();

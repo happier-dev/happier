@@ -115,6 +115,7 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
       await project({ kind: 'tool-call', ...scope, toolCallId: 'pending-action', toolName: 'action_execute',
         input: { actionId: 'session.presentation.apply', input: { intent: { kind: 'viewer.open', source: 'computer' } } } });
     }
+    await project({ kind: 'tool-call', turnId: 'turn-1', toolCallId: 'ordinary-task', toolName: 'task', input: {} });
     for (const isError of [false, true]) {
       await project({ kind: 'tool-call', turnId: 'turn-1', toolCallId: `settled-${isError}`, toolName: 'action_execute', input: {} });
       await project({ kind: 'tool-result', turnId: 'turn-1', toolCallId: `settled-${isError}`, output: { ok: !isError }, isError });
@@ -126,6 +127,7 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
       expect.objectContaining({ callId: 'settled-true', output: { ok: false }, isError: true }),
       expect.objectContaining({ callId: 'pending-action', id: resultId, isError: true,
         output: expect.objectContaining({ status: 'cancelled' }) }),
+      expect.objectContaining({ callId: 'ordinary-task', isError: true, output: expect.objectContaining({ status: 'cancelled' }) }),
     ]);
     const resultsBeforeDuplicate = fixture.durableWrites.filter(write => write.body.type === 'tool-result');
     await project({ kind: 'turn-cancelled', turnId: 'turn-1', cause: 'user' });
@@ -167,7 +169,7 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
     ]);
   });
 
-  it.each(['turn-complete', 'turn-failed'] as const)('settles a missing result as failed rather than success on %s', async kind => {
+  it.each(['turn-complete', 'turn-failed'] as const)('settles unanswered foreground calls, including a helper, on %s', async kind => {
     const { createRuntimeTranscriptProjector } = await import('./projectRuntimeTranscriptEvent');
     const fixture = createRuntimeToolProjectionFixture();
     const projector = createRuntimeTranscriptProjector();
@@ -176,9 +178,12 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
       event: canonicalRuntimeEvent({ sessionId: 'session-1', turnId: 'turn-1', emittedAtMs: 10, ...event }),
     });
     await project({ kind: 'tool-call', toolCallId: 'pending-action', toolName: 'action_execute', input: {} });
+    await project({ kind: 'tool-call', toolCallId: 'foreground-task', toolName: 'Task', input: { prompt: 'Investigate' } });
+    await project({ kind: 'tool-call', toolCallId: 'sidechain-helper', sidechainId: 'child', toolName: 'SubAgent', input: {} });
     await project({ kind, ...(kind === 'turn-failed' ? { diagnostic: { code: 'provider_failed', severity: 'error' } } : {}) });
     expect([...fixture.durableRows.values()].filter(row => row.type === 'tool-result')).toEqual([
       expect.objectContaining({ callId: 'pending-action', isError: true, output: expect.objectContaining({ status: 'failed' }) }),
+      expect.objectContaining({ callId: 'foreground-task', isError: true, output: expect.objectContaining({ status: 'failed' }) }),
     ]);
   });
 
@@ -191,7 +196,7 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
       runtimeMessageDeltaBridge: fixture.runtimeMessageDeltaBridge,
       event: canonicalRuntimeEvent({ sessionId: 'session-1', ...(turnId ? { turnId } : {}), toolCallId: 'launch', ...event }),
     });
-    await project({ kind: 'tool-call', emittedAtMs: 10, toolName: 'subagent', input: {} });
+    await project({ kind: 'tool-call', emittedAtMs: 10, toolName: 'SubAgent', input: {} });
     await project({ kind: 'tool-result', emittedAtMs: 20, output: { status: 'async_launched', output: 'Working in the background' } });
     await project({ kind: 'tool-result', emittedAtMs: 30, isError: true, output: { status: 'failed', error: 'Model unavailable' } });
     // The Server takes a second write of one row as a revision only when it keeps the row's creation time.
@@ -203,6 +208,29 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
     expect([...fixture.durableRows.values()].filter(row => row.type === 'tool-result')).toEqual([
       expect.objectContaining({ callId: 'launch', isError: true, output: { status: 'failed', error: 'Model unavailable' } }),
     ]);
+  });
+
+  it('keeps one result row across helper launch acknowledgment, parent Stop, and native completion', async () => {
+    const { createRuntimeTranscriptProjector } = await import('./projectRuntimeTranscriptEvent');
+    const fixture = createRuntimeToolProjectionFixture();
+    const projector = createRuntimeTranscriptProjector();
+    const project = (event: Record<string, unknown>) => projector({
+      session: fixture.session, provider: 'opencode', runtimeMessageDeltaBridge: fixture.runtimeMessageDeltaBridge,
+      event: canonicalRuntimeEvent({ sessionId: 'session-1', turnId: 'turn-1', ...event }),
+    });
+    const results = () => [...fixture.durableRows.values()].filter(row => row.type === 'tool-result');
+
+    await project({ kind: 'tool-call', emittedAtMs: 10, toolCallId: 'launch', toolName: 'SubAgent', input: {} });
+    await project({ kind: 'tool-result', emittedAtMs: 20, toolCallId: 'launch', output: { status: 'async_launched' } });
+    await project({ kind: 'turn-cancelled', emittedAtMs: 30, cause: 'user' });
+    expect(results()).toEqual([expect.objectContaining({
+      callId: 'launch', output: { status: 'unknown', code: 'native_helper_stop_unconfirmed' },
+    })]);
+
+    await project({ kind: 'tool-result', emittedAtMs: 40, toolCallId: 'launch', output: { status: 'completed', output: 'Native result' } });
+    expect(results()).toEqual([expect.objectContaining({
+      callId: 'launch', output: { status: 'completed', output: 'Native result' },
+    })]);
   });
 
   it('keeps the creation time of a call whose name or input arrives later', async () => {

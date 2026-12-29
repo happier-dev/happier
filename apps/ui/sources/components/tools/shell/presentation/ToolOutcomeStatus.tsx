@@ -16,6 +16,14 @@ import {
 } from '@/sync/domains/account/accountActorPresentation';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { isNativeHelperStopUnconfirmedResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { t } from '@/text';
+
+export function resolveStoppedToolCallLabel(tool: ToolCall): string {
+    return isNativeHelperStopUnconfirmedResult(tool.result)
+        ? t('toolView.outcome.nativeHelperStopUnconfirmed')
+        : t('machineGuard.session.stopped');
+}
 
 /**
  * The one terminal-outcome mark of a tool call: a glyph and a word, in the failure rose or, for a

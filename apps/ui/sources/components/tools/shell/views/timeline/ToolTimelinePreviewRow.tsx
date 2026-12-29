@@ -17,7 +17,7 @@ import {
     type ToolViewDetailLevelSetting,
 } from '@/components/tools/normalization/policy/resolveToolViewDetailDefaultsForChromeMode';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
-import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
+import { resolveStoppedToolCallLabel, ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { t } from '@/text';
 import { resolveToolPermissionTerminalErrorMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
@@ -120,7 +120,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
                         historicalAgentId,
                     }) ?? t('errors.permissionDenied')
                 )
-                : statusKind === 'stopped' ? t('machineGuard.session.stopped') : null;
+                : statusKind === 'stopped' ? resolveStoppedToolCallLabel(model.toolForRendering) : null;
     const terminalStatus = terminalStatusSummary ? (
         <ToolOutcomeStatus
             testID={statusKind === 'stopped' ? 'tool-timeline-preview-row-stopped' : statusKind === 'permission_blocked'
