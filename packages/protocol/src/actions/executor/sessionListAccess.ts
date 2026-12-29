@@ -8,8 +8,7 @@ import type { ActionContextualDefaults } from '../contextualDefaults.js';
 import { resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from './types.js';
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from '../../zodRuntimePolicy.js';
+import type { ActionCurrentSessionScopeFailureDetailsV1 } from '../actionExecutionResult.js';
 import type { AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
 import { isWorkflowSessionScopeTargetV1 } from '../../workflows/workflowSessionScopeV1.js';
 import { resolveActionWorkflowSessionScopeV1 } from './workflowSessionScope.js';
@@ -57,14 +56,7 @@ async function admitsAddressedDiscussionSourceRead(
   } catch { return false; }
 }
 
-/** Content-free causes owned by the current-Session scope guard, never authority. */
-export const ActionCurrentSessionScopeFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  cause: z.enum(['default_session_unavailable', 'current_session_only', 'session_scope_unavailable',
-    'action_scope_restricted', 'caller_context_unavailable', 'caller_identity_mismatch',
-    'subtree_observation_unavailable', 'target_outside_led_subtree']),
-  retryable: z.optional(z.literal(true)),
-}));
-export type ActionCurrentSessionScopeFailureDetailsV1 = Readonly<z.infer<typeof ActionCurrentSessionScopeFailureDetailsV1Schema>>;
+export { ActionCurrentSessionScopeFailureDetailsV1Schema, type ActionCurrentSessionScopeFailureDetailsV1 } from '../actionExecutionResult.js';
 
 export function isAutonomousSessionListSurface(surface: unknown): boolean {
   return surface === 'agent' || surface === 'mcp' || surface === 'plugin';

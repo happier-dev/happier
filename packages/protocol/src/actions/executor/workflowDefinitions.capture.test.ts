@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
+import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '../actionExecutor.js';
+import { ActionRequestAttributionV1Schema } from '../actionRequestAttributionV1.js';
+import { ReviewGetRequestV1Schema } from '../../reviews/reviewListV1.js';
+import { WorkflowCaptureActionRequestV1Schema } from '../../workflows/workflowDiscussionCaptureV1.js';
+import { WorkflowActionFailureV1Schema } from '../../workflows/workflowProgressV1.js';
 import { createWorkflowActionExecutor } from './workflowAccountActions.js';
+import { captureWorkflowDefinitionV1 } from './workflowDefinitionCapture.js';
 import { createWorkflowDefinitionActions } from './workflowDefinitions.js';
 import { DiscussionOpenedMessageV1Schema, DiscussionReadInputV1Schema, type DiscussionReadInputV1 } from '../../discussions/actions.js';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '../../discussions/query.js';
@@ -24,7 +29,7 @@ const review = message('review', 3, 'A review result', 'reviewer', 'answer');
 
 function harness(messages = [question, answer, review], responseHome = discussion.serverId,
   currentMessageSeq = (_readNumber: number) => Math.max(20, ...messages.map(message => message.seq)),
-  featureEnabled = true, reviewRecords?: ActionExecutorDeps['reviewRecords']) {
+  featureEnabled = true, reviewRecords?: ActionExecutorDeps['reviewRecords'], homeDomainAction?: ActionExecutorDeps['homeDomainAction']) {
   const unused = (): never => { throw new Error('capture_must_not_write_or_run'); };
   const definitions = createWorkflowDefinitionActions({ artifactStore: { read: unused, list: unused,
     create: unused, update: unused, delete: unused }, encodeListCursor: unused, assertDefinitionWriteAllowed: unused });
@@ -47,13 +52,44 @@ function harness(messages = [question, answer, review], responseHome = discussio
     return { v: 1, serverId: responseHome, discussionId: discussion.discussionId, messages: selected,
       hasMoreOlder: read.messageId === undefined && selected.length < eligible.length, messageSeq, incomplete: false };
   };
-  const executor = createActionExecutor({ workflowAction, discussionAction, reviewRecords } as unknown as ActionExecutorDeps);
+  const executor = createActionExecutor({ workflowAction, discussionAction, reviewRecords, homeDomainAction } as unknown as ActionExecutorDeps);
   return Object.assign((input: unknown, surface: 'ui' | 'mcp' | 'agent' = 'ui', runtimeAccountId = 'account') => executor.execute('workflow.definition.capture', input,
     { surface, serverId: 'home', runtimeAccountId, ...(surface === 'agent' ? { actionCaller: { kind: 'plugin', pluginId: 'example.patterns' } } : {}) }),
-    { reads, costs: () => ({ featureReads, ingressReads }) });
+    { executor, workflowAction, reads, costs: () => ({ featureReads, ingressReads }) });
 }
 
 describe('capturing a Review test through the Action owner', () => {
+  it('carries the Review read refusal to a borrowed requester without reading evidence', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const reviewRecords = () => records;
+    const { executor, workflowAction } = harness(undefined, undefined, undefined, true, reviewRecords, async ({ input }) => {
+      if (ReviewGetRequestV1Schema.parse(input).reviewId === 'missing') return { ok: false,
+        errorCode: 'review_not_found', error: 'review_not_found', details: { error: 'review_not_found', signInTeamId: 'team' } };
+      return { review: { reviewId: 'private', projectSourceId: null, workflowId: null, subjectKind: 'comparison',
+        sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, sourceSessionId: null,
+        createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
+        human: { reviewId: 'private', roundOrdinal: 1, requests: [], verdicts: [], needsYou: null } };
+    });
+    const context: ActionExecutorContext = {
+      surface: 'agent', serverId: 'home', runtimeAccountId: 'account',
+      authority: 'account_automation', defaultSessionId: 'session', callerPermissionMode: 'safe-yolo',
+      actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'turn',
+        requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'session' }, origin: null }),
+    };
+    const select = async (reviewId: string) => {
+      const input = WorkflowCaptureActionRequestV1Schema.parse({ kind: 'review', reviewId, roundOrdinal: 1, reviewerId: 'tester',
+        scenarios: [{ scenarioId: 'scenario', targetId: 'target', row: 'row', attempt: 1 }] });
+      const result = await workflowAction({ actionId: 'workflow.definition.capture', input, context,
+        captureDefinition: admitted => captureWorkflowDefinitionV1(input, admitted, { reviewRecords },
+          (id, requester) => executor.execute('review.get', { reviewId: id }, requester)) });
+      return WorkflowActionFailureV1Schema.parse(result);
+    };
+    expect(await select('private')).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(await select('missing')).toMatchObject({ ok: false, errorCode: 'review_not_found', details: { signInTeamId: 'team' } });
+    expect(records.readTransportCounts().reads).toBe(0);
+  });
+
   it('reads the authorized round once for either 2 or 20 exact scenarios', async () => {
     const scenarios = Array.from({ length: 20 }, (_, index) => ({ scenarioId: `scenario-${index}`, targetId: 'target', row: 'row', attempt: 2 }));
     const recordedAddress = { v: 1, automationRequestId: 'prior-request', browserSessionId: 'old-browser-session',

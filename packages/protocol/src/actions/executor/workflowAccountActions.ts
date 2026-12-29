@@ -162,7 +162,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : { ok: false, errorCode: 'storage_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.storage_unavailable.text,
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
   if (result.errorCode === 'server_unreachable' || result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
-    || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable') return result;
+    || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable'
+    || result.errorCode === 'permission_denied' || result.errorCode === 'review_not_found') return result;
   if (result.errorCode === 'action_forbidden' || result.errorCode === 'credential_scope_denied') {
     return result.errorCode === 'credential_scope_denied' && result.error !== result.errorCode ? result
       : { ...result, error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.access_denied.text };
@@ -333,7 +334,14 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         if (!rawArgs.captureDefinition) return { ok: false, errorCode: 'content_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.content_unavailable.text };
         const captured = await rawArgs.captureDefinition(rawArgs.context);
         const failure = readActionFailureEnvelope(captured);
-        if (failure) return 'kind' in rawArgs.input ? failure : normalizeWorkflowActionThrownError(failure, undefined, true);
+        if (failure) {
+          if ('kind' in rawArgs.input) {
+            // Review capture carries the source owner's refusal through the closed Workflow contract.
+            const reviewFailure = WorkflowActionFailureV1Schema.safeParse(failure);
+            if (reviewFailure.success) return reviewFailure.data;
+          }
+          return normalizeWorkflowActionThrownError(failure, undefined, true);
+        }
         return WorkflowActionOutputSchemasV1[rawArgs.actionId].parse(captured);
       }
       if (actionId === 'workflow.validate') {

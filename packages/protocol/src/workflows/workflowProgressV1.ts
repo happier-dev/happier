@@ -19,7 +19,8 @@ import { WorkflowDiscussionOriginV1Schema } from './workflowDestinationsV1.js';
 import { SessionMessageReplyOutcomeV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionCompletionStateV1Schema } from '../actions/actionCompletion.js';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultSchema, ActionCurrentSessionScopeFailureDetailsV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema } from '../actions/actionExecutionResult.js';
+import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
 import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -1561,6 +1562,13 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     errorCode: z.enum(['cancelled', 'server_unreachable']),
   }),
   z.extend(envelope, {
+    errorCode: z.literal('permission_denied'),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('review_not_found'),
+    details: z.optional(z.extend(ReviewHumanErrorV1Schema, { error: z.literal('review_not_found') })),
+  }),
+  z.extend(envelope, {
     errorCode: z.literal('client_required'),
     effectAttempted: z.literal(false),
     details: z.strictObject({ requiredFact: z.literal('api_token_encryption_access'), remedy: z.string() }),
@@ -1618,7 +1626,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     errorCode: z.literal('target_unavailable'),
     // Admission policy refusals retain their canonical ORC contract. Concrete
     // machine availability refusals use the Workflow owner's diagnostic facts.
-    details: z.optional(z.union([WorkflowTargetUnavailableDetailsV1Schema, AgentStartRefusalV1Schema])),
+    details: z.optional(z.union([WorkflowTargetUnavailableDetailsV1Schema, AgentStartRefusalV1Schema, ActionCurrentSessionScopeFailureDetailsV1Schema])),
   }),
   z.extend(envelope, {
     errorCode: z.literal('role_policy_unenforceable'),

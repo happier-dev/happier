@@ -32,6 +32,15 @@ export const RequesterAccountMaterialUnavailableDetailsV1Schema = lazyZodSchema(
 }));
 export type RequesterAccountMaterialUnavailableDetailsV1 = z.infer<typeof RequesterAccountMaterialUnavailableDetailsV1Schema>;
 
+/** Content-free causes owned by the current-Session scope guard, never authority. */
+export const ActionCurrentSessionScopeFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  cause: z.enum(['default_session_unavailable', 'current_session_only', 'session_scope_unavailable',
+    'action_scope_restricted', 'caller_context_unavailable', 'caller_identity_mismatch',
+    'subtree_observation_unavailable', 'target_outside_led_subtree']),
+  retryable: z.optional(z.literal(true)),
+}));
+export type ActionCurrentSessionScopeFailureDetailsV1 = Readonly<z.infer<typeof ActionCurrentSessionScopeFailureDetailsV1Schema>>;
+
 /** Approval conflicts expose only the compared subject's fixed field names. */
 export const ApprovalRequestConflictFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   mismatches: z.array(z.enum(['v', 'actionId', 'requestInputDigest', 'actionArgs',
