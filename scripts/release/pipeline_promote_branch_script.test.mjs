@@ -55,6 +55,12 @@ function writeGhStub(binDir) {
       '  process.exit(1);',
       '}',
       '',
+      'function write404(message) {',
+      '  process.stdout.write(JSON.stringify({ message, status: "404" }));',
+      '  process.stderr.write(`gh: ${message} (HTTP 404)\\n`);',
+      '  process.exit(1);',
+      '}',
+      '',
       'function write403(message) {',
       '  process.stdout.write(JSON.stringify({ message, status: "403" }));',
       '  process.stderr.write(`gh: ${message} (HTTP 403)\\n`);',
@@ -81,6 +87,7 @@ function writeGhStub(binDir) {
       'if (method === "PATCH" && endpoint.includes("/git/refs/heads/main")) {',
       '  const outcome = process.env.GH_STUB_PATCH_OUTCOME ?? "require_typed_force";',
       '  if (outcome === "forbidden") write403("Forbidden");',
+      '  if (outcome === "missing") write404("Not Found");',
       '  if (outcome === "success") process.exit(0);',
       '  if (!hasTypedForceTrue()) write422("Update is not a fast forward");',
       '  process.exit(0);',
@@ -189,6 +196,14 @@ test('promote-branch does not mask PATCH failures by attempting create', () => {
   assert.notEqual(res.status, 0, 'expected failure');
   assert.match(res.stderr, /\bForbidden\b/);
   assert.ok(!calls.some((c) => c.includes('-X') && c.includes('POST')), 'expected no POST fallback create call');
+});
+
+test('promote-branch fails when the target disappears instead of creating it again', () => {
+  const { res, calls } = runPromoteBranch({ patchOutcome: 'missing' });
+
+  assert.notEqual(res.status, 0, 'expected failure');
+  assert.match(res.stderr, /Failed to update refs\/heads\/main/);
+  assert.ok(!calls.some((c) => c.includes('POST')), 'a promotion never creates its target');
 });
 
 test('promote-branch fast-forwards to the pinned candidate when the source branch advances', () => {
