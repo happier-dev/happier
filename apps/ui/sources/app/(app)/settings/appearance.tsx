@@ -101,7 +101,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const [systemTabBarEnabled, setSystemTabBarEnabled] = useLocalSettingMutable('systemTabBarEnabled');
     const panelsSupported = Platform.OS === 'web' || deviceType === 'tablet';
     const { arrangement: paneArrangement, setArrangement: setPaneArrangement } = usePaneArrangement();
-    const { placement: rightPanelPlacement, setPlacement: setRightPanelPlacement } = useRightPanelPlacement();
+    const { available: rightPanelPlacementAvailable, placement: rightPanelPlacement, setPlacement: setRightPanelPlacement } = useRightPanelPlacement();
     const [avatarStyle, setAvatarStyle] = useSettingMutable('avatarStyle');
     const botFacesLayout = useSetting('botFacesLayout');
     const { setSetting } = useSettingActionFeedback();
@@ -537,7 +537,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                     </SettingAnchor>
                 ) : null}
                 {/* How the right panel stands against the page, beside the arrangement it shapes (calm-shell R4-2, R11-3). */}
-                {panelsSupported && deviceType !== 'phone' ? (
+                {rightPanelPlacementAvailable ? (
                     <SettingAnchor setting={APPEARANCE_SETTINGS.settings.rightPanelPlacement}>
                         <Item
                             title={t(APPEARANCE_SETTINGS.settings.rightPanelPlacement.titleKey)}

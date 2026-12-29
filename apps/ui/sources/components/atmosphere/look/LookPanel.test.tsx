@@ -118,12 +118,18 @@ describe('Look panel writes', () => {
   it('places the right panels from Look, writing the one device setting the Appearance row writes', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
     storage.getState().applyLocalSettings({ rightPanelPlacement: 'separate' });
-    const { screen } = await renderPanel(HOME);
+    const { AppShellMaterialFrame } = await import('@/components/navigation/shell/AppShellMaterialFrame');
+    const screen = await renderScreen(<AppShellMaterialFrame showChrome dragEnabled={false} leftOffsetPx={0} sidebarWidth={0}
+      titleStrip={null} rail={null} column={null} peek={null}>
+      <Harness initial={HOME} written={[]} />
+    </AppShellMaterialFrame>);
     expect(screen.findByTestId('look-right-panel-placement')).not.toBeNull();
-    for (const value of ['line', 'shadow', 'separate'] as const) {
-      await screen.pressByTestIdAsync(`look-right-panel-placement:${value}`);
-      expect(storage.getState().localSettings.rightPanelPlacement).toBe(value);
-    }
+    try {
+      for (const value of ['line', 'shadow', 'separate'] as const) {
+        await screen.pressByTestIdAsync(`look-right-panel-placement:${value}`);
+        await vi.waitFor(() => expect(storage.getState().localSettings.rightPanelPlacement).toBe(value));
+      }
+    } finally { await screen.unmount(); }
   });
 
   it('sets the planet intensity and digits from their own controls', async () => {

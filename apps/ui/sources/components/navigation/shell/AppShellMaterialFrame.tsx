@@ -16,7 +16,7 @@ import { t } from '@/text';
 import { SidebarCollapseIcon } from './SidebarIcons';
 import { AppShellTailContext, AppShellTitleMoreHostProvider, type AppShellRightPanelPlacement, type AppShellTail } from './appShellTail';
 import { AppShellContentPaneContext } from './appShellContentPane';
-import { DEFAULT_RIGHT_PANEL_PLACEMENT, type RightPanelPlacement } from '@/components/appShell/panes/arrangement/useRightPanelPlacement';
+import { resolveRightPanelPlacement, RightPanelPlacementAvailabilityContext, type RightPanelPlacement } from '@/components/appShell/panes/arrangement/useRightPanelPlacement';
 import { APP_SHELL_SHEET_INSET_PX, APP_SHELL_SHEET_RADIUS_PX, AppShellMaterialPlane, AppShellSheetCorners, useAppShellCanvasCoat, type AppShellPlaneCoat } from './appShellMaterialPlane';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -247,7 +247,7 @@ export function AppShellMaterialFrame(props: Readonly<{
     const { theme } = useUnistyles();
     // The seam lift and the tail hosts are web only, and a phone has no side panel: those keep the sheet.
     const webChrome = props.showChrome && Platform.OS === 'web';
-    const separation = webChrome ? props.rightPanelPlacement ?? DEFAULT_RIGHT_PANEL_PLACEMENT : 'line';
+    const separation = resolveRightPanelPlacement(webChrome, props.rightPanelPlacement);
     const placement: AppShellRightPanelPlacement = separation === 'separate' ? 'canvas' : 'sheet';
     const divider = separation === 'shadow' ? 'shadow' : 'line';
     const [rightHost, setRightHost] = React.useState<HTMLElement | null>(null);
@@ -296,7 +296,8 @@ export function AppShellMaterialFrame(props: Readonly<{
         transitionTimingFunction: motionTokens.easingCss.standard,
     // react-native-web transition style keys; React Native's ViewStyle does not declare them.
     } as unknown as ViewStyle : null;
-    return <DesktopMainContentDragSurface enabled={props.dragEnabled} leftOffsetPx={props.leftOffsetPx}
+    return <RightPanelPlacementAvailabilityContext.Provider value={webChrome}>
+    <DesktopMainContentDragSurface enabled={props.dragEnabled} leftOffsetPx={props.leftOffsetPx}
         style={styles.root}>
         {/* A skip link only where chrome stands before the page; the signed-out Welcome has nothing to skip. */}
         {props.titleStrip || props.rail || props.column ? <AppShellSkipLink /> : null}
@@ -365,5 +366,6 @@ export function AppShellMaterialFrame(props: Readonly<{
                 {props.peek}
             </View> : null}
         </View>
-    </DesktopMainContentDragSurface>;
+    </DesktopMainContentDragSurface>
+    </RightPanelPlacementAvailabilityContext.Provider>;
 }

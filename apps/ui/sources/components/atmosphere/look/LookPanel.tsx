@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { GlassAppearanceControls } from '@/components/settings/appearance/GlassAppearanceControls';
@@ -9,7 +9,6 @@ import type { AtmosphereEditor } from './atmosphereEditor';
 import { BackgroundFieldControl, LookPanelBlock, LookSegments, PictureControls, PlanetControls, SourceControl } from './LookControls';
 import { AtmosphereShowOnPanel } from './AtmosphereShowOnControl';
 import { useRightPanelPlacement, type RightPanelPlacement } from '@/components/appShell/panes/arrangement/useRightPanelPlacement';
-import { useDeviceType } from '@/utils/platform/responsive';
 import { Item } from '@/components/ui/lists/Item';
 import { Switch } from '@/components/ui/forms/Switch';
 
@@ -62,9 +61,8 @@ export const LookPanel = React.memo(function LookPanel(
  * sit side by side, like the Appearance row; it writes the same device setting.
  */
 function RightPanelPlacementBlock() {
-  const deviceType = useDeviceType();
-  const { placement, setPlacement } = useRightPanelPlacement();
-  if (!(Platform.OS === 'web' || deviceType === 'tablet') || deviceType === 'phone') return null;
+  const { available, placement, setPlacement } = useRightPanelPlacement();
+  if (!available) return null;
   const title = t('settingsAppearance.rightPanelPlacement');
   return (
     <LookPanelBlock title={title} testID="look-right-panel-placement">
