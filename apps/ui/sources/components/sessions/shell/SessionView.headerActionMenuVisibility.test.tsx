@@ -24,7 +24,6 @@ import {
 } from '@/sync/domains/plugins/ui/projection';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
-import { createConnectedServiceOptionId } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import 'fake-indexeddb/auto';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -1674,7 +1673,8 @@ describe('SessionView header action menu visibility', () => {
     expect(currentOption, options.map(option => option.label).join(' | ')).toBeDefined();
     expect(currentOption?.disabled).toBe(false);
     expect(staleOption).toBeDefined();
-    expect(staleOption?.subtitle).toContain('Try again');
+    const { t } = await import('@/text');
+    expect(staleOption?.subtitle).toContain(t('teams.unavailable.retry'));
     expect(options.some((option) => option.label === 'Provider-only Team resource')).toBe(false);
     modalConfirmSpy.mockClear();
     staleOption?.onSelect?.();
@@ -1682,6 +1682,7 @@ describe('SessionView header action menu visibility', () => {
     expect(switchAccount).not.toHaveBeenCalled();
     expect(connectedServicesAuthSwitchResultSpy.mock.calls.at(-1)?.[0].connectedServicesAuthChip?.collapsedContentPopover?.label)
       .toBe(chip?.collapsedContentPopover?.label);
+    const { createConnectedServiceOptionId } = await import('@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel');
     const personalOptionId = createConnectedServiceOptionId(serviceKey, personalBinding.profileId);
     const personalRow = `new-session.connected-services.selection-list:new-session-connected-services-root:option:${personalOptionId}`;
     const renderedPersonalRow = picker.findByTestId(personalRow);
