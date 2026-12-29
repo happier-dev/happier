@@ -63,7 +63,7 @@ import type { SessionCatchUpRequest } from '../../sessionChangesSyncOnConnect';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
 import { SessionInputAdmissionReceiptV1Schema, assertSessionInputAdmissionReceiptForRequest, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readProtectedPendingInputAdmission, readSessionInputAuthority, readSessionInputSenderSessionIdV1, projectSettledSessionInputMeta, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5, PENDING_INPUT_PROTOCOL_VERSION_V7 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionBroadcastContainerSchema } from '@happier-dev/protocol/updates';
 import type { SessionInputRequest, SessionInputAuthority, SessionInputSettlementValidationV1, SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from '@/session/services/sessionInputEqualityEnvelope';
@@ -102,12 +102,13 @@ export type ExecutionRunPendingInputBinding = Readonly<{
     sidechainId: string;
     isCurrent: () => boolean;
     foregroundState: () => PendingClaimForegroundState;
+    readWaitingSendNowLocalIds?: () => readonly string[];
     getMetadataSnapshot: () => Metadata | null;
     readPermissionCeiling?: (
         request: SessionInputRequest,
         receipt: ReturnType<typeof assertSessionInputAdmissionReceiptForRequest>,
     ) => AgentPermissionIntentV1 | undefined;
-    consume: (message: ExecutionRunAdmittedPendingInputV1) => boolean;
+    consume: (message: ExecutionRunAdmittedPendingInputV1, waitingSendNowLocalIds?: readonly string[]) => boolean;
     /** Existing Session pending-version wake, projected to this exact target. */
     wake?: () => void;
 }>;
@@ -756,12 +757,17 @@ export function createSessionClientInteractionApi(
                 requireOnline: false,
                 request: async () => {
                     if (target) {
+                        const foregroundState = target.foregroundState();
+                        const supportsWaitingSendNow = (contractResult.pendingInputProtocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V7;
                         const result = await materializeNextPendingExecutionRunMessage({
                             signal: deps.signal ?? metadataWaitAbortController.signal,
                             socket, sessionId: deps.sessionId, recipient: target.recipient,
                             sidechainId: target.sidechainId,
                             deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
-                            foregroundState: target.foregroundState(),
+                            foregroundState,
+                            ...(supportsWaitingSendNow && target.readWaitingSendNowLocalIds ? {
+                                waitingSendNowLocalIds: foregroundState === 'ready' ? [] : [...target.readWaitingSendNowLocalIds()],
+                            } : {}),
                         });
                         targetAuthorAccountId = result.authorAccountId;
                         return result;
@@ -998,7 +1004,7 @@ export function createSessionClientInteractionApi(
                 inputAdmissionReceipt: materializedMessage?.inputAdmissionReceipt ?? null,
                 pendingProviderAction: materializedMessage?.providerAction ?? null,
                 pendingRequestedAction: materializedMessage?.requestedAction,
-            }))
+            }, materializeResult.waitingSendNowLocalIds))
             : materializedUserMessage
             ? (deps.deliverMaterializedUserMessageToAgentQueue?.(
                 { ...materializedUserMessage, sentAgainAfterRefusal: materializedMessage?.sentAgainAfterRefusal },

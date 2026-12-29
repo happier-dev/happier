@@ -223,6 +223,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
     /** Set while only what a person or a reset sends now goes to the Agent: why the rest waits. */
     explicitActionsOnly?: PendingExplicitActionsOnlyReason;
     allowBackgroundSteering?: boolean;
+    waitingSendNowLocalIds?: ReadonlySet<string>;
 }>): PendingProviderInvocationSelection {
     const ordered = orderedPendingCandidates(params.rows);
     if (ordered.length === 0) {
@@ -244,6 +245,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
         }
         const exactAction = selectExactAction(row, actions);
         if (!exactAction) continue;
+        if (exactAction.providerAction === 'interrupt_and_send' && params.waitingSendNowLocalIds?.has(row.localId)) continue;
         if (steerPipelineOpen && exactAction.providerAction !== 'steer') break;
         // The Agent already refused this steer before taking it. Wait for the next turn
         // boundary and keep later conditional steers behind it.

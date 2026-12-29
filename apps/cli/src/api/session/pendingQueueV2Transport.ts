@@ -228,6 +228,7 @@ export type PendingQueueMaterializeNextResult = {
     deferredReason?: 'waiting_for_foreground_turn' | 'waiting_for_runtime_activity' | 'runtime_activity_unknown' | 'waiting_for_predecessor' | 'waiting_for_quota_reset' | 'steering_unavailable';
     /** Delivery statuses of the claim's `custodyLocalIds` (queued or visible discarded rows; absent = no row). */
     custodyDeliveryStatuses?: readonly PendingCustodyDeliveryStatus[];
+    waitingSendNowLocalIds?: readonly string[];
 };
 
 export type PendingCustodyDeliveryStatus = Readonly<{ localId: string; deliveryStatus: PendingDeliveryStatusV1 }>;
@@ -1596,6 +1597,7 @@ export async function materializeNextPendingExecutionRunMessage(params: Omit<Ses
             localId: result.didMaterialize ? result.message.localId : result.localId ?? null,
             message, deliveryState: result.deliveryState,
             pendingQueueState: readKnownPendingQueueState(result),
+            ...(result.didMaterialize && result.waitingSendNowLocalIds ? { waitingSendNowLocalIds: result.waitingSendNowLocalIds } : {}),
             ...(!result.didMaterialize && result.deferredReason ? { deferredReason: result.deferredReason } : {}),
         };
     } catch (error) {

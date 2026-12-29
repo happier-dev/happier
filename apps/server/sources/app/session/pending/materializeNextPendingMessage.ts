@@ -27,7 +27,7 @@ import {
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { decideRuntimeIdleAdmission, readSessionRuntimeActivityProjectionForPendingDrain } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionStoredContentKind } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
-import { normalizePendingRequestedActionV1, resolvePendingPriorityInvocation, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { normalizePendingRequestedActionV1, PendingRequestedActionV1StoredSchema, resolvePendingPriorityInvocation, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { PendingProviderActionSchema } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
@@ -111,6 +111,7 @@ type MaterializeNextPendingMessageOutcome =
         ok: true;
         didMaterialize: true;
         didWriteMessage: boolean;
+        waitingSendNowLocalIds?: readonly string[];
         message: { id: string | null; seq: number | null; localId: string; messageRole: SessionMessageRole | null; content: PrismaJson.SessionMessageContent; requestedAction: import("@happier-dev/protocol").PendingRequestedActionV1; providerAction: PendingProviderAction; inputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null; sentAgainAfterRefusal?: true; createdAt: Date; updatedAt: Date };
         recipientCursorsMessage: RecipientCursor[];
         recipientCursorsPending: RecipientCursor[];
@@ -450,6 +451,7 @@ type MaterializeNextPendingMessageParams = Readonly<{
     targetExecutionRunId?: string | null;
     expectedSidechainId?: string | null;
     retainedContext?: RetainedPendingContextV1;
+    waitingSendNowLocalIds?: readonly string[];
 }> & PendingClaimCustody;
 
 export async function materializeNextPendingMessage(
@@ -662,6 +664,16 @@ async function materializePendingTargetInTx(
                 where: candidateScope,
                 select: pendingClaimCandidateSelect,
             });
+            // These inputs already waited when Home handed out the new turn. Their
+            // send-now intent cannot interrupt work started by that same drain.
+            const readWaitingSendNowInputs = (localId: string | null, providerAction: PendingProviderAction) => {
+                if (params.targetExecutionRunId === null || params.waitingSendNowLocalIds === undefined || providerAction === 'steer') return {};
+                const waitingSendNowLocalIds = (targetCandidates ?? []).filter(row => row.localId !== localId
+                    && row.deliveryState === null
+                    && PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction).data?.kind === 'send_now')
+                    .map(row => row.localId);
+                return waitingSendNowLocalIds.length > 0 ? { waitingSendNowLocalIds } : {};
+            };
             const delivering = targetCandidates?.filter(row => row.deliveryState === 'delivering') ?? await tx.sessionPendingMessage.findMany({
                 where: { ...candidateScope, deliveryState: 'delivering' },
                 select: { localId: true, providerAction: true, deliveryState: true },
@@ -696,7 +708,9 @@ async function materializePendingTargetInTx(
                 expectedSidechainId: params.expectedSidechainId,
                 retainedContextLocalIds: [...ignoredProviderPredecessors, ...heldSteerLocalIds],
             }) : null;
-            if (rejoin) return rejoin;
+            if (rejoin) return rejoin.ok && rejoin.didMaterialize
+                ? { ...rejoin, ...readWaitingSendNowInputs(rejoin.message.localId, rejoin.message.providerAction) }
+                : rejoin;
 
             if (retainedFollowWakeSource !== undefined && unresolved.length > 0) {
                 return { ok: true, didMaterialize: false, pendingCount: sessionBefore.pendingCount,
@@ -812,6 +826,7 @@ async function materializePendingTargetInTx(
                 steerPipelineOpen,
                 explicitActionsOnly,
                 allowBackgroundSteering: ordinarySessionClaim,
+                waitingSendNowLocalIds: params.waitingSendNowLocalIds?.length ? new Set(params.waitingSendNowLocalIds) : undefined,
                 readRuntimeActivity,
             });
             if ("deferredReason" in invocationSelection && invocationSelection.deferredReason !== "no_pending") {
@@ -1061,6 +1076,7 @@ async function materializePendingTargetInTx(
                     ok: true,
                     didMaterialize: true,
                     didWriteMessage: false,
+                    ...readWaitingSendNowInputs(localId, providerAction),
                     ...(requester ? { [homeCloudPendingRequester]: requester } : {}),
                     ...('kind' in publisherAuthority ? { [freshHomeCloudPendingClaim]: true as const } : {}),
                     message: {

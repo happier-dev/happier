@@ -8,7 +8,7 @@ describe('session protocol capability payload', () => {
             capabilities: {
                 session: {
                     runtimeActivity: { protocolVersion: 2 },
-                    pendingInput: { protocolVersion: 6 },
+                    pendingInput: { protocolVersion: 7 },
                     publisherAuthority: { protocolVersion: 1 },
                     externalImport: { publicationFenceVersion: 3 },
                     follow: { contextVersion: 1 },

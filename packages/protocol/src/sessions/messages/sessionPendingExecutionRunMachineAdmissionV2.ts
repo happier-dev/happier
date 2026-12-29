@@ -64,6 +64,8 @@ export const SessionPendingExecutionRunMaterializeNextRequestV2Schema = lazyZodS
   ...executionRunTargetFields,
   deliveryTiming: z.enum(['after_foreground_ready', 'after_runtime_idle']),
   foregroundState: z.enum(['ready', 'active_steerable', 'active_unsteerable']),
+  /** Run publisher carries the waiting inputs Home observed before it started this turn. */
+  waitingSendNowLocalIds: z.optional(z.array(PendingLocalIdSchema)),
 }));
 export type SessionPendingExecutionRunMaterializeNextRequestV2 = z.infer<typeof SessionPendingExecutionRunMaterializeNextRequestV2Schema>;
 
@@ -107,6 +109,7 @@ export const SessionPendingExecutionRunMaterializeNextResponseV2Schema = lazyZod
     ok: z.literal(true), didMaterialize: z.literal(true), didWrite: z.boolean(),
     authorAccountId: z.nullable(z.string().check(z.minLength(1))),
     message: materializedMessage,
+    waitingSendNowLocalIds: z.optional(z.array(PendingLocalIdSchema)),
     deliveryState: providerDeliveryState,
   }),
   z.strictObject({

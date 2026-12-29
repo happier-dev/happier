@@ -141,6 +141,7 @@ export function createExecutionRunPendingInputConsumer(
     let disposed = false;
     const wakeWaiters = new Set<() => void>();
     let pumping: Promise<void> | null = null;
+    let waitingSendNowLocalIds: readonly string[] = [];
     /** Messages the Agent didn't take into the working turn, which wait at the Home again. */
     let returned = 0;
 
@@ -160,11 +161,12 @@ export function createExecutionRunPendingInputConsumer(
         return admission;
     };
 
-    const admit = (input: ExecutionRunAdmittedPendingInputV1): boolean => {
+    const admit = (input: ExecutionRunAdmittedPendingInputV1, waitingBeforeClaim?: readonly string[]): boolean => {
         const localId = typeof input.localId === 'string' ? input.localId.trim() : '';
         if (localId.length === 0) return false;
         // A claim whose answer was lost is handed out again; the Agent gets it once.
         if (admitted.has(localId)) return true;
+        if (input.pendingProviderAction !== 'steer') waitingSendNowLocalIds = waitingBeforeClaim ?? [];
         const entry = { input, admission: getOrCreatePendingAdmission(localId) };
         admitted.set(localId, entry);
         claimed.push(entry);
@@ -176,6 +178,7 @@ export function createExecutionRunPendingInputConsumer(
         sidechainId: options.sidechainId,
         isCurrent: () => !disposed && options.isCurrent(),
         foregroundState: () => resolveForegroundState(options.readRuntimeActivity()),
+        readWaitingSendNowLocalIds: () => waitingSendNowLocalIds,
         getMetadataSnapshot: options.getMetadataSnapshot ?? (() => null),
         ...(options.readPermissionCeiling ? { readPermissionCeiling: options.readPermissionCeiling } : {}),
         consume: admit,

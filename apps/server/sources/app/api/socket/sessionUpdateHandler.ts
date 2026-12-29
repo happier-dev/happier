@@ -2441,6 +2441,7 @@ export function sessionUpdateHandler(
                             publisherAuthority,
                             targetExecutionRunId: targetRequest?.success ? targetRequest.data.recipient.runId : null,
                             expectedSidechainId: targetRequest?.success ? targetRequest.data.sidechainId : null,
+                            waitingSendNowLocalIds: targetRequest?.success ? targetRequest.data.waitingSendNowLocalIds : undefined,
                             tx,
                         });
                     const publisher = trustedSessionPublisher;
@@ -2498,6 +2499,7 @@ export function sessionUpdateHandler(
                         didWrite: result.didWriteMessage,
                         ...(executionRunTarget ? { authorAccountId: result.authorAccountId ?? null } : {}),
                         message: serializePendingMaterializedMessage(result.message, { nativeAdmission: true }),
+                        ...(result.waitingSendNowLocalIds ? { waitingSendNowLocalIds: result.waitingSendNowLocalIds } : {}),
                         ...toPendingSocketState(result),
                         ...(result.deliveryState ? { deliveryState: result.deliveryState } : {}),
                         ...custody,

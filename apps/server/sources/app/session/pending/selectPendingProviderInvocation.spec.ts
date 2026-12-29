@@ -121,6 +121,29 @@ describe('selectPendingProviderInvocation', () => {
         expect(select([second], 'ready', 'idle')).toEqual({ localId: 'second', providerAction: 'send' });
     });
 
+    it('sends waiting Run inputs in order and lets a new send-now interrupt a working turn', () => {
+        const first = row('first', 'send_now', 1);
+        const second = row('second', 'send_now', 2);
+        const fresh = row('fresh', 'send_now', 3);
+        const select = (
+            rows: Array<typeof first>,
+            foregroundState: 'ready' | 'active_unsteerable',
+            waitingSendNowLocalIds: ReadonlySet<string> = new Set(),
+        ) => selectPendingProviderInvocation({
+            rows,
+            foregroundState,
+            deliveryTiming: 'after_runtime_idle',
+            readRuntimeActivity: () => foregroundState === 'ready' ? 'idle' : 'active',
+            waitingSendNowLocalIds,
+        });
+
+        const waiting = new Set([second.localId]);
+        expect(select([first, second], 'ready')).toEqual({ localId: 'first', providerAction: 'send' });
+        expect(select([second], 'active_unsteerable', waiting)).toEqual({ deferredReason: 'waiting_for_foreground_turn' });
+        expect(select([second], 'ready', waiting)).toEqual({ localId: 'second', providerAction: 'send' });
+        expect(select([second, fresh], 'active_unsteerable', waiting)).toEqual({ localId: 'fresh', providerAction: 'interrupt_and_send' });
+    });
+
     it('admits steering past an ordinary row waiting for background work, while preserving eligible FIFO order', () => {
         const rows = [row('fifo', 'enqueue', 1), row('selected', 'steer_if_active', 2)];
         expect(selectPendingProviderInvocation({
