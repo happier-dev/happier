@@ -59,6 +59,8 @@ export type ValueFieldSelectItem = Readonly<{
     category?: string;
     /** A line under the choice in the menu (a Session's folder and age). */
     subtitle?: string;
+    /** Further words the menu's search finds the choice by. */
+    searchText?: string;
     disabled?: boolean;
 }>;
 
@@ -119,6 +121,7 @@ export const ValueFieldSelect = React.memo(function ValueFieldSelect(props: Read
         ...(item.icon ? { icon: item.icon } : {}),
         ...(item.category === undefined ? {} : { category: item.category }),
         ...(item.subtitle === undefined ? {} : { subtitle: item.subtitle }),
+        ...(item.searchText === undefined ? {} : { searchText: item.searchText }),
         ...(item.disabled ? { disabled: true } : {}),
         checked: item.id === props.selectedId,
         testID: `${props.testID}:${item.id}`,

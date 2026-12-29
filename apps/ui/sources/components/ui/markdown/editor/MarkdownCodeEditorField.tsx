@@ -73,7 +73,7 @@ export type MarkdownCodeEditorFieldProps = Readonly<{
      */
     wrapLines?: boolean;
     /** `canvas`: the document's source is the page (an Artifact), unframed on the page's surface. Default framed. */
-    presentation?: 'framed' | 'canvas';
+    presentation?: MarkdownEditorPresentation;
     /** The source only, with no rich mode and no mode menu: for a page that offers its own Preview (a skill's instructions). */
     sourceOnly?: boolean;
     testID?: string;
@@ -274,8 +274,8 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
                         alignItems: 'flex-end',
                         justifyContent: 'flex-end',
                         gap: 8,
-                        // On the canvas the toggle keeps the text's edge; inside a section it keeps the box's inset.
-                        paddingHorizontal: props.presentation === 'canvas' ? 0 : 12,
+                        // On the canvas and in a form the toggle keeps the text's edge; inside a section it keeps the box's inset.
+                        paddingHorizontal: props.presentation === 'canvas' || props.presentation === 'field' ? 0 : 12,
                         paddingTop: 8,
                         // On the canvas the document starts a page section gap below its toolbar; a framed field keeps
                         // its tight header.
@@ -343,7 +343,7 @@ export function MarkdownCodeEditorField(props: MarkdownCodeEditorFieldProps) {
                         initialLine={props.initialLine}
                         lineNumberDigits={props.lineNumberDigits}
                         reviewLaneWidth={props.reviewLaneWidth}
-                        presentation={props.presentation}
+                        presentation={props.presentation === 'canvas' ? 'canvas' : 'framed'}
                         testID={props.testID ? `${props.testID}:source` : undefined}
                         renderEditor={showRich ? (publishHandle) => <RichMarkdownEditorPanel
                             resetKey={resetKey}
@@ -400,6 +400,7 @@ const RAW_PLACEHOLDER_LINE: PlaceholderLine = Object.freeze({
 });
 const RICH_PLACEHOLDER_LINES = {
     framed: Object.freeze({ ...resolveMarkdownRichProseLayout('framed').firstLine, ...MARKDOWN_PROSE_BODY_METRICS }),
+    field: Object.freeze({ ...resolveMarkdownRichProseLayout('field').firstLine, ...MARKDOWN_PROSE_BODY_METRICS }),
     canvas: Object.freeze({ ...resolveMarkdownRichProseLayout('canvas').firstLine, ...MARKDOWN_PROSE_BODY_METRICS }),
 } satisfies Record<MarkdownEditorPresentation, PlaceholderLine>;
 

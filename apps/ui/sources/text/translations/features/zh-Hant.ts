@@ -25301,6 +25301,7 @@ const zhHant: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "資料庫與備份",
         add: "新增觸發器",
         searchTriggers: "搜尋觸發器",
+        webhookSearchWords: "webhook，網址，URL",
         noTriggersFound: "沒有相符的觸發器",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `${machine} 上的外掛觸發器：${count} 個`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `${machine} 上沒有外掛觸發器`,

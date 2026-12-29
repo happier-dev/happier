@@ -94,7 +94,7 @@ function CrewInstructionsEditor(props: React.ComponentProps<typeof CrewInstructi
         } } as object : {})}>
             <MarkdownCodeEditorField testID={props.testID} editorRef={editorRef} resetKey={`${props.testID}:${seed.current.generation}`}
                 value={draft} onChange={change} changeDebounceMs={0} language="markdown" accessibilityLabel={props.label}
-                readOnly={props.offline} formatting={props.adds ? 'selection' : 'toolbar'}
+                readOnly={props.offline} presentation="field" formatting={props.adds ? 'selection' : 'toolbar'}
                 modeControl={props.adds ? modeControl : undefined} />
         </View>
     </View>;

@@ -25280,6 +25280,7 @@ const zhHans: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "数据库与备份",
         add: "添加触发器",
         searchTriggers: "搜索触发器",
+        webhookSearchWords: "webhook，网址，URL",
         noTriggersFound: "没有匹配的触发器",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `${machine} 上的插件触发器：${count} 个`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `${machine} 上没有插件触发器`,

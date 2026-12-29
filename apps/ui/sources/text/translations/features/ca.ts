@@ -25421,6 +25421,7 @@ const ca: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "Bases de dades i còpies de seguretat",
         add: "Afegeix un activador",
         searchTriggers: "Cerca activadors",
+        webhookSearchWords: "webhook, adreça web, URL",
         noTriggersFound: "Cap activador coincideix",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `${count} activadors de connectors a ${machine}`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `No hi ha activadors de connectors a ${machine}`,

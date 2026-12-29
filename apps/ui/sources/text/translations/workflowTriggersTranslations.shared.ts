@@ -768,6 +768,7 @@ export const en = {
         groupDatabasesAndBackups: 'Databases and backups',
         add: "Add a trigger",
         searchTriggers: "Search triggers",
+        webhookSearchWords: "webhook, web address, URL",
         noTriggersFound: "No triggers match",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `${count} ${count === 1 ? "trigger" : "triggers"} from plugins on ${machine}`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `No plugin triggers on ${machine}`,

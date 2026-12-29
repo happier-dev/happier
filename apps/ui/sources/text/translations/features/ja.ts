@@ -25340,6 +25340,7 @@ const ja: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "データベースとバックアップ",
         add: "トリガーを追加",
         searchTriggers: "トリガーを検索",
+        webhookSearchWords: "Webhook、ウェブアドレス、URL",
         noTriggersFound: "一致するトリガーはありません",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `${machine} のプラグインのトリガー ${count} 件`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `${machine} にプラグインのトリガーはありません`,

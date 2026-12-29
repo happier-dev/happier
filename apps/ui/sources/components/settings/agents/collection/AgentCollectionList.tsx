@@ -11,6 +11,7 @@ import {
     resolveCustomAcpAgentRoute,
 } from '@/agents/catalog/agentSettingsRoutes';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
+import { ConfiguredAgentMark } from '@/agents/presentation/ConfiguredAgentMark';
 import { formatAcpBackendCommand, useAcpCatalogBackends } from '@/components/settings/acpCatalog/useAcpCatalogBackends';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -431,8 +432,8 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                         testID={`settings-agents-collection.definition.${definition.id}`}
                         title={row.entry.title}
                         subtitle={subtitleOf(context)}
-                        icon={<HappierCollectionListMark dimmed={dimmed}><HappierBrandMark
-                            brand={brandMarks?.[definition.id] ?? { displayName: row.entry.title }} pixelSize={20} externallyLabelled
+                        icon={<HappierCollectionListMark dimmed={dimmed}><ConfiguredAgentMark
+                            title={row.entry.title} mark={brandMarks?.[definition.id]} pixelSize={20}
                         /></HappierCollectionListMark>}
                         dimmed={dimmed}
                         selected={rail ? selectedDefinition : undefined}
@@ -491,7 +492,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                 ? backend.launch.command
                 : backend.launch.kind === 'archive' ? backend.launch.version : `${backend.launch.package}@${backend.launch.version}`,
             backend.launch.args)}
-            icon={<HappierCollectionListMark><HappierBrandMark brand={brandMarks?.[backend.id] ?? { displayName: backend.title || backend.name }} pixelSize={20} externallyLabelled /></HappierCollectionListMark>}
+            icon={<HappierCollectionListMark><ConfiguredAgentMark title={backend.title || backend.name} mark={brandMarks?.[backend.id]} pixelSize={20} /></HappierCollectionListMark>}
             selected={rail ? customAcpRoute?.kind === 'saved' && customAcpRoute.backendId === backend.id : undefined}
             density="compact"
             showChevron={false}
@@ -625,8 +626,8 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             title: row.entry.title,
             state,
             dimmed,
-            mark: <HappierBrandMark brand={brandMarks?.[definition.id] ?? { displayName: row.entry.title }}
-                pixelSize={CARD_GRID_SHEET.markPx} externallyLabelled />,
+            mark: <ConfiguredAgentMark title={row.entry.title} mark={brandMarks?.[definition.id]}
+                pixelSize={CARD_GRID_SHEET.markPx} />,
             onPress: () => openCustomAcpEditor(router, definition.id, false),
         } : {
             key: row.key,
@@ -716,7 +717,7 @@ const CustomAcpDraftRow = React.memo(function CustomAcpDraftRow() {
             testID="settings-agents-collection.customDraft"
             titles={customAcpDraftTitle}
             placeholder={t('settingsAgents.customAcp.newTitle')}
-            mark={<HappierCollectionListMark><HappierBrandMark brand={{ displayName: title || t('settingsAgents.customAcp.newTitle') }} pixelSize={20} externallyLabelled /></HappierCollectionListMark>}
+            mark={<HappierCollectionListMark><ConfiguredAgentMark title={title || t('settingsAgents.customAcp.newTitle')} pixelSize={20} /></HappierCollectionListMark>}
         />
     );
 });

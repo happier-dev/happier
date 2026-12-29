@@ -7,6 +7,7 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { buildTriggerDefinition, type TriggerWhenValue } from './sessionTriggerForm';
 import { formatSessionLifecycleScope } from './formatTriggerSummary';
+import { buildWorkflowTriggerStartOptions, type WorkflowTriggerEventOption } from './workflowTriggerStarts';
 
 vi.mock('@/components/ui/popover', async (importOriginal) =>
   (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(
@@ -34,6 +35,7 @@ const { WorkflowTriggerSentenceLines } = await import('./WorkflowTriggerSentence
 const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
 const { TriggerPluginEventRows } = await import('./TriggerPluginEventRows');
 const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
 afterEach(standardCleanup);
 
@@ -103,6 +105,31 @@ describe('editing a sentence trigger filter', () => {
       expect(screen.findByTestId(valueID)?.props.value).toBe('');
     } finally { await screen.unmount(); }
   });
+});
+
+it('finds the triggers a webhook delivers by “webhook” and “address”', async () => {
+  const event = (localId: string, title: string, webhook: boolean): WorkflowTriggerEventOption => ({
+    eventRef: { pluginId: 'acme.forge', localId }, title, pluginName: 'Acme',
+    automation: { v: 1, eligible: true, source: { sourceContractVersion: 1, sourceConfigSchema: { type: 'object' },
+      setupActionRef: { pluginId: 'acme.forge', localId: 'setup' },
+      supportedObservationTransports: [webhook ? 'durablePush' : 'checkpointedPull'],
+      ...(webhook ? { webhookContributionRef: { pluginId: 'acme.forge', localId: 'hook' } } : {}) } },
+  });
+  const screen = await renderScreen(<WorkflowTriggerSentenceLines testIDPrefix="p" lines={[]} onAdd={() => {}}
+    onStartsOpenChange={() => {}} editable
+    startOptions={buildWorkflowTriggerStartOptions([event('pushed', 'Repository pushed', true), event('polled', 'Report ready', false)])} />);
+  try {
+    const menu = screen.findAllByType(DropdownMenu).find((node) => node.props.testID === 'p-sentence-add-trigger-menu')!;
+    await act(async () => { menu.props.onOpenChange(true); });
+    expect(screen.getTextContent()).toContain('Repository pushed');
+    expect(screen.getTextContent()).toContain('Report ready');
+    const search = screen.root.findAll((node) => typeof node.props.onChangeText === 'function')[0]!;
+    for (const word of ['webhook', 'address']) {
+      await act(async () => { search.props.onChangeText(word); });
+      expect(screen.getTextContent()).toContain('Repository pushed');
+      expect(screen.getTextContent()).not.toContain('Report ready');
+    }
+  } finally { await screen.unmount(); }
 });
 
 it('collapses the Input tab for a schedule and retains that trigger’s Settings and Output', async () => {

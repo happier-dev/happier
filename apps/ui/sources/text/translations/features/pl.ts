@@ -25432,6 +25432,7 @@ const pl: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "Bazy danych i kopie zapasowe",
         add: "Dodaj wyzwalacz",
         searchTriggers: "Szukaj wyzwalaczy",
+        webhookSearchWords: "webhook, adres internetowy, URL",
         noTriggersFound: "Brak pasujących wyzwalaczy",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `Wyzwalacze z wtyczek na ${machine}: ${count}`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `Brak wyzwalaczy z wtyczek na ${machine}`,

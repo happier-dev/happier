@@ -92,7 +92,7 @@ vi.mock('./useMarkdownEditMode', () => ({
 
 import { MarkdownCodeEditorField } from './MarkdownCodeEditorField';
 import { StyleSheet } from 'react-native';
-import { createHappierMarkdownEditorModeControl, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { createHappierMarkdownEditorModeControl, HAPPIER_FIELD_BOX_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { CODE_EDITOR_BASE_FONT_SIZE, CODE_EDITOR_BASE_LINE_HEIGHT } from '@/components/ui/code/editor/codeEditorFontMetrics';
 import { MARKDOWN_PROSE_BODY_METRICS } from './markdownEditorProseStyle';
 import { resolveMarkdownRichProseLayout } from './markdownEditorTheme';
@@ -210,7 +210,7 @@ describe('MarkdownCodeEditorField', () => {
         );
         expect(rich.findHostByTestId('markdown-editor-accessory-suggest')).toBeNull();
     });
-    it.each(['canvas', 'framed'] as const)('puts the %s empty-document hint on the rich first line, in its prose type', async (presentation) => {
+    it.each(['canvas', 'framed', 'field'] as const)('puts the %s empty-document hint on the rich first line, in its prose type', async (presentation) => {
         const screen = await renderScreen(
             <MarkdownCodeEditorField value="" onChange={vi.fn()} resetKey="base" language="markdown"
                 placeholder="Write here" presentation={presentation} testID="field" />,
@@ -219,6 +219,15 @@ describe('MarkdownCodeEditorField', () => {
         const { firstLine } = resolveMarkdownRichProseLayout(presentation);
         expect({ top: style.top, left: style.left, fontSize: style.fontSize, lineHeight: style.lineHeight })
             .toEqual({ ...firstLine, ...MARKDOWN_PROSE_BODY_METRICS });
+    });
+
+    it('starts a form field\u2019s text where the other fields\u2019 text starts', async () => {
+        const screen = await renderScreen(
+            <MarkdownCodeEditorField value="" onChange={vi.fn()} resetKey="base" language="markdown"
+                placeholder="Write here" presentation="field" testID="field" />,
+        );
+        expect(StyleSheet.flatten(screen.findHostByTestId('field:placeholder')!.props.style).left)
+            .toBe(HAPPIER_FIELD_BOX_METRICS.borderWidthPx + HAPPIER_FIELD_BOX_METRICS.paddingLeftPx);
     });
 
     it('puts the raw empty-document hint on the source first line, in the source type', async () => {

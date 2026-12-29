@@ -25389,6 +25389,7 @@ const pt: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "Bancos de dados e backups",
         add: "Adicionar um gatilho",
         searchTriggers: "Buscar gatilhos",
+        webhookSearchWords: "webhook, endereço web, URL",
         noTriggersFound: "Nenhum gatilho corresponde",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `${count} gatilhos de plugins em ${machine}`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `Nenhum gatilho de plugin em ${machine}`,

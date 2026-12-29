@@ -27,7 +27,7 @@ import type {
     MarkdownSelectionState,
 } from '@/components/ui/markdown/editor/markdownEditorTypes';
 import { isMutatingMarkdownEditorCommand } from '@/components/ui/markdown/editor/markdownEditorTypes';
-import { resolveMarkdownRichProseLayout } from '@/components/ui/markdown/editor/markdownEditorTheme';
+import { resolveMarkdownRichProseLayout, type MarkdownEditorPresentation } from '@/components/ui/markdown/editor/markdownEditorTheme';
 import { useMarkdownSlashMenu } from '@/components/ui/markdown/editor/slash/useMarkdownSlashMenu';
 import { MarkdownEditorToolbar } from '@/components/ui/markdown/editorChrome/MarkdownEditorToolbar';
 import { MarkdownSelectionBubble } from '@/components/ui/markdown/editorChrome/MarkdownSelectionBubble';
@@ -74,10 +74,13 @@ import { t } from '@/text';
  * (the app's standard theme hook) rather than taking a `theme` prop — keeping
  * the public surface free of an untyped `theme: any` escape hatch.
  */
-const FRAMED_PANEL_STYLE = panelStyle('framed');
-const CANVAS_PANEL_STYLE = panelStyle('canvas');
+const PANEL_STYLES = {
+    framed: panelStyle('framed'),
+    field: panelStyle('field'),
+    canvas: panelStyle('canvas'),
+} satisfies Record<MarkdownEditorPresentation, ReturnType<typeof panelStyle>>;
 
-function panelStyle(presentation: 'framed' | 'canvas') {
+function panelStyle(presentation: MarkdownEditorPresentation) {
     const { panel } = resolveMarkdownRichProseLayout(presentation);
     return { flex: 1, paddingHorizontal: panel.horizontal, paddingVertical: panel.vertical } as const;
 }
@@ -111,7 +114,7 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
      */
     onControllerChange?: (controller: MarkdownEditorController | null) => void;
     /** `canvas`: the document is the page — no frame and no inset of its own. Default framed. */
-    presentation?: 'framed' | 'canvas';
+    presentation?: MarkdownEditorPresentation;
     /**
      * Formatting rides a bubble over the selected text instead of a toolbar (a document editor, polish lab
      * §4). Shown where the surface reports its selection (web); never while read-only.
@@ -322,7 +325,7 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     const panelRef = React.useRef<View>(null);
 
     return (
-        <View ref={panelRef} style={props.presentation === 'canvas' ? CANVAS_PANEL_STYLE : FRAMED_PANEL_STYLE}>
+        <View ref={panelRef} style={PANEL_STYLES[props.presentation ?? 'framed']}>
             {frontmatter !== null ? (
                 <View
                     testID="file-details-rich-editor-frontmatter"

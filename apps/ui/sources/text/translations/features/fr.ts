@@ -25481,6 +25481,7 @@ const fr: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "Bases de données et sauvegardes",
         add: "Ajouter un déclencheur",
         searchTriggers: "Rechercher des déclencheurs",
+        webhookSearchWords: "webhook, adresse web, URL",
         noTriggersFound: "Aucun déclencheur ne correspond",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `${count} déclencheurs de plugins sur ${machine}`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `Aucun déclencheur de plugin sur ${machine}`,

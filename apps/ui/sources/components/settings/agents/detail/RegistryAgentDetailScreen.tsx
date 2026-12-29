@@ -15,7 +15,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { formatAgentNameList } from '@/components/capabilities/identity/agentNameList';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
+import { ConfiguredAgentMark } from '@/agents/presentation/ConfiguredAgentMark';
 import { useAcpCatalogActionExecution } from '@/components/settings/acpCatalog/useAcpCatalogActionExecution';
 import { useAgentsAdministrationTargetSelection } from '@/components/settings/agents/collection/useAgentAdministrationCatalog';
 import { useAgentPreferenceWriter } from '@/components/settings/agents/useAgentPreferenceWriter';
@@ -250,7 +250,7 @@ export function RegistryAgentDetailScreen(
         machineId={null}
         serverId={serverId}
         identityCurrent
-        mark={<HappierBrandMark brand={snapshot?.brandMarks?.[definition.id] ?? { displayName: definition.title || definition.name }} pixelSize={24} externallyLabelled />}
+        mark={<ConfiguredAgentMark title={definition.title || definition.name} mark={snapshot?.brandMarks?.[definition.id]} pixelSize={24} />}
         enabled={
           projection.backendTargetKey
             ? {

@@ -1,10 +1,12 @@
 import type { ImageSourcePropType } from 'react-native';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
 import type { CanonicalAgentId } from './registryCore';
 import { isBundledAgentId } from './registryCore';
 import { lightTheme, darkTheme, type Theme } from '@/theme';
 import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 
+import { customAcpAgentMarkSvgXml } from './customAcpAgentMark';
 import { BUNDLED_CANONICAL_AGENTS_UI } from './generatedBundledPluginEntries';
 
 export type AgentIconSvgXmlResolver = (
@@ -44,16 +46,18 @@ type AdmittedAgentUiConfig = AgentUiConfig & Readonly<{ brandArtwork?: Omit<Host
 
 // Owned artwork is materialized once when the bundled catalog is admitted.
 // Renderers receive platform sources, never XML or a theme-dependent converter.
+function admitAgentUi(config: AgentUiConfig): AdmittedAgentUiConfig {
+    const source = (theme: Theme) => config.svgIconXml
+        ? Object.freeze({ uri: `data:image/svg+xml;utf8,${encodeURIComponent(config.svgIconXml(theme))}` })
+        : config.icon ?? undefined;
+    const light = source(lightTheme);
+    const dark = config.svgIconXml ? source(darkTheme) : light;
+    return { ...config, ...(light || dark ? { brandArtwork: Object.freeze({ light, dark,
+        ...(config.tintColor ? { monochrome: true } : {}) }) } : {}) };
+}
+
 export const AGENTS_UI: Readonly<Partial<Record<CanonicalAgentId, AdmittedAgentUiConfig>>> = Object.freeze(
-    Object.fromEntries(Object.entries(CANONICAL_AGENTS_UI).map(([id, config]) => {
-        const source = (theme: Theme) => config.svgIconXml
-            ? Object.freeze({ uri: `data:image/svg+xml;utf8,${encodeURIComponent(config.svgIconXml(theme))}` })
-            : config.icon ?? undefined;
-        const light = source(lightTheme);
-        const dark = config.svgIconXml ? source(darkTheme) : light;
-        return [id, { ...config, ...(light || dark ? { brandArtwork: Object.freeze({ light, dark,
-            ...(config.tintColor ? { monochrome: true } : {}) }) } : {}) }];
-    })),
+    Object.fromEntries(Object.entries(CANONICAL_AGENTS_UI).map(([id, config]) => [id, admitAgentUi(config)])),
 );
 
 const UNKNOWN_AGENT_UI: AgentUiConfig = Object.freeze({
@@ -69,10 +73,18 @@ const UNKNOWN_AGENT_UI: AgentUiConfig = Object.freeze({
     cliGlyph: '?',
 });
 
+/** Custom Agents run through one bundled contribution; it has a mark, but is no Agent of the catalog a person could pick. */
+const CUSTOM_ACP_AGENT_UI = Object.freeze(admitAgentUi({
+    ...UNKNOWN_AGENT_UI,
+    id: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.localId,
+    svgIconXml: customAcpAgentMarkSvgXml,
+}));
+
 export function getAgentUiConfig(agentId: string | null | undefined): AdmittedAgentUiConfig {
     // `isBundledAgentId` narrows to the key of the bundled record. An externally
     // installed Agent legitimately has no bundled presentation entry, so it gets
     // the neutral placeholder rather than an `undefined` masquerading as a config.
+    if (agentId === CUSTOM_ACP_AGENT_UI.id) return CUSTOM_ACP_AGENT_UI;
     if (isBundledAgentId(agentId)) {
         return AGENTS_UI[agentId] ?? UNKNOWN_AGENT_UI;
     }

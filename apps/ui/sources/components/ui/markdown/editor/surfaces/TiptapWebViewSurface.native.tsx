@@ -321,7 +321,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             typeof props.bridgeMaxChunkBytes === 'number' ? props.bridgeMaxChunkBytes : DEFAULT_MAX_CHUNK_BYTES;
 
         const canvas = props.presentation === 'canvas';
-        const proseLayout = resolveMarkdownRichProseLayout(canvas ? 'canvas' : 'framed');
+        const proseLayout = resolveMarkdownRichProseLayout(props.presentation);
         const webViewTheme = React.useMemo(
             () => resolveMarkdownEditorTheme(theme, canvas ? 'canvas' : 'framed'),
             [

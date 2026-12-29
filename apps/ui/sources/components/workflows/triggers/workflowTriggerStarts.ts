@@ -154,6 +154,8 @@ export type WorkflowTriggerStartOption = Readonly<{
     /** A declared Event's title as it reads after "When"; every other start is Happier's own sentence. */
     sentenceTitle?: string;
     description?: string;
+    /** Further words the start is found by: an Event that arrives at a webhook answers its words. */
+    searchText?: string;
     /** A recognizable mark in the menu. Named plugin groups already identify ordinary plugin Events. */
     glyph?: IconName;
 }>;
@@ -265,7 +267,9 @@ export function buildWorkflowTriggerStartOptions(
             }
             return;
         }
-        options.push({ id: eventId(event.eventRef), group, section, title: event.title, sentenceTitle: event.sentenceTitle, description: event.description, glyph });
+        options.push({ id: eventId(event.eventRef), group, section, title: event.title, sentenceTitle: event.sentenceTitle, description: event.description, glyph,
+            ...(event.automation?.source.webhookContributionRef === undefined ? {}
+                : { searchText: t('workflows.triggers.card.webhookSearchWords') }) });
     };
     const grouped = events.map(event => ({ event, group: readNativeEventGroup(event) }));
     for (const group of NATIVE_EVENT_GROUPS) {

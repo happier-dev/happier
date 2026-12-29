@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -14,7 +15,7 @@ vi.mock('react-native-unistyles', async () => {
 
 afterEach(() => standardCleanup());
 
-it('draws the first letter of a configured Agent without a package brand', async () => {
+it('draws a custom Agent with the custom Agent mark, never a letter', async () => {
     const { resolveConfiguredAcpAgentCatalogProjection } = await import('@/agents/backendCatalog/agentCatalogProjection');
     const { AgentCatalogIdentityIcon } = await import('./AgentCatalogIdentityIcon');
     const definition = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
@@ -25,5 +26,20 @@ it('draws the first letter of a configured Agent without a package brand', async
     const screen = await renderScreen(<AgentCatalogIdentityIcon entry={entry} current={false}
         machineId={null} serverId={null} testID="configured-agent-mark" />);
     expect(screen.findByTestId('configured-agent-mark')).not.toBeNull();
-    expect(screen.getTextContent()).toBe('R');
+    expect(screen.getTextContent()).toBe('');
+});
+
+it('keeps a registry logo and draws every other added Agent with the custom Agent mark', async () => {
+    const { ConfiguredAgentMark } = await import('./ConfiguredAgentMark');
+    const { getAgentUiConfig } = await import('@/agents/registry/registryUi');
+    const sourceOf = async (mark?: React.ComponentProps<typeof ConfiguredAgentMark>['mark']) => {
+        const screen = await renderScreen(<ConfiguredAgentMark title="Review agent" mark={mark} pixelSize={20} />);
+        return screen.root.findByType(HappierBrandMark).props.brand.light;
+    };
+    const plug = getAgentUiConfig('custom-acp').brandArtwork?.light;
+    const logo = { uri: 'https://registry.example/review.svg' };
+    expect(plug).toBeDefined();
+    expect(await sourceOf()).toEqual(plug);
+    expect(await sourceOf({ displayName: 'Review agent' })).toEqual(plug);
+    expect(await sourceOf({ displayName: 'Review agent', light: logo })).toEqual(logo);
 });

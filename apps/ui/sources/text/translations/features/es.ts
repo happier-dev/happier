@@ -25343,6 +25343,7 @@ const es: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "Bases de datos y copias de seguridad",
         add: "Añadir un disparador",
         searchTriggers: "Buscar disparadores",
+        webhookSearchWords: "webhook, dirección web, URL",
         noTriggersFound: "Ningún disparador coincide",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `${count} disparadores de plugins en ${machine}`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `No hay disparadores de plugins en ${machine}`,

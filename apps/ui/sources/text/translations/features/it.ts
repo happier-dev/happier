@@ -25404,6 +25404,7 @@ const it: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "Database e backup",
         add: "Aggiungi un trigger",
         searchTriggers: "Cerca trigger",
+        webhookSearchWords: "webhook, indirizzo web, URL",
         noTriggersFound: "Nessun trigger corrisponde",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `${count} trigger dai plugin su ${machine}`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `Nessun trigger dai plugin su ${machine}`,

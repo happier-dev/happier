@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { AGENT_IDS as SHARED_AGENT_IDS } from '@happier-dev/agents';
@@ -51,6 +53,17 @@ describe('agents/registryUi', () => {
     it('uses a neutral fallback for unknown backend/provider ids instead of the custom ACP UI treatment', () => {
         expect(getAgentCliGlyph('acme.review.backend')).toBe('?');
         expect(getAgentPickerIconScale('acme.review.backend')).toBe(1);
+    });
+
+    it('draws a custom Agent with the mark its package ships', () => {
+        const theme = createThemeFixture({ colors: { text: { primary: '#123456' } } }) as Parameters<typeof getAgentIconSvgXml>[1];
+        const packaged = readFileSync(resolve(import.meta.dirname,
+            '../../../../../packages/plugins/custom-acp/assets/brand.svg'), 'utf8');
+        const drawing = /<path d="[^"]+"/.exec(packaged)![0];
+
+        const svgXml = getAgentIconSvgXml('custom-acp', theme) ?? '';
+        expect(svgXml).toContain(drawing);
+        expect(svgXml).toContain(`fill="${theme.colors.text.primary}"`);
     });
 
     it('keeps the Pi picker icon optically scaled for compact picker surfaces', () => {

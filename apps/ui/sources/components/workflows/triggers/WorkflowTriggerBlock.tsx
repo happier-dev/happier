@@ -280,6 +280,7 @@ export function WorkflowTriggerBlock(
         id: option.id,
         title: option.title,
         subtitle: option.description,
+        searchText: option.searchText,
         category: option.group,
         icon: option.glyph ? (
           <Icon

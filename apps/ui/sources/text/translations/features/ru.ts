@@ -25443,6 +25443,7 @@ const ru: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "Базы данных и резервные копии",
         add: "Добавить триггер",
         searchTriggers: "Поиск триггеров",
+        webhookSearchWords: "вебхук, webhook, веб-адрес, URL",
         noTriggersFound: "Нет подходящих триггеров",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `Триггеры плагинов на ${machine}: ${count}`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `На ${machine} нет триггеров плагинов`,

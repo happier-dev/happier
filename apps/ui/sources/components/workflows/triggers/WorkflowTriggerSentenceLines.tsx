@@ -114,6 +114,7 @@ export function WorkflowTriggerSentenceLines(
         testID: `${props.testIDPrefix}-sentence-start:${option.id}`,
         title: option.title,
         subtitle: option.description,
+        searchText: option.searchText,
         category: option.group,
         checked: option.id === currentId,
         icon: option.glyph ? (

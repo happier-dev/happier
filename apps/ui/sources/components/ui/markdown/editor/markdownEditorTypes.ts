@@ -9,6 +9,8 @@
  * from the native graph (R18).
  */
 
+import type { MarkdownEditorPresentation } from './markdownEditorTheme';
+
 // Re-export the `MenuTriggerState` type from the types-only file so all
 // consumers (native + web) can import from a single location. The types file
 // itself is dependency-free (no `@tiptap/*`).
@@ -97,7 +99,7 @@ export type MarkdownEditorProps = Readonly<{
     /** Disables editing while still rendering the document. */
     readOnly?: boolean;
     /** `canvas`: the document is the page (an Artifact) — no frame, on the page's surface. Default framed. */
-    presentation?: 'framed' | 'canvas';
+    presentation?: MarkdownEditorPresentation;
     /** Debounce window for `onChange`/`selectionState` (defaults applied per-surface). */
     changeDebounceMs?: number;
     /** Max chunk size for the native chunked postMessage bridge. */

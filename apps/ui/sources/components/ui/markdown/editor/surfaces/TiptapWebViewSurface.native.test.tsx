@@ -882,7 +882,7 @@ describe('TiptapWebViewSurface (native)', () => {
         expect(openURLSpy).toHaveBeenCalledWith('tel:+123456789');
     });
 
-    it.each(['canvas', 'framed'] as const)('starts %s prose at the shared rich inset, where the empty-document hint sits', async (presentation) => {
+    it.each(['canvas', 'framed', 'field'] as const)('starts %s prose at the shared rich inset, where the empty-document hint sits', async (presentation) => {
         lastWebViewProps = null;
         const screen = await renderScreen(<TiptapWebViewSurface resetKey="inset" value="" onChange={vi.fn()} presentation={presentation} testID="surface" />);
 

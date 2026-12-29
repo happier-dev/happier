@@ -24914,6 +24914,7 @@ const de: WorkflowTriggersCopy = {
         groupDatabasesAndBackups: "Datenbanken und Backups",
         add: "Auslöser hinzufügen",
         searchTriggers: "Auslöser suchen",
+        webhookSearchWords: "Webhook, Webadresse, URL",
         noTriggersFound: "Keine passenden Auslöser",
         pluginTriggersOn: ({ count, machine }: { count: number; machine: string }) => `${count} Auslöser aus Plugins auf ${machine}`,
         noPluginTriggersOn: ({ machine }: { machine: string }) => `Keine Plugin-Auslöser auf ${machine}`,

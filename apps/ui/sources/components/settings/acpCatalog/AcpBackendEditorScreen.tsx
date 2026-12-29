@@ -26,6 +26,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { Switch } from '@/components/ui/forms/Switch';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { StringListField } from '@/components/ui/forms/StringListField';
+import { ConfiguredAgentMark } from '@/agents/presentation/ConfiguredAgentMark';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { AddDialogEditorPage } from '@/components/capabilities/add/AddDialogEditorPage';
@@ -434,7 +435,7 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
                 ) : undefined,
                 leading: (
                     <PageHeaderMarkSlot>
-                        <CustomAcpMarkIcon />
+                        <ConfiguredAgentMark title={draft.title} pixelSize={22} />
                     </PageHeaderMarkSlot>
                 ),
                 primaryAction: {
@@ -839,11 +840,6 @@ const SIGN_IN_METHODS = [
     { id: 'manual_only', labelKey: 'settingsAgents.customAcp.authManualOnly' },
     { id: 'unsupported', labelKey: 'settingsAgents.customAcp.authUnsupported' },
 ] as const satisfies ReadonlyArray<Readonly<{ id: AcpCatalogAuthSupportV1; labelKey: string }>>;
-
-function CustomAcpMarkIcon() {
-    const { theme } = useUnistyles();
-    return <Icon name="hard-drives" size={22} color={theme.colors.text.secondary} />;
-}
 
 /** An optional single-line value: empty means the agent's own default. */
 function OptionalTextRow(props: Readonly<{
