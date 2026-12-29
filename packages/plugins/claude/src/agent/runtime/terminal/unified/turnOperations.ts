@@ -3065,7 +3065,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
     nativeResumeTurnBarrier?.observeTerminal();
     clearTaskNotificationReaction();
     if (consumeTerminalOriginTurnCompletion()) return;
-    if (isCompactPromptText(state.activePromptText)) arbiter.observeCompaction({ phase: 'completed' });
+    if (isCompactPromptText(state.activePromptText)) {
+      requestedManualCompactionId = null;
+      arbiter.observeCompaction({ phase: 'completed' });
+    }
     state.dispatchAttemptInFlight = false;
     publishActiveTurnCancelled(Date.now(), reason);
     turnTasks = null;
@@ -4454,30 +4457,33 @@ export function createClaudeUnifiedTerminalTurnOperations(
       stopStaleTurnWake();
       const handle = state.handle;
       const interrupt = { turnId: state.activeTurnId, reason };
+      const interruptedPrompt = state.activePromptText;
       terminalInterrupt = interrupt;
       try {
         if (handle) {
           const terminalHost = params.ctx.agentRuntime.terminalHost;
           await terminalHost.interruptTurn(handle);
-          if (state.activeTurnId === interrupt.turnId && isCompactPromptText(state.activePromptText)) {
+          if (state.activeTurnId === interrupt.turnId && interruptedPrompt !== null && isCompactPromptText(interruptedPrompt)) {
             // An interrupted manual compaction emits no PostCompact hook.
+            requestedManualCompactionId = null;
             arbiter.observeCompaction({ phase: 'completed' });
-            if (state.activePromptText === '/compact') {
-              try {
-                const port = await terminalHost.controlPort(handle);
-                const input = port ? await terminalHost.captureInputState(handle) : null;
-                if (port && input?.stable && state.activeTurnId === interrupt.turnId
-                  && isClaudeScreenShowingRewoundPrompt(parseClaudeScreenState(input.currentInput, { cursor: input.cursor }), '/compact')) {
-                  // Escape rewinds the command. Ctrl-U removes only that bare command so a
-                  // later App prompt cannot become its custom summarization instructions.
-                  const cleared = await port.sendRawSequence('\u0015');
-                  if (cleared.status !== 'sent') {
-                    params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft was not cleared', { status: cleared.status });
-                  }
+            try {
+              const port = await terminalHost.controlPort(handle);
+              const input = port ? await terminalHost.captureInputState(handle) : null;
+              if (port && input?.stable && state.activeTurnId === interrupt.turnId
+                && isClaudeScreenShowingRewoundPrompt(
+                  parseClaudeScreenState(input.currentInput, { cursor: input.cursor }),
+                  interruptedPrompt,
+                  { allowExactSlashDraft: true },
+                )) {
+                // Ctrl-U is safe once the composer contains the command restored by our Escape.
+                const cleared = await port.sendRawSequence('\u0015');
+                if (cleared.status !== 'sent') {
+                  params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft was not cleared', { status: cleared.status });
                 }
-              } catch (error) {
-                params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft clear failed', { error });
               }
+            } catch (error) {
+              params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft clear failed', { error });
             }
           }
         }
@@ -4869,7 +4875,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         // Compaction supersedes any pending turn-end/idle dialog re-arm episode.
         clearTurnEndDialogProbe();
         arbiter.observeCompaction({ phase: 'started' });
-        if (observation.manualPrompt && !requestedManualCompactionId && !state.activePromptText
+        if (observation.manualPrompt && !state.activePromptText
           && !arbiter.hasPendingProviderPrompt(observation.manualPrompt)) {
           nativeResumeTurnBarrier?.observePromptStart();
           recordTerminalOriginTurnStarted(observation.manualPrompt);
@@ -4891,6 +4897,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         } else {
           arbiter.observeCompaction({ phase: 'completed' });
           if (isCompactPromptText(state.activePromptText)) {
+            requestedManualCompactionId = null;
             const message = observation.detail || 'Claude compaction failed';
             state.lastTurnFailure = recordClaudeUnifiedTurnFailure({
               evidence: message,

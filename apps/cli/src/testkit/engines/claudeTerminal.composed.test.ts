@@ -84,7 +84,7 @@ type TerminalVendor = SimulatedVendor & {
   emitInterrupt(promptId: string): Promise<void>;
   queueTerminalPrompt(text: string, busyPromptId: string): Promise<void>;
   submitTerminalPrompt(text: string): Promise<string>;
-  beginManualCompaction(): Promise<void>;
+  beginManualCompaction(instructions?: string, restoredDraft?: string): Promise<void>;
   finishManualCompaction(): Promise<void>;
   failManualCompactionRequest(error: string): Promise<void>;
   failManualCompaction(text: string): Promise<void>;
@@ -161,6 +161,7 @@ const withTerminal = (
   let draft = '';
   let generating = false;
   let manualCompaction = false;
+  let restoredCompactionDraft = '';
   let queuedAppPrompt: string | null = null;
   let copyMode = false;
   let copyModeExitFails = false;
@@ -336,6 +337,14 @@ const withTerminal = (
       return await hooks?.onPermissionHook?.(payload, { signal: new AbortController().signal });
     }
   };
+  const beginManualCompaction = async (instructions?: string, restoredDraft?: string) => {
+    manualCompaction = true;
+    generating = true;
+    restoredCompactionDraft = restoredDraft ?? (instructions
+      ? `/compact ${instructions}`
+      : '/compact  <optional custom summarization instructions>');
+    await hook({ hook_event_name: 'PreCompact', trigger: 'manual', custom_instructions: instructions ?? null });
+  };
   const row = async (payload: Record<string, unknown>, deliver = true) => {
     const uuid = randomUUID();
     const nativeRow = { ...(payload.type === 'queue-operation' ? {} : { uuid, parentUuid: lastRowId }),
@@ -387,6 +396,10 @@ const withTerminal = (
       const before = beforeNextPrompt;
       beforeNextPrompt = undefined;
       await before?.(async payload => { await row(payload); });
+      if (text.startsWith('/compact ')) {
+        await beginManualCompaction(text.slice('/compact '.length));
+        return;
+      }
       if (generating) {
         queuedAppPrompt = text;
         await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: prompts.at(-1)!.promptId });
@@ -418,7 +431,7 @@ const withTerminal = (
     if (manualCompaction) {
       manualCompaction = false;
       generating = false;
-      draft = '/compact  <optional custom summarization instructions>';
+      draft = restoredCompactionDraft;
       return;
     }
     if (delayInterrupt) {
@@ -479,11 +492,7 @@ const withTerminal = (
           message: { role: 'user', content: text } });
         return promptId;
       },
-      async beginManualCompaction() {
-        manualCompaction = true;
-        generating = true;
-        await hook({ hook_event_name: 'PreCompact', trigger: 'manual', custom_instructions: null });
-      },
+      beginManualCompaction,
       async finishManualCompaction() {
         manualCompaction = false;
         generating = false;
@@ -2398,6 +2407,47 @@ it.each(['App Stop', 'natural completion'] as const)('delivers the next App prom
         expect(session.readOutcomes().slice(outcomesBeforeFollowUp)).toMatchObject([{ status: 'completed' }]);
         expect(session.working).toBe(false);
       });
+      expect(vendor.prompts).toHaveLength(2);
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
+it.each([
+  { source: 'terminal', otherDraft: undefined },
+  { source: 'App', otherDraft: undefined },
+  { source: 'terminal with a different draft', otherDraft: '/effort low' },
+])('delivers the next App prompt after Stop during /compact with instructions from $source', ({ source, otherDraft }) =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start a conversation');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('The initial answer.');
+      await vendor.finishTurn();
+      await session.outcome();
+      await vi.waitFor(() => expect(session.working).toBe(false));
+
+      const instructions = 'CTERM2 keep architecture notes';
+      if (source === 'App') await session.send(`/compact ${instructions}`);
+      else await vendor.beginManualCompaction(instructions, otherDraft);
+      await vi.waitFor(() => expect(session.working).toBe(true));
+      await session.stop();
+      expect(vendor.stops).toBe(1);
+      expect(vendor.readDraft()).toBe(otherDraft ?? '');
+
+      if (otherDraft) {
+        const previousCaptures = vendor.readDraftCaptures();
+        await session.send('Continue after Stop');
+        await vi.waitFor(() => expect(vendor.readDraftCaptures()).toBeGreaterThan(previousCaptures));
+        expect(vendor.readDraft()).toBe(otherDraft);
+        expect(vendor.prompts).toHaveLength(1);
+        return;
+      }
+
+      await session.send('Continue after Stop');
+      await vi.waitFor(() => expect(vendor.prompts[1]?.text).toContain('Continue after Stop'));
+      await vendor.say('One answer after Stop.');
+      await vendor.finishTurn();
+      await vi.waitFor(() => expect(session.shown()).toContain('One answer after Stop.'));
       expect(vendor.prompts).toHaveLength(2);
     } finally { await session.dispose(); }
   }, true, 'app_only', false, true));
