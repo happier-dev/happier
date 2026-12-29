@@ -449,21 +449,21 @@ describe('CLI workflow trigger Account codec', () => {
       accountSettings = { content: AccountSettingsV2UpdateRequestSchema.parse(request.body).content, version: accountSettings.version + 1 };
       return { success: true, version: accountSettings.version };
     });
-    // The person's default Claude account in their Home, sealed for them alone.
-    const claude = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'my-claude' };
+    // The person's Anthropic API key, which can be lent to this Workflow.
+    const claude = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'my-claude' };
     const sealing = { material: { type: 'legacy' as const, secret, contentRoot: deriveAccountContentRootV2(secret) },
       randomBytes: (length: number) => new Uint8Array(randomBytes(length)), writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) };
     app.get('/v1/account/entity-rows/connected-accounts/purposes', async () => ({ status: 'present', revision: 1,
       content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', ...sealing, record: { key: 'purposes', value: { v: 1, bindings: [{
-        purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'model_upstream' }, target: { kind: 'account', account: claude } }] } } }) }));
-    let signIn = { credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', accessToken: 'claude-access' };
-    app.get('/v4/connect/qualified/credential', async () => ({ ref: claude, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
-      credentialRevision: signIn.credentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
+        purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'model_upstream_api_key' }, target: { kind: 'account', account: claude } }] } } }) }));
+    let signIn = { credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', token: 'sk-ant-fixture' };
+    app.get('/v4/connect/qualified/credential', async () => ({ ref: claude, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+      credentialRevision: signIn.credentialRevision, configurationRevision: null, metadata: { kind: 'token', scopes: [] },
       content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', ...sealing,
-        payload: { v: 1, values: { accessToken: signIn.accessToken, refreshToken: 'only-the-person-renews', expiresAtMs: String(Date.now() + 86_400_000) } } }) }));
+        payload: { v: 1, values: { token: signIn.token } } }) }));
     const accountReads = vi.fn();
-    app.get('/v4/connect/qualified/accounts', { preHandler: async () => accountReads() }, async () => ({ accounts: [{ ref: claude, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
-      credentialRevision: signIn.credentialRevision, configurationRevision: null, status: 'connected', configurationReady: true, kind: 'oauth', expiresAt: null, scopes: [] }] }));
+    app.get('/v4/connect/qualified/accounts', { preHandler: async () => accountReads() }, async () => ({ accounts: [{ ref: claude, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+      credentialRevision: signIn.credentialRevision, configurationRevision: null, status: 'connected', configurationReady: true, kind: 'token', expiresAt: null, scopes: [] }] }));
     // Their own Agent, and the saved key it names as it is now.
     let ownKey: Readonly<{ revision: number; value: string }> | null = { revision: 1, value: 'first-key' };
     app.get(ACP_CATALOG_ROWS_ROUTE_V1, async () => ({ status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing,
@@ -540,10 +540,10 @@ describe('CLI workflow trigger Account codec', () => {
       holder: { homeId: 'srv_home', accountId: 'requester', automationId: written.set.automationId, triggerId: written.triggerId,
         machineId: row.id, installationId: 'installation' } });
     expect(kept).toMatchObject({ definition: { inlineDefinition: { blocks: [{ id: 'prompt' }] }, workspace: { directory: '/work' } } });
-    // Their AI account comes along as it is now, without what would renew it.
-    expect(kept!.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { accessToken: 'claude-access' } } } }]);
+    // The computer keeps the selected API key at its current revision.
+    expect(kept!.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { token: 'sk-ant-fixture' } } } }]);
     expect(kept!.signIns?.startContentOmissions).toContain('git_identity');
-    expect(JSON.stringify(kept)).not.toMatch(/only-the-person-renews|Requester commit name|unreadable email/);
+    expect(JSON.stringify(kept)).not.toMatch(/Requester commit name|unreadable email/);
     accountSettings = { content: null, version: 2 };
     const { sets: [saved] } = await actions.list({ scope: 'account_inline' });
     expect(saved?.context?.armedWorkflow?.accounts).toEqual([{ account: claude, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' }]);
@@ -665,7 +665,7 @@ describe('CLI workflow trigger Account codec', () => {
     network.machineRpc.mockClear();
     await renewKeptWorkflowAccounts(own);
     expect(network.machineRpc).not.toHaveBeenCalled();
-    signIn = { credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS', accessToken: 'claude-access-2' };
+    signIn = { credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS', token: 'sk-ant-fixture-2' };
     // Another computer of theirs, which has no Account key, can't open the schedule.
     await renewKeptWorkflowAccounts({ ...own, credentials: { ...own.credentials, encryption: null } });
     expect(network.machineRpc).not.toHaveBeenCalled();
@@ -675,12 +675,12 @@ describe('CLI workflow trigger Account codec', () => {
     renew();
     network.list.mockClear();
     await vi.waitFor(() => expect(network.list).toHaveBeenCalledTimes(2), { timeout: 20_000 });
-    expect((await openKept())?.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { accessToken: 'claude-access-2' } } } }]);
+    expect((await openKept())?.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { token: 'sk-ant-fixture-2' } } } }]);
     await renewKeptWorkflowAccounts(own);
     expect(network.machineRpc).toHaveBeenCalledOnce();
     expect(network.reconcile).toHaveBeenCalledOnce();
     // Off, or held under a key the person never saved it for: nothing is sent.
-    signIn = { credentialRevision: 'csr_2123456789ABCDEFGHJKMNPQRS', accessToken: 'claude-access-3' };
+    signIn = { credentialRevision: 'csr_2123456789ABCDEFGHJKMNPQRS', token: 'sk-ant-fixture-3' };
     const renewed = stored;
     stored = { ...renewed, enabled: false };
     await renewKeptWorkflowAccounts(own);
@@ -705,7 +705,7 @@ describe('CLI workflow trigger Account codec', () => {
     }
     expect(network.machineRpc).toHaveBeenCalledOnce();
     // It lost the sign-in to Restricted access and access is Full again: nothing else changed, and it starts again.
-    signIn = { credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS', accessToken: 'claude-access-2' };
+    signIn = { credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS', token: 'sk-ant-fixture-2' };
     holdFor('sign_in_ended');
     await renewKeptWorkflowAccounts(own);
     expect(network.machineRpc).toHaveBeenCalledTimes(2);

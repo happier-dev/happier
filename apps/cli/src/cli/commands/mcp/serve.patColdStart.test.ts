@@ -438,14 +438,16 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
       await mcp.connect(serverTransport);
       await client.connect(clientTransport);
 
-      // 1. A Session list that needs a keyed client is refused before HTTP.
+      // 1. Home decides whether this PAT can list Sessions.
       const sessionListRefused = CallToolResultSchema.parse(await client.callTool({
         name: 'action_execute',
         arguments: { actionId: 'session.list', input: {}, machineId: 'mach-1' },
       }));
       expect(sessionListRefused.isError).toBe(true);
-      expect(JSON.stringify(sessionListRefused.content)).toContain('client_required');
-      expect(httpCalls).toHaveLength(0);
+      const sessionListRefusal = JSON.stringify(sessionListRefused.content);
+      expect(sessionListRefusal).toContain('api_token_forbidden');
+      expect(sessionListRefusal).not.toContain(patToken);
+      expect(httpCalls.splice(0)).toEqual(['/v1/actions/session.list']);
 
       // 2. Non-public action (human-only API token creation) is refused before HTTP
       const nonPublicRefused = CallToolResultSchema.parse(await client.callTool({

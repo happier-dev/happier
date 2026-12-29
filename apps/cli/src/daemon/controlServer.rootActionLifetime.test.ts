@@ -209,7 +209,7 @@ describe('signed root Action lifetime', () => {
       const immediateText = immediate.content.find(entry => entry.type === 'text');
       // This row has no admitted provider descriptor: the Account owner refuses
       // that missing prerequisite without inventing or requiring a daemon.
-      expect(immediateText?.type === 'text' ? JSON.parse(immediateText.text) : null).toMatchObject({ errorCode: 'admission_unavailable' });
+      expect(immediateText?.type === 'text' ? JSON.parse(immediateText.text) : null).toMatchObject({ errorCode: 'provider_unavailable' });
       expect(paths).toContain('/v1/machines/managed/actions/get');
       expect(paths.some(path => path.startsWith('/v1/actions/'))).toBe(false);
     } finally {

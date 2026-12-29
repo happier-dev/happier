@@ -7,6 +7,7 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, deriveAccountMachineKe
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -507,7 +508,8 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       { creator: 'daemon', answer: 'plain' }, { creator: 'tagged', answer: 'plain' },
     ] as const)('sends nothing more when the Home then names no newer format ($creator, $answer)', async ({ creator, answer }) => {
       const home = await startEnrollingHome(answer);
-      await expect(creators[creator](home)).rejects.toMatchObject({ code: refusal.code });
+      const code = answer === 'plain' ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED : refusal.code;
+      await expect(creators[creator](home)).rejects.toMatchObject({ code });
       expect(home.births.map(readKeyFormat)).toEqual([ENCRYPTED_DATA_KEY_LEGACY_TAG]);
     });
   });

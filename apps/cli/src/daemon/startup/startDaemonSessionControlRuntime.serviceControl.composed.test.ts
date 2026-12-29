@@ -73,7 +73,6 @@ it('accepts native Service Stop through the startup-published Machine RPC receiv
     registry: new ConnectedServiceRuntimeRegistry(), trackedSessions: new Map(), getRequester: () => null,
     resolveQualifiedConnectedAccountV4Support: () => 'advertised', getApiMachineForSessions: () => active,
     beforeStartup: async () => {
-      await writeStoredCredentialsForServerId(serverId, { token, encryption: null });
       const profile = await addServerProfile({ name: serverId, serverUrl: 'https://service-control.invalid',
         webappUrl: 'https://service-control.invalid' });
       expect(profile.id).toBe(serverId);
@@ -81,6 +80,7 @@ it('accepts native Service Stop through the startup-published Machine RPC receiv
         v: 1, homeServerIdentityId: 'srv_service_control', canonicalServerUrl: profile.serverUrl, revision: 1,
         endpoints: [{ kind: 'https', url: profile.serverUrl }],
       } });
+      await writeStoredCredentialsForServerId(profile.id, { token, encryption: null });
     },
     startup: { pluginRuntimeController: pluginReloadController,
       onLocalServicesRoutesReady: routes => { receiving.routes = routes; },

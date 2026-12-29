@@ -584,25 +584,20 @@ describe('peer mediation loopback server', () => {
     await app.close();
   });
 
-  it('admits the signed native TCP scope through the same configured tunnel owner', async () => {
+  it('refuses a signed generic native TCP scope without a preview or service export', async () => {
     const handshake = createIrohMachineHandshake({ flow: 'tcp_tunnel' });
-    const events: { flow: { routeKind?: string } }[] = [];
     const app = createPeerMediationLoopbackApp({
       nowMs: () => 2000,
       expected: { accountId: 'account_1', machineId: 'machine_1', flowKind: 'tcp_tunnel', routeKind: 'loopback_direct', endpointFingerprint: 'local-loopback' },
       trustRoots: IROH_TRUST_ROOTS,
       tunnel: {},
       irohMachineAdmission: { localEndpointId: IROH_TARGET_ENDPOINT_ID, role: 'acceptor', allowedFlows: ['tcp_tunnel'], resolveApplicationTarget: async () => null },
-      observability: { emit: (event) => { events.push(event); } },
     });
     try {
       const open = { v: 2, kind: 'open', tunnelId: 'native-tunnel-1', targetMachineId: 'machine_1', routeKind: 'iroh_peer', destination: { host: '127.0.0.1', port: 3000 }, grant: handshake.grant, proof: handshake.proof };
-      const denied = await app.inject({ method: 'POST', url: '/peer-mediation/v2/tunnel/open', payload: { ...open, destination: { host: '127.0.0.1', port: 3001 } } });
+      const denied = await app.inject({ method: 'POST', url: '/peer-mediation/v2/tunnel/open', payload: open });
+      expect(denied.statusCode).toBe(400);
       expect(denied.json()).toMatchObject({ ok: false, reasonCode: 'destination_port_not_allowed' });
-      const admitted = await app.inject({ method: 'POST', url: '/peer-mediation/v2/tunnel/open', payload: open });
-      expect(admitted.statusCode).toBe(200);
-      expect(admitted.json()).toMatchObject({ tunnelId: 'native-tunnel-1' });
-      expect(events.at(-1)?.flow.routeKind).toBe('iroh_peer');
     } finally {
       await app.close();
     }

@@ -40,6 +40,8 @@ import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol
 
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { createAccountEncryptionCurrentnessFixture, createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, type SessionRecordFixture,
   createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -196,6 +198,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     return features(false);
   });
   app.get('/v1/features/authenticated', async () => features(true));
+  const listAvailabilityPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
+  app.post(listAvailabilityPath, async request => readBundledPluginAvailabilityHttpFixture(listAvailabilityPath, request.body));
   app.post('/v1/auth/challenge', async () => {
     const now = Date.now();
     return { challengeId: `ch-${state.signIns}`, nonce: randomBytes(32).toString('base64'), issuedAt: new Date(now).toISOString(),
