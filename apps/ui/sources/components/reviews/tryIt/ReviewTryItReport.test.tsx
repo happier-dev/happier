@@ -10,6 +10,7 @@ import { Modal } from '@/modal';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 
 const video = vi.hoisted(() => ({ time: 0, playing: false, uris: [] as string[], mounts: 0 }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -144,6 +145,30 @@ it('opens the recording full screen at the moment on screen', async () => {
     expect(show.mock.calls[0]?.[0]).toMatchObject({ props: { items: [{ kind: 'video', startSeconds: 124,
       source: { source: { kind: 'attachment', handle: { id: 'recording-1:desktop' } } } }] } });
   } finally { show.mockRestore(); }
+});
+
+it('says once on top, and quietly at each step, what is only the tester’s word', async () => {
+  const report = buildReviewTryItReportFixture({ story: 'passed', recording: 'unavailable', checked: ['save-4', 'rename-5'] });
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', report)])} />);
+  expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.leadPassedUnchecked', { names: 'QA', count: 11, total: 13 }));
+  // The Browser checked the step on screen.
+  expect(isSelected(screen, 'save-4')).toBe(true);
+  expect(screen.findHostByTestId('review-try-it:only-told')).toBeNull();
+  await screen.pressByTestIdAsync('review-try-it:step:save-3');
+  expect(screen.findHostByTestId('review-try-it:only-told')).not.toBeNull();
+});
+
+it('marks a failure nobody but the tester checked, and nothing that wasn’t carried out or comes from an older report', async () => {
+  const told = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ story: 'blocked', recording: 'unavailable', checked: [] }))])} />);
+  expect(isSelected(told, 'rename-4')).toBe(true);
+  expect(told.findHostByTestId('review-try-it:only-told')).not.toBeNull();
+  await told.pressByTestIdAsync('review-try-it:expectation:share');
+  expect(isSelected(told, 'share-2')).toBe(true);
+  expect(told.findHostByTestId('review-try-it:only-told')).toBeNull();
+  await told.unmount();
+  const older = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ story: 'passed', recording: 'unavailable' }))])} />);
+  expect(older.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.leadPassed', { names: 'QA' }));
+  expect(older.findHostByTestId('review-try-it:only-told')).toBeNull();
 });
 
 it('draws nothing again when the page around it renders', async () => {

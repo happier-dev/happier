@@ -98,6 +98,11 @@ export function countTryIt(expectations: readonly TryItExpectation[]): Readonly<
   return counts;
 }
 
+/** Only the tester says how this step ended; nothing checked it. A step that wasn't carried out has nothing to check. */
+export function isTryItOnlyTold(step: ReviewTryItStepResultV1): boolean {
+  return step.verification === 'self_reported' && (step.verdict === 'passed' || step.verdict === 'failed');
+}
+
 /** The step that says how an expectation ended: the first that broke or stopped it, else its last. */
 export function tryItKeyStep(result: TryItResult): ReviewTryItStepResultV1 {
   return result.steps.find(step => step.verdict === result.verdict && result.verdict !== 'passed') ?? result.steps.at(-1)!;

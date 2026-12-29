@@ -13,6 +13,8 @@ const tester = (rowId: string, name: string, options: Parameters<typeof buildRev
 const SCENES: Readonly<Record<string, readonly TryItTester[]>> = {
   'qa-failed': [tester('qa', 'QA', {})],
   'qa-passed': [tester('qa', 'QA', { story: 'passed' })],
+  'qa-told': [tester('qa', 'QA', { story: 'passed', checked: ['rename-4', 'rename-5', 'delete-2'] })],
+  'qa-told-failed': [tester('qa', 'QA', { checked: ['save-4', 'rename-5'] })],
   'qa-blocked': [tester('qa', 'QA', { story: 'blocked' })],
   'qa-norec': [tester('qa', 'QA', { recording: 'unavailable' })],
   'qa-partial': [tester('qa', 'QA', { recording: 'partial' })],

@@ -29,7 +29,7 @@ import { joinList } from '@/utils/text/joinList';
 import { nudgeTryIt, ReviewTryItPlayer, tryItTargetLabel, useTryItRecordingMedia, type TryItTrackPart } from './ReviewTryItPlayer';
 import { readAttempt, ReviewTryItOutline, tryItExpectationTitle } from './ReviewTryItOutline';
 import {
-  countTryIt, findTryItFinding, firstTryItSelection, projectTryItExpectations, readTryItAddress, readTryItDuration, readTryItMoment,
+  countTryIt, findTryItFinding, firstTryItSelection, isTryItOnlyTold, projectTryItExpectations, readTryItAddress, readTryItDuration, readTryItMoment,
   readTryItRecordingEnd, readTryItSelection, sameTryItStep,
   selectTryItExpectation, TRY_IT_VERDICT_ORDER, tryItAddress, tryItDisagrees, tryItKeyStep,
   type TryItExpectation, type TryItFinding, type TryItSelection, type TryItTester,
@@ -42,6 +42,7 @@ const SIDE_BY_SIDE_MIN_WIDTH = 720;
 const OUTLINE_WIDTH = 352;
 /** The step panel keeps its height from step to step, so nothing under it moves (lab `q-step`). */
 const PANEL_HEIGHT = 74;
+const PANEL_HEIGHT_WITH_TOLD_LINE = 88;
 const PANEL_HEIGHT_WITH_FAILURE = 159;
 
 export type ReviewTryItReportProps = Readonly<{
@@ -200,6 +201,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
 
   const target = report.targets.find(item => item.targetId === step.targetId);
   const address = readTryItAddress(report, step.targetId);
+  const hasToldStep = expectations.some(item => item.results.some(result => result.steps.some(isTryItOnlyTold)));
   const canDecide = React.useMemo(() => findings.some(item => item.decision !== null && item.steps.length > 0), [findings]);
   const outline = <ReviewTryItOutline expectations={targetExpectations} reviewerId={tester.rowId} openKey={expectation.key} step={step}
     recordingId={recordingId} mediaUri={media.uri} onSelectExpectation={goToExpectation} onSelectStep={goToStep} onSelectAttempt={goToAttempt}
@@ -216,7 +218,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
             : <View style={[styles.note, styles.noteAlone]}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:no-recording" title={t('reviewWalkthrough.detail.tryIt.noRecording')} /></View>}
           {recording?.coverage === 'partial' ? <View style={styles.note}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:partial-recording"
             title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(durationMs / 1000) })} /></View> : null}
-          <TryItStepPanel tester={tester} expectation={expectation} step={step} finding={finding} stacked={stacked} minHeight={stacked ? 0 : canDecide ? PANEL_HEIGHT_WITH_FAILURE : PANEL_HEIGHT}
+          <TryItStepPanel tester={tester} expectation={expectation} step={step} finding={finding} stacked={stacked} minHeight={stacked ? 0 : canDecide ? PANEL_HEIGHT_WITH_FAILURE : hasToldStep ? PANEL_HEIGHT_WITH_TOLD_LINE : PANEL_HEIGHT}
             onDecide={props.onDecide} onOpenFinding={onOpenFinding} />
         </View>
         <View style={stacked ? styles.outlineBelow : styles.outlineBeside}>
@@ -256,7 +258,11 @@ function tryItLead(testers: readonly TryItTester[], expectations: readonly TryIt
   if (counts.could_not_do > 1) return t('reviewWalkthrough.detail.tryIt.leadBlockedCount', { count: counts.could_not_do, total: counts.total });
   if (counts.could_not_do === 1) return t('reviewWalkthrough.detail.tryIt.leadBlocked', { title: tryItExpectationTitle(only('could_not_do')) });
   if (counts.not_run > 0) return t('reviewWalkthrough.detail.tryIt.leadNotRun', { count: counts.not_run, total: counts.total });
-  return t('reviewWalkthrough.detail.tryIt.leadPassed', { names: joinList(testers.map(tester => tester.name)) });
+  const names = joinList(testers.map(tester => tester.name));
+  const steps = expectations.flatMap(expectation => expectation.results.flatMap(result => result.steps));
+  const told = steps.filter(isTryItOnlyTold).length;
+  return told > 0 ? t('reviewWalkthrough.detail.tryIt.leadPassedUnchecked', { names, count: told, total: steps.length })
+    : t('reviewWalkthrough.detail.tryIt.leadPassed', { names });
 }
 
 /** Whose recording, and on which target, when there is more than one of either. */
@@ -300,9 +306,10 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
     const other = result.tester.rowId === tester.rowId ? undefined
       : result.steps.find(item => item.stepId === step.stepId && item.title === step.title && item.occurrence === step.occurrence);
     const seen = other && other.verdict !== step.verdict ? other.observed ?? other.reason : undefined;
-    return other && seen ? [{ key: result.tester.rowId, name: result.tester.name, verdict: other.verdict, words: seen }] : [];
+    return other && seen ? [{ key: result.tester.rowId, name: result.tester.name, verdict: other.verdict, words: seen, told: isTryItOnlyTold(other) }] : [];
   }) : [];
   const passed = step.verdict === 'passed' && others.length === 0;
+  const toldBy = [...(isTryItOnlyTold(step) ? [tester.name] : []), ...others.flatMap(other => other.told ? [other.name] : [])];
   const label = others.length > 0 ? t('reviewWalkthrough.detail.tryIt.personSaw', { name: tester.name })
     : t(step.verdict === 'could_not_do' ? 'reviewWalkthrough.detail.tryIt.whyStopped' : step.verdict === 'not_run' ? 'reviewWalkthrough.detail.tryIt.whyNotRun'
       : 'reviewWalkthrough.detail.tryIt.whatHappened');
@@ -324,6 +331,7 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
             verdict={other.verdict} stacked={props.stacked} />)}
         </View>
       </>}
+      {toldBy.length > 0 ? <Text variant="meta" testID="review-try-it:only-told" style={styles.told}>{t('reviewWalkthrough.detail.tryIt.seenUnchecked', { names: joinList(toldBy) })}</Text> : null}
       {decidable ? <View style={styles.decision}>
         <View style={styles.decisionControl}><ReviewFindingDecisionControl testIDPrefix="review-try-it:decision" decision={finding.decision ?? 'undecided'} disabled={!finding.decidable} onDecide={decide} /></View>
         {props.stacked ? null : openFinding}
@@ -397,6 +405,8 @@ const styles = StyleSheet.create(theme => ({
   panelHead: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10 },
   panelGlyph: { width: 18, height: 22, alignItems: 'center', justifyContent: 'center' },
   panelBody: { paddingLeft: 28, gap: theme.space.s12 },
+  // Belongs to the words above it, not to the section gap.
+  told: { color: theme.colors.text.tertiary, marginTop: -theme.space.s8 },
   answers: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s20, rowGap: theme.space.s8 },
   answersStacked: { flexDirection: 'column', flexWrap: 'nowrap' },
   answer: { flexGrow: 1, flexShrink: 1, flexBasis: '40%', minWidth: 0 },

@@ -225,6 +225,7 @@ export type ReviewWalkthroughTranslations = {
           leadBlockedCount: (params: Readonly<{ count: number; total: number }>) => string;
           leadNotRun: (params: Readonly<{ count: number; total: number }>) => string;
           leadPassed: (params: Readonly<{ names: string }>) => string;
+          leadPassedUnchecked: (params: Readonly<{ names: string; count: number; total: number }>) => string;
           groupFailed: (params: Readonly<{ count: number }>) => string;
           groupBlocked: (params: Readonly<{ count: number }>) => string;
           groupNotRun: (params: Readonly<{ count: number }>) => string;
@@ -239,6 +240,7 @@ export type ReviewWalkthroughTranslations = {
           whyNotRun: string;
           personSaw: (params: Readonly<{ name: string }>) => string;
           asExpected: string;
+          seenUnchecked: (params: Readonly<{ names: string }>) => string;
           openFinding: string;
           showInQa: string;
           noRecording: string;
@@ -720,6 +722,7 @@ export const en: ReviewWalkthroughTranslations = {
           leadBlockedCount: ({ count, total }) => `${count} of ${total} expectations couldn’t be checked.`,
           leadNotRun: ({ count, total }) => `${count} of ${total} expectations weren’t tried.`,
           leadPassed: ({ names }) => `Everything ${names} tried works.`,
+          leadPassedUnchecked: ({ names, count, total }) => `Everything ${names} tried works. For ${count} of ${total} steps, that is only the tester’s word.`,
           groupFailed: ({ count }) => `${count} failed`,
           groupBlocked: ({ count }) => `${count} blocked`,
           groupNotRun: ({ count }) => `${count} not run`,
@@ -734,6 +737,7 @@ export const en: ReviewWalkthroughTranslations = {
           whyNotRun: 'Why it wasn’t tried',
           personSaw: ({ name }) => `${name} saw`,
           asExpected: 'As expected',
+          seenUnchecked: ({ names }) => `Seen by ${names}, not checked`,
           openFinding: 'Open finding',
           showInQa: 'See it in QA',
           noRecording: 'There is no recording. The results still count.',

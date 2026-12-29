@@ -41,8 +41,10 @@ export function buildReviewTryItReportFixture(options: Readonly<{
   /** Another place the same steps were tried on, where everything worked. */
   phone?: boolean;
   recordingId?: string;
+  /** The steps the Browser checked; every other step is then only the tester's word. Absent as in an older report. */
+  checked?: readonly string[];
 }> = {}): ReviewTryItReportV1 {
-  const { story = 'failed', recording = 'complete', recordingId = 'recording-1' } = options;
+  const { checked, story = 'failed', recording = 'complete', recordingId = 'recording-1' } = options;
   const expectations = story === 'passed' ? [SAVE, RENAME_WORKS, DELETE, PHONE]
     : story === 'blocked' ? [SAVE, RENAME, DELETE, SHARE, EXPORT] : [SAVE, RENAME, DELETE, PHONE];
   const lastSecond = recording === 'partial' ? 72 : 192;
@@ -50,7 +52,8 @@ export function buildReviewTryItReportFixture(options: Readonly<{
   const chapterId = (targetId: string, expectation: Expectation, index: number) => `${targetId}:${expectation.id}:${index}`;
   const stepsOn = (targetId: string, list: readonly Expectation[]): ReviewTryItStepResultV1[] => list.flatMap(expectation => expectation.steps.map((step, index) => ({
     scenarioId: expectation.id, stepId: `${expectation.id}-${index + 1}`, targetId, occurrence: 1, attempt: 1,
-    title: step.title, verdict: step.verdict ?? 'passed', ...(step.expected ? { expected: step.expected } : {}),
+    title: step.title, verdict: step.verdict ?? 'passed',
+    ...(checked ? { verification: checked.includes(`${expectation.id}-${index + 1}`) ? 'checked' as const : 'self_reported' as const } : {}), ...(step.expected ? { expected: step.expected } : {}),
     ...(step.observed ? { observed: step.observed } : {}), ...(step.reason ? { reason: step.reason } : {}),
     actions: expectation.id === 'save' && index === 0 ? [{ requestId: `${targetId}:open`, actionId: 'browser.automation.navigate',
       input: { url: 'http://localhost:5173/transactions' }, status: 'succeeded' as const }] : [],
