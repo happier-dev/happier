@@ -207,6 +207,7 @@
   "plugins.design.ui.image": "Изображение",
   "plugins.design.ui.dropped": "Отброшено: {count}",
   "plugins.design.ui.importIntoWork": "Импортировать в дизайн",
+  "plugins.design.ui.openPack": "Открыть набор",
   "plugins.design.ui.saveAssetPack": "Сохранить пакет ресурсов",
   "plugins.design.ui.saveToYourLibrary": "Сохранить в Вашу библиотеку",
   "plugins.design.ui.packName": "Название пакета",

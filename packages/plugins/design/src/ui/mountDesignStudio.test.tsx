@@ -748,7 +748,7 @@ function button(root: HTMLElement, label: string) {
 }
 
 it('saves selected Home assets as one reusable Asset Pack from the import preview', async () => {
-  const { root, executeAction } = await mountStudio({ subPath: 'import', launchInput: { starter: 'assets' } });
+  const { root, executeAction, openResource } = await mountStudio({ subPath: 'import', launchInput: { starter: 'assets' } });
   const picker = root.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
   const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>';
   const file = new File([], 'square.svg', { type: 'image/svg+xml' });
@@ -766,6 +766,8 @@ it('saves selected Home assets as one reusable Asset Pack from the import previe
   expect(body).toMatchObject({ rights: { label: 'CC0-1.0' }, items: [expect.objectContaining({
     mediaType: 'image/svg+xml', contentBase64: encodeBase64(new TextEncoder().encode(svg)),
   })] });
+  await act(async () => button(root, 'Open pack').click());
+  expect(openResource).toHaveBeenCalledWith({ kind: 'artifact', artifactId: 'imported' }, expect.anything());
 });
 
 it('imports Home images as one populated Design Work and leaves no Work for an invalid batch', async () => {

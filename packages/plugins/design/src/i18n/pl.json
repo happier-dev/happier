@@ -207,6 +207,7 @@
   "plugins.design.ui.image": "Obraz",
   "plugins.design.ui.dropped": "Pominięto: {count}",
   "plugins.design.ui.importIntoWork": "Importuj do projektu",
+  "plugins.design.ui.openPack": "Otwórz pakiet",
   "plugins.design.ui.saveAssetPack": "Zapisz pakiet zasobów",
   "plugins.design.ui.saveToYourLibrary": "Zapisz w Twojej bibliotece",
   "plugins.design.ui.packName": "Nazwa pakietu",

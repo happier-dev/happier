@@ -207,6 +207,7 @@
   "plugins.design.ui.image": "画像",
   "plugins.design.ui.dropped": "{count} 件を破棄",
   "plugins.design.ui.importIntoWork": "デザインにインポート",
+  "plugins.design.ui.openPack": "パックを開く",
   "plugins.design.ui.saveAssetPack": "アセットパックを保存",
   "plugins.design.ui.saveToYourLibrary": "ライブラリに保存",
   "plugins.design.ui.packName": "パック名",

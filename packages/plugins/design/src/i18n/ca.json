@@ -207,6 +207,7 @@
   "plugins.design.ui.image": "Imatge",
   "plugins.design.ui.dropped": "{count} descartats",
   "plugins.design.ui.importIntoWork": "Importa al disseny",
+  "plugins.design.ui.openPack": "Obre el paquet",
   "plugins.design.ui.saveAssetPack": "Desa el paquet de recursos",
   "plugins.design.ui.saveToYourLibrary": "Desa a la teva biblioteca",
   "plugins.design.ui.packName": "Nom del paquet",

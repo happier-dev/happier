@@ -1277,6 +1277,7 @@ export async function mountDesignPage(context: RenderContext) {
                 ...(studioProject?.projectKey ? { projectKey: studioProject.projectKey } : {}),
                 ...projectSource,
                 onBack: goHome,
+                onOpenPack: (artifactId, signal) => hostApi.openResource({ kind: 'artifact', artifactId }, { signal }),
                 onImported: id => { void open(id, { followLocation: true }).catch(unavailable); },
             });
         } else {

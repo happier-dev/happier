@@ -207,6 +207,7 @@
   "plugins.design.ui.image": "圖片",
   "plugins.design.ui.dropped": "已捨棄 {count} 個",
   "plugins.design.ui.importIntoWork": "匯入到設計",
+  "plugins.design.ui.openPack": "開啟素材包",
   "plugins.design.ui.saveAssetPack": "儲存素材包",
   "plugins.design.ui.saveToYourLibrary": "儲存到你的資料庫",
   "plugins.design.ui.packName": "素材包名稱",

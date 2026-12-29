@@ -18,7 +18,7 @@ import { usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { prepareDesignImportedWork } from '../../artifacts/designWorkCreation.js';
-import { DesignAssetImportPicker } from '../DesignAssetImportPicker.js';
+import { DesignAssetImportPicker, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
 import { createDesignSystemArtifact, createHostedDesignWork } from '../designArtifactWrites.js';
 import { importDesignFigmaFile } from '../designFigmaImport.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
@@ -405,12 +405,14 @@ function ImportAssets({
   projectKey,
   projectSourceId,
   onBack,
+  onOpenPack,
   onImported,
 }: StudioViewBase &
   Readonly<{
     binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'>;
     projectKey?: string;
     projectSourceId?: string;
+    onOpenPack: OpenDesignAssetPack;
     onImported(artifactId: string): void;
   }>) {
   const { phone } = useDesignAppearance(appearance);
@@ -421,7 +423,7 @@ function ImportAssets({
           {say('plugins.design.ui.backToDesign', 'Back to Design')}
         </button>
         <h1>{say('plugins.design.ui.importAssets', 'Import assets')}</h1>
-        <DesignAssetImportPicker signal={signal} defaultMode="keep-original" executeAction={executeAction} presentFailure={presentFailure} onImport={async ({ title, items }) => {
+        <DesignAssetImportPicker signal={signal} defaultMode="keep-original" executeAction={executeAction} presentFailure={presentFailure} onOpenPack={onOpenPack} onImport={async ({ title, items }) => {
           if (!binary) throw new Error(say('plugins.design.ui.artifactTransferIsUnavailableOn', 'Artifact transfer is unavailable on this surface.'));
           const { work, media } = prepareDesignImportedWork(title, items.map(item => item.prepared));
           const created = await createHostedDesignWork(binary, executeAction, { title, projectKey, projectSourceId, work, media }, signal);
@@ -482,6 +484,7 @@ export type DesignStudioView =
       projectKey?: string;
       projectSourceId?: string;
       onBack(): void;
+      onOpenPack: OpenDesignAssetPack;
       onImported(artifactId: string): void;
     }>
   | Readonly<{

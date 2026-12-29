@@ -181,7 +181,7 @@ export type DesignEditorMountInput = Readonly<{
   executeAction: ExecuteAction;
   initialDiscussions?: ReturnType<typeof readDesignCanvasDiscussions>;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction' | 'readComposer' | 'applyComposer'>
-    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
+    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'openResource' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
   waitForMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) =>
     Promise<unknown>;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
@@ -2970,7 +2970,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             onRedo: async () => { await replay('redo'); },
             ...(canWrite() ? {
               onInsertImage: insertImage,
-              importAssets: { signal: input.signal, executeAction: input.executeAction, onImport: insertLocalAssets },
+              importAssets: {
+                signal: input.signal, executeAction: input.executeAction, onImport: insertLocalAssets,
+                ...(input.hostApi?.openResource ? { onOpenPack: (artifactId, signal) => input.hostApi!.openResource!({ kind: 'artifact', artifactId }, { signal }) } : {}),
+              },
               ...(mediaCheckout ? { onImportRepoFolder: (path: string, mode: DesignSvgImportMode) => importRepoFolder(mediaCheckout, path, mode) }
                 : input.copyToRepo?.hasCheckout ? { chooseRepoFolderImport: chooseRepoFolderImport, hasRepoFolderCheckout: input.copyToRepo.hasCheckout } : {}),
               onInsertMediaSource: (item, target, workAssetId) => insertMediaSourceItem(item, target, { workAssetId }),

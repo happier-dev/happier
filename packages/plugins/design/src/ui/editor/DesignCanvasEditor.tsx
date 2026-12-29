@@ -91,7 +91,7 @@ import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignRe
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
-import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportSelection } from '../DesignAssetImportPicker.js';
+import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
 import { createDesignMarkupDrafts, designFeedbackDraftTarget, type DesignDraftDevice } from './designMarkupDrafts.js';
 import { DesignMenu, DesignOverflowMenu } from './DesignMenu.js';
 import { DesignLayerRowMenu, type DesignLayerRowActions } from './DesignLayerRowMenu.js';
@@ -347,6 +347,7 @@ export type DesignCanvasEditorProps = Readonly<{
   importAssets?: Readonly<{
     signal: AbortSignal;
     executeAction: DesignAssetImportExecuteAction;
+    onOpenPack?: OpenDesignAssetPack;
     onImport(items: DesignAssetImportSelection['items'], target: DesignLayerInsertTarget): Promise<readonly string[] | undefined>;
   }>;
   onImportRepoFolder?: (path: string, svgMode: DesignSvgImportMode) => Promise<boolean>;
@@ -1905,7 +1906,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const assetImport = importAssetsOpen && canvasInsert && (props.importAssets || props.onImportRepoFolder)
     ? editorSheet(say('plugins.design.ui.importAssets', 'Import assets'), closeAssetImport, <div className="dce-libsave">
       {props.importAssets ? <div className="dce-libsave-body">
-        <DesignAssetImportPicker signal={props.importAssets.signal} defaultMode="keep-original" executeAction={props.importAssets.executeAction} onImport={async ({ items }) => {
+        <DesignAssetImportPicker signal={props.importAssets.signal} defaultMode="keep-original" executeAction={props.importAssets.executeAction} onOpenPack={props.importAssets.onOpenPack} onImport={async ({ items }) => {
           const inserted = await placeMedia(target => props.importAssets!.onImport(items, target), true);
           if (inserted) closeAssetImport();
           return inserted;
