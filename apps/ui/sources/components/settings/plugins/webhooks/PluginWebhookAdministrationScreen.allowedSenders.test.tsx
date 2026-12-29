@@ -8,7 +8,7 @@ import {
     PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
-import { createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { PluginWebhookAdministrationHttpClient } from '@/sync/api/plugins/webhooks/endpointActions';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -169,6 +169,7 @@ describe('PluginWebhookAdministrationScreen allowed senders', () => {
             await screen.pressByTestIdAsync(`${SECTION}.add`);
             await vi.waitFor(() => expect(screen.findByTestId(`${SECTION}.sender.alice@example.com`)).not.toBeNull());
             expect(stored).toEqual({ revision: 2, senders: ['alice@example.com'] });
+            expect(calls).toEqual(['plugin.webhook.endpoint.read', 'plugin.webhook.endpoint.routingPolicy.update']);
             expect(screen.findByTestId(`${SECTION}.empty`)).toBeNull();
 
             await act(async () => screen.changeTextByTestId(`${SECTION}.draft`, 'ALICE@example.com'));
@@ -200,6 +201,61 @@ describe('PluginWebhookAdministrationScreen allowed senders', () => {
             await vi.waitFor(() => expect(screen.findByTestId(`${SECTION}.sender.bob@example.com`)).not.toBeNull());
             expect(screen.getTextContent()).toContain('settingsPlugins.webhookAdministration.allowedSenders.conflict');
             expect(stored).toEqual({ revision: 5, senders: ['bob@example.com'] });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('refreshes an open sender list when the endpoint status advances', async () => {
+        const stored: Stored = { revision: 1, senders: ['alice@example.com'] };
+        const { client, calls } = createServer(stored);
+        const screen = await openAllowedSenders(client);
+        try {
+            await screen.pressByTestIdAsync(`${SECTION}.header`);
+            await vi.waitFor(() => expect(screen.findByTestId(`${SECTION}.sender.alice@example.com`)).not.toBeNull());
+            await screen.pressByTestIdAsync('settings.plugins.webhooks.refresh');
+            expect(calls).toEqual(['plugin.webhook.endpoint.read']);
+
+            stored.revision = 2;
+            stored.senders = ['bob@example.com'];
+            await screen.pressByTestIdAsync('settings.plugins.webhooks.refresh');
+            await vi.waitFor(() => expect(screen.findByTestId(`${SECTION}.sender.bob@example.com`)).not.toBeNull());
+            expect(screen.findByTestId(`${SECTION}.sender.alice@example.com`)).toBeNull();
+            expect(calls).toEqual(['plugin.webhook.endpoint.read', 'plugin.webhook.endpoint.read']);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('keeps the newest sender list when an older refresh fails last', async () => {
+        const stored: Stored = { revision: 1, senders: ['alice@example.com'] };
+        const { client } = createServer(stored);
+        const started = createDeferred<void>();
+        const olderRead = createDeferred<never>();
+        const execute = client.executeAction;
+        const screen = await openAllowedSenders({ ...client, executeAction: (actionId, input) => {
+            if (actionId === 'plugin.webhook.endpoint.read' && stored.revision === 2) {
+                started.resolve();
+                return olderRead.promise;
+            }
+            return execute(actionId, input);
+        } });
+        try {
+            await screen.pressByTestIdAsync(`${SECTION}.header`);
+            await vi.waitFor(() => expect(screen.findByTestId(`${SECTION}.sender.alice@example.com`)).not.toBeNull());
+
+            stored.revision = 2;
+            await screen.pressByTestIdAsync('settings.plugins.webhooks.refresh');
+            await started.promise;
+
+            stored.revision = 3;
+            stored.senders = ['carol@example.com'];
+            await screen.pressByTestIdAsync('settings.plugins.webhooks.refresh');
+            await vi.waitFor(() => expect(screen.findByTestId(`${SECTION}.sender.carol@example.com`)).not.toBeNull());
+
+            await act(async () => olderRead.reject(new HappyError('Connection lost', false)));
+            expect(screen.findByTestId(`${SECTION}.loadError`)).toBeNull();
+            expect(screen.findByTestId(`${SECTION}.sender.carol@example.com`)).not.toBeNull();
         } finally {
             await screen.unmount();
         }

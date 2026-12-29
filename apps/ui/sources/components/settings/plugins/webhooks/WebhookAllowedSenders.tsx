@@ -22,9 +22,9 @@ export type WebhookAllowedSendersState =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'error' }>
   /** The endpoint's webhook type has no sender check (signed by its provider). */
-  | Readonly<{ kind: 'unchecked' }>
+  | Readonly<{ kind: 'unchecked'; revision: number }>
   /** A sender list exists but is set by its channel's own setup (Telegram), not edited here. */
-  | Readonly<{ kind: 'managed' }>
+  | Readonly<{ kind: 'managed'; revision: number }>
   | Readonly<{
       kind: 'ready';
       policyKind: EditableKind;
@@ -35,15 +35,15 @@ export type WebhookAllowedSendersState =
 /** The read's sender facts, decided by the server: which list this endpoint accepts and what it holds now. */
 export function projectWebhookAllowedSenders(
   read: ReturnType<typeof PluginWebhookEndpointReadResultV1Schema.parse>,
-): WebhookAllowedSendersState {
+): Extract<WebhookAllowedSendersState, { revision: number }> {
   const policyKind = read.senderPolicyKind;
-  if (!policyKind) return { kind: 'unchecked' };
+  if (!policyKind) return { kind: 'unchecked', revision: read.revision };
   // Editable kinds are the protocol's editable policy union; parsing an empty list asks it without a copied list.
   const editable = PluginWebhookEditableRoutingPolicyV1Schema.safeParse({
     kind: policyKind,
     allowedSenderIds: [],
   });
-  if (!editable.success) return { kind: 'managed' };
+  if (!editable.success) return { kind: 'managed', revision: read.revision };
   const stored =
     read.routingPolicy?.kind === editable.data.kind
       ? read.routingPolicy.allowedSenderIds
@@ -141,12 +141,13 @@ function problemText(
 export const WebhookAllowedSenders = React.memo(function WebhookAllowedSenders(
   props: Readonly<{
     webhookEndpointId: string;
+    endpointRevision: number;
     client: PluginWebhookAdministrationHttpClient;
     disabled: boolean;
     onRevision: (revision: number) => void;
   }>,
 ) {
-  const { client, webhookEndpointId, onRevision } = props;
+  const { client, webhookEndpointId, endpointRevision, onRevision } = props;
   const [state, setState] = React.useState<WebhookAllowedSendersState>({
     kind: 'loading',
   });
@@ -162,7 +163,7 @@ export const WebhookAllowedSenders = React.memo(function WebhookAllowedSenders(
   );
 
   const read =
-    React.useCallback(async (): Promise<WebhookAllowedSendersState> => {
+    React.useCallback(async (expectedRevision: number): Promise<WebhookAllowedSendersState> => {
       try {
         const next = projectWebhookAllowedSenders(
           PluginWebhookEndpointReadResultV1Schema.parse(
@@ -171,17 +172,29 @@ export const WebhookAllowedSenders = React.memo(function WebhookAllowedSenders(
             }),
           ),
         );
-        if (mounted.current) setState(next);
+        if (mounted.current) {
+          setState((current) =>
+            'revision' in current && current.revision > next.revision ? current : next,
+          );
+        }
         return next;
       } catch {
-        if (mounted.current) setState({ kind: 'error' });
+        if (mounted.current) {
+          setState((current) =>
+            'revision' in current && current.revision > expectedRevision ? current : { kind: 'error' },
+          );
+        }
         return { kind: 'error' };
       }
     }, [client, webhookEndpointId]);
 
+  const readIfStale = React.useEffectEvent(() => {
+    if (!('revision' in state) || state.revision < endpointRevision) void read(endpointRevision);
+  });
+
   React.useEffect(() => {
-    void read();
-  }, [read]);
+    readIfStale();
+  }, [read, endpointRevision]);
 
   const write = React.useCallback(
     async (
@@ -224,7 +237,7 @@ export const WebhookAllowedSenders = React.memo(function WebhookAllowedSenders(
           isActionApprovalDeclinedErrorCode(error.code)
         )
           return false;
-        const fresh = await read();
+        const fresh = await read(current.revision);
         if (!mounted.current) return false;
         const changedElsewhere =
           fresh.kind === 'ready' && fresh.revision !== current.revision;
@@ -265,7 +278,7 @@ export const WebhookAllowedSenders = React.memo(function WebhookAllowedSenders(
         detail={t('common.retry')}
         onPress={() => {
           setState({ kind: 'loading' });
-          void read();
+          void read(endpointRevision);
         }}
         showChevron={false}
       />

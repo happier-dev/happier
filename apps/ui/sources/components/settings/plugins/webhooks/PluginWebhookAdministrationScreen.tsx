@@ -218,6 +218,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         ) return;
         setBusyAction('retarget');
         const operation = `retarget:${endpoint.revision}:${target.machineId}:${target.materializationId}`;
+        let acknowledged = false;
         try {
             const result = PluginWebhookEndpointRetargetResultV1Schema.parse(await props.client.executeAction(
                 'plugin.webhook.endpoint.retarget',
@@ -236,6 +237,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                 revision: result.revision,
                 targetMaterialization: result.targetMaterialization,
             });
+            acknowledged = true;
             const movePending = await Modal.confirm(
                 t('settingsPlugins.webhookAdministration.movePendingTitle'),
                 t('settingsPlugins.webhookAdministration.movePendingBody'),
@@ -249,7 +251,10 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             }
             fireAndForget(props.refresh());
         } catch (error) {
-            if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
+            if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) {
+                if (acknowledged) fireAndForget(props.refresh());
+                return;
+            }
             await props.refresh().catch(() => undefined);
             await alertWebhookOperationFailure(error);
         } finally {
@@ -472,6 +477,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             >
                 <WebhookAllowedSenders
                     webhookEndpointId={endpoint.webhookEndpointId}
+                    endpointRevision={endpoint.revision}
                     client={props.client}
                     disabled={!props.statusCurrent || retired}
                     onRevision={acknowledgeSendersRevision}
