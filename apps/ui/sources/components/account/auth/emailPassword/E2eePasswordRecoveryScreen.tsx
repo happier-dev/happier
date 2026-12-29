@@ -46,6 +46,7 @@ import { PasswordField } from './PasswordField';
 import {
     createEmailPasswordDraft,
     describeEmailPasswordFailure,
+    requiresAccountSecurityReconciliation,
     resolveEmailPasswordProblemMessage,
     validateEmailPasswordDraft,
     type EmailPasswordDraft,
@@ -70,6 +71,19 @@ type RecoveryContext = Readonly<{
     /** A replaced recovery key: the Account it names, and the content key its earlier content needs. */
     rotated?: Readonly<{ locator: Uint8Array; legacyContentKey: string }>;
 }>;
+
+async function readRecoveryPasswordSecurity(request: ServerFetch) {
+    const security = await fetchAccountSecurity(request);
+    if (security.encryptionMode !== 'e2ee' || security.password.status !== 'enrolled') {
+        throw new HappyError('Recovery key cannot replace this password', false, {
+            kind: 'auth', code: 'credential_inconsistent',
+        });
+    }
+    return {
+        normalizedNativeEmail: normalizeVerifiedEmail(security.nativeEmail ?? '')?.normalizedEmail ?? null,
+        credentialRevision: security.password.revision,
+    };
+}
 
 function clearRecoveryContext(ref: React.MutableRefObject<RecoveryContext | null>): void {
     ref.current?.secret.fill(0);
@@ -190,12 +204,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 const accountId = parseToken(credentials.token);
                 if (!isCurrent()) return { kind: 'cancelled' };
                 const request = createServerFetchAtEndpoint({ ...target, ...transport, credentials, signal });
-                const security = await fetchAccountSecurity(request);
-                if (security.encryptionMode !== 'e2ee' || security.password.status !== 'enrolled') {
-                    throw new HappyError('Recovery key cannot replace this password', false, {
-                        kind: 'auth', code: 'credential_inconsistent',
-                    });
-                }
+                const security = await readRecoveryPasswordSecurity(request);
                 const audienceOrigin = canonicalizeKeyChallengeV2AudienceOrigin(target.canonicalServerUrl);
                 if (!audienceOrigin) {
                     throw new HappyError('Recovery target is unavailable', false, {
@@ -214,8 +223,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 contextRef.current = {
                     accountId,
                     credentials,
-                    normalizedNativeEmail: normalizeVerifiedEmail(security.nativeEmail ?? '')?.normalizedEmail ?? null,
-                    credentialRevision: security.password.revision,
+                    ...security,
                     expectedAudience: {
                         origin: audienceOrigin,
                         serverIdentityId: target.serverIdentityId,
@@ -248,6 +256,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         setProblem(null);
         setBusy(true);
         const signal = targetAbortRef.current.signal;
+        const isCurrent = () => mountedRef.current && !signal.aborted && contextRef.current === context;
         try {
             const { target } = targetState;
             if (phase === 'password') {
@@ -265,20 +274,42 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                     });
                     return await createServerFetchAtEndpoint({ ...target, ...transport, credentials: context.credentials, signal })(path, init, options, bufferResponse);
                 }, signal);
-                const prepared = await prepareE2eeAccountPasswordChange(request, {
-                    accountId: context.accountId,
-                    action: 'recover',
-                    expectedCredentialRevision: context.credentialRevision,
-                    normalizedNativeEmail: context.normalizedNativeEmail,
-                    newPassword: validated.password,
-                    secret: context.secret,
-                    ...(context.rotated ? { recoveryLocator: context.rotated.locator } : {}),
-                    expectedAudience: context.expectedAudience,
-                    signal,
-                });
-                if (!mountedRef.current || signal.aborted || contextRef.current !== context) return;
-                await submitAccountPasswordChange(request, prepared);
-                if (!mountedRef.current || signal.aborted || contextRef.current !== context) return;
+                try {
+                    const prepared = await prepareE2eeAccountPasswordChange(request, {
+                        accountId: context.accountId,
+                        action: 'recover',
+                        expectedCredentialRevision: context.credentialRevision,
+                        normalizedNativeEmail: context.normalizedNativeEmail,
+                        newPassword: validated.password,
+                        secret: context.secret,
+                        ...(context.rotated ? { recoveryLocator: context.rotated.locator } : {}),
+                        expectedAudience: context.expectedAudience,
+                        signal,
+                    });
+                    if (!isCurrent()) return;
+                    await submitAccountPasswordChange(request, prepared);
+                } catch (error) {
+                    if (!isCurrent()) return;
+                    const problem = describeEmailPasswordFailure(error, { credentialField: 'accountKey', homeLabel: homeName });
+                    if (!requiresAccountSecurityReconciliation(problem)) {
+                        setProblem(problem);
+                        return;
+                    }
+                    const current = await readRecoveryPasswordSecurity(request).catch(() => null);
+                    if (!isCurrent()) return;
+                    if (current) {
+                        contextRef.current = { ...context, ...current };
+                    } else {
+                        clearRecoveryContext(contextRef);
+                        setDraft(createEmailPasswordDraft());
+                        setPhase('key');
+                    }
+                    setProblem(!current && problem.messageKey === 'settingsAccount.nativePassword.outcomeUnconfirmed'
+                        ? { field: 'form', messageKey: 'session.startFailure.cause.action_outcome_unknown' }
+                        : problem);
+                    return;
+                }
+                if (!isCurrent()) return;
                 setDraft(createEmailPasswordDraft());
                 setPhase('sign_in');
             }
@@ -311,6 +342,11 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
     }, [auth, busy, destination, draft, homeName, phase, targetState]);
 
     const problemMessage = problem ? resolveEmailPasswordProblemMessage(problem) : null;
+    const formProblem = problem?.field === 'form' && problemMessage ? (
+        <Text testID="e2ee-password-recovery-error" accessibilityRole="alert" style={styles.error}>
+            {problemMessage}
+        </Text>
+    ) : null;
     const embedded = props.returnToWelcome !== undefined;
 
     // The password is already replaced and the credential persisted. Only
@@ -379,6 +415,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
             context={homeContext}
         >
             {plainHttpNotice}
+            {formProblem}
             <SecretKeyEntryForm
                 submitTitle={t('settingsAccount.nativePassword.continue')}
                 onSubmit={handleKey}
@@ -436,11 +473,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 />
             </> : null}
             {plainHttpNotice}
-            {problem?.field === 'form' && problemMessage ? (
-                <Text testID="e2ee-password-recovery-error" accessibilityRole="alert" style={styles.error}>
-                    {problemMessage}
-                </Text>
-            ) : null}
+            {formProblem}
             {busy ? <Text accessibilityLiveRegion="polite">{t('settingsAccount.nativePassword.working')}</Text> : null}
         </StepForm>
     </AuthRouteStepFrame>;
