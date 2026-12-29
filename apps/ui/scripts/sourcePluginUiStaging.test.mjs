@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import fs, { existsSync } from 'node:fs';
 import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises';

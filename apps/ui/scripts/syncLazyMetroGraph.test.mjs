@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 // Builds authored UI entries with installed tooling; no workspace publication outputs are consumed.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';

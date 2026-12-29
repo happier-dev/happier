@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import test from 'node:test';

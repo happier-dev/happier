@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';

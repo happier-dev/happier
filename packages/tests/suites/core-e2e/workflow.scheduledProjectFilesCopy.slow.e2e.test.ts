@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';

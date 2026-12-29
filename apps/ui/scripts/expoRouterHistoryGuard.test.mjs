@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { createRequire, registerHooks } from 'node:module';
 import { dirname, join } from 'node:path';

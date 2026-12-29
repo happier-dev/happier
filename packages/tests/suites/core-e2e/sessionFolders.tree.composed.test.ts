@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 import { execFile } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';

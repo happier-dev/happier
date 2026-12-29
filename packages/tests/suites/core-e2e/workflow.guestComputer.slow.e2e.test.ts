@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 // @happier-test-required-tools docker
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';

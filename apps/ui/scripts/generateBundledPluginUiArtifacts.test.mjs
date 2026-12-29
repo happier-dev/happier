@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 // Preparation imports authored SDK TypeScript, as the source child does.
 import test from 'node:test';
 import assert from 'node:assert/strict';

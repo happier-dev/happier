@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 // Probes authored graphs with installed tooling; no workspace dist/publication inputs.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';

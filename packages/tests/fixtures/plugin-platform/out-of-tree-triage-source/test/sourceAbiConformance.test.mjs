@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 /**
  * `qa/QA-PROTOCOL.md` §2.1 as runnable cases.

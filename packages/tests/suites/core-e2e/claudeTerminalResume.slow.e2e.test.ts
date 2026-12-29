@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';

@@ -1,5 +1,4 @@
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
-// @happier-test-preparation host-native
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';

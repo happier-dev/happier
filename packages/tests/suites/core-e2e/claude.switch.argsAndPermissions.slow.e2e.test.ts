@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';

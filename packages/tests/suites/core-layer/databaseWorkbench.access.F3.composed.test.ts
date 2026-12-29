@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 // @happier-test-required-tools docker
 import { randomUUID } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';

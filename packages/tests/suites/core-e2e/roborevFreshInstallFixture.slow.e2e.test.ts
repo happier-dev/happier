@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
