@@ -19,6 +19,10 @@ import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { buildUsageSettingsRoutePath } from '@/components/settings/usage/usageRouteParams';
 
+export function inboxViewHref(view: InboxItemView): `/inbox?view=${InboxItemView}` {
+    return `/inbox?view=${view}`;
+}
+
 /** The selected Inbox view travels with its destination, including phone Back. */
 export function readInboxView(raw: string | string[] | undefined): InboxItemView | null {
     const value = Array.isArray(raw) ? raw[0] : raw;

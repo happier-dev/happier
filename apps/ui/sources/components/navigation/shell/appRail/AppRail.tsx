@@ -433,11 +433,16 @@ const AppRailInbox = React.memo(function AppRailInbox(props: Readonly<{
 }>) {
     const { entry, active, onOpenPage } = props;
     const openPage = React.useCallback(() => onOpenPage(entry), [entry, onOpenPage]);
+    const activate = useActivateAppDestination();
+    const openInbox = React.useCallback((routePath?: `/inbox?view=${string}`) => {
+        if (routePath) activate({ ...entry, routePath });
+        else openPage();
+    }, [activate, entry, openPage]);
     const renderContent = React.useCallback((content: SidebarFooterPopoverContentProps) => (
         <React.Suspense fallback={null}>
-            <LazyInboxPopoverContent close={content.close} onOpenInbox={openPage} scrollProps={content.scrollProps} />
+            <LazyInboxPopoverContent close={content.close} onOpenInbox={openInbox} scrollProps={content.scrollProps} />
         </React.Suspense>
-    ), [openPage]);
+    ), [openInbox]);
     const renderIcon = React.useCallback((open: boolean) => <AppRailIcon name={entry.icon} active={open || active} />, [active, entry.icon]);
     const side = useAppRailPopoverSide();
     return (

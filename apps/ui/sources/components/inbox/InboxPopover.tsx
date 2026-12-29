@@ -12,6 +12,7 @@ import type { FloatingOverlayScrollProps } from '@/components/ui/overlays/Floati
 const LazyInboxContentList = retryableLazy<React.ComponentProps<typeof import('./InboxContent')['InboxContentList']>>(
     () => import('./InboxContent').then((module) => ({ default: module.InboxContentList })),
 );
+import { inboxViewHref } from './inboxItemFocus';
 import { countInbox } from './inboxCounts';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -24,7 +25,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
  */
 export const InboxPopoverContent = React.memo(function InboxPopoverContent(props: Readonly<{
     close: () => void;
-    onOpenInbox: () => void;
+    onOpenInbox: (href?: ReturnType<typeof inboxViewHref>) => void;
     scrollProps?: FloatingOverlayScrollProps;
 }>) {
     return (
@@ -36,13 +37,14 @@ export const InboxPopoverContent = React.memo(function InboxPopoverContent(props
 
 const OpenInboxPopoverContent = React.memo(function OpenInboxPopoverContent(props: Readonly<{
     close: () => void;
-    onOpenInbox: () => void;
+    onOpenInbox: (href?: ReturnType<typeof inboxViewHref>) => void;
     scrollProps?: FloatingOverlayScrollProps;
 }>) {
     const { theme } = useUnistyles();
     const model = useInboxModel();
     const { close, onOpenInbox } = props;
     const openInbox = React.useCallback(() => { close(); onOpenInbox(); }, [close, onOpenInbox]);
+    const openUpdates = React.useCallback(() => { close(); onOpenInbox(inboxViewHref('updates')); }, [close, onOpenInbox]);
     // The number the rail badge that opened this shows: everything in the Inbox.
     const inboxCount = model.artifactSource.phase === 'current' ? countInbox(model) : null;
     const header = (
@@ -58,7 +60,7 @@ const OpenInboxPopoverContent = React.memo(function OpenInboxPopoverContent(prop
     );
     return (
         <React.Suspense fallback={header}>
-            <LazyInboxContentList model={model} onBeforeNavigate={close} onOpenInbox={openInbox} presentation="popover"
+            <LazyInboxContentList model={model} onBeforeNavigate={close} onOpenInbox={openUpdates} presentation="popover"
                 testID="inbox.popover.list" scrollProps={props.scrollProps} header={header} />
         </React.Suspense>
     );

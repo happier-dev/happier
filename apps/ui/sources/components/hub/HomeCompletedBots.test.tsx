@@ -32,10 +32,11 @@ vi.mock('socket.io-client', async (importOriginal) =>
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+const pushInbox = vi.hoisted(() => vi.fn());
 vi.mock(
   'expo-router',
   async () =>
-    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
+    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: pushInbox } }).module,
 );
 vi.mock('expo-router/build/Route', () => ({ useRouteNode: () => null }));
 vi.mock('react-native', async () =>
@@ -359,7 +360,10 @@ describe('HomeCompletedBots', () => {
     for (const bot of bots) remoteResults.set(bot.id, bot.id === 'bot-1' ? null : `Finished ${bot.id}`);
     const tree = await renderSection(undefined, new Set(['bot-0', 'bot-1']));
     expect(rowIds(tree)).toHaveLength(4);
-    expect(nodesByTestId(tree, 'home.completed-bots.more')).not.toHaveLength(0);
+    const more = nodesByTestId(tree, 'home.completed-bots.more').find(node => typeof node.props.onPress === 'function');
+    expect(more).toBeDefined();
+    await act(async () => more?.props.onPress());
+    expect(pushInbox).toHaveBeenCalledWith('/inbox?view=updates');
     await vi.waitFor(() => expect(textOf(tree, `home.completed-bots.${home}.bot-0`)).toContain('Finished bot-0'));
     const reads = harness.requests.filter(({ path }) => path.endsWith('/messages'));
     expect(reads.map(({ path }) => path.split('/')[3]).sort()).toEqual(['bot-0', 'bot-1']);

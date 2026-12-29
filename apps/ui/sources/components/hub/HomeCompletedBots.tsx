@@ -3,6 +3,7 @@ import type { Pressable } from 'react-native';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import { inboxViewHref } from '@/components/inbox/inboxItemFocus';
 import { useHomeCompletedBots } from '@/activity/source/useActivityOverview';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
@@ -72,7 +73,7 @@ export const HomeCompletedBots = React.memo(function HomeCompletedBots() {
       })}
       {readySessions.length > HOME_WIDGET_BODY_ROWS ? (
         <SectionActionButton testID="home.completed-bots.more" title={t('homeWidgets.yourHomeMore', { count: readySessions.length - HOME_WIDGET_BODY_ROWS })}
-          accessibilityLabel={t('inbox.openInbox')} destination onPress={() => open('/inbox')} />
+          accessibilityLabel={t('inbox.openInbox')} destination onPress={() => open(inboxViewHref('updates'))} />
       ) : null}
     </ItemGroup>
   );
