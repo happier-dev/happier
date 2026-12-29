@@ -21,6 +21,8 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   stopOpenRequest?: boolean;
   /** Keeps the conversations in a file across restarts, as `echo` does. */
   keepConversations?: boolean;
+  /** Routes a configured HTTPS Provider to the closed-network test vendor. */
+  responsesFixture?: { baseUrl: string; url: string };
 }): Promise<void> {
   const script = join(directory, 'fake-opencode-native.mjs');
   await writeFile(script, String.raw`
@@ -108,6 +110,7 @@ const ask = async (sessionID, opened) => {
   tell();
   return { providerId: 'fixture', model: 'echo', text: 'Chosen ' + (answers[0]?.[0] ?? 'nothing') };
 };
+const responsesFixture = ${JSON.stringify(options?.responsesFixture ?? null)};
 const vendorReply = async (input, requestedModel) => {
   if (slowAnswer && input.includes(slowAnswer.words)) await new Promise(resolve => setTimeout(resolve, slowAnswer.ms));
   if (echo) return { providerId: 'fixture', model: 'echo', text: 'Answer to ' + input };
@@ -129,7 +132,10 @@ const vendorReply = async (input, requestedModel) => {
   for (const [name, value] of Object.entries(provider.options.headers ?? {})) {
     headers[name] = expandEnvironment(value);
   }
-  const request = await fetch(provider.options.baseURL.replace(/\/$/, '') + (chat ? '/chat/completions' : '/responses'), {
+  if (responsesFixture && provider.options.baseURL !== responsesFixture.baseUrl) {
+    throw new Error('Configured Provider address differs from the selected fixture address');
+  }
+  const request = await fetch(responsesFixture?.url ?? provider.options.baseURL.replace(/\/$/, '') + (chat ? '/chat/completions' : '/responses'), {
     method: 'POST', headers,
     body: JSON.stringify(chat ? { model, messages: [{ role: 'user', content: input }] } : { model, input }),
   });

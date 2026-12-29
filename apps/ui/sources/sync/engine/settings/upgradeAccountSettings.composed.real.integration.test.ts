@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACP_CATALOG_ROWS_ROUTE_V1, openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -66,6 +67,8 @@ import { createAdmittedPluginRuntimeFixture } from '../../../../../cli/src/plugi
 import { readProfilesFromAccountSettings } from '../../../../../cli/src/settings/profiles/readProfilesFromAccountSettings';
 import { homeSavedSecretFixture, withSavedSecretMaterializer } from '../../../../../cli/src/settings/secrets/savedSecretCatalog.testkit';
 import { readVoiceSpeechSettingsSnapshot } from '../../../../../cli/src/api/machine/voiceSpeechSettings';
+import { createIsolatedFakeClaudeControlShim } from '../../../../../../packages/tests/src/testkit/fakeClaude';
+import { releasedClaudePreset, releasedTypedClaudePreset } from '../../../../../../packages/tests/src/testkit/releasedClaudePreset';
 import { PLUGIN_MANIFEST as GOOGLE_VOICE } from '../../../../../../packages/plugins/google/src/manifest';
 import { PLUGIN_MANIFEST as OPENAI_COMPAT_VOICE } from '../../../../../../packages/plugins/openai-compat/src/manifest';
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
@@ -710,13 +713,10 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         const address = 'http://127.0.0.1:8765';
         const model = 'standin-model-28';
         const [typed, secondTyped, personal, machine] = Array.from({ length: 4 }, () => randomBytes(24).toString('hex'));
-        const preset = { name: 'Released editor preset', createdAt: 1, updatedAt: 1, isBuiltIn: false };
+        const preset = releasedClaudePreset;
         const released = {
             profiles: [
-                { ...preset, id: 'editor-typed', envVarRequirements: [], environmentVariables: [
-                    { name: 'ANTHROPIC_BASE_URL', value: address }, { name: auth, value: typed },
-                    { name: 'ANTHROPIC_MODEL', value: model }, { name: secondAuth, value: secondTyped },
-                ] },
+                releasedTypedClaudePreset({ address, model, token: typed!, minimaxToken: secondTyped! }),
                 { ...preset, id: 'editor-selected', environmentVariables: [{ name: auth, value: '${ANTHROPIC_AUTH_TOKEN}' }],
                     envVarRequirements: [{ name: auth, required: true, kind: 'secret' }] },
                 { ...preset, id: 'editor-machine', environmentVariables: [{ name: auth, value: '${COMPUTER_TOKEN}' }],
@@ -732,6 +732,9 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
         try {
             await runtime.registry.activateContributionsOnDemand([{ pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' }]);
+            const fakeClaude = await createIsolatedFakeClaudeControlShim({
+                testDir: join(runtime.happyHomeDir, 'claude'), captureEnvironmentKeys: [], logFullStdin: false,
+            });
             const catalog = await readProfileCatalogInContext(context);
             if (catalog.status !== 'ready') throw new Error('Profile Catalog unavailable');
             const profiles = readProfilesFromAccountSettings(current, undefined, undefined, catalog);
@@ -767,11 +770,12 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
                 });
                 const child = await resolveSpawnChildEnvironment({
                     options: launch.options, happyHomeDir: runtime.happyHomeDir, pluginRuntimeRegistry: runtime.registry,
-                    admittedAgentCliLaunch: { ok: true }, daemonSpawnHooks: null, processEnv,
+                    daemonSpawnHooks: null,
+                    processEnv: { PATH: process.env.PATH, HAPPIER_CLAUDE_PATH: fakeClaude.executablePath, ...processEnv },
                     profileEnvironmentVariables: { ...launch.environment, ...saved }, savedSecretEnvironmentNames: Object.keys(saved),
                     logDebug() {}, logInfo() {}, logWarn() {},
                 });
-                if (!child.ok) throw new Error(child.errorCode);
+                if (!child.ok) throw new Error(child.errorMessage, { cause: child.errorDetail ?? child.errorCode });
                 await child.cleanupOnExit?.();
                 return { environment: child.extraEnvForChild, profile, bindings, overlay: readiness.secretReferenceOverlay };
             };
