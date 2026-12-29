@@ -73,11 +73,11 @@ export async function packPluginForPublication({ repoRoot, pluginRoot, version, 
   const requested = await changes.requestPluginChange({
     kind: 'installNpm', packageName: name, selector: packed.version, registryOrigin: origin,
   });
-  if (requested.kind !== 'reviewRequired') throw new Error(`Plugin temporary-host install rejected (${requested.kind}): ${requested.code ?? requested.message ?? ''}`);
+  if (requested.kind !== 'reviewRequired') throw new Error(`Plugin temporary-host install rejected: ${JSON.stringify(requested)}`);
   const installed = await changes.decidePluginChange({
     pendingChangeId: requested.pendingChangeId, decision: 'installAndTrust',
   });
-  if (installed.kind !== 'committed') throw new Error(`Plugin temporary-host install rejected (${installed.kind}): ${installed.code ?? installed.message ?? ''}`);
+  if (installed.kind !== 'committed') throw new Error(`Plugin temporary-host install rejected: ${JSON.stringify(installed)}`);
   return packed;
 }
 
