@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { packPluginForPublication } from '../../../../../scripts/pipeline/npm/pack-plugin-for-publication.mjs';
 import { runManagedChildCommand } from '../../../../../scripts/testing/process/managedChildLifecycle.mjs';
 
-const pluginRoot = fileURLToPath(new URL('../../../../../packages/plugins/database-duckdb/', import.meta.url));
+const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+const pluginRoot = join(repoRoot, 'packages', 'plugins', 'database-duckdb');
 
 async function openPackedDatabase(installedRoot, daemonEntrypoint, databasePath) {
     const native = createRequire(join(installedRoot, 'package.json'))('@duckdb/node-api');
@@ -58,65 +58,15 @@ async function openPackedDatabase(installedRoot, daemonEntrypoint, databasePath)
 async function installAndQuery(root) {
     const happyHomeDir = process.env.HAPPIER_HOME_DIR;
     await mkdir(happyHomeDir);
-    // Load the CLI after the child has its own Happier Home.
-    const { packLocalPlugin } = await import('./pack.ts');
-    const { sriSha512 } = await import('../distribution/testkit/npmTarball.ts');
-    const { createDaemonNpmPluginChangePreparer } = await import('../daemon/npmChangePreparer.ts');
-    const { createDaemonPluginChangeService } = await import('../daemon/changeService.ts');
-    const { createPluginReloadController } = await import('../runtime/reload/controller.ts');
-    const { createDaemonPluginRegistryRuntimeLifecycle } = await import('../runtime/reload/registryRuntimeLifecycle.ts');
-    const { resolveExecutablePluginRuntimeRegistry } = await import('../runtime/resolveExecutablePluginRuntimeRegistry.ts');
+    const { version } = JSON.parse(await readFile(join(pluginRoot, 'package.json'), 'utf8'));
+    const packed = await packPluginForPublication({
+        repoRoot, pluginRoot, version, tarball: join(root, 'duckdb.tgz'), happyHomeDir,
+    });
+    assert.equal(packed.pluginId, 'happier.database.duckdb');
+
     const { createPluginRegistryStateStore } = await import('../store/registry/currentState.ts');
-
-    const packed = await packLocalPlugin({ locator: pluginRoot, outPath: join(root, 'duckdb.tgz') });
-    assert.equal(packed.ok, true, JSON.stringify(packed.diagnostics));
-    const { name } = JSON.parse(await readFile(join(pluginRoot, 'package.json'), 'utf8'));
-    const bytes = await readFile(packed.archivePath);
-    const integrity = sriSha512(bytes);
-    const { version } = packed;
-    let origin;
-    const server = createServer((request, response) => {
-        if (request.url === '/duckdb.tgz') {
-            response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length });
-            response.end(bytes);
-        } else if (decodeURIComponent(request.url) === '/' + name) {
-            const dist = { tarball: origin + '/duckdb.tgz', integrity };
-            response.writeHead(200, { 'content-type': 'application/json' });
-            response.end(JSON.stringify({ name, 'dist-tags': { latest: version }, versions: { [version]: { name, version, dist } } }));
-        } else {
-            response.writeHead(404).end();
-        }
-    });
-    await using cleanup = new AsyncDisposableStack();
-    cleanup.adopt(server, current => current[Symbol.asyncDispose]());
-    const listening = once(server, 'listening');
-    server.listen(0, '127.0.0.1');
-    await listening;
-    origin = 'http://127.0.0.1:' + server.address().port;
-
-    const controller = createPluginReloadController({ happyHomeDir });
-    cleanup.defer(() => controller.shutdown());
-    const runtimeLifecycle = createDaemonPluginRegistryRuntimeLifecycle({ happyHomeDir, reloadController: controller });
-    const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle });
-    const changes = createDaemonPluginChangeService({
-        prepare: createDaemonNpmPluginChangePreparer({ happyHomeDir, runtimeLifecycle }),
-    });
-    cleanup.defer(() => changes.shutdown());
-    await store.initialize();
-    const initial = await controller.acquireRuntimeRegistry({
-        resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ happyHomeDir }),
-    });
-    await initial.release();
-
-    const requested = await changes.requestPluginChange({ kind: 'installNpm', packageName: name, selector: version, registryOrigin: origin });
-    assert.equal(requested.kind, 'reviewRequired', JSON.stringify(requested));
-    const installed = await changes.decidePluginChange({
-        pendingChangeId: requested.pendingChangeId, decision: 'installAndTrust',
-    });
-    assert.equal(installed.kind, 'committed', JSON.stringify(installed));
-    assert.equal(installed.pluginId, 'happier.database.duckdb');
-
-    const installedRoot = (await store.read()).plugins[installed.pluginId]?.install.installedPath;
+    const store = createPluginRegistryStateStore({ happyHomeDir });
+    const installedRoot = (await store.read()).plugins[packed.pluginId]?.install.installedPath;
     assert.ok(installedRoot, 'Expected the adopted plugin generation');
     const duckDbModules = join(installedRoot, 'node_modules', '@duckdb');
     const bindings = (await readdir(duckDbModules)).filter(name => name.startsWith('node-bindings-'));
