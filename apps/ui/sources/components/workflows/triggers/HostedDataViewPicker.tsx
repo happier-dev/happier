@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ArtifactActionOutputSchemasV1, projectAnalyticsViewOptionsV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
+import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -65,11 +66,11 @@ export function HostedDataViewPicker(props: Readonly<{
         search selectedId={props.selected === null ? null : `view:${props.selected.artifactId}`}
         onOpenChange={onOpenChange}
         emptyLabel={t(loading ? 'common.loading' : 'workflows.triggers.hosted.noViews')}
-        keepsOpen={id => id === 'more'}
-        items={[...items, ...(failed || page?.nextCursor ? [{ id: 'more', disabled: loading,
-            title: t(failed ? 'common.retry' : 'workflows.triggers.section.showMore') }] : [])]}
+        items={items}
+        footer={failed || page?.nextCursor ? <ToolbarButton testID={`${props.testID}-continue`}
+            label={t(failed ? 'common.retry' : 'workflows.triggers.section.showMore')}
+            disabled={loading} busy={loading} onPress={() => loadPage(page?.nextCursor)} /> : undefined}
         onSelect={id => {
-            if (id === 'more') { loadPage(page?.nextCursor); return; }
             const view = views.find(view => `view:${view.artifactId}` === id);
             if (view) props.onChange(view);
         }}

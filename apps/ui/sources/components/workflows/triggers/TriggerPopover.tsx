@@ -393,6 +393,7 @@ export function FieldSelect(props: Readonly<{
     /** The menu's line when it has no rows. Null hides it while a footer explains the state. */
     emptyLabel?: string | null;
     footerNote?: DropdownMenuFooterNote;
+    footer?: React.ReactNode;
     /** An option that acts in place (a retry) and leaves the menu open on its result. */
     keepsOpen?: (id: string) => boolean;
     /** The stored value no longer resolves: the field wears the invalid border instead of looking chosen. */
@@ -431,6 +432,7 @@ export function FieldSelect(props: Readonly<{
             {...(props.keepsOpen === undefined ? {} : { closeOnSelect: false })}
             {...(props.emptyLabel === undefined ? {} : { emptyLabel: props.emptyLabel })}
             {...(props.footerNote === undefined ? {} : { footerNote: props.footerNote })}
+            footer={props.footer}
             onSelect={scope === undefined ? select : id => { void commands.invoke('select', { id }); }}
             // A description wraps; a truncated consequence is no consequence.
             itemTrigger={{

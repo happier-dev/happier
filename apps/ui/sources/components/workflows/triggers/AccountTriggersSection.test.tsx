@@ -3187,6 +3187,61 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()).toHaveLength(0);
     });
 
+    it('can retry loading hosted Data Views without clearing the chooser search', async () => {
+        const { HostedDataViewPicker } = await import('./HostedDataViewPicker');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
+        const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const id = 'view-revenue';
+        const title = 'Revenue by day';
+        const { header, body } = encodeAnalyticsViewArtifact({
+            title, source: { kind: 'database-query', savedQuery: { ownerAccountId: 'account-a', rowId: 'query-revenue', revision: 1 } },
+            presentation: { kind: 'table' },
+        });
+        const { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } = await import('@happier-dev/protocol/artifacts/artifactListSelectionV1');
+        const artifacts = home.artifacts(serverId);
+        const addView = async (viewId: string, viewHeader: typeof header, viewBody: typeof body) =>
+            artifacts.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: viewId,
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kind: deriveArtifactStoredKindV1(viewHeader),
+                header: encodePlainArtifactStoredContent(viewHeader), body: encodePlainArtifactStoredContent({ body: viewBody }),
+            }) });
+        await addView(id, header, body);
+        const overview = encodeAnalyticsViewArtifact({
+            title: 'Overview', source: { kind: 'database-query', savedQuery: { ownerAccountId: 'account-a', rowId: 'query-overview', revision: 1 } },
+            presentation: { kind: 'table' },
+        });
+        for (let index = 0; index < ARTIFACT_LIST_PAGE_MAX_ITEMS_V1; index++) {
+            await addView(`view-z-overview-${index}`, overview.header, overview.body);
+        }
+        let fail = true;
+        const failedContinuations: string[] = [];
+        home.answer(serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+            const cursor = new URL(request.url).searchParams.get('cursor');
+            if (fail && cursor !== null) {
+                failedContinuations.push(cursor);
+                return { status: 503, body: { error: 'unavailable' } };
+            }
+            const response = await artifacts.handle(request.url, request.init);
+            return { status: response!.status, body: await response!.json() };
+        } });
+        const onChange = vi.fn();
+        const screen = await renderAccountScreen(<HostedDataViewPicker testID="view-retry" selected={null} onChange={onChange} />);
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'view-retry')!;
+        await act(async () => menu().props.onOpenChange(true));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('common.retry'));
+        const search = () => screen.root.findAll(node => typeof node.type === 'string'
+            && node.props.placeholder === 'common.search' && typeof node.props.onChangeText === 'function')[0]!;
+        await act(async () => search().props.onChangeText('Revenue'));
+        expect(screen.getTextContent()).toContain('common.retry');
+        expect(failedContinuations).not.toHaveLength(0);
+        fail = false;
+        await screen.pressByTestIdAsync('view-retry-continue');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(title));
+        expect(search().props.value).toBe('Revenue');
+        await act(async () => menu().props.onSelect(`view:${id}`));
+        expect(onChange).toHaveBeenCalledWith({ artifactId: id, title });
+    });
+
     it.each([['saved SQL', 'desktop'], ['native Analytics', 'desktop'], ['native Analytics', 'phone']] as const)
     ('requires the installed signer before scheduling a %s View from the %s editor', async (viewKind, entry) => {
         const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
