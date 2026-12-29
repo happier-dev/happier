@@ -87,6 +87,25 @@ describe('Project workspace tree', () => {
         expect(api?.nodes.map(n => n.path)).toEqual(['.env.example', 'ignored.log']);
         expect(directoryRpc).not.toHaveBeenCalled();
     });
+    it('refreshes Project visibility when the directory entries only change classification', async () => {
+        const refreshScope = { ...scope, rootPath: '/ignore-refresh' };
+        let gitIgnored = false;
+        directoryRpc.mockImplementation(async () => ({ success: true, truncated: false, gitIgnoreAvailable: true,
+            entries: [{ name: 'tracked.txt', type: 'file' }, { name: 'generated.log', type: 'file', gitIgnored }] }));
+        let api: ReturnType<typeof useWorkspaceRepositoryTreeBrowser> | undefined;
+        function Test() {
+            api = useWorkspaceRepositoryTreeBrowser({ scope: refreshScope, enabled: true, visibilityMode: 'project' });
+            return null;
+        }
+        const screen = await renderScreen(<Test />);
+        try {
+            await waitForHomeGovernance(() => expect(api?.nodes.map(node => node.path)).toEqual(['generated.log', 'tracked.txt']));
+            gitIgnored = true;
+            await act(async () => { await api?.retryRoot(); });
+            expect(api?.nodes.map(node => node.path)).toEqual(['tracked.txt']);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps one row list when an opened file is revealed but the visible rows do not change', async () => {
         const revealScope = { ...scope, rootPath: '/reveal-identity' };
         directoryRpc.mockImplementation(async (_machine, request) => ({ success: true, truncated: false, gitIgnoreAvailable: true,

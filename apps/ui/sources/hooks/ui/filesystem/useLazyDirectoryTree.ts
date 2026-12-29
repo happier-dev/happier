@@ -488,6 +488,7 @@ export function useLazyDirectoryTree<LoadContext = undefined>(input: {
         rootErrorCode: scopeKeyRef.current === scopeKey ? rootFailure?.code ?? null : null,
         rootLoaded: scopeKeyRef.current === scopeKey && directoryEntriesByPath.has(rootDirectoryPath),
         nodes,
+        directoryEntriesByPath,
         toggleDirectory,
         collapseAll,
         expandedCount,

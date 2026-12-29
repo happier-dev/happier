@@ -163,7 +163,7 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
     const classification = React.useMemo(() => readRepositoryTreeClassification(tree.nodes, (directoryPath) => ({
         available: getCachedWorkspaceRepositoryGitIgnoreAvailable({ workspaceCacheKey, directoryPath }),
         entries: getCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath }),
-    }), input.rootDirectoryPath ?? ''), [tree.nodes, workspaceCacheKey, input.rootDirectoryPath]);
+    }), input.rootDirectoryPath ?? ''), [tree.nodes, tree.directoryEntriesByPath, workspaceCacheKey, input.rootDirectoryPath]);
     const gitIgnoreAvailable = classification.available;
     const preservedPaths = input.preservedPaths ?? NO_PRESERVED_PATHS;
     // Revealing an opened file extends `preservedPaths` on every open; the rows it yields are usually the
