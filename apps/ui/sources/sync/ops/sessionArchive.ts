@@ -1,6 +1,6 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
-import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import { readSessionArchiveAccessRefusalCode, SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { apiSocket } from '../api/session/apiSocket';
 import { storage } from '../domains/state/storage';
@@ -16,6 +16,7 @@ import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvaila
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { SessionArchiveTimeoutError, withSessionArchiveDeadline } from './sessionArchiveLifecycle';
 import { describeManagedAcquisitionRefusal } from './actions/managedAcquisitionFailureCopy';
+import { t } from '@/text';
 
 export interface SessionArchiveResponse {
     success: boolean;
@@ -94,7 +95,8 @@ async function readArchiveFailure(response: Response, fallbackMessage: string): 
     }
     const transient = readTransientAvailabilityFailure(code, { safeToRetry: true });
     if (transient) return { success: false, code: transient.code, message: transient.message };
-    if (code === 'Forbidden') return { success: false, code: 'access_denied', message: code };
+    const accessRefusal = readSessionArchiveAccessRefusalCode(response.status, code);
+    if (accessRefusal) return { success: false, code: accessRefusal, message: t('errors.permissionDenied') };
     if (code === 'Session not found') return { success: false, code: 'session_not_found', message: code };
     if (typeof code === 'string') return { success: false, code, message: code };
     return { success: false, message: message || fallbackMessage };

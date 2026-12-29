@@ -8,6 +8,7 @@ import type { UsageSessionTimingV1, UsageTimingBoundsV1 } from '@happier-dev/pro
 import axios from '@/api/client/credentialAxios';
 import { type AxiosResponse } from 'axios';
 import { readActionCredentialScopeDeniedHttpFailureV1, type ActionCredentialScopeDeniedFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionRequestHeaders';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
@@ -17,7 +18,7 @@ import { z } from 'zod/mini';
 import { agentEventLocalIdAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { SessionMessageAttentionImpact, SessionStoredMessageContent, V2SessionByIdResponse, V2SessionListResponse, SessionLookupByTagsResponseV2, SessionMetadataInactiveModelIntentExpectationV1, SessionMetadataInactiveModelIntentOwnerPatchV1, SessionMetadataInactiveModelIntentPatchV1, SessionMetadataTuplePatchV1, SessionOrganizationPlacementV1, SessionTurnsProjectionV1, SessionListQueryV1, SessionListQueryResponseV1, SessionListUnavailableQueryV1, SessionManagerSetActionInputV1, SessionManagerSetResultV1 } from '@happier-dev/protocol';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import { readSessionArchiveAccessRefusalCode, SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionTranscriptSurfaceItemReferenceInputV1Schema, type SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, SessionExternalIdentityClaimConflictV1Schema, SessionExternalIdentityClaimRequestV1Schema, SessionExternalIdentityClaimResponseV1Schema, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, V2SessionMessageResponseSchema, type SessionExternalIdentityClaimConflictV1, type SessionExternalIdentityClaimResponseV1 } from '@happier-dev/protocol/sessions/control/contract';
 import {
@@ -2050,8 +2051,16 @@ async function postArchiveMutation(params: Readonly<{
   });
 
   const refusal = readServerRefusalCode(response.data);
-  if (response.status === 403 && refusal === 'Forbidden') {
-    throw createHttpStatusError(403, 'Forbidden', 'access_denied');
+  const accessRefusal = readSessionArchiveAccessRefusalCode(response.status, refusal);
+  if (accessRefusal) {
+    const error = 'Permission denied';
+    throw Object.assign(createHttpStatusError(response.status, error, accessRefusal), projectActionExecuteFailure({
+      ok: false,
+      errorCode: accessRefusal,
+      error,
+      effectAttempted: false,
+      failureCause: { phase: 'session_archive.http', errorClass: 'HttpStatusError', errorCode: accessRefusal, httpStatus: response.status },
+    }));
   }
   if (isAuthenticationStatus(response.status)) {
     throwAuthenticationStatusError(response.status, response.data);

@@ -3022,6 +3022,15 @@ it.each(['installed Account', 'independently admitted requester'] as const)(
       if (!reply.isError && content?.type === 'text') {
         expect.soft(parseSessionListQueryActionResultV1(JSON.parse(content.text))?.sessions.map(item => item.id)).toEqual([childId]);
       }
+      const refusal = CallToolResultSchema.parse(await agentClient.callTool({ name: 'action_execute',
+        arguments: { actionId: 'session.archive', input: { sessionId: foreignId } } }));
+      expect.soft(refusal.isError).toBe(true);
+      const refusalContent = refusal.content[0];
+      expect.soft(refusalContent?.type === 'text' ? JSON.parse(refusalContent.text) : refusalContent).toMatchObject({
+        errorCode: 'access_denied',
+        error: 'Permission denied',
+        failureCause: { httpStatus: 403, errorCode: 'access_denied' },
+      });
     } finally {
       await agentClient.close();
       await host.mcp.close();
@@ -3032,7 +3041,6 @@ it.each(['installed Account', 'independently admitted requester'] as const)(
       f.execute(f.operation(action, { sessionId: target }), authority);
     expect.soft(await mutate('session.stop', sessionId)).toMatchObject({ ok: false, error: 'self_stop_forbidden' });
     expect.soft(await mutate('session.stop', foreignId)).toMatchObject({ ok: false });
-    expect.soft(await mutate('session.archive', foreignId)).toMatchObject({ ok: false });
     expect.soft(stop).not.toHaveBeenCalled();
     expect.soft(f.lifecycleEffects).toEqual([]);
     const stopped = await mutate('session.stop', childId);

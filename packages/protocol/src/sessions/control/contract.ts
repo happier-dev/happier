@@ -894,6 +894,11 @@ export const SessionArchiveResultSchema = lazyZodSchema(() => z.looseObject({
 }));
 export type SessionArchiveResult = z.infer<typeof SessionArchiveResultSchema>;
 
+/** Archive and Unarchive use the same permission refusal without identifying the target. */
+export function readSessionArchiveAccessRefusalCode(status: number, error: unknown): 'access_denied' | null {
+  return status === 403 && error === 'Forbidden' ? 'access_denied' : null;
+}
+
 /** Retained archive HTTP body; Action selection and report scope stay separate. */
 export const SessionArchiveHttpBodyV1Schema = lazyZodSchema(() => z.nullish(z.strictObject({
   originRunId: z.optional(z.string().check(z.minLength(1))),

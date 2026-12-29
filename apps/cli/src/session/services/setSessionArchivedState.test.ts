@@ -66,6 +66,21 @@ describe('setSessionArchivedState', () => {
     expect(boundary.callMachineRpc).not.toHaveBeenCalled();
   });
 
+  it.each(['session.archive', 'session.unarchive'] as const)('reports the Home’s access refusal from the CLI Action (%s)', async action => {
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 403, data: { error: 'Forbidden' } });
+    const { executor } = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId,
+      mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'http://archive.test' });
+    await expect(executor.execute(action, { sessionId }, { surface: 'cli', authority: 'account_automation' }))
+      .resolves.toMatchObject({
+        ok: false,
+        errorCode: 'access_denied',
+        error: 'Permission denied',
+        effectAttempted: false,
+        failureCause: { httpStatus: 403, errorCode: 'access_denied' },
+      });
+    expect(boundary.callMachineRpc).not.toHaveBeenCalled();
+  });
+
   it('unarchives a session directly', async () => {
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true, archivedAt: null } });
     await expect(setSessionArchivedState({ credentials, idOrPrefix: sessionId, archived: false }))
