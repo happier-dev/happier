@@ -12,6 +12,8 @@ import type {
 import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpMethod, HttpResponse, HttpService } from '@happier-dev/plugin-sdk/http';
 import { projectVercelDeploymentAddresses, readVercelDeploymentUrl } from './addresses.js';
+import { sleepWithSignal } from '@happier-dev/plugin-sdk/async';
+import { readVercelDeploymentStatusIntervalMs } from '../identity.js';
 import type { VercelEnvironment, VercelSelection } from './selection.js';
 
 const { origin, purpose } = VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1;
@@ -511,7 +513,7 @@ export async function admitVercelPreviewDeployment(input: Pick<VercelProjectPrep
 }
 
 function observation(response: HttpResponse, context: VercelPlatformContext, phase: Phase,
-  expected: Readonly<{ id?: string; project?: string; environment: string; promotion?: boolean; hosted?: boolean }>): Outcome {
+  expected: Readonly<{ id?: string; project?: string; environment: string; promotion?: boolean; hosted?: boolean; buildOnly?: boolean }>): Outcome {
   const denied = rejected(response, phase);
   if (denied) return denied;
   const value = body(response);
@@ -531,7 +533,7 @@ function observation(response: HttpResponse, context: VercelPlatformContext, pha
       } else if (production && value.aliasError != null) {
         // The build is ready, but Vercel failed to assign its serving aliases.
         state = 'failed';
-      } else if (production && (value.aliasAssigned === false
+      } else if (!expected.buildOnly && production && (value.aliasAssigned === false
         || expected.hosted && value.aliasAssigned !== true && typeof value.aliasAssigned !== 'number')) {
         state = 'running';
       } else if (expected.promotion && (value.projectId !== expected.project
@@ -693,15 +695,60 @@ export async function findVercelPreviewDeployment(input: VercelFindPreviewInput,
   };
 }
 
+async function readVercelDeploymentObservation(input: ObservationInput & { providerDeploymentId: string },
+  context: VercelPlatformContext, options?: { promotion?: true; hosted?: true; buildOnly?: true }) {
+  return observation(await requestVercelDeployment(input.providerIdentity, input.providerDeploymentId, context, 'observe'),
+    context, 'observe', { id: input.providerDeploymentId, project: input.providerIdentity.providerResourceId,
+      environment: input.providerIdentity.providerEnvironment, ...options });
+}
+
+// rollbackInfo enables Vercel's last rollback and alias-job fields in the project response.
+export async function readVercelProjectTraffic(identity: ProjectCoordinates, context: VercelPlatformContext) {
+  const url = new URL(endpoint(`/v9/projects/${encodeURIComponent(identity.providerResourceId)}`, identity.providerAccountId));
+  url.searchParams.set('rollbackInfo', 'true');
+  const response = await send(context, url.href, ['read', 'GET'], undefined, 'observe');
+  const denied = rejected(response, 'observe');
+  if (denied) throw new PluginError({ code: denied.code, retryable: denied.retryable, details: { phase: denied.phase },
+    failureCause: projectActionFailureCauseV1({ name: 'Error', status: response.status }, 'deployment.vercel.traffic') });
+  const project = body(response);
+  if (!record(project) || project.id !== identity.providerResourceId || project.accountId !== identity.providerAccountId) {
+    throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'observe' } });
+  }
+  return {
+    autoAssignCustomDomains: project.autoAssignCustomDomains,
+    job: record(project.lastAliasRequest) ? project.lastAliasRequest : null,
+    production: record(project.targets) && record(project.targets.production) ? project.targets.production : null,
+  };
+}
+
+export function readVercelServingTarget(production: Awaited<ReturnType<typeof readVercelProjectTraffic>>['production'], id: string | undefined) {
+  return id && production?.id === id && production.aliasError == null
+    && (production.aliasAssigned === true || typeof production.aliasAssigned === 'number') ? production : null;
+}
+
+async function confirmVercelProductionTraffic(identity: ProjectCoordinates, result: DeploymentTargetRoleResultV1,
+  context: VercelPlatformContext): Promise<DeploymentTargetRoleResultV1> {
+  const { production, job } = await readVercelProjectTraffic(identity, context);
+  const target = readVercelServingTarget(production, result.providerDeploymentId);
+  if (target) return { ...result, ...projectVercelDeploymentAddresses(target, true) };
+  const { urls: _urls, builtInUrls: _builtInUrls, ...pending } = result;
+  if (job?.type === 'promote' && job.toDeploymentId === result.providerDeploymentId && job.jobStatus === 'failed') {
+    return { ...pending, state: 'failed', failureCause: projectActionFailureCauseV1({ code: 'deployment_failed' }, 'deployment.vercel.traffic') };
+  }
+  return { ...pending, state: 'running' };
+}
+
 /** One finite exact-id read; the host operation/demand owner decides when to observe. */
 export async function observeVercelDeployment(input: ObservationInput, context: VercelPlatformContext,
   options?: Readonly<{ promotion?: true; hosted?: true }>): Promise<Outcome> {
   context.signal.throwIfAborted();
   if (!input.providerDeploymentId) return failure('outcome_unknown', 'observe');
   try {
-    return observation(await requestVercelDeployment(input.providerIdentity, input.providerDeploymentId, context, 'observe'),
-      context, 'observe', { id: input.providerDeploymentId, project: input.providerIdentity.providerResourceId,
-        environment: input.providerIdentity.providerEnvironment, ...options });
+    const result = await readVercelDeploymentObservation({ ...input, providerDeploymentId: input.providerDeploymentId }, context,
+      input.providerIdentity.providerEnvironment === 'production' && !options?.promotion ? { buildOnly: true } : options);
+    if ('code' in result || result.state !== 'succeeded' || input.providerIdentity.providerEnvironment !== 'production'
+      || options?.promotion) return result;
+    return await confirmVercelProductionTraffic(input.providerIdentity, result, context);
   } catch (error) {
     if (isPluginError(error)) throw error;
     context.signal.throwIfAborted();
@@ -738,7 +785,7 @@ export async function deployVercelCommit(input: VercelProjectPreparation & Pick<
   }
   const refused = await admitVercelPreviewDeployment(input, context);
   if (refused) return refused;
-  return createVercelDeployment(input, {
+  return deployVercelRelease(input, {
     gitSource: { ...input.gitSource, ref, ...(sha ? { sha } : {}) },
     ...(ownerId === undefined ? {} : { meta: { [previewOwnerMetaKey]: ownerId } }),
   }, context, input.gitSource.type);
@@ -830,12 +877,59 @@ export async function deployVercelFiles(input: UploadSelection & Readonly<{
   // commitRef preserves Vercel's branch-specific Preview environment selection
   // for non-Git uploads; it never asks Vercel to fetch or move the reviewed SHA.
   const branch = input.providerEnvironment.selection.kind === 'preview' ? input.providerEnvironment.selection.gitBranch : undefined;
-  return createVercelDeployment(input, { files: input.files,
+  return deployVercelRelease(input, { files: input.files,
     ...(input.sha ? { gitMetadata: { commitSha: input.sha, ...(branch ? { commitRef: branch } : {}) } } : {}) }, context);
 }
 
-export async function createVercelDeployment(input: UploadSelection, source: Readonly<Record<string, unknown>>, context: VercelPlatformContext,
+/**
+ * Instant Rollback pauses automatic alias assignment. Complete that extra write inside
+ * Deploy's admitted write operation. The Observe role only reads build and traffic state.
+ */
+async function deployVercelRelease(input: UploadSelection, source: Readonly<Record<string, unknown>>, context: VercelPlatformContext,
   repositoryKind?: Repository['kind']): Promise<Outcome> {
+  const identity = input.providerIdentity;
+  const traffic = input.providerEnvironment.selection.kind === 'production'
+    ? await readVercelProjectTraffic(identity, context) : null;
+  const needsPromotion = traffic?.autoAssignCustomDomains === false
+    && traffic.job?.type === 'rollback';
+  const accepted = await createVercelDeployment(input, source, context, repositoryKind, traffic ? true : undefined);
+  if (!traffic || 'code' in accepted || !accepted.providerDeploymentId) return accepted;
+  if (!needsPromotion && accepted.state !== 'succeeded') return accepted;
+  const providerDeploymentId = accepted.providerDeploymentId;
+  let result = accepted;
+  try {
+    if (needsPromotion) {
+      while (result.state === 'running' || result.state === 'queued') {
+        await sleepWithSignal(readVercelDeploymentStatusIntervalMs(context.now() - accepted.observedAtMs), context.signal);
+        const next = await readVercelDeploymentObservation({ providerIdentity: identity, providerDeploymentId }, context, { buildOnly: true });
+        if ('code' in next) return { ...result, state: 'outcome_unknown',
+          failureCause: projectActionFailureCauseV1(next, 'deployment.vercel.observe') };
+        result = next;
+      }
+      if (result.state !== 'succeeded') return result;
+      const response = await requestVercelTrafficChange(identity, 'promote', providerDeploymentId, context);
+      if ('code' in response) return { ...result, state: response.code === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
+        failureCause: projectActionFailureCauseV1(response, 'deployment.vercel.traffic') };
+    }
+    return await confirmVercelProductionTraffic(identity, result, context);
+  } catch (error) {
+    return { ...result, state: 'outcome_unknown', failureCause: projectActionFailureCauseV1(error, 'deployment.vercel.traffic') };
+  }
+}
+
+/** Manual Promote and post-rollback Deploy use the same provider mutation. */
+export async function requestVercelTrafficChange(identity: ProjectCoordinates, operation: 'promote' | 'rollback', id: string,
+  context: VercelPlatformContext): Promise<HttpResponse | DeploymentTargetRoleFailureV1> {
+  const response = await sendVercelDeploymentMutation(context, endpoint(
+    `/v${operation === 'promote' ? '10' : '1'}/projects/${encodeURIComponent(identity.providerResourceId)}/${operation}/${encodeURIComponent(id)}`,
+    identity.providerAccountId));
+  if ('code' in response) return response;
+  if (response.status === 409) return failure('deployment_conflict', 'send', { status: response.status });
+  return rejected(response, 'send') ?? response;
+}
+
+export async function createVercelDeployment(input: UploadSelection, source: Readonly<Record<string, unknown>>, context: VercelPlatformContext,
+  repositoryKind?: Repository['kind'], buildOnly?: true): Promise<Outcome> {
   const environment = input.providerEnvironment.selection;
   const target = environment.kind === 'production' ? { target: 'production' }
     : environment.kind === 'custom' ? { customEnvironmentSlugOrId: environment.id } : {};
@@ -850,7 +944,7 @@ export async function createVercelDeployment(input: UploadSelection, source: Rea
     })) }, repositoryKind);
   if ('code' in response) return response;
   return observation(response, context, 'send', { project: input.providerIdentity.providerResourceId,
-    environment: input.providerIdentity.providerEnvironment });
+    environment: input.providerIdentity.providerEnvironment, buildOnly });
 }
 
 /**

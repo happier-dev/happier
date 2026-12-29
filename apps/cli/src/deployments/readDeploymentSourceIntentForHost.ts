@@ -57,6 +57,8 @@ type DeploymentSourceRequest = Readonly<{
     requireWorkspace?: boolean;
     /** The materialization owner takes custody of the admitted snapshot. */
     retainFolderExport?: true;
+    /** The selected link's upload provider, when the target is contributed. */
+    folderTargetPluginId?: string;
     /** The selected target's retained repository observation. */
     gitRepository?: Readonly<{ access?: DeploymentTargetRepositoryAccessV1 }>;
     /** The selected Git target builds a published commit from a declared forge; local edits stay out of it. */
@@ -110,7 +112,7 @@ function runWithAdmittedDaemonScmRunner<T>(signal: AbortSignal | undefined, run:
 type FolderSelection = Parameters<typeof captureDeploymentFolderSourceForHost>[0]['selection'];
 
 async function captureOwnedFolder(workspace: WorkspaceRefV1 | undefined, folder: FolderSelection,
-    host: DeploymentSourceReadInput['host'], machineRead: Parameters<typeof readDeploymentMachineForHost>[2]) {
+    host: DeploymentSourceReadInput['host'], machineRead: Parameters<typeof readDeploymentMachineForHost>[2], targetPluginId?: string) {
     if (!workspace) {
         // The requester's own folders were read; somebody else's stays with the person who added it.
         const errorCode = 'deployment_folder_source_not_shared';
@@ -131,12 +133,12 @@ async function captureOwnedFolder(workspace: WorkspaceRefV1 | undefined, folder:
     return runWithAdmittedDaemonScmRunner(signal, () => runWithWorkspaceSource(localWorkspaceSource, () => captureDeploymentFolderSourceForHost({ workspace,
         selection: { kind, workspaceId, ...(includeEnvFiles === undefined ? {} : { includeEnvFiles }),
             ...(compose === undefined ? {} : { compose }) },
-        signal }))).catch(rethrowDeploymentSourceAcquisitionFailure);
+        signal, targetPluginId }))).catch(rethrowDeploymentSourceAcquisitionFailure);
 }
 
 /** Create previews may open only the authored WorkspaceRef on this Machine. */
 export async function previewDeploymentFolderOnHost(folder: FolderSelection, context: ActionExecutorContext,
-    host: DeploymentSourceReadInput['host'], copyReview?: DeploymentEnvironmentCopyReviewV1) {
+    host: DeploymentSourceReadInput['host'], copyReview?: DeploymentEnvironmentCopyReviewV1, targetPluginId?: string) {
     await requireWorkspaceRequester(context, host.resolveRequesterIdentity);
     const authorization = context.externalActionExecutionAuthorization;
     const rows = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => readProjectAccountRowsObservation({
@@ -148,7 +150,7 @@ export async function previewDeploymentFolderOnHost(folder: FolderSelection, con
         && ref.serverId === host.serverId);
     const captured = await captureOwnedFolder(workspace, folder, host, {
         authorization, effectActionId: authorization?.binding.actionId, signal: context.signal,
-    });
+    }, targetPluginId);
     try {
         if (copyReview && folder.compose) {
             const path = normalizeWorkspacePath(folder.compose.path.trim());
@@ -268,7 +270,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     let workspace = folder ? workspaceRefs.find(ref => ref.serverId === host.serverId && ref.id === folder.workspaceId) : undefined;
     let folderExport: DeploymentSourceIntentForHost['folderExport'];
     if (folder) {
-        const captured = await captureOwnedFolder(workspace, folder, host, { ...requesterRows, signal });
+        const captured = await captureOwnedFolder(workspace, folder, host, { ...requesterRows, signal }, request.folderTargetPluginId);
         if (intent?.kind === 'folder' && intent.manifestFingerprint !== captured.sourceIntent.manifestFingerprint) {
             await captured.captured.dispose();
             return refuse('deployment_conflict');

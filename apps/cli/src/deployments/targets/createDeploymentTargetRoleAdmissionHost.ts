@@ -403,6 +403,7 @@ export function createDeploymentTargetRoleSourceAdmissionForHost(admission: Depl
     Readonly<{ receipt: NonNullable<DeploymentTargetRoleAdmissionForHost['receipt']> }>,
     host: DeploymentTargetRoleAdmissionHost, context: ActionExecutorContext) {
     const { environment, receipt } = admission;
+    const sourceLink = environment.targetLinks.find(row => row.targetLink.id === receipt.deployment.targetLinkId)?.targetLink.source;
     const controller = admission.executionEnvironment ?? receipt.deployment.acceptedExecution!.controller;
     return async (_request: import('@happier-dev/plugin-sdk').DeploymentSourceMaterializationRequestV1,
         signal?: AbortSignal): Promise<AdmittedDeploymentSourceV1> => {
@@ -413,7 +414,8 @@ export function createDeploymentTargetRoleSourceAdmissionForHost(admission: Depl
         const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
             serverId: host.serverId, environmentId: environment.environment.id });
         const source = await readDeploymentSourceIntentForHost({ request: { environment, sourceIntent: receipt.content.sourceIntent,
-            context, requireWorkspace: true, retainFolderExport: true }, host: { credentials: host.credentials, serverId: host.serverId,
+            context, requireWorkspace: true, retainFolderExport: true,
+            folderTargetPluginId: sourceLink?.kind === 'plugin' ? sourceLink.contribution.pluginId : undefined }, host: { credentials: host.credentials, serverId: host.serverId,
             serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: controller.machineId,
             resolveRequesterIdentity: host.resolveRequesterIdentity,
             signal, assertAuthority: assertCurrent } });

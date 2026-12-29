@@ -248,9 +248,7 @@ export const DeploymentServingReceipt = React.memo(
           ) : null}
           <HappierPressable
             accessibilityRole="button"
-            accessibilityLabel={t(
-              'projects.deployments.overviewStatus.openReceipt',
-            )}
+            accessibilityLabel={t('projects.deployments.servingNow')}
             testID="project-deployments.environment.serving.receipt"
             disabled={!receipt}
             onPress={props.onOpenReceipt}
@@ -419,9 +417,7 @@ export const DeploymentServingReceipt = React.memo(
             ) : null}
             <HappierPressable
               accessibilityRole="button"
-              accessibilityLabel={t(
-                'projects.deployments.overviewStatus.openReceipt',
-              )}
+              accessibilityLabel={t('projects.deployments.servingNow')}
               testID="project-deployments.environment.serving.receipt"
               disabled={!receipt}
               onPress={props.onOpenReceipt}

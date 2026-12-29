@@ -1275,7 +1275,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       && platform.sourceMethods.includes('upload')
       && (sourceMethod === 'upload' || runtimeContent.preparedNative.pages.projectMode === 'directUpload')
         ? <CloudflarePagesBuildSettings key={runtime.id} target={platform} lifetime={props.lifetime} invoke={editPagesBuild}
-            projectName={runtimeContent.preparedNative.projectName} identity={runtimeContent.providerIdentity}
+            machineId={pluginTargetMachineId ?? null} projectName={runtimeContent.preparedNative.projectName}
+            identity={runtimeContent.providerIdentity}
             credentialRef={pagesBuildCredential} review={props.review} />
         : null;
     const checkPreviewRepositoryAccess = openPlatform && platform && runtimeContent?.repositoryAccess?.status === 'needsGitAccess'
@@ -1660,6 +1661,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           </>;
           return outcome ? (
             <DeployOutcomeBanner controller={banner}
+              onOpenFailedReceipt={overview ? props.onOpenReceipt : undefined}
               machine={runtime?.source.kind === 'plugin' ? null : machineLabel}
               machineId={runtime?.source.kind === 'plugin' || machineIds.length !== 1 ? null : machineIds[0]} />
           ) : null;
@@ -2461,6 +2463,7 @@ export function DeployOutcomeBanner(
     copy?: DeploymentPressCopy;
     placement?: 'inline';
     onRebindManagedDatabase?: () => void;
+    onOpenFailedReceipt?: (deploymentId: string) => void;
   }>,
 ) {
   const { placement, controller } = props;
@@ -2615,6 +2618,10 @@ export function DeployOutcomeBanner(
             recovery.nextAction.statefulService ? { statefulService: recovery.nextAction.statefulService }
               : failedDeploymentId ? { deploymentId: failedDeploymentId }
                 : recoveryMachineId ? { machineId: recoveryMachineId } : undefined) } } : {})}
+      secondaryAction={failedDeploymentId && failedReceipt?.failure && props.onOpenFailedReceipt ? {
+        label: t('projects.deployments.overviewStatus.openReceipt'),
+        onPress: () => props.onOpenFailedReceipt?.(failedDeploymentId),
+      } : undefined}
       // The typed code is for support; the sentence says what it left. When the typed remedy is the sentence, the
       // stored recovery line would only repeat or contradict it.
       details={failure ? failure.technicalDetails.filter(line => !(line.key === 'failure-remedy'

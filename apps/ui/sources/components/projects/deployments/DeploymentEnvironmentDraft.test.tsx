@@ -39,6 +39,7 @@ const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles
 const { PageHeader } = await import('@/components/ui/layout/PageHeader');
 const { Item } = await import('@/components/ui/lists/Item');
 const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+const { TextLinkButton } = await import('@/components/ui/buttons/TextLinkButton');
 const { createDeploymentActions } = await import('./deploymentActions');
 const { DeploymentPlatformInspectState } = await import('./DeploymentPlatformInspectState');
 const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION, answerDeploymentTargetInspectForHome } = await import('./deploymentPlatformTargetPlugin.testFixture');
@@ -1927,6 +1928,7 @@ describe('Environment draft Machine Home', () => {
           }, review: { creationDefaults: { values: { controllerMachineId: 'runtime', buildMachineId: 'runtime', retainPreviousDeployments: 1 },
             sources: { controllerMachineId: 'explicit', buildMachineId: 'explicit', retainPreviousDeployments: 'builtin' } },
             folder: { kind: 'folder', manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 3, totalBytes: 2_000_000,
+              includedPaths: ['index.html', 'src/main.ts', 'static/favicon.ico'],
               excludedPaths: ['build.pipe', 'ignored.txt'], unsupportedFilePaths: ['build.pipe'],
               exclusionReasons: [{ path: 'ignored.txt', reason: 'gitIgnore' }] } } };
         } });
@@ -1959,6 +1961,14 @@ describe('Environment draft Machine Home', () => {
         expect(screen.getTextContent()).toContain(`ignored.txt (${t('workspaceSync.review.reasonGitIgnore')})`);
         expect(screen.getTextContent()).toContain(`build.pipe (${t('projects.deployments.review.folderUnsupportedFile')})`);
       });
+      expect(screen.getTextContent().split(t('projects.deployments.review.folderFiles'))).toHaveLength(2);
+      expect(screen.getTextContent()).not.toContain('src/main.ts');
+      const contents = screen.findAllByType(TextLinkButton).find(button => /^3 files · 2[\s\u00a0]MB$/.test(button.props.label));
+      expect(contents).toBeDefined();
+      await act(async () => contents!.props.onPress());
+      expect(screen.getTextContent()).toContain('index.html');
+      expect(screen.getTextContent()).toContain('src/main.ts');
+      expect(screen.getTextContent()).toContain('static/favicon.ico');
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });

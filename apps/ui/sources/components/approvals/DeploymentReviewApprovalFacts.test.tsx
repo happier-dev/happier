@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 
 import { createMachineFixture, createMachineMetadataFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -323,18 +324,29 @@ describe('DeploymentReviewApprovalFacts', () => {
 
   it('shows the reviewed folder count, size and excluded paths before confirmation', async () => {
     const deploymentReview = { ...machineReview, revision: { kind: 'folder',
-      manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 4, totalBytes: 2_000_000,
-      excludedPaths: ['.env.local', 'build.pipe', 'cache/item.txt'], unsupportedFilePaths: ['build.pipe'] } };
+      manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 7, totalBytes: 2_000_000,
+      includedPaths: ['a.html', 'b.html', 'c.html', 'd.html', 'e.html', 'f.html', 'g.html'],
+      excludedPaths: ['.env.local', 'build.pipe', 'node_modules'], unsupportedFilePaths: ['build.pipe'],
+      exclusionReasons: [{ path: 'node_modules', reason: 'nodeModules' }] } };
     const approval = readDeploymentReviewApproval({ preview: { deploymentReview } });
     if (!approval) throw new Error('Expected a typed folder review');
     const screen = await renderScreen(
       <DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="folder-facts" />,
     );
     const text = screen.getTextContent();
-    expect(text).toContain('4 files · 2\u00A0MB');
+    expect(text).toContain('7 files · 2\u00A0MB');
+    expect(text).not.toContain('a.html');
+    const contents = screen.findAllByType(TextLinkButton).find(button => button.props.label === '7 files · 2\u00A0MB');
+    expect(contents).toBeDefined();
+    await act(async () => contents!.props.onPress());
+    expect(screen.getTextContent()).toContain('a.html');
+    expect(screen.getTextContent()).not.toContain('g.html');
+    await act(async () => screen.findAllByType(TextLinkButton)
+      .find(button => button.props.label === 'tools.common.more')!.props.onPress());
+    expect(screen.getTextContent()).toContain('g.html');
     expect(text).toContain('.env.local');
     expect(text).toContain('build.pipe (projects.deployments.review.folderUnsupportedFile)');
-    expect(text).toContain('cache/item.txt');
+    expect(text).toContain('node_modules (projects.deployments.review.folderDependenciesExcluded)');
   });
   it('calls running the serving release again a deploy, and another release of the same commit a roll back', () => {
     const revision = { kind: 'repository', sha: 'a'.repeat(40) };

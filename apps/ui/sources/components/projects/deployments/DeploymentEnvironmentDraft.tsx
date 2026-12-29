@@ -345,7 +345,7 @@ function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly
       case 'otherMachine': return [t('newApp.deploy.askOtherMachine', { machine: fact.machineIds.map(context.machineName).join(', ') })];
       case 'controller': return [t('newApp.deploy.askController', { machine: context.machineName(fact.machineId) })];
       case 'delivery': return [t('newApp.deploy.askDelivery')];
-      case 'folder': return [t('projects.deployments.review.folderFiles')];
+      case 'folder': return [];
       case 'repositoryAccess': return [t('newApp.deploy.askRepositoryAccess')];
       case 'providerAccount': {
         const platform = context.platform ?? t('projects.deployments.platformLink.platform');
@@ -362,6 +362,7 @@ function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly
   });
   const notice = facts.find(fact => fact.kind === 'providerNotice')?.notice ?? null;
   if (named.length === 0) {
+    if (facts.some(fact => fact.kind === 'folder')) return { title: '', reason: notice };
     return notice ? { title: context.platform ?? t('projects.deployments.platformLink.platform'), reason: notice }
       : { title: t('newApp.deploy.askOther'), reason: null };
   }
@@ -1924,6 +1925,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     }, [reviewingDeploy, stepReview, deployAsk]);
     // The ask opens in place where the press left the sheet, often below the fold: the host brings it into view with the
     // footer that answers it, so the next press answers what the person has seen (UI-FIDELITY-R4 R4-1, R5 D1).
+    const folderReview = deployAsk?.facts.some(fact => fact.kind === 'folder') ?? false;
     const askShown = !reviewingCheckout && Boolean(stepReview) && deployAskLine !== null;
     const askHostRef = React.useRef<View>(null);
     const askScrollSource = usePopoverScrollSourceRef();
@@ -1935,7 +1937,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const askSavedNote = askMachineItems && !deployAsk?.existing ? t('newApp.deploy.askSaved', { name: name.trim(),
       action: t('newApp.deploy.deployWithTheseAction') }) : null;
     // A Machine review's ask stands whole in the sheet (lead, items, saved note): the footer repeats none of it (R3-5).
-    const footerStatus = askMachineItems ? null
+    const footerStatus = askMachineItems || folderReview ? null
       : deployAskLine ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ')
       : draftStep !== 'configure' ? null
       : stepped && conflictingEnvironment ? [t('newApp.deploy.plan.nameTaken'),
@@ -3218,13 +3220,16 @@ export const DeploymentEnvironmentDraft = React.memo(
                 title={t('newApp.deploy.deployWithThese')}
                 // A Machine review leads with what starts and what needs an OK, then lists exactly that (f-d12): the
                 // line is said once, never again as a banner or the footer (UI-FIDELITY-R3 R3-5).
-                lead={askMachineItems ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ') : deployAskLine.title}
+                lead={askMachineItems ? [deployAskLine.title, deployAskLine.reason].filter(Boolean).join(' · ') : deployAskLine.title || undefined}
                 {...(askMachineItems ? { items: askMachineItems } : {})}
                 {...(askSavedNote ? { footnote: askSavedNote } : {})}
                 testID="project-deployments.draft.deployAsk"
               >
-                {askMachineItems ? null : <SurfaceStateCard testID="project-deployments.draft.deployAsk.summary" size="line" kind="warning"
-                  title={deployAskLine.title} {...(deployAskLine.reason ? { reason: deployAskLine.reason } : {})} />}
+                {folderReview
+                  ? deployAskLine.reason ? <SurfaceStateCard testID="project-deployments.draft.deployAsk.summary" size="line"
+                    kind="warning" title={deployAskLine.reason} /> : null
+                  : askMachineItems ? null : <SurfaceStateCard testID="project-deployments.draft.deployAsk.summary" size="line"
+                    kind="warning" title={deployAskLine.title} reason={deployAskLine.reason ?? undefined} />}
               </HappierDecisionBlock>
               </View>
               {/* The full record (Environment, Machine, every field) stays one quiet press away. */}
@@ -3235,12 +3240,12 @@ export const DeploymentEnvironmentDraft = React.memo(
                     onPress={() => openRailpackSetup(props.lifetime!.scope, askRailpackSetupMachineId)} /> : null}
                   {addAskedVariable ? <TextLinkButton testID="project-deployments.draft.deployAsk.variables"
                     label={t('projects.deployments.databaseConnectOpenVariables')} tone="strong" size="meta" onPress={addAskedVariable} /> : null}
-                  {deployAsk.facts.some(fact => fact.kind === 'folder') ? null : <TextLinkButton testID="project-deployments.draft.deployAsk.details"
+                  {folderReview ? null : <TextLinkButton testID="project-deployments.draft.deployAsk.details"
                     label={t('approvals.technicalDetails')} tone="quiet" size="meta" expanded={deployAskOpen}
                     onPress={() => setDeployAskOpen(open => !open)} />}
                 </View>
               </BareSectionContent>
-              {deployAskOpen || deployAsk.facts.some(fact => fact.kind === 'folder') ? <>{reviewFacts}{buildImageDigest ? <ItemGroup header="none">
+              {deployAskOpen || folderReview ? <>{reviewFacts}{buildImageDigest ? <ItemGroup header="none">
                 <Item mode="info" title={t('projects.deployments.platformLink.buildImage')} rightElement={buildImageDigest} />
               </ItemGroup> : null}</> : null}
             </ItemGroup>

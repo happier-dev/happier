@@ -1517,7 +1517,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const folder = definition ? await previewDeploymentFolderOnHost({
                 kind: 'folder', workspaceId: definition.workspaceId, includeEnvFiles: definition.includeEnvFiles, compose: definition.compose,
                 copiesPerComputer: definition.copiesPerComputer,
-            }, context, { ...host, assertAuthority: () => assertCurrent(context) }, copy.review) : undefined;
+            }, context, { ...host, assertAuthority: () => assertCurrent(context) }, copy.review, authored.intendedPlatform?.pluginId) : undefined;
             if (reviewedCommitment !== undefined && (reviewedCommitment !== plan.definitionCommitment
                 || !sameStrictJsonValue(creationReview?.creationDefaultsBasis ?? null, defaults.reviewBasis ?? null)))
                 return failure('approval_stale');

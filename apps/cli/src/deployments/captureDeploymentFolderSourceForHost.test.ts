@@ -34,6 +34,36 @@ describe('folder deployment review from the Machine filesystem', () => {
     });
     afterAll(async () => { await runtime?.dispose(); });
 
+    it.each(['plain', 'git'])('reviews exactly what gets staged from a %s folder', async kind => {
+        const root = await mkdtemp(join(tmpdir(), 'deploy-folder-'));
+        try {
+            await mkdir(join(root, 'node_modules'));
+            await writeFile(join(root, 'node_modules', 'fixture.txt'), 'dependency');
+            await writeFile(join(root, 'index.html'), 'home');
+            await writeFile(join(root, '.env'), 'private');
+            if (kind === 'git') execFileSync('git', ['init', '--quiet'], { cwd: root });
+            const { sourceIntent, paths } = await reviewFolder(root);
+            expect({
+                paths,
+                review: projectDeploymentReviewRevisionV1(sourceIntent),
+            }).toMatchObject({
+                paths: ['index.html'],
+                review: {
+                    fileCount: 1,
+                    totalBytes: 4,
+                    includedPaths: ['index.html'],
+                    excludedPaths: ['.env', 'node_modules'],
+                    exclusionReasons: [
+                        { path: '.env', reason: 'env' },
+                        { path: 'node_modules', reason: 'nodeModules' },
+                    ],
+                },
+            });
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('uses portable nested paths and honours CRLF ignore files', async () => {
         const root = await mkdtemp(join(tmpdir(), 'deploy-folder-'));
         try {

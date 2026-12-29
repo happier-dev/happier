@@ -13,7 +13,7 @@ import { Item } from '@/components/ui/lists/Item';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { readDeploymentActionError } from './deploymentActionOutcome';
-import type { createDeploymentActions } from './deploymentActions';
+import { deploymentControllerActionTarget, type createDeploymentActions } from './deploymentActions';
 import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import type { DeploymentPlatformTarget } from './platformTargetLink';
@@ -22,13 +22,14 @@ type PagesBuildSettingsProps = Readonly<{
   target: DeploymentPlatformTarget;
   lifetime: ServerAccountScopeLifetime;
   invoke: ReturnType<typeof createDeploymentActions>['invokePlatformAction'];
+  machineId: string | null;
   projectName: string;
   identity: NonNullable<DeploymentTargetLinkProviderContentV1['providerIdentity']>;
   credentialRef: ConnectedAccountActionFormSelectionV1;
   review: DeploymentReviewHandle;
 }>;
 
-export function CloudflarePagesBuildSettings({ target, lifetime, invoke, projectName, identity, credentialRef, review }: PagesBuildSettingsProps) {
+export function CloudflarePagesBuildSettings({ target, lifetime, invoke, machineId, projectName, identity, credentialRef, review }: PagesBuildSettingsProps) {
   const title = t('deploymentRecovery.action.cloudflare_pages_build_failed');
   const [loading, setLoading] = React.useState(false);
   const [errorText, setErrorText] = React.useState<string>();
@@ -38,10 +39,11 @@ export function CloudflarePagesBuildSettings({ target, lifetime, invoke, project
   async function edit() {
     const fields = target.create?.fields.filter(field => field.path === commandPath || field.path === outputPath);
     if (!fields?.length) return;
+    const operation = { externalActionTarget: deploymentControllerActionTarget(machineId) };
     setLoading(true);
     setErrorText(undefined);
     try {
-      const current = await invoke(actionId('pages-build-settings-read'), address);
+      const current = await invoke(actionId('pages-build-settings-read'), address, operation);
       if (!lifetime.isCurrent()) return;
       if (!isRecord(current) || typeof current[commandPath] !== 'string' || typeof current[outputPath] !== 'string') {
         setErrorText(t('common.error'));
@@ -58,7 +60,7 @@ export function CloudflarePagesBuildSettings({ target, lifetime, invoke, project
           const command = candidate[commandPath];
           try {
             const result = await invoke(update, { ...address, [commandPath]: typeof command === 'string' ? command.trim() : '',
-              [outputPath]: output.trim() });
+              [outputPath]: output.trim() }, operation);
             return { ok: true, result };
           } catch (error) {
             const outcome = readDeploymentActionError(error);

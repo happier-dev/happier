@@ -614,7 +614,7 @@ function ApprovalValueItem(props: Readonly<{
     const title = (
         <FieldLayout label={label} columns={columns}>
             <FieldValue value={unnamed ? source?.accountIdentity ?? UNNAMED_REFERENCE_VALUE : readableApprovalReferenceText(source?.reference, reading, source?.referenceText)}
-                names={extras.names} note={note} singleLine={extras.singleLine}
+                names={extras.names} namesDisclosure={extras.namesDisclosure} note={note} singleLine={extras.singleLine}
                 code={!reading.named && extras.kind === 'value' && extras.valueFormat === 'code'} />
         </FieldLayout>
     );

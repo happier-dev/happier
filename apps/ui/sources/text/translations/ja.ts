@@ -22970,6 +22970,8 @@ settingsSession: {
           folderNoneExcluded: "なし",
           folderUnsupportedFile: "サポートされていないファイル形式",
           folderEnvExcluded: ".env ファイルは含めない設定です",
+          folderDependenciesExcluded: "依存関係のフォルダー",
+          folderProviderCredentialsExcluded: "プロバイダーのローカル認証情報",
           folderSymlinkExcluded: "リンク先がフォルダーの外にあるか、サポートされていません",
 
           folderContents: ({ count, size }: { count: number; size: string }) => `${count} ファイル · ${size}`,

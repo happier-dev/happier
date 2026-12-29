@@ -106,7 +106,7 @@ function readAskingSessionId(request: ApprovalFieldsRequest | undefined): string
  * What a domain review adds to one of its facts on the approval page (lab d3 review): the names it lists, each
  * drawn as a chip, and a quieter line under the value that finishes the thought. A card folds both into its value.
  */
-export type ApprovalFieldExtras = Readonly<{ names?: readonly string[]; note?: string;
+export type ApprovalFieldExtras = Readonly<{ names?: readonly string[]; namesDisclosure?: boolean; note?: string;
     /** A carried consequence sentence around the name resolved by the shared reader; UI only. */
     referenceText?: (name: string) => string;
     /** A name that may still be a raw handle keeps one line; the review keeps its exact value under Technical details. */

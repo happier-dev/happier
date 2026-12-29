@@ -23172,6 +23172,8 @@ settingsSession: {
               folderNoneExcluded: "Keine",
               folderUnsupportedFile: "Nicht unterstützter Dateityp",
               folderEnvExcluded: ".env-Dateien sind deaktiviert",
+              folderDependenciesExcluded: "Abhängigkeitsordner",
+              folderProviderCredentialsExcluded: "Lokale Zugangsdaten des Anbieters",
               folderSymlinkExcluded: "Das Linkziel liegt außerhalb des Ordners oder wird nicht unterstützt",
 
               folderContents: ({ count, size }: { count: number; size: string }) => `${count} Dateien · ${size}`,

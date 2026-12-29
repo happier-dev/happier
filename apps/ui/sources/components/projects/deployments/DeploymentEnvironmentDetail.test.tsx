@@ -58,7 +58,7 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => {
 afterEach(() => { device.current = null; });
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-  return createModalModuleMock({ renderCustomModals: true }).module;
+  return createModalModuleMock({ renderCustomModals: true, settleTransientConfirmations: false }).module;
 });
 afterEach(() => { routerMock.resetParams(); routerMock.spies.setParams.mockClear(); });
 afterEach(async () => {
@@ -6091,8 +6091,101 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
       expect(screen.findByTestId('project-deployments.environment.attention.latestFailed')).toBeNull();
       expect(screen.findByTestId('project-deployments.environment.attention.unhealthy')).toBeNull();
       expect(screen.findByTestId('project-deployments.environment.serving.notice.running_unverified')).toBeNull();
+      expect(screen.getTextContent()).not.toContain('This deploy failed');
       await screen.pressByTestIdAsync('project-deployments.environment.run.receipt');
       expect(opened).toEqual(['latest-failed']);
+    } finally { controller.retire(); }
+  });
+
+  it('reads and saves Pages build settings through the linked folder controller', async () => {
+    const { manifest, activateAccount } = await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
+    const { Modal, ModalProvider } = await import('@/modal');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createDeploymentActions } = await import('./deploymentActions');
+    scope.serverId = await homes.addHome({ name: 'pages-settings', serverUrl: 'https://pages-settings.test',
+      serverIdentityId: `srv_${'e'.repeat(32)}`, accountId: scope.accountId, currentAccount: true });
+    const { accountLifetime: lifetime } = await captureLazyActionAccountContext(scope.serverId);
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest, activate: activateAccount,
+      accountLifetime: lifetime, publishProjection: true });
+    const base = environmentDetailForHome();
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const machineId = 'pages-folder-controller';
+    const installationId = 'pages-folder-installation';
+    const account = { service: { pluginId: manifest.id, localId: 'cloudflare' }, accountId: 'connected-cloudflare' };
+    const detail = environmentDetailForHome({ targetLinks: base.targetLinks.map(row => ({
+      targetLink: { ...row.targetLink, source: { kind: 'plugin' as const, contribution: { pluginId: manifest.id, localId: 'pages' } },
+        machineId, installationId, machines: [], members: [], targetKind: 'cloudflare-pages' },
+      content: { credentialPrincipal: { kind: 'account', accountId: scope.accountId,
+        purpose: { consumer: { pluginId: manifest.id, localId: 'pages-build-settings-read' }, purpose: 'deploy.manage' },
+        target: { kind: 'account', account } },
+        providerIdentity: { providerAccountId: 'cloudflare-account', providerResourceId: 'cloudflare-project', providerEnvironment: 'production' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+        sourceMethod: 'upload', preparedNative: { projectName: 'pages-project', pages: { projectMode: 'directUpload', productionBranch: 'main' } } },
+    })) });
+    await publishMachineInventoryForTest(lifetime.scope, [createMachineFixture({ id: machineId, installationId, activeAt: Date.now() })]);
+    const received = vi.fn();
+    await answerExternalActionAccountForHome(homes, scope.serverId, { actionId: 'action.invoke', machineId, installationId, tokenEpoch: 0,
+      requesterInvocation: 'optional', execute(input) {
+        received(input);
+        return { buildCommand: 'npm run build', outputDirectory: 'dist' };
+      } });
+    const { controller } = controllerFor({ detail });
+    try {
+      const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+        onOpenReceipt={() => {}} lifetime={lifetime} destination={{ tab: 'settings', section: 'servers-build' }}
+        environmentActions={createDeploymentActions(lifetime, detail.environment.projectSourceId)} /></ModalProvider>);
+      const open = 'project-deployments.environment.settings.pages-build';
+      await waitForContent(screen, open);
+      await screen.pressByTestIdAsync(open);
+      await waitForContent(screen, 'plugin-contributed-action-form-submit');
+      const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+      const fields = screen.findAllByType(ActionInputFields).find(node => node.props.input.outputDirectory === 'dist');
+      expect(fields).toBeDefined();
+      await act(async () => fields!.props.onPatch({ outputDirectory: 'public' }));
+      await screen.pressByTestIdAsync('plugin-contributed-action-form-submit');
+      await waitForContent(screen, 'app-shell-confirmation-confirm');
+      await screen.pressByTestIdAsync('app-shell-confirmation-confirm');
+      await waitForHomeGovernance(() => expect(received, screen.getTextContent()).toHaveBeenCalledTimes(2));
+      expect(received.mock.calls).toEqual([
+        [expect.objectContaining({ action: { pluginId: manifest.id, localId: 'pages-build-settings-read' },
+          input: { projectName: 'pages-project', providerAccountId: 'cloudflare-account', providerResourceId: 'cloudflare-project', credentialRef: account } })],
+        [expect.objectContaining({ action: { pluginId: manifest.id, localId: 'pages-build-settings-update' },
+          input: expect.objectContaining({ projectName: 'pages-project', buildCommand: 'npm run build', outputDirectory: 'public' }) })],
+      ]);
+    } finally { await act(async () => { Modal.hideAll(); controller.retire(); await installed.dispose(); }); }
+  });
+
+  it.each(['vercel', 'cloudflare-pages', 'ownServer'] as const)('opens the fresh failed %s attempt while the old receipt still serves', async targetKind => {
+    const base = environmentDetailForHome();
+    const detail = targetKind === 'ownServer' ? base : environmentDetailForHome({
+      targetLinks: base.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink,
+        source: { kind: 'plugin' as const, contribution: { pluginId: 'fixture', localId: targetKind } },
+        targetKind, machines: [], members: [], machineId: 'machine-a', installationId: 'installation-a' } })),
+    });
+    const link = detail.targetLinks[0]!.targetLink;
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+      id: link.activeDeploymentId!, targetLinkId: link.id, environmentId: detail.environment.id, state: 'succeeded',
+    }) });
+    const { controller } = controllerFor({ detail, receipt: serving, history: [serving] });
+    const open = vi.fn();
+    const deploy = vi.fn(async () => { throw new HappyError('native_failed', false, { code: 'native_failed', details: {
+      serverId: detail.environment.serverId, environmentId: detail.environment.id, targetLinkId: link.id,
+      deploymentId: 'fresh-failed', logsAvailable: true, failure: { code: 'native_failed', phase: 'build' },
+    } }); });
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={deploy}
+        review={noReview} onOpenReceipt={open} />);
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      const banner = 'project-deployments.outcome.refused.other';
+      await waitForContent(screen, banner);
+      const failedDetails = screen.findByTestId(`${banner}.secondaryAction`);
+      await screen.pressByTestIdAsync(failedDetails ? `${banner}.secondaryAction` : 'project-deployments.environment.serving.receipt');
+      expect(open).toHaveBeenLastCalledWith('fresh-failed');
     } finally { controller.retire(); }
   });
 

@@ -16840,6 +16840,8 @@ settingsSession: {
                 folderNoneExcluded: "無",
                 folderUnsupportedFile: "不支援的檔案類型",
                 folderEnvExcluded: "已關閉包含 .env 檔案",
+                folderDependenciesExcluded: "相依套件資料夾",
+                folderProviderCredentialsExcluded: "本機供應商憑證",
                 removalDomainStops: "將停止回應",
                 railwayVolumeWillRemove: "Railway 將刪除儲存磁碟區及其資料。",
                 railwayVolumeWillKeep: ({ count }: { count: number }) => `還有 ${count} 個環境在使用此儲存磁碟區，Railway 將保留它。`,

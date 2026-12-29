@@ -1,3 +1,8 @@
+/** Local credential entries that must stay outside Vercel source uploads. */
+export function isVercelUploadCredentialEntry(name: string): boolean {
+  return name === '.env' || name.startsWith('.env.') || name === '.npmrc' || name === '.vercel';
+}
+
 export type VercelProjectChoice = Readonly<{ id: string; name: string; framework?: string;
   latestDeployment?: Readonly<{ domain?: string; createdAt: number }> }>;
 type ProjectPage = Readonly<{ choices: readonly VercelProjectChoice[]; nextCursor?: string; accountId?: string }>;

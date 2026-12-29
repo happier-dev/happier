@@ -437,9 +437,10 @@ export function deploymentCardRunWords(
       : t('projects.deployments.overviewStatus.deployingTitle'),
     lead: latest ? deploymentHistorySubject(latest) : null,
   };
+  const lead = latest && failure ? deploymentHistoryLead(latest, failure)?.text : undefined;
   return {
     title: deploymentFailedAttemptTitle(latest?.operation),
-    lead: latest ? deploymentHistoryLead(latest, failure)?.text ?? null : null,
+    lead: lead && lead !== t('projects.deployments.failureGeneric') ? lead : null,
   };
 }
 

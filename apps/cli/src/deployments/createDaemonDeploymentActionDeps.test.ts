@@ -322,7 +322,7 @@ describe('installed deployment storage and target composition', () => {
         expect(acquire).not.toHaveBeenCalled();
     });
 
-    it.each(['plain', 'git'] as const)('reviews files from the selected Machine folder before creating an Environment (%s)', async kind => {
+    it.each(['plain', 'git', 'vercel'] as const)('reviews files from the selected Machine folder before creating an Environment (%s)', async kind => {
         const rootPath = await mkdtemp(join(tmpdir(), 'folder-create-review-'));
         const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
@@ -337,6 +337,11 @@ describe('installed deployment storage and target composition', () => {
             await writeFile(join(rootPath, '.env.local'), 'unused secret');
             await writeFile(join(rootPath, '.gitignore'), 'ignored.txt\n');
             await writeFile(join(rootPath, 'ignored.txt'), 'ignored');
+            if (kind === 'vercel') {
+                await writeFile(join(rootPath, '.npmrc'), 'fixture registry token');
+                await mkdir(join(rootPath, '.vercel'));
+                await writeFile(join(rootPath, '.vercel', 'auth.json'), 'fixture local token');
+            }
             if (kind === 'git') {
                 execFileSync('git', ['init', '--quiet'], { cwd: rootPath });
                 execFileSync('git', ['add', '-f', 'ignored.txt'], { cwd: rootPath });
@@ -373,9 +378,22 @@ describe('installed deployment storage and target composition', () => {
             const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({
                 serverId: 'home', projectSourceId: 'source', requestKey: 'folder-preview', name: 'App', mode: 'preview',
                 protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: 'machine-a',
-                definition: { from: 'folder', workspaceId: 'checkout', compose: { path: 'compose.yaml', profiles: [], services: [] } },
+                definition: { from: 'folder', workspaceId: 'checkout',
+                    ...(kind === 'vercel' ? { includeEnvFiles: true } : { compose: { path: 'compose.yaml', profiles: [], services: [] } }) },
+                ...(kind === 'vercel' ? { intendedPlatform: { pluginId: vercelDomainPlugin.manifest.id, localId: 'runtime' } } : {}),
             });
             const result = await deps.deploymentAction!('deployments.environments.create', input, ownerContext);
+            if (kind === 'vercel') {
+                expect(result).toMatchObject({ kind: 'preview', review: { folder: {
+                    kind: 'folder', fileCount: 2, totalBytes: 24, includedPaths: ['.gitignore', 'compose.yaml'],
+                    excludedPaths: ['.env.local', '.npmrc', '.vercel', 'ignored.txt'],
+                    exclusionReasons: [
+                        { path: '.env.local', reason: 'providerCredentials' }, { path: '.npmrc', reason: 'providerCredentials' },
+                        { path: '.vercel', reason: 'providerCredentials' }, { path: 'ignored.txt', reason: 'gitIgnore' },
+                    ],
+                } } });
+                return;
+            }
             expect(result).toMatchObject({ kind: 'preview', review: { folder: kind === 'git' ? {
                 kind: 'folder', fileCount: 3, totalBytes: 31, excludedPaths: ['.env.local'],
                 exclusionReasons: [{ path: '.env.local', reason: 'env' }],

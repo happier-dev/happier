@@ -223,7 +223,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     {visual ? <ApprovalVisualPreview preview={visual} artifactId={props.artifactId ?? testID} serverId={serverId} testID={`${testID}.visual`} /> : null}
     {deploymentRequest ? <DeploymentRequestFacts reading={deploymentRequest} request={request} serverId={serverId}
       technical={props.technical} testID={testID} decided={props.decided} /> : null}
-    {platformRevision?.kind === 'folder' ? <ItemGroup title={t('projects.deployments.review.folderFiles')}>
+    {platformRevision?.kind === 'folder' ? <ItemGroup header="none">
       <DeploymentFolderFileRows folder={platformRevision} testID={testID} />
     </ItemGroup> : null}
     {domainSetup?.length ? <ItemGroup title={t('projects.deployments.review.domainSetupTitle')}>
@@ -399,9 +399,9 @@ function DeploymentFolderFileRows({ folder, testID }: Readonly<{
   folder: Parameters<typeof describeDeploymentFolderReviewFiles>[0];
   testID: string;
 }>) {
-  return describeDeploymentFolderReviewFiles(folder).map((row) => 'names' in row
+  return describeDeploymentFolderReviewFiles(folder).map((row) => row.names?.length
     ? <Item key={row.key} testID={`${testID}.${row.key}`} title={row.label} accessoryLayout="stacked" showChevron={false}
-        rightElement={<FieldValue value={row.value} names={row.names} />} />
+        rightElement={<FieldValue value={row.value} names={row.names} namesDisclosure={row.namesDisclosure} />} />
     : <Item key={row.key} testID={`${testID}.${row.key}`} mode="info" title={row.label} subtitle={row.value} />);
 }
 

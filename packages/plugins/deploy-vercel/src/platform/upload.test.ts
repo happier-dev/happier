@@ -22,7 +22,8 @@ const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRe
     compose: { path: 'compose.yaml', profiles: [], services: [] } } };
 
 async function fixture(effect?: (request: HttpRequest, controller: AbortController) => void | Promise<void>,
-  deployments: readonly unknown[] = [{ uid: 'dpl_first', target: 'production' }]) {
+  deployments: readonly unknown[] = [{ uid: 'dpl_first', target: 'production' }],
+  answer?: (request: HttpRequest) => unknown) {
   const root = await mkdtemp(join(tmpdir(), 'vercel-upload-'));
   const sourceRoot = join(root, 'approved');
   await mkdir(join(sourceRoot, 'public'), { recursive: true });
@@ -45,10 +46,12 @@ async function fixture(effect?: (request: HttpRequest, controller: AbortControll
     await effect?.(request, controller);
     const path = new URL(request.url).pathname;
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(
-      path === '/v7/deployments' ? { deployments }
+      answer?.(request) ?? (path === '/v7/deployments' ? { deployments }
+        : path === '/v9/projects/prj_exact' ? { id: 'prj_exact', accountId: 'team_exact',
+          targets: { production: { id: 'dpl_exact', aliasAssigned: true } } }
         : request.method === 'GET' ? { id: 'dpl_exact', readyState: 'READY' }
           : path === '/v2/files' ? {}
-          : { id: 'dpl_exact', projectId: 'prj_exact', readyState: 'BUILDING' })) };
+          : { id: 'dpl_exact', projectId: 'prj_exact', readyState: 'BUILDING' }))) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry,
     services: { http, deploymentSource: { materialize } } });
@@ -58,6 +61,52 @@ async function fixture(effect?: (request: HttpRequest, controller: AbortControll
 }
 
 describe('Vercel activated controller upload', () => {
+  it.each(['upload', 'gitIntegration'] as const)('moves the production address after rollback for %s', async method => {
+    let building = false;
+    let promotionRequested = false;
+    let productionId = 'dpl_rollback';
+    const native = { id: 'dpl_exact', projectId: 'prj_exact', target: 'production', readyState: 'READY' };
+    const h = await fixture(undefined, undefined, request => {
+      const url = new URL(request.url);
+      if (url.pathname === '/v9/projects/prj_exact') return {
+        id: 'prj_exact', accountId: 'team_exact', autoAssignCustomDomains: false,
+        lastAliasRequest: url.searchParams.get('rollbackInfo') !== 'true' ? null
+          : promotionRequested ? { type: 'promote', toDeploymentId: 'dpl_exact', jobStatus: 'in-progress' }
+            : { type: 'rollback', toDeploymentId: 'dpl_rollback', jobStatus: 'succeeded' },
+        targets: { production: { id: productionId, aliasAssigned: true, alias: ['example.vercel.app'] } },
+      };
+      if (url.pathname === '/v10/projects/prj_exact/promote/dpl_exact') {
+        expect(request.method).toBe('POST');
+        expect(building).toBe(false);
+        promotionRequested = true;
+        return {};
+      }
+      if (url.pathname === '/v13/deployments' && request.method === 'POST') {
+        building = true;
+        return { ...native, readyState: 'BUILDING' };
+      }
+      if (url.pathname === '/v13/deployments/dpl_exact') {
+        building = false;
+        return native;
+      }
+    });
+    try {
+      const { sourceMethod, sourceIntent, ...selection } = input;
+      const observe = () => h.kit.invokeAction('observe', { ...selection, providerDeploymentId: 'dpl_exact' });
+      await expect(observe()).resolves.toMatchObject({ state: 'running' });
+      expect(promotionRequested).toBe(false);
+      const outcome = await (method === sourceMethod ? h.invoke() : h.kit.invokeAction('deploy', {
+        ...selection, sourceIntent, sourceMethod: method, repositoryAccess: { ...input.repositoryAccess, status: 'ready' },
+        preparedNative: { ...input.preparedNative, gitSource: { type: 'github', repoId: '123' } },
+      }));
+      expect(promotionRequested).toBe(true);
+      expect(outcome).toMatchObject({ state: 'running', providerDeploymentId: 'dpl_exact' });
+      productionId = 'dpl_exact';
+      await expect(observe()).resolves.toMatchObject({ state: 'succeeded', providerDeploymentId: 'dpl_exact' });
+      expect(h.requests.filter(request => request.method === 'POST' && request.url.includes('/promote/'))).toHaveLength(1);
+    } finally { await h.dispose(); }
+  });
+
   it('inspects a folder upload without a repository or provider Git access and links its exact project', async () => {
     const requests: HttpRequest[] = [];
     const http = createPluginHttpFixture({ async request(request) {
@@ -130,7 +179,7 @@ describe('Vercel activated controller upload', () => {
       expect(copy).toMatchObject({ sha: script.sha, size: script.size });
       expect(copy.mode & 0o111).toBe(0);
       expect(h.requests.filter(request => request.headers?.['x-vercel-digest'] === script.sha)).toHaveLength(1);
-      expect(h.requests).toHaveLength(4); // Three distinct file bodies and one deployment create.
+      expect(h.requests).toHaveLength(5); // Three file bodies, one project read, and one deployment create.
       expect(h.requests.every(request => request.credentialBinding?.kind === 'connectedAccountPurpose'
         && request.credentialBinding.purpose === 'deploy.manage' && request.credentialBinding.origin === 'https://api.vercel.com'
         && request.credentialBinding.method === request.method && new URL(request.url).searchParams.get('teamId') === 'team_exact')).toBe(true);
@@ -142,7 +191,7 @@ describe('Vercel activated controller upload', () => {
     const h = await fixture();
     try {
       expect(await h.invoke({ providerDeploymentId: 'dpl_exact' })).toMatchObject({ state: 'succeeded', providerDeploymentId: 'dpl_exact' });
-      expect(h.requests.map(request => request.method)).toEqual(['GET']);
+      expect(h.requests.map(request => request.method)).toEqual(['GET', 'GET']);
       expect(h.materialize).not.toHaveBeenCalled();
       expect(h.commit).not.toHaveBeenCalled();
     } finally { await h.dispose(); }
@@ -155,6 +204,7 @@ describe('Vercel activated controller upload', () => {
     let peak = 0;
     let completed = 0;
     const h = await fixture(async request => {
+      if (request.method === 'GET') return;
       if (new URL(request.url).pathname === '/v13/deployments') {
         expect(completed).toBe(53);
         return;
@@ -176,7 +226,7 @@ describe('Vercel activated controller upload', () => {
         await deployment;
       }
       expect(peak).toBe(50);
-      expect(h.requests).toHaveLength(54);
+      expect(h.requests).toHaveLength(55);
     } finally { await h.dispose(); }
   });
 

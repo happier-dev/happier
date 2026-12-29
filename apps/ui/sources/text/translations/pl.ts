@@ -22870,6 +22870,8 @@ settingsSession: {
           folderNoneExcluded: "Brak",
           folderUnsupportedFile: "Nieobsługiwany typ pliku",
           folderEnvExcluded: "Pliki .env są wyłączone",
+          folderDependenciesExcluded: "Katalog zależności",
+          folderProviderCredentialsExcluded: "Lokalne dane uwierzytelniające dostawcy",
           folderSymlinkExcluded: "Cel dowiązania znajduje się poza folderem lub nie jest obsługiwany",
 
           folderContents: ({ count, size }: { count: number; size: string }) => `${count} plików · ${size}`,

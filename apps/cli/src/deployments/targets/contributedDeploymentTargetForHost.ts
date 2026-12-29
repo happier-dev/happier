@@ -85,6 +85,7 @@ type SourceScope = Readonly<{
     credentials: StoredCredentials;
     gitSource?: import('@happier-dev/deployments/contracts/v1').DeploymentRuntimeTargetV1['gitSource'];
     gitProviders?: readonly string[];
+    folderTargetPluginId: string;
     assertCurrent(): Promise<void>;
 }>;
 type Host = Readonly<{
@@ -204,6 +205,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const row = environment.targetLinks.find(item => item.targetLink.id === request.targetLinkId);
             if (!row || row.targetLink.source.kind !== 'plugin') return refuse('target_mismatch');
             const link = row.targetLink;
+            const folderTargetPluginId = row.targetLink.source.contribution.pluginId;
             const registry = lease.registry.contributes;
             const descriptor = readRuntimeDescriptor(link, registry);
             if (absent && (role === 'cancel' && descriptor.actions.cancel === undefined
@@ -262,7 +264,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             return await run({ common, action, children, credentials, admit, assertCurrent,
                 activeDeploymentId: link.activeDeploymentId, targetTitle: descriptor.title,
                 generatedDomains: descriptor.generatedDomains === true,
-                gitSource: descriptor.gitSource, gitProviders: descriptor.sources?.gitIntegration,
+                gitSource: descriptor.gitSource, gitProviders: descriptor.sources?.gitIntegration, folderTargetPluginId,
                 pendingReceiptEvents: descriptor.statusIntervalMs === undefined ? undefined : lease.registry.stableEventsBroker,
                 statusIntervalMs: descriptor.statusIntervalMs,
             });
@@ -273,7 +275,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         sourceMethod: 'gitIntegration' | 'upload') {
         const gitSource = sourceMethod === 'gitIntegration' ? scope.gitSource : undefined;
         const source = await readDeploymentSourceIntentForHost({ request: { ...request, requireWorkspace: sourceMethod === 'upload',
-            ...(sourceMethod === 'upload' ? { retainFolderExport: true as const } : {}),
+            ...(sourceMethod === 'upload' ? { retainFolderExport: true as const, folderTargetPluginId: scope.folderTargetPluginId } : {}),
             ...(gitSource ? { gitRepository: { access: scope.common.repositoryAccess } } : {}),
             publishedGitProviders: gitSource?.guarantee === 'exactCommit' && gitSource.requiresPublishedCheckout
                 ? scope.gitProviders ?? [] : undefined },

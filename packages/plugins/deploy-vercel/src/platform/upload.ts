@@ -1,6 +1,7 @@
 import { vercelRoleSchema, type VercelRoleInput } from './selection.js';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { createHash } from 'node:crypto';
+import { isVercelUploadCredentialEntry } from '@happier-dev/vercel-api';
 import { lstat, open, readdir, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetRoleResultV1ProtocolSchema,
@@ -81,7 +82,7 @@ async function upload(input: UploadInput, context: PluginInvocationContext) {
             const name = dirent.name;
             // Platform variables use provider env sync. Committed local credentials
             // must not become remote source; retain ordinary app/build configuration.
-            if (name === '.env' || name.startsWith('.env.') || name === '.npmrc' || name === '.vercel') continue;
+            if (isVercelUploadCredentialEntry(name)) continue;
             const absolute = join(next.absolute, name);
             const file = next.prefix ? `${next.prefix}/${name}` : name;
             if (dirent.isDirectory()) { queue.push({ absolute, prefix: file }); continue; }

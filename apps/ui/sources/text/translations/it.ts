@@ -23057,6 +23057,8 @@ settingsSession: {
           folderNoneExcluded: "Nessuno",
           folderUnsupportedFile: "Tipo di file non supportato",
           folderEnvExcluded: "I file .env sono disattivati",
+          folderDependenciesExcluded: "Cartella delle dipendenze",
+          folderProviderCredentialsExcluded: "Credenziali locali del provider",
           folderSymlinkExcluded: "La destinazione del collegamento è fuori dalla cartella o non è supportata",
 
           folderContents: ({ count, size }: { count: number; size: string }) => `${count} file · ${size}`,

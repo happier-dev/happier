@@ -17,6 +17,7 @@ import {
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { isBundledEnvironmentDatabasePlacement } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -124,7 +125,8 @@ export function DeploymentEnvironmentPluginPages({ target, lifetime, catalog }: 
         {pages.filter(page => !isBundledEnvironmentDatabasePlacement(page.pluginId, page.placement)).map(page => <ItemGroup key={page.id} title={page.label} description={page.description}
             action={<SectionActionButton testID={`environment-plugin-page-expand:${page.id}`}
                 title={t('common.expand')} destination onPress={() => openPage(page)} />}>
-            <PluginSurfacePlacementHost
+            <SectionContentRow showDivider={false}>
+              <PluginSurfacePlacementHost
                 placement={page.placement}
                 deploymentEnvironment={target}
                 serverId={target.serverId}
@@ -132,7 +134,8 @@ export function DeploymentEnvironmentPluginPages({ target, lifetime, catalog }: 
                 pluginUiProjection={projection.pluginUiProjection}
                 isHostCurrent={lifetime.isCurrent}
                 projectionInteractionEnabled={projection.phase === 'current' && projection.interactionEnabled}
-            />
+              />
+            </SectionContentRow>
         </ItemGroup>)}
     </PluginSurfaceFocusEligibilityProvider>;
 }

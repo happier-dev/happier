@@ -23000,6 +23000,8 @@ settingsSession: {
           folderNoneExcluded: "Нет",
           folderUnsupportedFile: "Неподдерживаемый тип файла",
           folderEnvExcluded: "Файлы .env отключены",
+          folderDependenciesExcluded: "Папка зависимостей",
+          folderProviderCredentialsExcluded: "Локальные учётные данные провайдера",
           folderSymlinkExcluded: "Цель ссылки находится за пределами папки или не поддерживается",
 
           folderContents: ({ count, size }: { count: number; size: string }) => `Файлы: ${count} · ${size}`,
