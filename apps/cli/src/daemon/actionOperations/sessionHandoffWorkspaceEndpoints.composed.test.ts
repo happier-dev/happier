@@ -26,7 +26,7 @@ import { materializeLocalWorkspaceSyncSeed, materializeWorkspaceSyncSeedExport, 
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { createProductionDaemonWorkspaceSyncRuntime, createWorkspaceDestinationApprovalAuthorizer } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime';
 import { createDaemonWorkspaceSyncRuntime, type DaemonWorkspaceSyncRuntimeDependencies } from '@/daemon/startup/createDaemonWorkspaceSyncRuntime';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createHostActionOperationRuntime } from './createHostActionOperationRuntime';
 import { createActionOperationStore } from './actionOperationStore';
 import { prepareProjectOpenReceiptPersistence } from './projectOpenReceiptPersistence';
@@ -281,7 +281,7 @@ async function runJourney(
     try {
       if (replacement?.local) {
         process.env.HAPPIER_HOME_DIR = activeServerDir;
-        ({ installationId } = readOrCreateInstallationIdentitySync());
+        ({ installationId } = await readOrCreateInstallationIdentity());
         const tokenBody = Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url');
         sourceRuntime = await createProductionDaemonWorkspaceSyncRuntime({
           releaseChannel: 'publicdev',

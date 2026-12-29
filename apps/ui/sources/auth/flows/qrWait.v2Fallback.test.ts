@@ -6,10 +6,10 @@ import { sealHomeQrProvisioningResponseV2 } from '@happier-dev/protocol/crypto/q
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { XWING_DRAFT11_SEED_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { sealXWingBoxV1, type XWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 import { encodeBase64 } from '@/encryption/base64';
-import { encryptBox } from '@/encryption/libsodium';
 import { generateAuthKeyPair } from './qrStart';
 import { authQRWait, type AuthQrWaitOptions, type HomeQrEnrollmentTarget } from './qrWait';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
@@ -162,9 +162,11 @@ describe('authQRWait explicit-target enrollment', () => {
                 direction: 'home-to-requester',
                 homeId: scenario === 'wrong-home' ? 'srv_home_other' : context.homeServerIdentityId,
             }));
-            const tokenEncrypted = scenario === 'classical' ? encodeBase64(encryptBox(
-                new TextEncoder().encode('home-b-token'), tweetnacl.box.keyPair().publicKey,
-            )) : encodeBase64(sealXWingBoxV1({
+            const tokenEncrypted = scenario === 'classical' ? encodeBase64(sealBoxBundle({
+                plaintext: new TextEncoder().encode('home-b-token'),
+                recipientPublicKey: tweetnacl.box.keyPair().publicKey,
+                randomBytes: tweetnacl.randomBytes,
+            })) : encodeBase64(sealXWingBoxV1({
                 purpose: 'qr-token',
                 plaintext: new TextEncoder().encode('home-b-token'),
                 recipientPublicKey: scenario === 'wrong-recipient' ? otherRecipient.publicKey : keypair.publicKey,

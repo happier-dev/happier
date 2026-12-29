@@ -13,7 +13,7 @@ import { waitForNextPermissionModeMessage } from '@/agent/runtime/waitForNextPer
 import axios from '@/api/client/credentialAxios';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
 import { getDirectHttpAgents } from '@/utils/proxy/agents';
 import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
@@ -344,7 +344,7 @@ describe('a computer that comes back from a pause', () => {
         const network = await createHomeBehindNetwork(false, true);
         cleanups.push(network.close);
         await runWithServerHttpBaseUrl(network.url, async () => {
-            const { installationId } = readOrCreateInstallationIdentitySync();
+            const { installationId } = await readOrCreateInstallationIdentity();
             const token = 'test-token';
             const home = await prepareDaemonHomeIrohTransport({ runtime: null, profile: { serverUrl: network.url }, token });
             cleanups.unshift(() => home.release());

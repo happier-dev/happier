@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -285,7 +285,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     expect(credentials).not.toHaveProperty('refreshCredential');
   }
   expect(credentials.requesterSessionCredentialScope).toBeUndefined();
-  const installation = readOrCreateInstallationIdentitySync();
+  const installation = await readOrCreateInstallationIdentity();
   let machineReads = 0;
   let sessionReads = 0;
   let mcpCatalogReads = 0;

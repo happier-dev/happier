@@ -124,7 +124,7 @@ import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol';
 import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { z } from 'zod/mini';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { SessionFollowObserveInactiveResponseV1Schema, SessionFollowObserveSourceRoutesRequestV1Schema, SessionFollowObserveSourceRoutesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
@@ -305,7 +305,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         await withConfiguredDaemonTestHome({ prefix: 'bootstrap-independent-recovery-' }, async ({ homeDir }) => {
             const machineId = 'recovery-machine';
             const accountId = 'recovery-account';
-            const installationId = readOrCreateInstallationIdentitySync().installationId;
+            const installationId = (await readOrCreateInstallationIdentity()).installationId;
             const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
             const sessionIds = ['c111111111111111111111111', 'c222222222222222222222222'];
             const requesterIds = ['c333333333333333333333333', 'c444444444444444444444444'];
@@ -523,7 +523,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             const accountId = 'discussion-account';
             const machineId = 'discussion-machine';
             const sessionId = 'c123456789012345678901234';
-            const installationId = readOrCreateInstallationIdentitySync().installationId;
+            const installationId = (await readOrCreateInstallationIdentity()).installationId;
             const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
             const target = { homeId: 'srv_discussion_home', accountId, sessionId, machineId, installationId };
             const addressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: sessionId };
@@ -635,7 +635,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             const machineId = 'follow-wake-machine';
             const destinationSessionId = 'c123456789012345678901234';
             const sourceSessionId = 'c123456789012345678901235';
-            const installationId = readOrCreateInstallationIdentitySync().installationId;
+            const installationId = (await readOrCreateInstallationIdentity()).installationId;
             const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
             // The daemon has its Account's settings before its feed reconnects.
             setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
@@ -3051,7 +3051,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         const homeId = 'home-1';
         const accountId = 'account_1';
         const restricted = keyKind === 'installationSignature';
-        const bindInstallation = async (identity: ReturnType<typeof readOrCreateInstallationIdentitySync>) => {
+        const bindInstallation = async (identity: Awaited<ReturnType<typeof readOrCreateInstallationIdentity>>) => {
             const installationPublicKey = Buffer.from(identity.publicKey, 'base64url');
             const recipient = await createXWingDraft11Recipient(randomBytes(32));
             return {
@@ -3063,7 +3063,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                         installationPublicKey, installationXWingPublicKey: recipient.publicKey } }),
             };
         };
-        const installation = restricted ? await bindInstallation(readOrCreateInstallationIdentitySync()) : undefined;
+        const installation = restricted ? await bindInstallation(await readOrCreateInstallationIdentity()) : undefined;
         const credentials = installation ? { token: `header.${Buffer.from(JSON.stringify({
             sub: accountId, sid: 'restricted-sign-in',
             restrictedMachine: { v: 1, homeId, machineId: machine.id, installationId: installation.installationId },
@@ -3355,7 +3355,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 .toThrow(expect.objectContaining({ code: MACHINE_ENDPOINT_PROOF_REQUIRED }));
             const { installationKeySelfBindingV1: _binding, ...unboundInstallation } = installation;
             expectRefusal({ ...publication, installation: unboundInstallation });
-            expectRefusal({ ...publication, installation: await bindInstallation(readOrCreateInstallationIdentitySync(join(homeDir, 'another-installation.json'))) });
+            expectRefusal({ ...publication, installation: await bindInstallation(await readOrCreateInstallationIdentity(join(homeDir, 'another-installation.json'))) });
         }
 
         await result.stopMachineIrohAcceptor();
@@ -3729,7 +3729,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
             settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
-        const installation = readOrCreateInstallationIdentitySync();
+        const installation = await readOrCreateInstallationIdentity();
         const attribution = { serverId: 'fixture-home', machineId: 'machine-k5', installationId: installation.installationId, accountId: 'foreign-requester' };
         const requesterCustody = principal !== 'owner'
             ? await createRequesterSessionCredentialCustody({ happyHomeDir: homeDir, sessionId: 'startup-orphan', attribution,

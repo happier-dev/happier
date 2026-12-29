@@ -1017,7 +1017,7 @@ describe('admitted requester Action projection', () => {
       const runtime = `http://127.0.0.1:${runtimeAddress.port}`;
       Object.assign(configuration, { happyHomeDir: home, installationIdentityFile: join(home, 'installation-identity.json'),
         serverUrl: canonical, apiServerUrl: canonical });
-      const installation = installationStore.readOrCreateInstallationIdentitySync();
+      const installation = await installationStore.readOrCreateInstallationIdentity();
       release = publishServerHttpRuntimeOrigin(runtime, 'iroh');
       const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
       const authentication = { kind: 'account', tokenEpoch: 0 } as const;

@@ -17,7 +17,7 @@ import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/
 import { createPermissionRequestCoordinator } from '@/agent/permissions/permissionRequestCoordinator';
 import { DeferredApiSessionClient } from '@/agent/runtime/startup/DeferredApiSessionClient';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { readStoredCredentialsForServerId, writeAccountE2eeCustodyForServerId, writeCredentialsLegacy } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -1014,7 +1014,7 @@ describe('ApiSessionClient exact request settlement recovery', () => {
       await assertRetained();
       await expect(readFile(configuration.installationIdentityFile)).rejects.toMatchObject({ code: 'ENOENT' });
       await closeClient(missingIdentity);
-      readOrCreateInstallationIdentitySync();
+      await readOrCreateInstallationIdentity();
       const replacedIdentity = createClient(session, [createSocket()], {}, undefined, token('predecessor-account'));
       await replacedIdentity.flushDurableMutationDelivery();
       await assertRetained();

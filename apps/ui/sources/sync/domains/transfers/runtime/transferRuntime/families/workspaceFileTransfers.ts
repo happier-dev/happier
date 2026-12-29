@@ -3,7 +3,6 @@ import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/act
 
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
-import { selectTransferEnvelopeFormat } from '@happier-dev/transfers';
 
 import { uploadBulkPayloadFromFileViaMachineCarrier } from '../plumbing/uploadBulkPayloadFromFileViaMachineCarrier';
 import type { TransferFinalizeRecoveryFailure } from '../plumbing/directTransferFinalizeRecovery';
@@ -192,12 +191,11 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
         ...(params.confinedToWorkingDirectory ? { confinedToWorkingDirectory: true } : {}),
     } as const;
 
-    const envelopeFormat = params.preparedExport ? selectTransferEnvelopeFormat() : undefined;
     if (params.preparedExport && params.signal?.aborted) {
         return await downloadBulkPayloadViaDirectExportToDestination({
             machineId: params.machineId, serverId: params.serverId, request: directExportRequest,
             preparedExport: params.preparedExport, releasePreparedExport: true,
-            destination: params.destination, signal: params.signal, envelopeFormat,
+            destination: params.destination, signal: params.signal,
         });
     }
     if (params.signal?.aborted) {
@@ -235,7 +233,6 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
             request: directExportRequest,
             destination: params.destination,
             ...(params.preparedExport ? { preparedExport: params.preparedExport, releasePreparedExport: true } : {}),
-            envelopeFormat,
             callAdmittedAction: params.callAdmittedAction,
             onInit: params.onInit ?? null,
             signal: captured.signal,

@@ -67,8 +67,10 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { encodeBase64, encryptWithDataKey,
-  libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import {
+  encodeBase64,
+  encryptWithDataKey,
+} from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import { prepareApiTokenDeploymentAccountProjection, projectRequesterAccountActionAuthorization, readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
@@ -82,6 +84,7 @@ import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArt
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/reportRenderV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
@@ -1008,7 +1011,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const aliceToken = `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
     const aliceContentKey = new Uint8Array(32).fill(17);
     const aliceCredentials: StoredCredentials = { token: aliceToken, encryption: { type: 'dataKey',
-      machineKey: aliceContentKey, publicKey: libsodiumPublicKeyFromSecretKey(aliceContentKey) } };
+      machineKey: aliceContentKey, publicKey: deriveBoxPublicKeyFromSeed(aliceContentKey) } };
     const contentKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: aliceCredentials, mode: 'e2ee' });
     if (contentKey.mode !== 'e2ee') throw new Error('Expected encrypted fixture key');
     const target = { kind: 'machine' as const, machineId: 'executor-machine' };

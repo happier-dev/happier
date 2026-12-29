@@ -11,12 +11,13 @@ import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentCont
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { createOwnServerEnvironmentConfigurationV1, DeploymentEnvironmentContentV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createCliDeploymentActionDeps } from './createCliDeploymentActionDeps';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
 import { ExternalActionExecutionAuthorizationV1Schema, createDeploymentEnvironmentContentArtifactIdV1,
@@ -42,7 +43,7 @@ describe('opened Environment content preparation', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(32).fill(7);
         const credentials = { token, encryption: { type: 'dataKey' as const, machineKey,
-            publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } };
+            publicKey: deriveBoxPublicKeyFromSeed(machineKey) } };
         const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
         if (resource.mode !== 'e2ee') throw new Error('Expected an encrypted Artifact fixture');
         const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey));
@@ -510,7 +511,7 @@ describe('opened Environment content preparation', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(32).fill(7);
         const credentials = { token, encryption: mode === 'plain' ? null : {
-            type: 'dataKey' as const, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
+            type: 'dataKey' as const, machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
         } };
         const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
@@ -538,7 +539,7 @@ describe('opened Environment content preparation', () => {
         const custodianKey = new Uint8Array(32).fill(89);
         const custodianCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`,
             encryption: mode === 'plain' ? null : { type: 'dataKey' as const, machineKey: custodianKey,
-                publicKey: libsodiumPublicKeyFromSecretKey(custodianKey) } };
+                publicKey: deriveBoxPublicKeyFromSeed(custodianKey) } };
         const contentHost = { credentials: custodianCredentials, accountArtifacts: createCredentialedAccountArtifactStore(credentials),
             serverHttpBaseUrl: 'https://home.test', resolveRequestHeaders };
         const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: () => null, resolveRequestHeaders,
@@ -657,7 +658,7 @@ describe('opened Environment content preparation', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(32).fill(7);
         const credentials = { token, encryption: mode === 'plain' ? null : {
-            type: 'dataKey' as const, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
+            type: 'dataKey' as const, machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
         } };
         const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)

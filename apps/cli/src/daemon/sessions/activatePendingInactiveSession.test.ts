@@ -17,7 +17,7 @@ import {
 } from '@/api/session/pendingQueueV2Transport';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
-import { encodeBase64, encrypt, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { encodeBase64, encrypt } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId, removeStoredCredentialsForServerId,
@@ -42,6 +42,7 @@ import { createMachineVitalsSampler } from '../vitals/createMachineVitalsSampler
 import { createMinuteHistoryStore } from '../vitals/history/minuteHistoryStore';
 import { createMachineResourceSummary } from '../resources/machineResourceSummary';
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 type ResumeOptions = Parameters<Parameters<typeof activatePendingInactiveSession>[0]['spawnSessionForInternalResume']>[0];
@@ -157,7 +158,7 @@ describe('activatePendingInactiveSession', () => {
       if (kind === 'paired') {
         const machineKey = new Uint8Array(32).fill(17);
         await writeStoredCredentialsForServerId(ownServerId, { token, encryption: { type: 'dataKey',
-          machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } });
+          machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey) } });
         const predecessor = await readStoredCredentialsForServerId(ownServerId);
         if (!predecessor) throw new Error('Expected installed predecessor credentials');
         startupCredentials = predecessor;
@@ -895,7 +896,7 @@ describe('activatePendingInactiveSession', () => {
 
   it('leaves an encrypted message for the computer that holds the Session', async () => {
     const recipient = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(5),
-      publicKey: libsodiumPublicKeyFromSecretKey(new Uint8Array(32).fill(5)), contentRoot: new Uint8Array(32).fill(6) };
+      publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(5)), contentRoot: new Uint8Array(32).fill(6) };
     const key = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials: { encryption: recipient }, mode: 'e2ee' });
     if (key.mode !== 'e2ee') throw new Error('Expected encrypted Session');
     const seal = (value: unknown) => encodeBase64(encrypt(key.dataKey, 'dataKey', value));

@@ -13,7 +13,7 @@ import { ScmCommitCreateResponseSchema, ScmBackendDescribeResponseSchema } from 
 import { deriveSessionGitIdentityKeyV1, sealSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { decodeBase64, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { openRequesterGitIdentity } from '@/scm/requesterGitIdentity';
 import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -112,7 +112,7 @@ describe.each(['plain', 'e2ee'] as const)('a commit another person\u2019s turn a
     const credentials = { token: `x.${Buffer.from(JSON.stringify({ sub: 'host' })).toString('base64url')}.y`,
       encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
     const seal = (value: unknown) => encodeBase64(encrypt(secret, 'legacy', value), 'base64');
-    const installationPrivateKey = decodeBase64(readOrCreateInstallationIdentitySync().privateKey, 'base64url');
+    const installationPrivateKey = decodeBase64((await readOrCreateInstallationIdentity()).privateKey, 'base64url');
     const sealName = (messageId: string, sender: string, session = sessionId) => sealSessionGitIdentityV1({ messageId, sessionId: session, accountId: sender,
       key: deriveSessionGitIdentityKeyV1({ installationPrivateKey, homeId: 'home', sessionId: session }), randomBytes: getRandomBytes,
       identity: { name: `Name of ${sender}`, email: `${sender}@example.test` } })!;

@@ -22,6 +22,7 @@ import {
 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import * as deploymentsModule from '@happier-dev/deployments';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
@@ -31,7 +32,7 @@ import { createAccountArtifactStore, createCredentialedAccountArtifactStore } fr
 import { createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
 import { editItemShares } from '@/api/client/readShareRecord';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -59,7 +60,7 @@ afterEach(() => {
 
 async function createE2eeAccount(accountId: string, homeId: string, mode: 'dataKey' | 'legacy' = 'dataKey') {
   const secret = new Uint8Array(randomBytes(32));
-  const publicKey = mode === 'legacy' ? libsodiumPublicKeyFromSecretKey(secret) : x25519.getPublicKey(secret);
+  const publicKey = mode === 'legacy' ? deriveBoxPublicKeyFromSeed(secret) : x25519.getPublicKey(secret);
   const token = `e30.${Buffer.from(
     JSON.stringify({
       sub: accountId,

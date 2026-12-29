@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createDeploymentRestoreActionForHost } from '@/deployments/actions/restore';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { logger } from '@/ui/logger';
@@ -9,7 +9,7 @@ import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/o
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 it('carries a restore adapter refusal and its private diagnostic through the real Action output', async () => {
-  const identity = readOrCreateInstallationIdentitySync();
+  const identity = await readOrCreateInstallationIdentity();
   const records: unknown[] = [];
   const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation((_message, diagnostic) => { records.push(diagnostic); });
   try {
@@ -47,7 +47,7 @@ it('carries a restore adapter refusal and its private diagnostic through the rea
 it('holds restore for review while preserving the snapshot owner’s typed public failure', async () => {
   const native = await createNativeCredentialComposerFixture({ nativeOptions: { snapshot: true } });
   try {
-    const identity = readOrCreateInstallationIdentitySync();
+    const identity = await readOrCreateInstallationIdentity();
     const machine = native.input.machine;
     if (!machine.controller || !machine.resource) throw new Error('Expected managed native fixture');
     const offer = { managedId: machine.id, intentRevision: machine.intentRevision, controller: machine.controller,

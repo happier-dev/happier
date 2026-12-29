@@ -34,7 +34,7 @@ import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { adoptServerProfileHomeConnectionDescriptor, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -56,7 +56,7 @@ const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('h
 
 /** The direct test transport supplies verified Home ingress, not a new IO owner. */
 async function admittedPersonFacts(actionId: string, input: unknown, accountId = 'account', machineId = 'machine', home?: string) {
-  const installationId = readOrCreateInstallationIdentitySync().installationId;
+  const installationId = (await readOrCreateInstallationIdentity()).installationId;
   const existingHome = await resolveServerProfileHomeIdentityId(configuration.activeServerId);
   const serverIdentityId = home ?? existingHome ?? 'srv_replace_owner_fixture';
   if (!existingHome) await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: configuration.activeServerId,
@@ -582,7 +582,7 @@ describe('registered workspace replace transport', () => {
           throw new Error('Missing approval Artifact body');
         return StoredApprovalRequestSchema.parse(JSON.parse(storedBody.body));
       };
-      readOrCreateInstallationIdentitySync();
+      await readOrCreateInstallationIdentity();
       const client = new ApiMachineClient(token, { id: machineId, encryptionKey: new Uint8Array(32).fill(7),
         encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
       const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({

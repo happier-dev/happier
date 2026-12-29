@@ -94,7 +94,8 @@ describe('Directory enrollment production composition', () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `directory_enrollment_iroh_${Date.now()}_${Math.random()}`;
         const runtimeSodium = (await import('@/encryption/libsodium.lib')).default;
         const { encodeBase64: runtimeEncodeBase64 } = await import('@/encryption/base64');
-        const { encryptBox: runtimeEncryptBox } = await import('@/encryption/libsodium');
+        const { sealBoxBundle } = await import('@happier-dev/protocol/crypto/boxBundle');
+        const { getRandomBytes } = await import('@/platform/cryptoRandom');
         await runtimeSodium.ready;
         const now = Date.now();
         const endpointId = 'c'.repeat(64);
@@ -120,10 +121,11 @@ describe('Directory enrollment production composition', () => {
             signatureBase64Url: 'A'.repeat(86),
         };
         const sealedHomeTokenBase64Url = runtimeEncodeBase64(
-            runtimeEncryptBox(
-                new TextEncoder().encode(JSON.stringify({ token: 'iroh-home-token' })),
-                keyPair.publicKey,
-            ),
+            sealBoxBundle({
+                plaintext: new TextEncoder().encode(JSON.stringify({ token: 'iroh-home-token' })),
+                recipientPublicKey: keyPair.publicKey,
+                randomBytes: getRandomBytes,
+            }),
             'base64url',
         );
         acquireIrohHomeRuntimeOriginMock.mockResolvedValue({

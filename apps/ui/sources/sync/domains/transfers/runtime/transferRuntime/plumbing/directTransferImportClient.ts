@@ -6,7 +6,7 @@ import type { ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/inpu
 import type { SessionAttachmentUploadInitRequestV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentUploadInitRequestV1';
 import { DIRECT_TRANSFER_SESSION_EXPIRES_AT_HEADER, isSafeDirectTransferEndpointCandidate, normalizeDirectPeerImportEndpointBaseUrl } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
 import { TransferEndpointCandidateSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
-import { bindPreparedUploadEnvelope, selectTransferEnvelopeFormat, type TransferEnvelope } from '@happier-dev/transfers';
+import { bindPreparedUploadEnvelope, type TransferEnvelope } from '@happier-dev/transfers';
 
 import { readBoundedResponseBody } from '@/utils/system/readBoundedResponseBody';
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
@@ -653,8 +653,7 @@ export async function prepareDirectImportSession(params: Readonly<{
             : { success: false, error: 'Direct import endpoints unavailable' });
     }
 
-    const format = selectTransferEnvelopeFormat();
-    const envelope = bindPreparedUploadEnvelope({ requiredFormat: format, recipientPublicKeyBase64, admission: preparedCarrier?.finiteAdmission });
+    const envelope = bindPreparedUploadEnvelope({ recipientPublicKeyBase64, admission: preparedCarrier?.finiteAdmission });
     const transport = {
         baseUrls,
         ...(preparedCarrier && preparedCarrier.kind !== 'native_http' ? { request: preparedCarrier.request } : {}),

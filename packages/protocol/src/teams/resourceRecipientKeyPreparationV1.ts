@@ -1,7 +1,6 @@
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { AccountPqCurrentBindingProofSchema, createAccountPqCurrentBindingSigningInput, verifyAccountPqCurrentBinding,
   type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
-import type { AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import type { ResourceDataKeyPurpose } from '../crypto/keyDerivation.js';
@@ -195,7 +194,6 @@ export async function sealAccountRecipientDataKey(params: Readonly<{
   purpose: ResourceDataKeyPurpose;
   dataKey: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
-  writePolicy?: AdmittedAccountWritePolicy;
 }>): Promise<ResourceRecipientKeyEnvelopeInputV1> {
   const { recipient, dataKey, purpose, randomBytes } = params;
   if (recipient.kind === 'unavailable') throw new AccountRecipientKeyUnavailableError(recipient.reason);

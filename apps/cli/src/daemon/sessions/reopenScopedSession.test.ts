@@ -95,9 +95,9 @@ describe('reopening a stopped Session of another person', () => {
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
   async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false, role, startValues, sealsSignIn = false, admittedMachineRole }: { admittedMachineRole?: 'use' | 'manage'; exiting?: boolean; movedAtSeq?: number; copies?: boolean;
     role?: ScopedSessionRequester['role']; startValues?: ScopedSessionRequester['startValues']; sealsSignIn?: boolean; place?: Partial<SessionRunnerRespawnDescriptorV1> } = {}) {
-    const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
+    const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId };
     const { readCurrentProcessIdentity } = await import('@/daemon/processIdentity');
     const present = exiting ? [(await readCurrentProcessIdentity())!] : [];

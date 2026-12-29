@@ -23,7 +23,7 @@ import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testki
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { listExecutionRunEntries, listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { encodeRequesterCredentials } from '@/persistence';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -64,7 +64,7 @@ const signIn = (accountId: string) => ({
 /** Simulate Home's approval and Account storage, then open its requester carrier through the installed Action owner. */
 async function admitGuestRunStart(input: Record<string, unknown>, signal: AbortSignal,
   isCustodyCurrent: () => boolean) {
-  const installation = readOrCreateInstallationIdentitySync();
+  const installation = await readOrCreateInstallationIdentity();
   const target = { kind: 'machine' as const, machineId: MACHINE };
   const envelope = { v: 1 as const, requestId: 'guest-run-start', target, input };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-approved-run', binding: {
@@ -179,7 +179,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
           const requesterIdentity = selectHostRequesterExecutionIdentity({
             hostHomeServerIdentityId: HOME_ID,
             hostAccountAgent: { accountId: OWNER, custodianAccountId: OWNER, machineId: MACHINE,
-              installationId: readOrCreateInstallationIdentitySync().installationId },
+              installationId: (await readOrCreateInstallationIdentity()).installationId },
           });
           return requesterIdentity.kind === 'owner_person' ? null : { requesterIdentity, isolationEnabled: false };
         },
@@ -215,7 +215,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
         if (method !== EXECUTION_RUN_START_ACTION_ID_V1) {
           return rpc.invokeLocal(method, input, { rpcContext: { signal: new AbortController().signal,
             callerAuthority: 'present_user', machineAdmission: { actorAccountId: GUEST, custodianAccountId: OWNER,
-              machineId: MACHINE, installationId: readOrCreateInstallationIdentitySync().installationId,
+              machineId: MACHINE, installationId: (await readOrCreateInstallationIdentity()).installationId,
               role: 'use', encryptionMode: 'plain' } } });
         }
         const lifetime = new AbortController();

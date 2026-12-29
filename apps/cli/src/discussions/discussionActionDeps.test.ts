@@ -57,7 +57,7 @@ vi.mock('axios', async importOriginal => {
 import { createDiscussionActionDeps, createDiscussionAutonomousCheckInReader } from './discussionActionDeps';
 import { DiscussionAgentPublisherRequestV1Schema } from './discussionAgentPublisher';
 import { createResourceDataKey, openResourceDataKey, openResourceDataKeyEnvelope, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1, sealDiscussionArtifactWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
@@ -99,6 +99,7 @@ import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionSc
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 
 const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
 const keyless = { token: credentials.token, encryption: null };
@@ -1013,7 +1014,7 @@ describe('Home Discussion resource transport', () => {
   });
   beforeEach(async () => {
     vi.clearAllMocks();
-    ownerFingerprint = computeContentPublicKeyFingerprint(libsodiumPublicKeyFromSecretKey(
+    ownerFingerprint = computeContentPublicKeyFingerprint(deriveBoxPublicKeyFromSeed(
       await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content']),
     ));
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
@@ -1875,7 +1876,7 @@ describe('Home Discussion resource transport', () => {
     if (!fixture.caller.encryption) throw new Error('Expected keyed Discussion credentials');
     const caller: Credentials = variant === 'legacy' ? fixture.caller : { token: fixture.caller.token,
       encryption: { type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey, contentRoot } };
-    const publicKey = variant === 'legacy' ? libsodiumPublicKeyFromSecretKey(
+    const publicKey = variant === 'legacy' ? deriveBoxPublicKeyFromSeed(
       await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content']),
     ) : keyPair.publicKey;
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {

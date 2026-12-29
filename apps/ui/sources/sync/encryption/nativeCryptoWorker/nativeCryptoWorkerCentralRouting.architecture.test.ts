@@ -34,16 +34,6 @@ function walkTypeScriptFiles(relativeDir: string): string[] {
 }
 
 describe('native crypto worker central routing architecture', () => {
-    it('does not leave the obsolete crypto Worklet probe in production sync code', () => {
-        const obsoleteProbeFiles = [
-            'sync/encryption/sessionCryptoWorkletProbe.ts',
-            'sync/encryption/sessionCryptoWorkletProbe.native.ts',
-        ];
-
-        expect(obsoleteProbeFiles.filter((file) => existsSync(join(sourcesDir, file)))).toEqual([]);
-        expect(readSource('sync/sync.ts')).not.toContain('sessionCryptoWorkletProbe');
-    });
-
     it('keeps worker imports out of session read and rendering seams', () => {
         const callerSeamFiles = [
             'sync/engine/sessions/sessionSnapshot.ts',
@@ -55,7 +45,7 @@ describe('native crypto worker central routing architecture', () => {
             ...walkTypeScriptFiles('app/(app)/session'),
             // Tests install the shared fake worker at the native boundary; only shipped code is held to the seam.
         ].filter((file) => !/\.(?:test|spec)\.tsx?$/.test(file));
-        const forbiddenWorkerImport = /from\s+['"][^'"]*(?:nativeCryptoWorker|sessionCryptoWorkletProbe)|require\([^)]*(?:nativeCryptoWorker|sessionCryptoWorkletProbe)/;
+        const forbiddenWorkerImport = /from\s+['"][^'"]*nativeCryptoWorker|require\([^)]*nativeCryptoWorker/;
         const violations = callerSeamFiles.filter((file) => forbiddenWorkerImport.test(readSource(file)));
 
         expect(violations).toEqual([]);

@@ -3,17 +3,8 @@ import type { BigIntStats } from 'node:fs';
 import { chmod, link, mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import {
     chmodSync,
-    closeSync,
-    existsSync,
-    fsyncSync,
-    linkSync,
-    mkdirSync,
-    openSync,
     readFileSync,
-    rmSync,
     statSync,
-    unlinkSync,
-    writeFileSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
 import tweetnacl from 'tweetnacl';
@@ -118,10 +109,6 @@ function delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function delaySync(ms: number): void {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
 async function readExistingInstallationIdentity(
     path: string,
     initialStats?: BigIntStats | null,
@@ -194,24 +181,6 @@ async function fsyncDirectory(path: string): Promise<void> {
     }
 }
 
-function fsyncDirectorySync(path: string): void {
-    let fd: number | null = null;
-    try {
-        fd = openSync(path, 'r');
-        fsyncSync(fd);
-    } catch {
-        // best-effort
-    } finally {
-        if (fd !== null) {
-            try {
-                closeSync(fd);
-            } catch {
-                // best-effort
-            }
-        }
-    }
-}
-
 async function publishInstallationIdentity(
     path: string,
     identity: MachineInstallationIdentityV1,
@@ -232,42 +201,6 @@ async function publishInstallationIdentity(
     } catch (error) {
         await handle?.close().catch(() => {});
         await rm(tempPath, { force: true }).catch(() => {});
-        if (isFileExistsError(error)) return false;
-        throw error;
-    }
-}
-
-function publishInstallationIdentitySync(path: string, identity: MachineInstallationIdentityV1): boolean {
-    const tempPath = createTempIdentityPath(path);
-    let fd: number | null = null;
-    try {
-        fd = openSync(tempPath, 'wx', 0o600);
-        writeFileSync(fd, JSON.stringify(identity, null, 2), 'utf8');
-        fsyncSync(fd);
-        closeSync(fd);
-        fd = null;
-        linkSync(tempPath, path);
-        try {
-            unlinkSync(tempPath);
-        } catch {
-            // best-effort
-        }
-        try {
-            chmodPrivateSync(path);
-        } catch {
-            // best-effort
-        }
-        fsyncDirectorySync(dirname(path));
-        return true;
-    } catch (error) {
-        if (fd !== null) {
-            try {
-                closeSync(fd);
-            } catch {
-                // best-effort
-            }
-        }
-        rmSync(tempPath, { force: true });
         if (isFileExistsError(error)) return false;
         throw error;
     }
@@ -297,46 +230,9 @@ async function removeStaleCreationLock(path: string): Promise<void> {
     }
 }
 
-function acquireCreationLockSync(path: string): number | null {
-    try {
-        const fd = openSync(resolveCreationLockPath(path), 'wx', 0o600);
-        writeFileSync(fd, `${process.pid}\n`, 'utf8');
-        try {
-            fsyncSync(fd);
-        } catch {
-            // best-effort
-        }
-        return fd;
-    } catch (error) {
-        if (isFileExistsError(error)) return null;
-        throw error;
-    }
-}
-
-function removeStaleCreationLockSync(path: string): void {
-    const lockPath = resolveCreationLockPath(path);
-    try {
-        const stats = statSync(lockPath);
-        if (Date.now() - stats.mtimeMs > CREATION_LOCK_STALE_MS) {
-            rmSync(lockPath, { force: true });
-        }
-    } catch {
-        // Missing or unreadable locks are handled by the next acquire attempt.
-    }
-}
-
 async function releaseCreationLock(path: string, handle: Awaited<ReturnType<typeof open>>): Promise<void> {
     await handle.close().catch(() => {});
     await rm(resolveCreationLockPath(path), { force: true }).catch(() => {});
-}
-
-function releaseCreationLockSync(path: string, fd: number): void {
-    try {
-        closeSync(fd);
-    } catch {
-        // best-effort
-    }
-    rmSync(resolveCreationLockPath(path), { force: true });
 }
 
 export async function readOrCreateInstallationIdentity(
@@ -432,48 +328,6 @@ export async function readOrCreateInstallationXWingSeed(
             await releaseCreationLock(path, lock);
         }
     }
-    throw new Error(`Timed out waiting for installation identity creation lock at ${resolveCreationLockPath(path)}`);
-}
-
-export function readOrCreateInstallationIdentitySync(
-    path = configuration.installationIdentityFile,
-): MachineInstallationIdentityV1 {
-    const existingStats = tryStatIdentitySync(path);
-    if (existingStats) {
-        return readExistingInstallationIdentitySync(path, existingStats);
-    }
-    cachedIdentities.delete(path);
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-
-    for (let attempt = 0; attempt < CREATION_LOCK_MAX_ATTEMPTS; attempt += 1) {
-        const stats = tryStatIdentitySync(path);
-        if (stats) {
-            return readExistingInstallationIdentitySync(path, stats);
-        }
-
-        const lock = acquireCreationLockSync(path);
-        if (lock !== null) {
-            try {
-                const lockedStats = tryStatIdentitySync(path);
-                if (lockedStats) {
-                    return readExistingInstallationIdentitySync(path, lockedStats);
-                }
-                const identity = createInstallationIdentity(Date.now());
-                const published = publishInstallationIdentitySync(path, identity);
-                if (!published) {
-                    return readExistingInstallationIdentitySync(path);
-                }
-                const publishedStats = tryStatIdentitySync(path);
-                return publishedStats ? cacheIdentity(path, publishedStats, identity) : Object.freeze({ ...identity });
-            } finally {
-                releaseCreationLockSync(path, lock);
-            }
-        }
-
-        removeStaleCreationLockSync(path);
-        delaySync(CREATION_LOCK_RETRY_INTERVAL_MS);
-    }
-
     throw new Error(`Timed out waiting for installation identity creation lock at ${resolveCreationLockPath(path)}`);
 }
 

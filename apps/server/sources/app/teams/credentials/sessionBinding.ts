@@ -2080,30 +2080,6 @@ export async function validatePlannedSessionTeamCredentialResourceInTx(
     });
 }
 
-/** Validate a fresh Session's exact resource intent before any Session row is written. */
-export async function validatePlannedSessionTeamCredentialBindingIntentInTx(
-    tx: Tx,
-    input: Readonly<{
-        accountId: string;
-        intent: SessionTeamCredentialBindingIntentListV1[number];
-        plannedSession: PlannedSessionTeamCredentialContext;
-        authentication: SessionAccessAuthentication;
-    }>,
-): Promise<SessionTeamCredentialBindingWriteResult> {
-    if (input.intent.resourceId === null) return { ok: true };
-    const result = await validatePlannedSessionTeamCredentialResourceInTx(tx, {
-        accountId: input.accountId,
-        resourceId: input.intent.resourceId,
-        expectedResourceRevision: input.intent.expectedResourceRevision,
-        deliveryMode: input.intent.deliveryMode,
-        plannedSession: input.plannedSession,
-        allowsAccountShare: true,
-        authentication: input.authentication,
-    });
-    const admitted = validateResolvedSessionTeamCredentialBindingIntent(result, input.intent);
-    return admitted.ok ? { ok: true } : admitted;
-}
-
 /**
  * Canonical pre-Session producer for the Runner's reviewed credential binding.
  * It reuses the planned Session admission owner and reveals one exact broker

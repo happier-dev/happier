@@ -181,7 +181,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
 
     it.each(['entire database', 'project scope', 'a newer destination'] as const)('backs up, verifies, and restores %s using stdin for the password', async scope => {
         await withTempDir('managed-pg-backup-', async root => {
-            const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
+            const identity = await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
 
@@ -595,7 +595,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
 
     it('publishes the admitted native backup failure in the managed Environment Updates', async () => {
         await withTempDir('managed-pg-scrub-', async root => {
-            const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
+            const identity = await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
 
@@ -727,7 +727,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
 
     it('refuses non-PostgreSQL managed links (MySQL) and wrong controller machine cleanly', async () => {
         await withTempDir('managed-pg-refuse-', async root => {
-            const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
+            const identity = await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
 
@@ -1242,7 +1242,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
 
     it('releases plugin registry lease when withRepository setup throws and never lets cleanup failures overwrite primary refusal', async () => {
         await withTempDir('managed-pg-cleanup-', async root => {
-            const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
+            const identity = await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
             vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockRejectedValue(new Error('seed_setup_failed'));
 
@@ -1285,7 +1285,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
 
     it('admits repository-only operations (inventory/verify/prune) on legacy managed links without a declared PostgreSQL version without opening a database connection', async () => {
         await withTempDir('managed-pg-missing-version-', async root => {
-            const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
+            const identity = await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
             vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
 

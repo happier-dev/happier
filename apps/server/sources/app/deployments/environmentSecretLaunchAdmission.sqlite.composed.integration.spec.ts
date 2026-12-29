@@ -77,7 +77,7 @@ import { withTempDir } from '../../../../cli/src/testkit/fs/tempDir';
 import { createEnvKeyScope } from '../../../../cli/src/testkit/env/envScope';
 import { seedTestServerProfile } from '../../../../cli/src/testkit/serverProfiles';
 import { reloadConfiguration } from '../../../../cli/src/configuration';
-import { readOrCreateInstallationIdentitySync, readOrCreateInstallationXWingSeed } from '../../../../cli/src/daemon/identity/store';
+import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '../../../../cli/src/daemon/identity/store';
 import { machineSecretGrantTestKeys, xWingPublicKeyFromSeed } from '@/testkit/machineSecretGrantKeys.testkit';
 import { createDeploymentTargetRoleAdmissionHost } from '../../../../cli/src/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { openMachineSecretGrant, sealMachineSecretGrant } from '../../../../cli/src/deployments/secrets/machineSecretGrant';
@@ -147,7 +147,7 @@ describe('private installed Environment secret launch transport', () => {
 
     async function admittedTeamDelivery(mode: 'plain' | 'e2ee' = 'plain', distinctController = false, roleService?: string,
         runtimePlacement: 'host' | 'plugin' = 'host', secretValue = 'launch-trims-private-sentinel',
-        installedIdentity?: ReturnType<typeof readOrCreateInstallationIdentitySync>, captureRuntimeUse = false,
+        installedIdentity?: Awaited<ReturnType<typeof readOrCreateInstallationIdentity>>, captureRuntimeUse = false,
         additionalArtifactReaders: readonly string[] = [], signedSettings?: SignedSettingsFixture) {
         const shared = signedSettings?.shared;
         const owner = shared?.owner ?? await createEncryptionFixtureAccount(mode);
@@ -1250,7 +1250,7 @@ describe('private installed Environment secret launch transport', () => {
 
                 // The host reads this isolated on-disk identity; neither the reader nor
                 // the server transport receives a fixture identity or secret callback.
-                const installation = readOrCreateInstallationIdentitySync();
+                const installation = await readOrCreateInstallationIdentity();
                 const installationPublicKey = decodeBase64(installation.publicKey, 'base64url');
                 const installationXWingPublicKey = await xWingPublicKeyFromSeed(await readOrCreateInstallationXWingSeed(installation));
                 const [certificateFile, keyFile] = [join(homeDir, 'postgres.crt'), join(homeDir, 'postgres.key')];
@@ -1427,7 +1427,7 @@ describe('private installed Environment secret launch transport', () => {
                 environment.patch({ HAPPIER_SERVER_URL: origin });
                 reloadConfiguration();
                 await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl: origin });
-                const installedIdentity = readOrCreateInstallationIdentitySync();
+                const installedIdentity = await readOrCreateInstallationIdentity();
                 const fixture = await admittedTeamDelivery('plain', false, undefined, 'host', readRolePassword, installedIdentity);
                 const { machineId, installationId, environmentId, targetLinkId } = fixture.payload;
                 const { deploymentId } = fixture.receipt;

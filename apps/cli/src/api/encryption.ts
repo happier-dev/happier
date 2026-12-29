@@ -16,7 +16,6 @@ import {
 } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 as decodeBase64Protocol, encodeBase64 as encodeBase64Protocol } from '@happier-dev/protocol/crypto/base64';
-import { deriveBoxPublicKeyFromSeed, openBoxBundle, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import {
   parseSessionDataKeyValue,
   serializeSessionDataKeyValue,
@@ -153,28 +152,6 @@ export function getRandomBytes(size: number): Uint8Array {
   if (size === 0) return new Uint8Array(0);
   if (size < 0 || !Number.isInteger(size)) return new Uint8Array(randomBytes(size));
   return randomFillSync(new Uint8Array(size));
-}
-
-export function libsodiumPublicKeyFromSecretKey(seed: Uint8Array): Uint8Array {
-  return deriveBoxPublicKeyFromSeed(seed);
-}
-
-export function libsodiumEncryptForPublicKey(data: Uint8Array, recipientPublicKey: Uint8Array): Uint8Array {
-  return sealBoxBundle({
-    plaintext: data,
-    recipientPublicKey,
-    randomBytes: getRandomBytes,
-  });
-}
-
-export function libsodiumDecryptForSecretKey(
-  encryptedBundle: Uint8Array,
-  recipientSecretKeyOrSeed: Uint8Array
-): Uint8Array | null {
-  return openBoxBundle({
-    bundle: encryptedBundle,
-    recipientSecretKeyOrSeed,
-  });
 }
 
 /**

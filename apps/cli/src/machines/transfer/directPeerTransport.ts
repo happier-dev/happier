@@ -20,7 +20,7 @@ import {
   startFiniteTransfer,
 } from '@happier-dev/transfers/node';
 import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, isFiniteTransferRecipientPublicKeyBase64,
-  selectTransferEnvelopeFormat, type FiniteCarrierAdmission, type TransferEnvelope, type TransferEnvelopeFormat } from '@happier-dev/transfers';
+  type FiniteCarrierAdmission, type TransferEnvelope } from '@happier-dev/transfers';
 import {
   DIRECT_PEER_LOOPBACK_HOST,
   resolveDirectPeerTransferBindPort,
@@ -137,7 +137,6 @@ type FiniteDownload = Readonly<{
 type TransferLifetime = { expiresAt: number };
 
 type StoredPublishedTransfer = Readonly<{
-  requiredEnvelopeFormat: TransferEnvelopeFormat;
   transferToken: string;
   transferTokenDigest: Buffer;
   lifetime: TransferLifetime;
@@ -239,7 +238,6 @@ export function buildDirectTransferImportSessionEndpointCandidates(params: Reado
 }
 
 type StoredOnDemandScope = Readonly<{
-  requiredEnvelopeFormat: TransferEnvelopeFormat;
   finiteCarrierGrantId?: string;
   recipientPublicKeyBase64?: string;
   lifetime: TransferLifetime;
@@ -453,9 +451,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
       ? new Promise<PreparedFilesystemExportSettlement>((resolve) => { settleFilesystemExport = resolve; })
       : null;
     const lifetime: TransferLifetime = { expiresAt };
-    const requiredEnvelopeFormat = selectTransferEnvelopeFormat();
     storePublication(input.transferId, {
-      requiredEnvelopeFormat,
       transferToken,
       transferTokenDigest: hashTransferToken(transferToken),
       lifetime,
@@ -471,7 +467,6 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
 
     if (input.onDemandScope) {
       onDemandScopesByToken.set(transferToken, {
-        requiredEnvelopeFormat,
         lifetime,
         allowTransferId: input.onDemandScope.allowTransferId,
         resolvePayloadSourceOnOpen: input.onDemandScope.resolvePayloadSourceOnOpen,
@@ -581,7 +576,6 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
         return null;
       }
       scope.resolved.set(input.transferId, {
-        requiredEnvelopeFormat: scope.requiredEnvelopeFormat,
         transferToken: input.transferToken,
         transferTokenDigest: hashTransferToken(input.transferToken),
         lifetime: scope.lifetime,

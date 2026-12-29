@@ -346,11 +346,6 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         resolveOwnerSealRecipient: signal => readAccountResourceSealRecipient({ request: account.request,
             homeId: account.serverIdentityId, accountId: account.accountId, signal, assertCurrent: () => account.assertCurrent(),
             readLocalXWingPublicKey: async () => await (await account.resolveAccountEncryption(signal)).encryption?.readOwnAccountXWingPublicKey() }),
-        resolveOwnerContentPublicKey: async signal => {
-            const { encryption } = await account.resolveAccountEncryption(signal);
-            account.assertCurrent();
-            return encryption?.contentDataKey ?? null;
-        },
         resolveReviewLinkMaterial,
         rememberIssuedPublicLink: reviewLinkMaterial.remember,
         onPublicLinkIssued: async link => { await options?.onPublicLinkIssued?.(link); },

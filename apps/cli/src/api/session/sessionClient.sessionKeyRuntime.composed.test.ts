@@ -42,7 +42,7 @@ import { ApiSessionClient } from './sessionClient';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { nameSessionAfterFirstMessage } from '@/agent/executionRuns/tasks/sessionTitle';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
@@ -209,7 +209,7 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
 
     it.each(cases)('publishes once, at start, the key other people seal their Git name to, for $name', async guest => {
         const gitIdentityKeyV1 = deriveSessionGitIdentityKeyV1({ homeId: HOME_ID, sessionId: SESSION_ID,
-            installationPrivateKey: decodeBase64(readOrCreateInstallationIdentitySync().privateKey, 'base64url') });
+            installationPrivateKey: decodeBase64((await readOrCreateInstallationIdentity()).privateKey, 'base64url') });
         fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
         const { client, tuplePatches } = createGuestClient(guest, [
             { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 2 } },

@@ -83,7 +83,7 @@ import type { NativeAgentSessionRunToolBinding } from '@/agent/runtime/registry/
 import { readCurrentDaemonPluginCatalogSnapshot } from '@/plugins/daemon/currentCatalog';
 import * as sessionRpcTransport from '@/session/transport/rpc/sessionRpc';
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -211,7 +211,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
   if (!credentials) throw new Error('Missing stored snapshot Account credentials');
   // The computer is registered at its Home, so a comment names the computer it was written on.
   await updateMachineRegistration(() => ({ machineId: 'snapshot-machine' }));
-  const installation = readOrCreateInstallationIdentitySync();
+  const installation = await readOrCreateInstallationIdentity();
   // The daemon marks each runner it starts; a Review reads its comparison as that marker's Account.
   await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, happySessionId: sessionId,
     startedBy: 'daemon', cwd: home, processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,

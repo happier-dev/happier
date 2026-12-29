@@ -11,7 +11,6 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createDiscussionActionDeps } from './discussionActionDeps';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { deriveKey } from '@/utils/deriveKey';
 import { openSessionStoredContent, sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createBackgroundServiceRunnerHost } from '@/plugins/runtime/lifecycle/contributions/backgroundServices';
@@ -31,6 +30,7 @@ import { decodeDiscussionUploadMetadataV1, readBinaryUploadFrameV1, DISCUSSION_U
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { openResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { DiscussionMessageContentV1Schema, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 
 const { axiosRequest } = vi.hoisted(() => ({ axiosRequest: vi.fn() }));
 // Home HTTP is the transport boundary; the real Discussion codec and Actions run below it.
@@ -99,7 +99,7 @@ async function createBackgroundOccurrence(occurrenceId: string) {
 }
 beforeEach(async () => {
   vi.clearAllMocks();
-  ownerFingerprint = computeContentPublicKeyFingerprint(libsodiumPublicKeyFromSecretKey(
+  ownerFingerprint = computeContentPublicKeyFingerprint(deriveBoxPublicKeyFromSeed(
     await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content'])));
 });
 describe('Channels to Discussion native acceptance', () => {

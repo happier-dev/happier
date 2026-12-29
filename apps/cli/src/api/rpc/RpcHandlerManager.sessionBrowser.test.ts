@@ -5,7 +5,8 @@ import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client'
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { libsodiumEncryptForPublicKey, libsodiumPublicKeyFromSecretKey, encodeBase64 } from '@/api/encryption';
+import { deriveBoxPublicKeyFromSeed, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { getRandomBytes, encodeBase64 } from '@/api/encryption';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
@@ -24,9 +25,9 @@ it.each([
     const contentFailure = 'contentFailure' in testCase ? testCase.contentFailure : null;
     const sessionReadStarted = createDeferred<void>();
     const seed = new Uint8Array(32).fill(3);
-    const publicKey = libsodiumPublicKeyFromSecretKey(seed);
+    const publicKey = deriveBoxPublicKeyFromSeed(seed);
     const sessionKey = new Uint8Array(32).fill(9);
-    const sealedKey = libsodiumEncryptForPublicKey(sessionKey, publicKey);
+    const sealedKey = sealBoxBundle({ plaintext: sessionKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
     const bundle = new Uint8Array(sealedKey.length + 1);
     bundle.set(sealedKey, 1);
     const credentials = { token: 'owner-token', encryption: accountMode === 'plain' ? null

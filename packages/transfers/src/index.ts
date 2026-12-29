@@ -9,9 +9,7 @@ export { uploadInChunks, type ChunkUploadProgress } from './uploadInChunks.js';
 export {
     bindPreparedUploadEnvelope,
     bindTransferEnvelope,
-    selectTransferEnvelopeFormat,
     type TransferEnvelope,
-    type TransferEnvelopeFormat,
 } from './policy/transferEnvelope.js';
 export {
     createFiniteTransferEncryption,

@@ -35,7 +35,6 @@ import { artifactListResponse, artifactReadResponse, storedDocumentHeaderRow } f
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { deriveKey } from '@/utils/deriveKey';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -53,6 +52,7 @@ import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/di
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
@@ -135,7 +135,7 @@ it.each([
   const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode });
   const contentKeyFingerprint = credentials.encryption?.type === 'legacy'
     ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(computeContentPublicKeyFingerprint(
-      libsodiumPublicKeyFromSecretKey(await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content'])),
+      deriveBoxPublicKeyFromSeed(await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content'])),
     )) : null;
   const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, 'srv_fixture_home');
   const crypto = key.mode === 'plain' ? { mode: 'plain' as const, ctx: null }

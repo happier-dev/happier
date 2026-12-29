@@ -1,3 +1,4 @@
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -84,14 +85,14 @@ it.each(['runner_http_fresh_terminal_resync', 'runner_http_fresh_terminal_invent
   // Home fixtures do not own. Do not replay it into their distinct Sessions.
   const sessionId = pendingFollowup ? 'hosted-claude-pending' : 'hosted-claude';
   const home = 'https://runner-claude-follow.example';
-  const { encrypt, encodeBase64, getRandomBytes, libsodiumPublicKeyFromSecretKey } = await import('@/api/encryption');
+  const { encrypt, encodeBase64, getRandomBytes } = await import('@/api/encryption');
   const { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
   const encryptionKey = new Uint8Array(32).fill(17);
   const accountSecret = new Uint8Array(32).fill(19);
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'follow-account' })).toString('base64url')}.signature`,
     encryption: encrypted ? { type: 'legacy' as const, secret: accountSecret } : null };
   const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: encryptionKey,
-    recipientPublicKey: libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)),
+    recipientPublicKey: deriveBoxPublicKeyFromSeed(deriveAccountMachineKeyFromRecoverySecret(accountSecret)),
     randomBytes: getRandomBytes })) : null;
   const previousConfigDir = process.env.HAPPIER_CLAUDE_CONFIG_DIR;
   process.env.HAPPIER_CLAUDE_CONFIG_DIR = configDir;

@@ -12,10 +12,11 @@ import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, bui
 import { ArtifactAccessRecipientCensusResponseV1Schema, ArtifactAccessGrantRowV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactPrivateRevisionMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -28,7 +29,7 @@ it.each([{ mode: 'plain', signed: false }, { mode: 'plain', signed: true }, { mo
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
   const machineKey = new Uint8Array(32).fill(13);
   const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
-    : { type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } };
+    : { type: 'dataKey', machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey) } };
   const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, key.dataKey));

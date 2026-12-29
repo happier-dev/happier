@@ -185,6 +185,19 @@ describe('machine and Home connection Action parity', () => {
     expect(listActionSpecsForCatalogSurface({ surface: 'agent' }).map((action) => action.id)).toContain(id);
   });
 
+  it('rejects the retired HTTP acknowledgement on both Home connection actions', () => {
+    const address = 'https://home.example';
+    const requests = [
+      { id: 'homes.connect', input: { address } },
+      { id: 'homes.connect_and_focus', input: { address, clientId: 'client-1' } },
+    ] as const;
+    for (const { id, input } of requests) {
+      const schema = getActionSpec(id).inputSchema;
+      expect(schema.safeParse(input).success, id).toBe(true);
+      expect(schema.safeParse({ ...input, acceptInsecureHttp: true }).success, id).toBe(false);
+    }
+  });
+
   it('keeps certificate replacement and removal on the present client outside portable Action inputs', () => {
     for (const id of ['homes.clientCertificate.replace', 'homes.clientCertificate.remove']) {
       const spec = getActionSpec(ActionIdSchema.parse(id));

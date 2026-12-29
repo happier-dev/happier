@@ -102,7 +102,7 @@ import { prepareStoredPromotionCandidate } from './storedPromotionCandidate';
 import { projectDeploymentFailure } from './deploymentFailure';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { createResourceDataKey, openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
-import { decryptWithDataKey, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { decryptWithDataKey, encryptWithDataKey } from '@/api/encryption';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import * as persistence from '@/persistence';
@@ -168,6 +168,7 @@ import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './targets/ownServer/paths';
 import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
 import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
@@ -269,7 +270,7 @@ describe('installed deployment storage and target composition', () => {
         const receipt = createDeploymentReceiptDetailV1();
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(32).fill(23);
-        const encryption = { type: 'dataKey' as const, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) };
+        const encryption = { type: 'dataKey' as const, machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey) };
         const pairedCredentials = { token, encryption: { ...encryption, contentRoot: new Uint8Array(32).fill(19) } };
         const key = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials: pairedCredentials, mode: 'e2ee' });
         if (key.mode !== 'e2ee') throw new Error('Expected the receipt to be encrypted');

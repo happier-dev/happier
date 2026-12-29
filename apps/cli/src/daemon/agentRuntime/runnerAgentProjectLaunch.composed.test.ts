@@ -33,7 +33,7 @@ import { authorizeRunnerAgentTurnAdmission } from './runnerAgentTurnAdmission';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { decodeBase64, getRandomBytes } from '@/api/encryption';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1, sealSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { type AgentExecutionRunRuntimeContextV1,
@@ -930,7 +930,7 @@ it('names the person whose turn it is in the Git commands of a running Session A
   // The daemon admits turns of kept Sessions before it has read its computer's isolation record.
   const unread: HostAgentIsolationLaunchContext = { read: () => ({ enabled: true, status: { kind: 'unavailable', code: 'metadata_unavailable' }, workspaceRoots: [] }) };
   const sessionOnThisComputer = { homeId: 'home-identity', sessionId: 'session',
-    installationPrivateKey: decodeBase64(readOrCreateInstallationIdentitySync().privateKey, 'base64url') };
+    installationPrivateKey: decodeBase64((await readOrCreateInstallationIdentity()).privateKey, 'base64url') };
   const sealName = (messageId: string) => sealSessionGitIdentityV1({ key: deriveSessionGitIdentityKeyV1(sessionOnThisComputer), sessionId: 'session',
     accountId: 'guest', messageId, identity: { name: 'Guest "G" Person', email: 'guest@example.test' }, randomBytes: getRandomBytes })!;
   const startTurn = async (accountId: string, sealedGitIdentityV1?: string) => expect(await authorizeRunnerAgentTurnAdmission({ retainedAgent,

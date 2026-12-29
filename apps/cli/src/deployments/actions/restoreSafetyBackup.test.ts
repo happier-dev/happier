@@ -5,7 +5,7 @@ import { DeploymentBackupRunReceiptSchema } from '@happier-dev/protocol/deployme
 import { readDeploymentBackupReceiptV1 } from '@happier-dev/deployments/contracts/v1';
 import { projectDeploymentBackupFailureResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createDeploymentBackupActionForHost } from './backups';
 import { createDeploymentRestoreActionForHost } from './restore';
 
@@ -15,7 +15,7 @@ const manifest = (id: string, time: string) => ({ schemaVersion: 1 as const, env
   totalBytesProcessed: 10, totalFilesProcessed: 1 });
 
 it('offers the copy a restore saved first as a restore point, and restores exactly that copy', async () => {
-  const { installationId } = readOrCreateInstallationIdentitySync();
+  const { installationId } = await readOrCreateInstallationIdentity();
   const target = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId,
     targetLinkId: 'runtime', deploymentId: 'deployment', expectedRevision: 1 };
   const configuration = { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'folder' }, occurrenceId: 'storage',

@@ -863,13 +863,13 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             : operation === 'rollback' ? 'deployments.rollback' : 'deployments.promote';
         const { waitForPlatformDeploymentReceiptForHost } = await import('./pendingDeploy');
         const { createStablePluginEventsBroker } = await import('@/plugins/runtime/invocation/services/events');
-        const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
+        const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
         const { normalizePluginManifestV2 } = await import('@/plugins/manifest/normalize');
         const { projectLoadedPluginContributes } = await import('@/plugins/projection/registry/fullProjection');
         const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
         const vercel = await import('../../../../packages/plugins/deploy-vercel/src/index');
 
-        const installation = readOrCreateInstallationIdentitySync();
+        const installation = await readOrCreateInstallationIdentity();
         const normalizedVercel = normalizePluginManifestV2(vercel.manifest);
         const projectedRegistry = createResolvedContributionRegistry(
             projectLoadedPluginContributes({

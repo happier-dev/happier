@@ -16,9 +16,8 @@ import type { EncryptedDataKeyPurpose } from './keyDerivation.js';
 
 export type XWingBoxPurpose = EncryptedDataKeyPurpose
   | 'daemon-root' | 'requester-bootstrap' | 'machine-secret-grant' | 'workspace-sync'
-  | 'runner-launch' | 'runner-reply' | 'runner-endpoint-facts' | 'team-credential' | 'quota-broker-material'
-  | 'webhook-delivery' | 'connected-service-oauth' | 'connected-service-device-auth'
-  | 'home-directory-approval' | 'embed-options' | 'qr-token' | 'private-deployment-broker'
+  | 'runner-launch' | 'runner-endpoint-facts' | 'team-credential'
+  | 'webhook-delivery' | 'home-directory-approval' | 'qr-token' | 'private-deployment-broker'
   | 'private-provision-broker' | 'public-artifact-review-email' | 'managed-foreground-pairing';
 
 export type XWingDraft11Recipient = Readonly<{ publicKey: Uint8Array; secretKey: Uint8Array }>;

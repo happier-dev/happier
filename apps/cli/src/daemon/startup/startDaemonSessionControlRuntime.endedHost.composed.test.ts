@@ -8,7 +8,7 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '@/daemon/machine/bootstrapMachineSyncRuntime';
 import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { keepScopedSessionStoppedByPerson, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
@@ -65,7 +65,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     const home = await mkdtemp(join(tmpdir(), 'happier-ended-host-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const metadata = { ...createTestMetadata({ flavor: 'codex', happyHomeDir: home }), machineId, path: home, host: 'host' };
     // An encrypted guest's Session: this computer keeps only the start their Home signed, and can't read the Session.
     const messageAccountId = endedIsSealed ? 'guest-account' : accountId;

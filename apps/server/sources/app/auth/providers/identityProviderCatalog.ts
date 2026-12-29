@@ -1172,18 +1172,6 @@ async function resolveModuleWithReference(
     return await inReadSnapshot(async (tx) => await resolveModuleWithReferenceInTx(tx, env, id, context, purpose));
 }
 
-/** Resolves the whole provider module plus its current reference in the Home context. */
-export async function resolveProviderRuntimeById(
-    env: NodeJS.ProcessEnv,
-    id: string,
-    context: ProviderCatalogContext = HOME_PROVIDER_CONTEXT,
-    purpose: ProviderRuntimePurpose = "oauth_start",
-): Promise<ProviderRuntimeResolution<ProviderModule> | null> {
-    const resolved = await resolveModuleWithReference(env, id, context, purpose);
-    if (!resolved) return null;
-    return { provider: resolved.module, reference: resolved.reference };
-}
-
 /** Resolves the OAuth leaf of one provider instance plus the reference callers must bind. */
 export async function resolveOAuthRuntimeById(
     env: NodeJS.ProcessEnv,
@@ -1217,17 +1205,6 @@ export async function resolveIdentityRuntimeById(
     const resolved = await resolveModuleWithReference(env, id, context);
     if (!resolved?.module.identity) return null;
     return { provider: resolved.module.identity, reference: resolved.reference };
-}
-
-/** Resolves the auth-policy leaf of one provider instance plus its current reference. */
-export async function resolveAuthRuntimeById(
-    env: NodeJS.ProcessEnv,
-    id: string,
-    context: ProviderCatalogContext = HOME_PROVIDER_CONTEXT,
-): Promise<ProviderRuntimeResolution<AuthProviderResolver> | null> {
-    const resolved = await resolveModuleWithReference(env, id, context);
-    if (!resolved?.module.auth) return null;
-    return { provider: resolved.module.auth, reference: resolved.reference };
 }
 
 /**

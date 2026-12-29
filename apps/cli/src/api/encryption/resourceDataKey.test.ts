@@ -10,7 +10,6 @@ import { createResourceDataKeyRead } from './resourceDataKeyRead';
 import { createResourceDataKey, openResourceDataKey, requireOwnAccountSealRecipient } from './resourceDataKey';
 import type { AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { deriveKey } from '@/utils/deriveKey';
 import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -18,6 +17,7 @@ import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryp
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createRecoverySelectedResealHistoryReader, openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 
 describe('resource data key envelopes', () => {
   const credentials = {
@@ -127,7 +127,7 @@ describe('resource data key envelopes', () => {
 
   it('opens each independent resource key only for its actual recipient', async () => {
     const first = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee',
-      expectedContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(libsodiumPublicKeyFromSecretKey(
+      expectedContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(deriveBoxPublicKeyFromSeed(
         await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content']),
       )),
     });

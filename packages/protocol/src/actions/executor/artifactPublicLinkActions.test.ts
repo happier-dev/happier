@@ -309,12 +309,11 @@ describe('keyholding Artifact public-link Actions', () => {
     { kind: undefined, commentMode: undefined },
     { kind: 'design_preview.v1', commentMode: 'off' },
     { kind: 'design_preview.v1', commentMode: undefined },
-  ] as const)('creates and rotates inert encrypted links without owner key lookup (%j)', async ({ kind, commentMode }) => {
+  ] as const)('creates encrypted links when the host has no review recipient (%j)', async ({ kind, commentMode }) => {
     const execute = createArtifactPublicLinkActionsV1({
       read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind },
         encryptionMode: 'e2ee', dataKey: new Uint8Array(32).fill(43) }),
       randomBytes: length => new Uint8Array(length).fill(5),
-      resolveOwnerContentPublicKey: async () => { throw new Error('inert review must not request a recipient key'); },
       request: async request => {
         expect(request.body).not.toHaveProperty('reviewKeys');
         return { publicShare: { ...publicShare, commentMode: 'off' }, viewerOrigin: 'https://share.example.test' };
@@ -331,7 +330,6 @@ describe('keyholding Artifact public-link Actions', () => {
       read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1' },
         encryptionMode: 'e2ee', dataKey: new Uint8Array(32).fill(43) }),
       randomBytes: length => new Uint8Array(length).fill(5),
-      resolveOwnerContentPublicKey: async () => x25519.getPublicKey(new Uint8Array(32).fill(11)),
       resolveOwnerSealRecipient: async () => ({ kind: 'other', recipient: (await enrolledRecipient('owner', new Uint8Array(32).fill(11))).recipient }),
       resolveReviewLinkMaterial: async ({ artifactId, shareId }) => {
         expect({ artifactId, shareId }).toEqual({ artifactId: 'artifact-1', shareId: 'share-1' });
@@ -353,7 +351,6 @@ describe('keyholding Artifact public-link Actions', () => {
 
   it.each(['open', 'off'] as const)('gives an E2EE link created with comments %s a separate Discussion key held by the owner and the link fragment', async commentMode => {
     const ownerSecret = new Uint8Array(32).fill(11);
-    const ownerPublic = x25519.getPublicKey(ownerSecret);
     const enrolled = await enrolledRecipient('owner', ownerSecret);
     const requests: unknown[] = [];
     let issued: ArtifactPublicLinkIssuedV1 | undefined;
@@ -362,7 +359,6 @@ describe('keyholding Artifact public-link Actions', () => {
       read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1', title: 'Winter plan' },
         encryptionMode: 'e2ee', dataKey: new Uint8Array(32).fill(43) }),
       randomBytes: length => new Uint8Array(length).fill(++seed),
-      resolveOwnerContentPublicKey: async () => ownerPublic,
       ...(enrolled ? { resolveOwnerSealRecipient: async () => ({ kind: 'other' as const, recipient: enrolled.recipient }) } : {}),
       onPublicLinkIssued: value => { issued = value; },
       request: async request => { requests.push(request.body); return { publicShare, viewerOrigin: 'https://share.example.test' }; },

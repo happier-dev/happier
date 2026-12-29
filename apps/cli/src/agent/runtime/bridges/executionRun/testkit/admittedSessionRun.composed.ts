@@ -50,7 +50,7 @@ import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from '@/daemon/conn
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { isValidConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
 import { readStoredCredentials, writeCredentialsTokenOnly, writeDaemonState } from '@/persistence';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -414,7 +414,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   // sub-only legacy Account bearers are intentionally invalidated by its reader.
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, session: 'run-attribution-terminal' })).toString('base64url')}.signature`;
   const installationId = options?.parentRuntime || options?.installedAccountId
-    ? readOrCreateInstallationIdentitySync().installationId : 'admitted-installation';
+    ? (await readOrCreateInstallationIdentity()).installationId : 'admitted-installation';
   const attribution = { serverId: configuration.activeServerId, accountId, machineId: options?.machineId ?? 'admitted-machine', installationId };
   // Custody that names no computer owner doesn't make the computer the child's own: its Run needs a separate Agent home.
   const agentNativeHome = options ? options.agentNativeHome : source === 'protected child' && !skillsScenario;

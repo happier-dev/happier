@@ -31,7 +31,7 @@ import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/se
 import { SocketRpcWorkflowProjectFilesCopyOperandV1Schema } from '@happier-dev/protocol/socketRpc';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createScheduledProjectWorkspaceCopy } from '@/daemon/workflows/copyScheduledProjectWorkspace';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -310,8 +310,8 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       reloadConfiguration();
       plugins = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
         controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
-      const receiver = readOrCreateInstallationIdentitySync();
-      const source = readOrCreateInstallationIdentitySync(join(directory, 'source-installation.json'));
+      const receiver = await readOrCreateInstallationIdentity();
+      const source = await readOrCreateInstallationIdentity(join(directory, 'source-installation.json'));
       const receiverXWing = await readInstallationXWingPublicKey(receiver);
       const sourceRecipient = { machineId: 'machine-source', installationId: source.installationId,
         installationPublicKey: source.publicKey, installationXWingPublicKey: await readInstallationXWingPublicKey(

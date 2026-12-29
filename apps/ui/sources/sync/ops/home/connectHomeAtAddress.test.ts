@@ -1245,7 +1245,7 @@ describe('connectHomeAtAddress', () => {
         await TokenStorage.setCredentialsForServerUrl(oldUrl, { serverId: homeIdentity }, { token: 'saved-action-token' });
         const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
         expect(await createMachineConnectionActionDeps().homeConnect?.({
-            address: enteredUrl, acceptCanonicalUrl: true, acceptInsecureHttp: true,
+            address: enteredUrl, acceptCanonicalUrl: true,
         }, { surface: 'ui' })).toEqual({ kind: 'declined' });
         expect(boundary.fetch.mock.calls.some(([, init]) => new Headers(init?.headers).has('Authorization'))).toBe(false);
         expect(profiles.getServerProfileById(existing.id)).toEqual(existing);
@@ -1461,7 +1461,7 @@ describe('connectHomeAtAddress', () => {
             if (failure === 'identity_mismatch') {
                 const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
                 expect(await createMachineConnectionActionDeps().homeConnect?.({
-                    address: enteredUrl, acceptCanonicalUrl: true, acceptInsecureHttp: true,
+                    address: enteredUrl, acceptCanonicalUrl: true,
                 }, { surface: 'ui' })).toMatchObject({ kind: 'declined' });
             }
         }

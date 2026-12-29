@@ -5,7 +5,7 @@ import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { encodeBase64, encryptLegacy, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { encodeBase64, encryptLegacy, encryptWithDataKey } from '@/api/encryption';
 import * as encryptionApi from '@/api/encryption';
 import { createSessionListResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { evaluateFollowRulePreviewV1, type FollowRulePreviewCandidateV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRulePreviewV1';
@@ -13,6 +13,7 @@ import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/lis
 import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { SESSION_LIST_PREVIEW_MESSAGE_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { readCliSessionListOrganizationAssignmentsV1 } from '@/cli/output/session/sessionListFilterFacts';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -149,7 +150,7 @@ describe('listSessions', () => {
   it('lists readable Sessions beside ones sealed to an Account content root this Machine never received', async () => {
     const machineKey = new Uint8Array(32).fill(7);
     const paired = { token: 'paired-before-content-root',
-      encryption: { type: 'dataKey' as const, publicKey: libsodiumPublicKeyFromSecretKey(machineKey), machineKey } };
+      encryption: { type: 'dataKey' as const, publicKey: deriveBoxPublicKeyFromSeed(machineKey), machineKey } };
     const dataKey = new Uint8Array(32).fill(9);
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(11));
     const boxEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session', dataKey, randomBytes,

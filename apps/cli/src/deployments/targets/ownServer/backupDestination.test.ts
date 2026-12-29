@@ -30,7 +30,7 @@ import { createOwnServerDatabaseUsernameReaderForHost, createPrepareDeploymentBa
 import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
 import { createDeploymentBackupActionForHost } from '@/deployments/actions/backups';
 import { createDeploymentRestoreActionForHost } from '@/deployments/actions/restore';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import * as identityStore from '@/daemon/identity/store';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -39,7 +39,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAd
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { getRandomBytes, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { getRandomBytes } from '@/api/encryption';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { consumeDeploymentExecEnvForHost } from '@/deployments/secrets/deploymentExecEnvPort';
@@ -299,7 +299,7 @@ it.each(['first-party', 'external'] as const)('prepares selected sources through
                     resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
             });
             try {
-                const identity = readOrCreateInstallationIdentitySync();
+                const identity = await readOrCreateInstallationIdentity();
                 const cases = [
                     { reason: 'backup_required', invocation: targetActionInvocations, config: configuration.config,
                         descriptorMissing: true },

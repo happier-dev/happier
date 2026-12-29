@@ -354,7 +354,6 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
   }>>) => Promise<T>;
   request: (request: ArtifactPublicLinkRequestV1) => Promise<unknown>;
   randomBytes: (length: number) => Uint8Array;
-  resolveOwnerContentPublicKey?: (signal?: AbortSignal) => Promise<Uint8Array | null>;
   resolveOwnerSealRecipient?: (signal?: AbortSignal) => Promise<AdmittedAccountSealRecipient>;
   /** An answering host may already hold this exact fragment in its current share view. */
   resolveReviewLinkMaterial?: (link: Readonly<{ artifactId: string; shareId: string }>, signal?: AbortSignal) =>

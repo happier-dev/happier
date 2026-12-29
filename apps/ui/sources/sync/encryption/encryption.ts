@@ -25,7 +25,7 @@ import { SessionEncryption } from "./sessionEncryption";
 import { areMachineEncryptionContextInputsEqual, MachineEncryption } from "./machineEncryption";
 import { encodeBase64, decodeBase64 } from "@/encryption/base64";
 import sodium, { type LibsodiumKeyPair } from '@/encryption/libsodium.lib';
-import { decryptBox, encryptBox } from "@/encryption/libsodium";
+import { decryptBox } from "@/encryption/libsodium";
 import { randomUUID } from '@/platform/randomUUID';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
