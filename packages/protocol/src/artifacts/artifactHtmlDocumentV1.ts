@@ -331,9 +331,11 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     let scriptNonce: string | undefined;
     // The import map already carries every file. A page module imports that copy: its own data: address would
     // put a large script in the document twice, and run it twice when another module imports it.
-    const moduleSource = element.tagName === 'script' && element.namespaceURI === 'http://www.w3.org/1999/xhtml'
-      && attr(element, 'type')?.trim().toLowerCase() === 'module' ? attr(element, 'src') : undefined;
-    const modulePath = moduleSource === undefined ? null : resolvePath(moduleSource, bundle.entrypoint);
+    const scriptSource = element.tagName === 'script' && element.namespaceURI === 'http://www.w3.org/1999/xhtml'
+      ? attr(element, 'src') : undefined;
+    // A page works without a picture but not without its script, so a missing script refuses the page.
+    const scriptPath = scriptSource === undefined ? null : resolvePath(scriptSource, bundle.entrypoint);
+    const modulePath = attr(element, 'type')?.trim().toLowerCase() === 'module' ? scriptPath : null;
     const importedModule = modulePath !== null && JAVASCRIPT_MIMES.has(bundle.files[modulePath].mime.toLowerCase())
       ? virtualUrl(modulePath) : undefined;
     if (generatedNonce !== undefined) {
@@ -342,10 +344,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
       element.attrs = element.attrs.filter(attribute => attribute.name !== 'nonce');
       // SVG scripts do not use HTML's src attribute, and data: classic scripts
       // lack the server response's nosniff boundary. Preserve both decisions.
-      const source = element.tagName === 'script' && element.namespaceURI === 'http://www.w3.org/1999/xhtml'
-        ? attr(element, 'src') : undefined;
-      const path = source === undefined ? null : resolvePath(source, bundle.entrypoint);
-      if (path !== null && JAVASCRIPT_MIMES.has(bundle.files[path].mime.toLowerCase())) scriptNonce = generatedNonce;
+      if (scriptPath !== null && JAVASCRIPT_MIMES.has(bundle.files[scriptPath].mime.toLowerCase())) scriptNonce = generatedNonce;
     }
     if (importedModule !== undefined) element.attrs = element.attrs.filter(attribute => attribute.name !== 'src');
     for (const attribute of element.attrs) {

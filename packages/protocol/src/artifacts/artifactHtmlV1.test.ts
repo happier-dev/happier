@@ -114,6 +114,11 @@ describe('Artifact HTML bundle V1', () => {
     expect(() => buildArtifactHtmlDocumentV1(input, { refuseMissingAssets: true })).toThrow('missing.png');
   });
 
+  it.each(['', ' type="module"'])('refuses a page whose script%s is missing', type => {
+    const input = artifactHtmlBundleFromBodyV1(`<h1>Trip</h1><script${type} src="main.js"></script>`);
+    expect(() => buildArtifactHtmlDocumentV1(input)).toThrow('main.js');
+  });
+
   it('carries a page module once: the entry script imports the copy local reads use', () => {
     const input = artifactHtmlBundleFromBodyV1('<script type="module" src="assets/app.js"></script>');
     const contentBase64 = encodeBase64(new TextEncoder().encode('export const start = () => document.title = "Studio"; start();'));
