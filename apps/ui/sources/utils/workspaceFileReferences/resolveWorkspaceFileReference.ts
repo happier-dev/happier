@@ -262,9 +262,9 @@ function resolveMarkdownLocalReference(input: WorkspaceMarkdownReferenceInput): 
         const contained = resolvePathRelativeToRoot({ path: candidate, root });
         joined = contained === null ? `${rootPrefix}${candidate.replace(/^\/+/, '')}` : candidate;
     } else {
-        const source = resolveWorkspaceFileReference({ url: input.sourceFilePath, workspacePath: root });
+        const source = resolveWorkspaceFilePath({ path: input.sourceFilePath, workspacePath: root });
         if (!source) return null;
-        const directory = source.filePath.includes('/') ? source.filePath.slice(0, source.filePath.lastIndexOf('/')) : '';
+        const directory = source.slice(0, Math.max(0, source.lastIndexOf('/')));
         joined = `${rootPrefix}${directory ? `${directory}/` : ''}${candidate}`;
     }
     const normalized = normalizeAbsoluteLocalPath(joined);

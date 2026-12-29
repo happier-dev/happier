@@ -12,6 +12,15 @@ describe('workspace Markdown references', () => {
     it.each(['../../private.png', '..%2f..%2fprivate.png', 'file:///work/private.png', 'javascript:alert(1)', 'javascript&#58;alert(1)', 'data&colon;text/html,hello', '//remote.test/pixel.png'])('blocks %s', destination => {
         expect(resolveWorkspaceMarkdownImage({ ...context, destination })).toEqual({ kind: 'blocked' });
     });
+    it('preserves escaped hashes in filenames and recognizes a separate authored line anchor', () => {
+        const source = { ...context, sourceFilePath: 'docs#draft/guide.md' };
+        expect(resolveWorkspaceMarkdownImage({ ...source, destination: 'screen%23night.png#preview' }))
+            .toEqual({ kind: 'workspace', path: 'docs#draft/screen#night.png' });
+        expect(resolveWorkspaceFileReference({ ...context, url: 'file:///work/repo/spec%23L5.txt#L12' }))
+            .toMatchObject({ filePath: 'spec#L5.txt', line: 12 });
+        expect(resolveWorkspaceFileReference({ ...context, url: 'notes%23L5' })).toEqual({ filePath: 'notes#L5' });
+    });
+
     it('keeps HTTP remote, including loopback, and never turns data into a workspace read', () => {
         expect(resolveWorkspaceMarkdownImage({ ...context, destination: 'http://localhost/a.png' })).toEqual({ kind: 'remote', url: 'http://localhost/a.png' });
         expect(resolveWorkspaceMarkdownImage({ ...context, destination: 'data:image/png;base64,YQ==' })).toEqual({ kind: 'blocked' });

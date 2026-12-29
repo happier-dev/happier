@@ -144,7 +144,7 @@ export async function workspaceReadFile(
             }
             const read = await downloadDaemonWorkspaceFileToBase64({ ...route, serverId: context.serverId,
                 ...(target.kind === 'managed' ? { workspace: target.workspace } : {}),
-                path, maxBytes: wholeFile ? undefined : maxBytes, signal: context.signal,
+                path, maxBytes: wholeFile ? undefined : maxBytes, knownSizeBytes: sizeBytes, signal: context.signal,
                 callAdmittedAction: bindAdmittedWorkspaceTransfer(target, context),
             });
             return read.ok ? { success: true, content: read.contentBase64 }

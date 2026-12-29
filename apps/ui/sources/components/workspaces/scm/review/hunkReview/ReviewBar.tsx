@@ -79,12 +79,12 @@ export function ReviewBar(props: ReviewBarProps) {
           {props.complete.title ?? t('hunkReview.fileReviewed')}
         </Text>
       )}
-      {nextFileName && props.complete.onNextFile ? (
+      {props.complete.onNextFile ? (
         <RoundButton
           testID="review-bar-next-file"
           size="normal"
           title={t('hunkReview.nextFile')}
-          accessibilityHint={nextFileName}
+          accessibilityHint={nextFileName ?? undefined}
           onPress={props.complete.onNextFile}
         />
       ) : null}

@@ -274,6 +274,7 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
     agentRootPath?: string | null;
     path: string;
     maxBytes?: number;
+    knownSizeBytes?: number | null;
     workspace?: WorkspaceStatFileRequestV2['workspace'];
     signal?: AbortSignal | null;
     callAdmittedAction?: Parameters<typeof downloadBulkPayloadViaDirectExportToDestination>[0]['callAdmittedAction'];
@@ -283,33 +284,37 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
     try {
     account = await captureFilesystemTransferAccountScope(params.serverId, params.signal);
     account.assertCurrent();
-    const statClient = createWorkspaceFileTransferRpcCaller({
-        machineId: params.machineId,
-        serverId: account.serverId,
-        accountId: account.accountId,
-    });
     const absolutePath = resolveAbsoluteWorkspacePath({ rootPath: params.rootPath, agentRootPath: params.agentRootPath, requestPath: params.path });
-    const stat = await statClient.call<WorkspaceStatFileResponse, WorkspaceStatFileRequest>({
-        request: params.workspace ? { workspace: params.workspace, file: { path: absolutePath } }
-            : { rootPath: params.rootPath, path: absolutePath },
-        machineMethod: RPC_METHODS.STAT_FILE,
-        signal: account.signal,
-    });
-    account.assertCurrent();
-    if (stat.success !== true) {
-        return { ok: false, error: stat.error, ...(stat.errorCode ? { errorCode: stat.errorCode } : {}) };
-    }
-    if (!stat.exists) {
-        return { ok: false, error: 'File does not exist', errorCode: 'file_not_found' };
-    }
-    if (stat.kind && stat.kind !== 'file') {
-        return { ok: false, error: 'Path is not a file', errorCode: 'not_a_file' };
-    }
-    if (typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0) {
-        return { ok: false, error: 'Unable to resolve file size', errorCode: 'file_size_unavailable' };
+    let sizeBytes = params.knownSizeBytes;
+    if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes < 0) {
+        const statClient = createWorkspaceFileTransferRpcCaller({
+            machineId: params.machineId,
+            serverId: account.serverId,
+            accountId: account.accountId,
+        });
+        const stat = await statClient.call<WorkspaceStatFileResponse, WorkspaceStatFileRequest>({
+            request: params.workspace ? { workspace: params.workspace, file: { path: absolutePath } }
+                : { rootPath: params.rootPath, path: absolutePath },
+            machineMethod: RPC_METHODS.STAT_FILE,
+            signal: account.signal,
+        });
+        account.assertCurrent();
+        if (stat.success !== true) {
+            return { ok: false, error: stat.error, ...(stat.errorCode ? { errorCode: stat.errorCode } : {}) };
+        }
+        if (!stat.exists) {
+            return { ok: false, error: 'File does not exist', errorCode: 'file_not_found' };
+        }
+        if (stat.kind && stat.kind !== 'file') {
+            return { ok: false, error: 'Path is not a file', errorCode: 'not_a_file' };
+        }
+        if (typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0) {
+            return { ok: false, error: 'Unable to resolve file size', errorCode: 'file_size_unavailable' };
+        }
+        sizeBytes = stat.sizeBytes;
     }
 
-    const fileSizeBytes = Math.floor(stat.sizeBytes);
+    const fileSizeBytes = Math.floor(sizeBytes);
     if (params.maxBytes !== undefined && fileSizeBytes > params.maxBytes) {
         return {
             ok: false,

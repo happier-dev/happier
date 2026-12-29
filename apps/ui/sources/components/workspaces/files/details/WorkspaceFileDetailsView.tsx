@@ -808,7 +808,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     });
 
     // This file's own change row and the checkout's facts; never the whole changed-file list (QA-BREADTH B3).
-    const { snapshot: scmSnapshot, fetchedAt: scmFetchedAt, entry: fileEntry, entryKnown: fileEntryKnown } =
+    const { snapshot: scmSnapshot, fetchedAt: scmFetchedAt, entry: fileEntry, entryKnown: fileEntryKnown, loadNextChangedPath } =
         useWorkspaceScmFileSnapshot(scope, filePath, isActive && !evidenceOnly);
     const commitSelectionPaths = useWorkspaceScmCommitSelectionPaths(scope);
     const commitSelectionPatches = useWorkspaceScmCommitSelectionPatches(scope);
@@ -939,6 +939,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         : EMPTY_WORKSPACE_FILE_VIEWER_MATCHES,
     [canOpenPathViewer, fileEntry?.stats.isBinary, filePath, viewerCandidates]);
     const readForEdit = fileView.mode === 'edit' && !evidenceOnly;
+    const clearPreviewSlice = React.useCallback(() => patchFileView({ previewSlice: undefined }), [patchFileView]);
     const { fileContent, diffContent, isLoading, isDiffLoading, error, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge, refreshAll, readFileForSave, publishSavedFile } = useWorkspaceFileDetailsLoading({
         scope, filePath, diffMode,
         accountId: editorAccountScope?.accountId ?? null,
@@ -947,6 +948,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         isBinaryContent: fileEntry?.stats.isBinary,
         fileHasIncludedDelta: fileEntry?.hasIncludedDelta,
         previewSlice: fileView.previewSlice,
+        onCompletePreview: clearPreviewSlice,
         readForEdit,
         readAsText: builtinViewer === 'text',
         maxImagePreviewBytes: typeof filesImagePreviewMaxBytes === 'number' ? filesImagePreviewMaxBytes : null,
@@ -1500,6 +1502,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         workspaceRefId: props.workspaceRefId,
         getAskTargetContext,
         changedPaths,
+        loadNextChangedPath,
     });
     const share = useFilePageSharing({
         scope, filePath, accountScope: editorAccountScope, sessionId, fileRootPath: props.initialView?.rootPath,

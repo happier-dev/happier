@@ -89,7 +89,7 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
     const textReadable = input.readAsText === true || isTextReadableFileViewerKind(viewer.kind);
     const readForEdit = input.readForEdit === true && !input.readAsText && textReadable;
     const previewSlice = readForEdit ? undefined : input.previewSlice;
-    const includeDiff = input.readAsText !== true && input.includeDiff !== false && textReadable && !previewSlice && !input.reuseFile?.fileContent.partial;
+    const includeDiff = input.readAsText !== true && input.includeDiff !== false && textReadable && !input.reuseFile?.fileContent.partial;
     // A saved file can be refreshed before the next SCM snapshot advances.
     if (input.forceRefresh && !includeDiff) {
         invalidateWorkspaceUnifiedDiffPath({ scope: input.scope, path: input.filePath });
@@ -254,6 +254,14 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
     let diffError: string | null = null;
     const diffTask = (async () => {
         if (!includeDiff) return;
+        if (previewSlice) {
+            const result = await loadFile();
+            if (input.signal?.aborted) return;
+            if (result.error || result.fileContent?.isBinary !== false || result.fileContent.partial) {
+                if (input.forceRefresh) invalidateWorkspaceUnifiedDiffPath({ scope: input.scope, path: input.filePath });
+                return;
+            }
+        }
         try {
             const response = await fetchWorkspaceUnifiedDiffForPath({
                 scope: input.scope,

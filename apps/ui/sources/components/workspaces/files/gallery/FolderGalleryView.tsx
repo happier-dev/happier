@@ -174,8 +174,16 @@ export function FolderGalleryView(props: FolderGalleryViewProps) {
     );
   const inset = props.presentation === 'pane' ? paneInset : theme.space.s20;
 
+  const listingError = failure ? (
+    <RepositoryTreeRootErrorState
+      error={failure.errorCode ?? failure.error}
+      onRetry={loadMore ?? refresh}
+      machineName={props.machineName ?? null}
+      workspaceScope={props.scope}
+    />
+  ) : null;
   const foot =
-    incomplete || otherFiles.length > 0 ? (
+    listingError || incomplete || otherFiles.length > 0 ? (
       <>
         {otherFiles.length > 0 ? (
           <GalleryFootLine
@@ -192,7 +200,7 @@ export function FolderGalleryView(props: FolderGalleryViewProps) {
             }}
           />
         ) : null}
-        {incomplete ? (
+        {listingError ?? (incomplete ? (
           <GalleryFootLine
             icon="info"
             testID="gallery-truncated"
@@ -211,7 +219,7 @@ export function FolderGalleryView(props: FolderGalleryViewProps) {
                 : null
             }
           />
-        ) : null}
+        ) : null)}
       </>
     ) : null;
 
@@ -235,12 +243,7 @@ export function FolderGalleryView(props: FolderGalleryViewProps) {
       ) : failedEmpty ? (
         <View style={styles.fill}>
           {header}
-          <RepositoryTreeRootErrorState
-            error={failure.errorCode ?? failure.error}
-            onRetry={refresh}
-            machineName={props.machineName ?? null}
-            workspaceScope={props.scope}
-          />
+          {listingError}
         </View>
       ) : (
         <GalleryGrid

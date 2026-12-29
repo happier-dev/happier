@@ -37,6 +37,21 @@ it('transfers all editor bytes above both the preview and inline limits', async 
     });
 });
 
+it('reuses the preview size observation and enforces the limit on the prepared file', async () => {
+    vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
+    const bytes = new TextEncoder().encode('abcdefghijklm\n');
+    harness = await createWorkspaceFileDownloadHarness({ bytes, downloadChunkSizeBytes: 3 });
+
+    await expect(workspaceReadFile(harness.scope, 'large.txt', { maxBytes: 20, knownSizeBytes: bytes.length })).resolves.toMatchObject({
+        success: true, content: Buffer.from(bytes).toString('base64'),
+    });
+    expect(harness.rpcRequests.filter(request => request.method === RPC_METHODS.STAT_FILE)).toHaveLength(0);
+
+    await expect(workspaceReadFile(harness.scope, 'large.txt', { maxBytes: 10, knownSizeBytes: 8 })).resolves.toMatchObject({
+        success: false,
+    });
+});
+
 it('carries the managed checkout into both the full download and the guarded upload', async () => {
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
     const bytes = new TextEncoder().encode('abcdefghijklm\n');

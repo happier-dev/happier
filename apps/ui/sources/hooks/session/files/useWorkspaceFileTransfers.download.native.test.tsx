@@ -153,6 +153,16 @@ describe('workspace file native download actions through the prepared carrier', 
         expect(transfers.api().downloadState.status).toBe('done');
     });
 
+    it('keeps the successful save receipt when Android cache removal fails', async () => {
+        (await fs).deleteFile.mockImplementationOnce(() => { throw new Error('Cache deletion failed'); });
+        const transfers = await renderTransfers();
+        await act(async () => {
+            await expect(transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).resolves.toEqual({ ok: true });
+        });
+        expect(actions.saveFile).toHaveBeenCalledOnce();
+        expect(transfers.api().downloadState).toMatchObject({ status: 'done', completion: 'confirmed' });
+    });
+
     it.each(['open', 'share'] as const)('offers %s through the native action and retains the readable granted cache file', async action => {
         const transfers = await renderTransfers();
         await act(async () => { expect(await transfers.api().startDownload({ path: 'recording.mp4', asZip: false, action })).toEqual({ ok: true }); });
@@ -175,9 +185,9 @@ describe('workspace file native download actions through the prepared carrier', 
         (await fs).deleteFile.mockImplementationOnce(() => { throw new Error('Cache deletion failed'); });
         const transfers = await renderTransfers();
         await act(async () => {
-            await expect(transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('Cache deletion failed') });
+            await expect(transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).resolves.toMatchObject({ ok: false, canceled: true });
         });
-        expect(transfers.api().downloadState).toEqual({ status: 'error', error: expect.stringContaining('Cache deletion failed'), reason: 'other' });
+        expect(transfers.api().downloadState).toEqual({ status: 'canceled' });
         await act(async () => {
             expect(await transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).toEqual({ ok: true });
         });

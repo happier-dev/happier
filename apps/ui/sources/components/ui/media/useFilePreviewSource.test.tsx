@@ -90,6 +90,18 @@ vi.mock('expo-file-system', () => ({
 
 vi.mock('expo-image', () => ({ Image: (props: object) => React.createElement('DecodedImage', props) }));
 
+const readPosterFrame = vi.hoisted(() => vi.fn());
+vi.mock('@/components/workspaces/files/file/videoFrameAccess', () => ({
+    withVideoFrameSource: (_uri: string, read: (controls: { readFrame: typeof readPosterFrame }) => unknown) =>
+        Promise.resolve().then(() => read({ readFrame: readPosterFrame })),
+}));
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({
+        original: await importOriginal<Record<string, unknown>>(), renderItems: true,
+    }).module;
+});
+
 describe('useFilePreviewSource', () => {
     let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
     let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
@@ -680,6 +692,38 @@ describe('useFilePreviewSource', () => {
         expect(transfer.prepares).toHaveLength(1);
         await joined.unmount();
         await first.unmount();
+    });
+
+    it.each([true, false])('settles a gallery video tile after its platform decoder answers (supported: %s)', async (supported) => {
+        const { GalleryGrid } = await import('@/components/workspaces/files/gallery/GalleryGrid');
+        const { classifyGalleryFile, groupGalleryMedia } = await import('@/hooks/workspaces/files/gallery/galleryModel');
+        const { HappierUiEnvironmentProvider, projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
+        const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
+        const name = supported ? 'good-clip.mp4' : 'unsupported-clip.mp4';
+        transfer.setPayload(Uint8Array.of(1, 2, 3, 4), name);
+        readPosterFrame.mockReset();
+        if (supported) readPosterFrame.mockResolvedValue({ uri: 'data:image/png;base64,still', durationSeconds: 2 });
+        else readPosterFrame.mockRejectedValue(new DOMException('Unsupported video', 'NotSupportedError'));
+        const item = classifyGalleryFile({ name, path: name, sizeBytes: 4, modifiedMs: 1 }, fixture.scope, 'folder')!;
+        const { sections } = groupGalleryMedia([item]);
+        const environment = projectHappierUiEnvironment(createSurfaceContextFixture());
+        const open = vi.fn();
+        const screen = await fixture.render(<HappierUiEnvironmentProvider environment={environment}>
+            <GalleryGrid folders={[]} sections={sections} loading={false} stale={false} insetPx={12}
+                onOpenItem={open} />
+        </HappierUiEnvironmentProvider>);
+        try {
+            const grid = screen.findAll(node => typeof node.props.onLayout === 'function')[0]!;
+            await act(async () => grid.props.onLayout({ nativeEvent: { layout: { width: 340, height: 800, x: 0, y: 0 } } }));
+            await vi.waitFor(() => expect(readPosterFrame).toHaveBeenCalledOnce());
+            if (supported) {
+                await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON())).toContain('data:image/png;base64,still'));
+            } else {
+                await vi.waitFor(() => expect(screen.findAll(node => node.props.children === name).length).toBeGreaterThan(0));
+            }
+            await act(async () => screen.pressByTestId(`gallery-tile-${name}`));
+            expect(open).toHaveBeenCalledWith(0);
+        } finally { await screen.unmount(); }
     });
 
     it('does not take ownership of pre-materialized URIs', async () => {

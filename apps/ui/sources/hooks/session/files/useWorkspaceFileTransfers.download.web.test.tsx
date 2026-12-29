@@ -338,7 +338,7 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
         expect(click).not.toHaveBeenCalled();
     });
 
-    it('does not publish a browser download when unmounted while OPFS materializes the completed file', async () => {
+    it.each(['cancel', 'unmount'] as const)('does not publish a browser download after %s while OPFS materializes the completed file', async (withdrawal) => {
         const fileRequested = createDeferred<void>();
         const materializedFile = createDeferred<File>();
         const diskFile = new File([new Uint8Array([1, 2, 3, 4])], 'report.txt');
@@ -371,12 +371,14 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
         expect(getFile).toHaveBeenCalledTimes(1);
         expect(harness.rpcRequests.some(request => request.method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE)).toBe(true);
 
-        await hook.unmount();
+        if (withdrawal === 'unmount') await hook.unmount();
         await act(async () => {
+            if (withdrawal === 'cancel') hook.getCurrent().cancelDownload();
             materializedFile.resolve(diskFile);
             await expect(pending).resolves.toEqual({ ok: false, error: 'Download canceled', canceled: true });
         });
 
+        if (withdrawal === 'cancel') expect(hook.getCurrent().downloadState).toEqual({ status: 'canceled' });
         expect(removeEntry).toHaveBeenCalledTimes(1);
         expect(createObjectURL).not.toHaveBeenCalled();
         expect(appendChild).not.toHaveBeenCalled();

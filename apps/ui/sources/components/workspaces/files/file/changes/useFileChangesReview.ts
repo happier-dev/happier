@@ -64,6 +64,7 @@ export type FileChangesReviewParams = Readonly<{
   getAskTargetContext?: () => AskSelectionTargetContext;
   /** Uncommitted: the checkout's changed files in review order, so a reviewed file can lead to the next. */
   changedPaths?: readonly string[];
+  loadNextChangedPath?: () => Promise<string | null>;
   hasUnsavedEdits?: () => boolean;
   onReplacedUnsavedEdits?: () => void;
   rollbackAddress?: SessionAddress | null;
@@ -216,6 +217,7 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
     discardDisabledReason,
     undo: undoAvailable ? undo : undefined,
     onReviewAction: retireUndo,
+    loadNextFile: live ? params.loadNextChangedPath : undefined,
     onNavigate: (cursor) => {
       if (cursor.path === reviewPath) return;
       const rootPath = reviewRoot;

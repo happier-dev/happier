@@ -160,7 +160,7 @@ export const SearchResultsList = React.memo(({
             entityItem={workspaceScope && accountScope?.serverId === workspaceScope.serverId
                 ? buildRepositoryFileDragItem({ scope: accountScope, workspace: workspaceScope,
                     entryKind: file.fileType === 'folder' ? 'directory' : 'file',
-                    path: resolveMachineAbsolutePath({ rootPath: workspaceScope.rootPath, requestPath: file.fullPath }) }) : null}>
+                    path: resolveMachineAbsolutePath({ rootPath: workspaceScope.rootPath, requestPath: file.fullPath, pathKind: 'workspace_entry' }) }) : null}>
         {actions => (
         <Item
             onLongPress={actions.openMenu}

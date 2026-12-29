@@ -183,7 +183,7 @@ export function buildHunkReviewNavigation(files: readonly HunkReviewFile[], mark
 }
 
 export function moveHunkReviewCursor(navigation: ReturnType<typeof buildHunkReviewNavigation>, cursor: HunkReviewCursor | null,
-    direction: 1 | -1, fileOnly = false): HunkReviewCursor | null {
+    direction: 1 | -1, fileOnly = false, wrap = true): HunkReviewCursor | null {
     const order = fileOnly ? navigation.all : navigation.changes;
     const ordered = order.files;
     if (ordered.length === 0) return null;
@@ -214,13 +214,17 @@ export function moveHunkReviewCursor(navigation: ReturnType<typeof buildHunkRevi
             if (rank < fileIndex || (direction === 1 && rank === fileIndex)) low = middle + 1;
             else high = middle;
         }
-        const openIndex = ((direction === 1 ? low : low - 1) + order.openRanks.length) % order.openRanks.length;
+        const nextOpenIndex = direction === 1 ? low : low - 1;
+        if (!wrap && (nextOpenIndex < 0 || nextOpenIndex >= order.openRanks.length)) return null;
+        const openIndex = (nextOpenIndex + order.openRanks.length) % order.openRanks.length;
         const candidateRank = order.openRanks[openIndex]!;
         const candidate = ordered[candidateRank]!;
         const candidateIndex = navigation.indexById.get(candidate.path)!;
         return { path: candidate.path, key: (direction === 1 ? order.firstOpenKeys : order.lastOpenKeys)[candidateIndex] ?? null };
     }
-    const next = ordered[(fileIndex + direction + ordered.length) % ordered.length]!;
+    const nextIndex = fileIndex + direction;
+    if (!wrap && (nextIndex < 0 || nextIndex >= ordered.length)) return null;
+    const next = ordered[(nextIndex + ordered.length) % ordered.length]!;
     return { path: next.path, key: next.keys[direction === 1 ? 0 : next.keys.length - 1] ?? null };
 }
 

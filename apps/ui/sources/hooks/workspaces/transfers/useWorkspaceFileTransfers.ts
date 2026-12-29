@@ -23,6 +23,7 @@ import { createPlatformDownloadFileSink } from '@/sync/runtime/files/platformDow
 import { resolveWebDownloadMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
 import { recoverStagedUpload } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
+import { log } from '@/log';
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { WorkspaceFileUploadFinalizeResponse } from '@/sync/domains/transfers/runtime/transferRuntime/families/workspaceFileTransfers';
 import { desktopHostKind, invokeDesktopHost } from '@/utils/platform/desktopHost';
@@ -755,7 +756,10 @@ export function useWorkspaceFileTransfers(params: Readonly<{
             setCurrentDownloadState(prev => prev.status === 'downloading' ? { ...prev, cancelable: false } : prev);
         };
 
-        let failureMessage: string | null = null;
+        const canceled = (): WorkspaceTransferResult => {
+            setCurrentDownloadState({ status: 'canceled' });
+            return { ok: false, error: 'Download canceled', canceled: true };
+        };
         let keepNativeSink = false;
         const nativeSinkRef: { current: NativeDownloadSink | null } = { current: null };
         const cleanupNativeSinkOnce = async () => {
@@ -764,7 +768,10 @@ export function useWorkspaceFileTransfers(params: Readonly<{
             }
             const sink = nativeSinkRef.current;
             nativeSinkRef.current = null;
-            await sink.cleanup();
+            await sink.cleanup().catch(error => {
+                // The native cache sink already reports its own cleanup failure.
+                if (desktopOpening) log.log(`Failed to clean up download: ${error instanceof Error ? error.message : String(error)}`);
+            });
         };
         const webSinkRef: { current: WebDownloadFileSink | null } = { current: null };
         let webSinkCleanupScheduled = false;
@@ -783,7 +790,6 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                 : prev);
         };
 
-        let cleanupOverride: WorkspaceTransferResult | null = null;
         const download = (async (): Promise<WorkspaceTransferResult> => {
             try {
                 const source = resolveWorkspaceFileDownloadSource({ workspaceScope: stableWorkspaceScope,
@@ -796,8 +802,7 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                         isCurrent: () => isCurrentDownload() && !controller.signal.aborted,
                         onHandoff: beginNativeHandoff });
                     if (result === 'canceled') {
-                        setCurrentDownloadState({ status: 'canceled' });
-                        return { ok: false, error: 'Download canceled', canceled: true };
+                        return canceled();
                     }
                     setCurrentDownloadState({ status: 'done', name: content.fileName, totalBytes: content.bytes.byteLength, completion: 'unobservable' });
                     return { ok: true };
@@ -877,33 +882,24 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                         onProgress: updateProgress,
                     });
                 } catch (error) {
-                    await cleanupNativeSinkOnce();
-                    await cleanupWebSinkOnce();
                     const message = error instanceof Error ? error.message : t('errors.operationFailed');
-                    failureMessage = message;
                     if (controller.signal.aborted) {
-                        setCurrentDownloadState({ status: 'canceled' });
-                        return { ok: false, error: 'Download canceled', canceled: true };
+                        return canceled();
                     }
                     setCurrentDownloadState(downloadFailure(message, { thrown: error }));
                     return { ok: false, error: message };
                 }
 
                 if (!res.ok) {
-                    await cleanupNativeSinkOnce();
-                    await cleanupWebSinkOnce();
                     if (controller.signal.aborted) {
-                        setCurrentDownloadState({ status: 'canceled' });
-                        return { ok: false, error: 'Download canceled', canceled: true };
+                        return canceled();
                     }
                     setCurrentDownloadState(downloadFailure(res.error, res));
                     return { ok: false, error: res.error };
                 }
 
                 if (!isCurrentDownload() || controller.signal.aborted) {
-                    await cleanupNativeSinkOnce();
-                    await cleanupWebSinkOnce();
-                    return { ok: false, error: 'Download canceled', canceled: true };
+                    return canceled();
                 }
 
                 let completion: DownloadCompletion = 'unobservable';
@@ -914,8 +910,7 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                     }
                     const file = await webSinkRef.current.getFile();
                     if (!isCurrentDownload() || controller.signal.aborted) {
-                        await cleanupWebSinkOnce();
-                        return { ok: false, error: 'Download canceled', canceled: true };
+                        return canceled();
                     }
                     if (opensTab) {
                         const shown = await openWebFileInTab(file, tabMimeType);
@@ -940,23 +935,19 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                             onHandoff: beginNativeHandoff,
                         });
                         if (shared.status === 'canceled') {
-                            setCurrentDownloadState({ status: 'canceled' });
-                            return { ok: false, error: 'Download canceled', canceled: true };
+                            return canceled();
                         }
                         if (shared.status === 'unavailable') throw new Error(t('files.fileSharingUnavailable'));
                         keepNativeSink = shared.retainCacheFile;
                         completion = shared.completion;
                     }
-                    if (!keepNativeSink) await cleanupNativeSinkOnce();
                 } else {
                     setCurrentDownloadState(downloadFailure('Download sink unavailable'));
                     return { ok: false, error: 'Download sink unavailable' };
                 }
 
                 if (controller.signal.aborted && operation.cancelable) {
-                    if (!keepNativeSink) await cleanupNativeSinkOnce();
-                    setCurrentDownloadState({ status: 'canceled' });
-                    return { ok: false, error: 'Download canceled', canceled: true };
+                    return canceled();
                 }
 
                 setCurrentDownloadState((prev) => prev.status === 'downloading'
@@ -964,42 +955,20 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                     : prev);
                 return { ok: true };
             } catch (error) {
-                let message = error instanceof Error ? error.message : t('errors.operationFailed');
-                try {
-                    await cleanupNativeSinkOnce();
-                } catch (cleanupError) {
-                    message += `; ${t('files.fileCleanupFailed')}: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
-                }
-                failureMessage = message;
+                if (controller.signal.aborted && operation.cancelable) return canceled();
+                const message = error instanceof Error ? error.message : t('errors.operationFailed');
                 setCurrentDownloadState(downloadFailure(message, { thrown: error }));
                 return { ok: false, error: message };
             }
         })();
         return download.finally(async () => {
-            let cleanupResult: WorkspaceTransferResult | null = null;
             try {
                 if (!keepNativeSink) await cleanupNativeSinkOnce();
-                if (useWebSink && !webSinkCleanupScheduled) {
-                    await cleanupWebSinkOnce();
-                }
-            } catch (error) {
-                const cleanupMessage = error instanceof Error ? error.message : t('files.fileCleanupFailed');
-                const message = failureMessage
-                    ? `${failureMessage}; ${t('files.fileCleanupFailed')}: ${cleanupMessage}`
-                    : cleanupMessage;
-                setCurrentDownloadState(downloadFailure(message, { thrown: error }));
-                cleanupResult = { ok: false, error: message };
+                if (useWebSink && !webSinkCleanupScheduled) await cleanupWebSinkOnce();
             } finally {
                 if (downloadOperationRef.current === operation) downloadOperationRef.current = null;
             }
-            cleanupOverride = cleanupResult;
-        }).then(
-            result => cleanupOverride ?? result,
-            (error: unknown) => {
-                if (cleanupOverride) return cleanupOverride;
-                throw error;
-            },
-        );
+        });
     }, [stableWorkspaceScope]);
 
     return React.useMemo(() => ({

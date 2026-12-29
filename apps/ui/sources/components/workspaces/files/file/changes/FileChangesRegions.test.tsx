@@ -150,7 +150,7 @@ describe('FileChangesBody on a phone (P5 RV1)', () => {
     }
   });
 
-  it('keeps the third change when the first swipe after Next crosses into it', async () => {
+  it.each([null, 'Computer unavailable'])('uses the owner’s Keep availability on the phone bar (%s)', async (unavailableReason) => {
     const patch = '@@ -1,5 +1,5 @@\n-one\n+ONE\n a\n-two\n+TWO\n b\n-three\n+THREE\n';
     const filePath = 'a.ts';
     const root = '/repo';
@@ -174,7 +174,7 @@ describe('FileChangesBody on a phone (P5 RV1)', () => {
       const [kept, setKept] = React.useState<readonly string[]>([]);
       controller = useHunkReviewController({
         source: { kind: 'live', root }, path: filePath, unifiedDiff: patch, host: null, serverId: null,
-        marks: { record: { ...record, reviewedChangeKeys: [...kept] }, pending: false, unavailableReason: null,
+        marks: { record: { ...record, reviewedChangeKeys: [...kept] }, pending: false, unavailableReason,
           setReviewed: noop, clear: noop, setReviewedKeys: (keys, reviewed) => {
             setKept(current => reviewed ? [...current, ...keys] : current.filter(key => !keys.includes(key)));
           } },
@@ -217,6 +217,11 @@ describe('FileChangesBody on a phone (P5 RV1)', () => {
       top[2] = 170;
       await act(async () => surfaces!.onScroll!());
       const shownChange = screen.findByType(ReviewBar).props.current;
+      if (unavailableReason) {
+        expect(hostsWith(screen, 'review-bar-keep').some(button => button.props.accessibilityState?.disabled)).toBe(true);
+        expect(renderedHunks.map(hunk => controller!.hunks.stateOf!(hunk))).toEqual(['open', 'open', 'open']);
+        return;
+      }
       await screen.pressByTestIdAsync('review-bar-keep');
       expect({ shownChange, marks: renderedHunks.map(hunk => controller!.hunks.stateOf!(hunk)) })
         .toEqual({ shownChange: 3, marks: ['open', 'open', 'kept'] });

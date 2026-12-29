@@ -54,7 +54,7 @@ export function FileChangesStrip(
       ? {
           filesLeft: strip.fileCountsKnown ? strip.filesLeft : 0,
           nextFileName: strip.nextFile ? baseName(strip.nextFile) : null,
-          onNextFile: strip.nextFile ? review.controller.nextFile : undefined,
+          onNextFile: strip.nextFile || strip.canLoadNextFile ? review.controller.nextFile : undefined,
         }
       : null;
   return (
@@ -169,6 +169,7 @@ export function FileChangesBody(
           onPrevious={review.controller.previous}
           onNext={review.controller.next}
           onKeep={review.controller.keepCurrentAndAdvance}
+          keepDisabledReason={review.controller.keepDisabledReason}
           // A kept current change reads "Kept" (pressing it lets go, as on the row); a Review's change, "Mark reviewed".
           keepLabel={presentDiffHunkKeep(review.hunks, Boolean(review.controller.currentHunk
             && review.hunks.stateOf?.(review.controller.currentHunk) === 'kept')).title}
@@ -181,7 +182,7 @@ export function FileChangesBody(
                   nextFileName: strip.nextFile
                     ? baseName(strip.nextFile)
                     : null,
-                  onNextFile: strip.nextFile
+                  onNextFile: strip.nextFile || strip.canLoadNextFile
                     ? review.controller.nextFile
                     : undefined,
                 }

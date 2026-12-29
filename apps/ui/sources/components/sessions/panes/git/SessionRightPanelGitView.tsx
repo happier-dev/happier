@@ -404,8 +404,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     });
 
     const publishBranch = React.useCallback(async () => {
-        if (await publishBranchAction()) await refreshGitPane();
-    }, [publishBranchAction, refreshGitPane]);
+        if (await publishBranchAction()) await discoverPullRequest();
+    }, [publishBranchAction, discoverPullRequest]);
 
     // What the remote allows right now (capability, policy and preflight); the header resolver picks from it.
     const remoteActions = React.useMemo(() => {

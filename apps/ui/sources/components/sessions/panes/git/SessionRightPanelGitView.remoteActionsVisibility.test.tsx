@@ -329,13 +329,19 @@ describe('SessionRightPanelGitView (remote action visibility)', () => {
         }
     });
 
-    it('offers Publish when the repository has a remote but no tracking branch', async () => {
+    it('reconciles SCM status once when Publish leaves the PR unchanged', async () => {
         snapshot = { ...snapshot, branch: { ...snapshot.branch, upstream: null, ahead: 0 } };
         const screen = await renderHeader();
-        expect(screen.findHostByTestId('session-git-header-action:publish')).not.toBeNull();
-        await screen.pressByTestIdAsync('session-git-header-action:publish');
-        await flushHookEffects({ cycles: 3, turns: 3 });
-        expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_REMOTE_PUBLISH)).toBe(true);
+        try {
+            expect(screen.findHostByTestId('session-git-header-action:publish')).not.toBeNull();
+            await screen.pressByTestIdAsync('session-git-header-action:publish');
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            const published = rpc.mock.calls.findIndex(([method]) => method === RPC_METHODS.SCM_REMOTE_PUBLISH);
+            expect(published).toBeGreaterThanOrEqual(0);
+            expect(rpc.mock.calls.slice(published + 1).filter(([method]) => method === RPC_METHODS.SCM_STATUS_SNAPSHOT)).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('shows Fetch progress after its menu closes while the Machine has yet to reply', async () => {

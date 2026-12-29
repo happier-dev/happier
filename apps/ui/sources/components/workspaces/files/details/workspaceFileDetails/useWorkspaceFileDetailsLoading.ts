@@ -6,20 +6,21 @@ import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceSc
 import { describeOversizeTextPreview, refreshWorkspaceFileDetails, type WorkspaceFileDetailsFileContent } from './refreshWorkspaceFileDetails';
 import { publishSavedWorkspaceFileDetails, reconcileWorkspaceFileDetails, type SavedWorkspaceFileDetails } from './reconcileWorkspaceFileDetails';
 
-type Input = Omit<Parameters<typeof refreshWorkspaceFileDetails>[0], 'scope' | 'signal'> & { scope: Parameters<typeof refreshWorkspaceFileDetails>[0]['scope'] | null } & Readonly<{ accountId?: string | null; isActive: boolean; refreshFingerprint: string }>;
+type Input = Omit<Parameters<typeof refreshWorkspaceFileDetails>[0], 'scope' | 'signal'> & { scope: Parameters<typeof refreshWorkspaceFileDetails>[0]['scope'] | null } & Readonly<{ accountId?: string | null; isActive: boolean; refreshFingerprint: string; onCompletePreview?: () => void }>;
 
 /** Owns retained details state and publication for the currently active request. */
 export function useWorkspaceFileDetailsLoading(input: Input) {
     const { scope, filePath, diffMode, fileEntryKind, filePreviousPath, fileHasIncludedDelta, isBinaryContent,
-        maxImagePreviewBytes, previewSlice, readAsText, readForEdit, includeDiff, includeFile, snapshotSignature, isActive, refreshFingerprint } = input;
+        maxImagePreviewBytes, previewSlice, readAsText, readForEdit, includeDiff, includeFile, snapshotSignature, isActive, refreshFingerprint, onCompletePreview } = input;
     // Explicit callers own their captured Account; only legacy unscoped callers may capture the matching active Home.
     const accountId = input.accountId === undefined
         ? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), scope?.serverId ?? null)?.accountId ?? null
         : input.accountId;
-    const wantsDiff = includeDiff !== false && (!previewSlice || readForEdit === true) && !readAsText;
+    const wantsDiff = includeDiff !== false && !readAsText;
+    const loadsDiffImmediately = wantsDiff && (!previewSlice || readForEdit === true);
     const [fileContent, setFileContent] = React.useState<WorkspaceFileDetailsFileContent | null>(null);
     const [diffContent, setDiffContent] = React.useState<string | null>(null);
-    const [isDiffLoading, setIsDiffLoading] = React.useState(wantsDiff);
+    const [isDiffLoading, setIsDiffLoading] = React.useState(loadsDiffImmediately);
     const [isLoading, setIsLoading] = React.useState(true);
     const [failure, setFailure] = React.useState<Readonly<{ message: string; code?: string }> | null>(null);
     const [fileWriteSupported, setFileWriteSupported] = React.useState(true);
@@ -54,16 +55,21 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
         reusableFile.current = null;
         request.current = null;
     }
+    const fileFacts = JSON.stringify([resourceKey, snapshotSignature, refreshFingerprint, maxImagePreviewBytes, isBinaryContent, readForEdit === true]);
+    const fileKey = JSON.stringify([fileFacts, previewSlice]);
     const diffResourceKey = JSON.stringify([resourceKey, diffMode, previewSlice]);
     const [diffResource, setDiffResource] = React.useState(diffResourceKey);
     if (diffResource !== diffResourceKey) {
         setDiffResource(diffResourceKey);
-        setDiffContent(null);
-        setIsDiffLoading(wantsDiff);
-        publication.current = { ...publication.current, diffContent: null };
-        request.current = null;
+        // Clearing a settled preview keeps the bytes and patch just published by that read.
+        if (previewSlice || reusableFile.current?.key !== fileKey || reusableFile.current.diffMode !== diffMode || !reusableFile.current.diffFresh) {
+            setDiffContent(null);
+            setIsDiffLoading(loadsDiffImmediately);
+            publication.current = { ...publication.current, diffContent: null };
+            request.current = null;
+        }
     }
-    const fileKey = JSON.stringify([resourceKey, snapshotSignature, refreshFingerprint, maxImagePreviewBytes, isBinaryContent, previewSlice, readForEdit === true]);
+
     const refreshAll = React.useCallback(async (options?: Readonly<{ background?: boolean; allowFileReuse?: boolean }>) => {
         if (!isActive || !scope) return;
         if (options?.allowFileReuse && includeFile === true && reusableFile.current?.key === fileKey
@@ -75,7 +81,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
         transferAbort.current = abort;
         const current = {};
         request.current = current;
-        setIsDiffLoading(wantsDiff);
+        setIsDiffLoading(loadsDiffImmediately);
         const heldFile = publication.current.fileContent;
         const loadingEditorText = readForEdit && (!heldFile || heldFile.partial);
         if (loadingEditorText || !hydrated.current || (!heldFile && !publication.current.diffContent)) setIsLoading(true);
@@ -97,8 +103,10 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
                 },
             });
             if (request.current !== current) return;
+            const completePreview = Boolean(onCompletePreview && previewSlice && !readForEdit && !result.error
+                && result.fileContent?.isBinary === false && !result.fileContent.partial);
             if (!result.error && result.fileContent) {
-                reusableFile.current = { key: fileKey, diffMode, includeDiff, diffFresh: true, value: { fileContent: result.fileContent, fileWriteSupported: result.fileWriteSupported, tooLarge: result.tooLarge } };
+                reusableFile.current = { key: completePreview ? JSON.stringify([fileFacts, undefined]) : fileKey, diffMode, includeDiff, diffFresh: true, value: { fileContent: result.fileContent, fileWriteSupported: result.fileWriteSupported, tooLarge: result.tooLarge } };
             }
             if (result.error) reusableFile.current = null;
             const nextContent = result.fileContent ?? (includeFile === false && reusableFile.current?.key === fileKey
@@ -114,6 +122,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
             setIsDiffLoading(false);
             hydrated.current = true;
             setIsLoading(false);
+            if (completePreview) onCompletePreview?.();
         } catch (err) {
             if (request.current !== current) return;
             reusableFile.current = null;
@@ -126,7 +135,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
             setStaleSince(next.staleSince);
             setIsLoading(false);
         }
-    }, [scope, filePath, diffMode, fileEntryKind, filePreviousPath, fileHasIncludedDelta, isBinaryContent, maxImagePreviewBytes, previewSlice, readAsText, readForEdit, includeDiff, wantsDiff, includeFile, snapshotSignature, isActive, fileKey]);
+    }, [scope, filePath, diffMode, fileEntryKind, filePreviousPath, fileHasIncludedDelta, isBinaryContent, maxImagePreviewBytes, previewSlice, readAsText, readForEdit, includeDiff, wantsDiff, loadsDiffImmediately, includeFile, snapshotSignature, isActive, fileFacts, fileKey, onCompletePreview]);
     const readFileForSave = React.useCallback(async () => {
         if (activeResource.current !== resourceKey) return null;
         // Restored drafts have a byte hash, not serialization metadata. Reuse this

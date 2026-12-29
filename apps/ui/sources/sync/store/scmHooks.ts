@@ -14,6 +14,7 @@ import { resolveSessionScmScopeFromState } from './domains/managedSessionScmScop
 import type { StorageState } from './types';
 import { readScmSnapshotCounts, retainScmEntriesDemand, type ScmEntriesDemandSlot } from '@/scm/refresh/scmEntriesDemand';
 import { scmStatusSync } from '@/scm/scmStatusSync';
+import { selectScmChangedPaths } from '@/scm/scmStatusFiles';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
@@ -245,8 +246,29 @@ export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, pa
         });
         return () => { live = false; };
     }, [needsRow, presented, requestKey, path]);
+    const loadNextChangedPath = React.useCallback(async () => {
+        const current = scopeRef.current;
+        if (!current) return null;
+        const read = () => getStorage().getState().getWorkspaceScmSnapshot(current);
+        const initial = read();
+        if (!initial || initial.detail) return null;
+        const held = new Set(selectScmChangedPaths(initial));
+        let cursor = initial.entriesPage?.nextCursor;
+        while (cursor != null && await scmStatusSync.loadWorkspaceEntries(current, FILE_ROW_ENTRIES_PAGE_SIZE)) {
+            const next = read();
+            if (!next || next.detail) return null;
+            const path = selectScmChangedPaths(next).find(candidate => !held.has(candidate));
+            if (path) return path;
+            // A direct lookup can already hold a row that belongs to this page.
+            const nextCursor = next.entriesPage?.nextCursor;
+            if (nextCursor === cursor) break;
+            cursor = nextCursor;
+        }
+        return null;
+    }, []);
     // A summary can report a newer content revision while the list still supplies the file row.
-    return { snapshot, fetchedAt: latest?.fetchedAt, entry, entryKnown: entry !== null || complete || knownAbsent };
+    return { snapshot, fetchedAt: latest?.fetchedAt, entry, entryKnown: entry !== null || complete || knownAbsent,
+        loadNextChangedPath: active && presented && snapshot?.entriesPage?.nextCursor != null ? loadNextChangedPath : undefined };
 }
 
 /** Counts, branch and repository facts of a workspace (headers, Checkouts): no list demand. */

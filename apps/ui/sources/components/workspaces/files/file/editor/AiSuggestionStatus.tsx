@@ -19,7 +19,7 @@ export function resolveAiSuggestionFooterState(
 ): AiSuggestionFooterState {
     if (snapshot.reason === 'excluded' || snapshot.reason === 'language_disabled') return 'off';
     if (snapshot.status === 'off') return settings.enabled ? null : 'off';
-    if (snapshot.status !== 'unavailable') return null;
+    if (snapshot.status !== 'unavailable' || snapshot.reason === 'transport_failed') return null;
     if (snapshot.reason === 'signed_out' || snapshot.reason === 'account_unavailable') return 'signed_out';
     return snapshot.reason === 'rate_limited' ? 'rate_limited' : 'model_unavailable';
 }

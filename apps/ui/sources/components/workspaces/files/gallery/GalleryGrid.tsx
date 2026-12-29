@@ -108,27 +108,20 @@ function loadVideoPoster(uri: string): Promise<VideoPoster | null> {
 }
 
 /** The video's first frame and its length, decoded once per URI and reused across virtualized remounts. */
-function useVideoPoster(uri: string | null): VideoPoster | null {
-  const cached = uri ? videoPosterCache.get(uri) ?? null : null;
-  const [poster, setPoster] = React.useState<VideoPoster | null>(cached);
+function useVideoPoster(uri: string | null): VideoPoster | null | undefined {
+  const cached = uri ? videoPosterCache.get(uri) : undefined;
+  const [decoded, setDecoded] = React.useState<{ source: string; poster: VideoPoster | null }>();
   React.useEffect(() => {
-    if (!uri) return;
-    const hit = readCachedVideoPoster(uri);
-    if (hit) {
-      setPoster((current) => (current === hit ? current : hit));
-      return;
-    }
+    if (!uri || readCachedVideoPoster(uri)) return;
     let active = true;
-    void loadVideoPoster(uri).then((loaded) => {
-      if (!active || !loaded) return;
-      setPoster((current) => (current === loaded ? current : loaded));
+    void loadVideoPoster(uri).then((poster) => {
+      if (active) setDecoded({ source: uri, poster });
     });
     return () => {
       active = false;
     };
   }, [uri]);
-  if (cached) return cached;
-  return poster?.source === uri ? poster : null;
+  return cached ?? (decoded && decoded.source === uri ? decoded.poster : undefined);
 }
 
 /** Row-local selection store: toggling one tile notifies only the previous and next tile, never the whole list. */
@@ -239,7 +232,7 @@ const GalleryTile = React.memo(function GalleryTile(
   );
   const poster = useVideoPoster(video && preview.status === 'loaded' ? preview.uri : null);
   const pictureUri = video ? poster?.uri ?? null : preview.status === 'loaded' ? preview.uri : null;
-  const pending = preview.status === 'loading' || (video && preview.status === 'loaded' && poster === null);
+  const pending = preview.status === 'loading' || (video && preview.status === 'loaded' && poster === undefined);
   return (
     <HappierMediaTile
       sizePx={props.sizePx}

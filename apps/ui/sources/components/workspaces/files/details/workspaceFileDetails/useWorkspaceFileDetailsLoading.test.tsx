@@ -379,6 +379,36 @@ it('uses the selected slice in read identity and never reuses head bytes for tai
     expect(workspaceFileDetailsActionBoundary.read).toHaveBeenCalledTimes(2);
     await act(async () => { tree.unmount(); });
 });
+it('loads the Changes patch after a selected preview shrinks to a complete file', async () => {
+    transport.previewMaxBytes = 10;
+    let disk = 'first line\nlast line\n';
+    transport.stat.mockImplementation(() => ({ success: true, exists: true, sizeBytes: Buffer.byteLength(disk) }));
+    workspaceFileDetailsActionBoundary.read.mockImplementation((request: { payload: { offset?: number; length?: number } }) => {
+        const bytes = Buffer.from(disk);
+        const offset = request.payload.offset ?? 0;
+        const end = offset + (request.payload.length ?? bytes.length);
+        return { success: true, content: bytes.subarray(offset, end).toString('base64'), sizeBytes: bytes.length, eof: end >= bytes.length };
+    });
+    function SlicePreview() {
+        const [slice, setSlice] = React.useState<'tail' | undefined>('tail');
+        const clearSlice = React.useCallback(() => setSlice(undefined), []);
+        return <Harness {...input} includeFile previewSlice={slice} onCompletePreview={clearSlice} />;
+    }
+    let tree!: renderer.ReactTestRenderer;
+    try {
+        await act(async () => { tree = renderer.create(<SlicePreview />); });
+        expect(current.fileContent?.partial?.slice).toBe('tail');
+        expect(current.diffContent).toBeNull();
+
+        disk = 'short\n';
+        await act(async () => { await current.refreshAll(); });
+        expect(current.fileContent?.content).toBe(disk);
+        expect(current.fileContent?.partial).toBeUndefined();
+        expect(current.diffContent).toBe(patch('new'));
+        expect(transport.diff).toHaveBeenCalledOnce();
+    } finally { await act(async () => { tree?.unmount(); }); }
+});
+
 it('keeps a failed preview upgrade read-only, then saves and reopens against the hash of the whole file', async () => {
     transport.previewMaxBytes = 10;
     let disk = 'first line\nlast line\n';

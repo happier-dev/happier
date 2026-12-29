@@ -119,19 +119,21 @@ export function ReviewStrip<T extends string>(props: ReviewStripProps<T>) {
     ) : null;
   }
 
-  const nextFile = props.complete?.nextFileName && props.complete.onNextFile ? (
+  const nextFile = props.complete?.onNextFile ? (
     <View style={styles.next}>
-      <Text
-        variant="meta"
-        numberOfLines={1}
-        style={{ color: theme.colors.text.secondary, flexShrink: 0 }}
-      >
-        {t('hunkReview.nextFile')}
-      </Text>
+      {props.complete.nextFileName ? (
+        <Text
+          variant="meta"
+          numberOfLines={1}
+          style={{ color: theme.colors.text.secondary, flexShrink: 0 }}
+        >
+          {t('hunkReview.nextFile')}
+        </Text>
+      ) : null}
       <View style={styles.nextName}>
         <TextLinkButton
           testID="review-strip-next-file"
-          label={props.complete.nextFileName}
+          label={props.complete.nextFileName ?? t('hunkReview.nextFile')}
           onPress={props.complete.onNextFile}
         />
       </View>
