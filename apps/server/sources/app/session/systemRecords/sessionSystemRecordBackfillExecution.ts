@@ -119,7 +119,8 @@ export async function runSessionSystemRecordFinalContractBackfill(params: Readon
         provider: params.provider,
         ...(params.databaseUrl ? { databaseUrl: params.databaseUrl } : {}),
         pageSize: args.pageSize,
-        timeBudgetMs: args.timeBudgetMs,
+        // An upgrade waits for all records. Stopping part way would only fail it.
+        timeBudgetMs: Number.POSITIVE_INFINITY,
         signal: params.signal ?? new AbortController().signal,
     });
     if (
