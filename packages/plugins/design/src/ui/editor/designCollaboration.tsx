@@ -1439,13 +1439,13 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-pin span.agent{background:var(--dce-base);color:var(--dce-text);box-shadow:inset 0 0 0 1px var(--dce-border)}
 .dce-thread{width:340px;max-width:calc(100% - 16px);border-radius:16px;display:flex;flex-direction:column;overflow:hidden}
 .dce-thread.sheet{width:100%;max-width:none;min-height:0;border-radius:0;overflow-y:auto}
-.dce-thread.sheet>*{flex:none}
+.dce-thread>:not(.msgs),.dce-thread.sheet>*{flex:none}
 .dce-thread.sheet .msgs{max-height:none;overflow:visible}
 .dce-thread .th{display:flex;align-items:center;gap:6px;padding:8px 8px 4px 14px}
 .dce-thread .th .sp{flex:1}
 .dce-thread .where{display:inline-flex;align-items:center;gap:6px;min-width:0;height:24px;font-size:var(--dce-meta-size);font-weight:var(--dce-medium);color:var(--dce-text2)}
 .dce-thread .where svg{color:var(--dce-text3)}
-.dce-thread .msgs{display:flex;flex-direction:column;gap:14px;padding:8px 16px 12px;max-height:320px;overflow-y:auto}
+.dce-thread .msgs{display:flex;flex-direction:column;gap:14px;padding:8px 16px 12px;min-height:0;max-height:320px;overflow-y:auto}
 .dce-thread .msg{display:flex;gap:10px}
 .dce-thread .who{display:flex;align-items:center;gap:6px}
 .dce-thread .who b{font-size:var(--dce-label-size);font-weight:var(--dce-semi)}

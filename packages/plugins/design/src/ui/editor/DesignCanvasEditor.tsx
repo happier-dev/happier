@@ -1734,6 +1734,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     nodeId: thread.nodeId,
     position: (at: { x: number; y: number }) => setThread(current => current === thread ? { ...current, at } : current),
   } : null;
+  const threadTop = thread?.at ? `max(8px, min(${thread.at.y}px, calc(100% - 440px)))` : '16px';
   const threadPopover = thread && (thread.threadId === null || openedThread) ? (
     <DesignCommentPopover
       key={thread.composerKey}
@@ -1745,7 +1746,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       where={openedThread?.where ?? threadWhere}
       // Anchored beside its pin, kept inside the canvas; on a phone it is the bottom sheet's body.
       placement={chrome === 'touch' ? 'sheet' : 'anchored'}
-      style={chrome === 'touch' ? {} : thread.at ? { left: `max(8px, min(${thread.at.x + 12}px, calc(100% - 348px)))`, top: `max(8px, min(${thread.at.y}px, calc(100% - 440px)))` } : { right: 16, top: 16 }}
+      style={chrome === 'touch' ? {} : {
+        ...(thread.at ? { left: `max(8px, min(${thread.at.x + 12}px, calc(100% - 348px)))` } : { right: 16 }),
+        top: threadTop,
+        maxHeight: `calc(100% - ${threadTop} - 8px)`,
+      }}
       {...(askThreadAgent ? { tell: { inSession: props.tellsThisSession === true } } : {})}
       canComment={Boolean(commentOnThread)}
       expressionHost={props.expressionHost}
