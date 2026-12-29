@@ -291,7 +291,7 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   resolveRequesterFolder?: ResolveWorkflowRequesterFolder;
   copyScheduledProjectFiles?: CopyScheduledProjectFiles;
   /** Files from the preset which supplied this Run's computer, when the claim can open them. */
-  presetClaim?: Readonly<{ readProjectFiles?: () => Promise<SessionProjectFilesV1 | undefined> }>;
+  presetClaim?: Readonly<{ projectFiles?: SessionProjectFilesV1 }>;
   /** This computer made the directory because the start named no folder. */
   withoutFolder?: boolean;
   env?: NodeJS.ProcessEnv;
@@ -303,16 +303,7 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
 }>): Promise<WorkflowProjectWorkspaceAdmission> {
   let projectTarget = input.projectTarget;
   const requested = projectTarget.sessionPlacement;
-  let inheritedProjectFiles: SessionProjectFilesV1 | undefined;
-  if (requested?.kind === 'preset' && requested.projectFiles === undefined) {
-    try {
-      inheritedProjectFiles = await input.presetClaim?.readProjectFiles?.();
-    } catch {
-      input.signal?.throwIfAborted();
-      // Older claims can open their authored directory without access to the preset's private defaults.
-    }
-  }
-  const { projectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(requested, inheritedProjectFiles);
+  const { projectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(requested, input.presetClaim?.projectFiles);
   // A preset start that named no folder has nothing to copy, whatever the preset's own default is.
   const withoutProject = requested?.kind === 'preset' && input.presetClaim !== undefined && !projectFilesSource
     && requested.projectFiles?.kind !== 'copy_once';

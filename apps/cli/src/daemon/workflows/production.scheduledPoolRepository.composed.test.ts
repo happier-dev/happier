@@ -43,7 +43,7 @@ const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-11111
 let releaseHome = () => {};
 
 /** One enrolled computer of a Machine Pool, claiming the Runs that a guest's schedule or event trigger starts. */
-async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'event'; choice?: object; guestAccounts?: readonly string[]; forgeAccepts?: string; refuse?: string }>) {
+async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'event' | 'preset'; choice?: object; guestAccounts?: readonly string[]; forgeAccepts?: string; refuse?: string }>) {
   const root = await realpath(await createTempDir('scheduled-pool-repository-'));
   onTestFinished(() => removeTempDir(root));
   const homeFolder = join(root, 'home');
@@ -91,13 +91,21 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
   const actions = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] } });
   const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
 
+  const directPreset = input.startedBy === 'preset';
+  const childId = randomUUID();
+  const readParentMarker = { kind: 'code' as const, id: 'same-folder', input: [], code: `
+    const { copyFile } = await import('node:fs/promises');
+    await copyFile('first-step.txt', 'second-step.txt');
+    return { outcome: 'continue' };
+  ` };
+
   return { forge, usedByOwner, usedByGuest, home, homeFolder, tick: async (occurredAt: number) => {
     const runId = randomUUID();
     const event = { v: 1, kind: 'pluginEvent', eventRef: { pluginId: 'com.acme.github', localId: 'issue-opened-v1' },
       sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurrenceId: `issue-${occurredAt}`, occurredAt,
       payload: { action: 'opened', issue: { number: 42 } } } as const;
     const byEvent = input.startedBy === 'event';
-    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, occurredAt,
+    const cause = AutomationRunCauseSchema.parse(directPreset ? { kind: 'manual', invokedAt: occurredAt } : { kind: 'trigger', triggerId, triggerRevision: 1, occurredAt,
       ...(byEvent ? { triggerKind: 'pluginEvent', evidence: { eventRef: event.eventRef, sourceSelectorId: event.sourceSelectorId } }
         : { triggerKind: 'schedule', evidence: { scheduledFor: occurredAt } }),
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: byEvent ? event : { v: 1, kind: 'schedule', scheduledFor: occurredAt } }) });
@@ -115,7 +123,11 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
         isAcceptedAuthorizationCurrent: async () => true,
         resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
         resolveMaterializationHost: async ({ runId, workDepth, directory }) => ({
-          effects: { resolveTargetAvailability: async () => true },
+          effects: {
+            resolveTargetAvailability: async () => true,
+            ...(directPreset ? { readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId
+              ? { sourceKey: childId, definition: { version: 1, inputs: [], blocks: [readParentMarker] } } : null } : {}),
+          },
           admitLeaf: async (leaf, facts) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, {
             caller: { kind: 'originless', runId, runDepth: workDepth }, baseline: { machineId, directory },
             ledSubtreeSessionIds: [], roles: {}, workDepthLimit: 4, callerPermissionCeiling: facts.permissionCeiling }),
@@ -137,19 +149,18 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
         ...(byEvent ? { automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: event }) } : {}),
         definitionEnvelope: JSON.stringify({ t: 'plain', v: {
           executionTarget: { kind: 'session' },
-          workspace: { directory: '~', sessionPlacement: { kind: 'pool', homeId, poolId: '64c30260-70d7-4144-9065-e6adead71f0f',
-            projectFiles: { kind: 'git_clone', source: RUN_REPOSITORY.source, branch, ...input.choice } } },
+          workspace: { directory: '~', sessionPlacement: {
+            ...(directPreset ? { kind: 'preset', homeId, presetId: 'repository-preset' }
+              : { kind: 'pool', homeId, poolId: '64c30260-70d7-4144-9065-e6adead71f0f' }),
+            projectFiles: { kind: 'git_clone', source: RUN_REPOSITORY.source, branch, ...input.choice },
+          } },
           inlineDefinition: { version: 1, inputs: [], blocks: [
             { kind: 'code', id: 'read-marker', input: [], code: `
               const { copyFile } = await import('node:fs/promises');
               await copyFile('sentinel.txt', 'first-step.txt');
               return { outcome: 'continue' };
             ` },
-            { kind: 'code', id: 'same-folder', input: [], code: `
-              const { copyFile } = await import('node:fs/promises');
-              await copyFile('first-step.txt', 'second-step.txt');
-              return { outcome: 'continue' };
-            ` },
+            directPreset ? { kind: 'workflow', id: 'child-workflow', workflowRef: childId, input: {} } : readParentMarker,
           ] },
         } }) });
       const envelope = storage.acceptedEnvelope();
@@ -216,4 +227,18 @@ describe.skipIf(process.platform === 'win32').each(['schedule', 'event'] as cons
     expect(refused.rows).toEqual([]);
     expect(computer.usedByOwner).toEqual([]);
   });
+});
+
+it.skipIf(process.platform === 'win32')('shares the direct Preset repository between Code and its child Workflow', { timeout: 120_000 }, async () => {
+  const computer = await createPoolComputer({ startedBy: 'preset' });
+  const run = await computer.tick(1_000);
+
+  expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ state: 'succeeded' });
+  const directory = run.target!.project.directory;
+  await expect(readFile(join(directory, 'second-step.txt'), 'utf8')).resolves.toBe('selected branch\n');
+  expect(run.target).toMatchObject({
+    projectFiles: { kind: 'none' },
+    sessionPlacement: { kind: 'machine', projectFiles: { kind: 'none' } },
+  });
+  expect(computer.usedByOwner).toEqual([]);
 });

@@ -10,7 +10,7 @@ import {
 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import { isResolvedSessionProjectFilesV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deserializeUsageCostUsd, remainingUsageCostUsd, subtractUsageMoney, usageMoneyFromNumber, usageMoneyToNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
@@ -2861,31 +2861,44 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             .openReadWithPresetFiles(read, claim.signal);
           return opened.presetProjectFiles;
         };
+        let presetClaim: { projectFiles?: SessionProjectFilesV1 } | undefined;
+        if (onPreset && !unused) {
+          presetClaim = {};
+          if (accountEncryption && sessionPlacement.projectFiles === undefined) {
+            try {
+              presetClaim.projectFiles = await readPresetProjectFiles(sessionPlacement.presetId);
+            } catch {
+              claim.signal?.throwIfAborted();
+              // Older claims can open their authored directory without access to the preset's private defaults.
+            }
+          }
+        }
         const openTriggeredRepository = params.openTriggeredRepository;
-        const poolTarget = { serverId: workspaceServerId, machineId: params.machineId };
-        let poolProject = sessionPlacement?.kind === 'pool' ? placeWorkflowPoolRunV1(poolTarget, sessionPlacement) : undefined;
-        // The Pool's computer was picked for this claim, so its saved repository is opened here, once for the whole Run.
+        const executionTarget = { serverId: workspaceServerId, machineId: params.machineId };
+        const poolProject = sessionPlacement?.kind === 'pool' ? placeWorkflowPoolRunV1(executionTarget, sessionPlacement) : undefined;
+        let projectTarget = poolProject && unused === undefined ? poolProject
+          : { machineId: params.machineId, directory: onPreset && unused ? WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 : directory,
+            ...(claimWorkspaceRefId ? { workspaceRefId: claimWorkspaceRefId } : {}),
+            ...(sessionPlacement && sessionPlacement.kind !== 'pool' && unused === undefined ? { sessionPlacement } : {}) };
+        const repositoryFiles = onPreset ? sessionPlacement.projectFiles ?? presetClaim?.projectFiles
+          : sessionPlacement?.kind === 'pool' && (cause.kind === 'trigger' || cause.kind === 'manual') ? sessionPlacement.projectFiles : undefined;
+        // A named repository is opened once on the enrolled computer for the whole Run.
         // The attempt names the folder: a claim that ended before its Run was accepted leaves an unfinished one behind.
-        if (openTriggeredRepository && !unused && poolProject && sessionPlacement?.kind === 'pool'
-          && sessionPlacement.projectFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(sessionPlacement.projectFiles)
-          && (cause.kind === 'trigger' || cause.kind === 'manual')) {
+        if (openTriggeredRepository && !unused && repositoryFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(repositoryFiles)) {
           const signal = claim.signal ?? new AbortController().signal;
           const [{ prepareEnrolledSessionProjectFiles }, { createManagedSessionDirectories }] = await Promise.all([
             import('@/session/creation/prepareEnrolledSessionProjectFiles'), import('@/session/creation/managedSessionDirectories')]);
-          const files = await prepareEnrolledSessionProjectFiles({ projectFiles: sessionPlacement.projectFiles, executionTarget: poolTarget,
+          const files = await prepareEnrolledSessionProjectFiles({ projectFiles: repositoryFiles, executionTarget,
             targetDirectory: createManagedSessionDirectories().prepareForCreation({
               sessionCreationTag: JSON.stringify(['workflow-project-files', claim.runId, claim.attempt]) }).directory,
             invokeReviewedChild: child => openTriggeredRepository(child, signal), signal });
           if (!files.ok) return { ok: false, code: files.errorCode, message: files.error } as const;
-          poolProject = { ...placeWorkflowPoolRunV1(poolTarget, { projectFiles: { kind: 'none' } }), directory: files.directory };
+          projectTarget = { machineId: executionTarget.machineId, directory: files.directory,
+            sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } } };
         }
         return await (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
-          projectTarget: poolProject && unused === undefined ? poolProject
-            : { machineId: params.machineId, directory: onPreset && unused ? WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 : directory,
-              ...(claimWorkspaceRefId ? { workspaceRefId: claimWorkspaceRefId } : {}),
-              ...(sessionPlacement && sessionPlacement.kind !== 'pool' && unused === undefined ? { sessionPlacement } : {}) },
-          ...(onPreset && !unused ? { presetClaim: {
-            ...(accountEncryption ? { readProjectFiles: () => readPresetProjectFiles(sessionPlacement.presetId) } : {}) } } : {}),
+          projectTarget,
+          ...(presetClaim ? { presetClaim } : {}),
           executionTargetKind: storedDefinition.data.executionTarget.kind,
           definition: source.definition,
           currentServerId: workspaceServerId,
