@@ -155,6 +155,38 @@ function bulkCsv(rows: number, empty?: number) {
 }
 
 describe('Design Fill', () => {
+  it('waits for the replacement picture before Create and Send to Social', async () => {
+    const captured: unknown[] = [];
+    const report = { checks: { contrast: 'passed', safeZone: 'passed', imageResolution: 'passed', altText: 'passed' }, issues: [], summary: { errors: 0, warnings: 0 } };
+    const kit = await mountKit('studio', undefined, { social: true, async dispatch(id, value) {
+      if (id === DESIGN_ACTION_IDS.lint) return report;
+      if (id === DESIGN_ACTION_IDS.screenshot) {
+        captured.push(value);
+        return { artifactRef: { artifactId: 'picture', revision }, digest: 'c'.repeat(64), byteSize: 64, mime: 'image/png' };
+      }
+      throw new Error(id);
+    } });
+    await kit.press('Fill');
+    const bytes = Uint8Array.from(atob(INLINE_HERO), character => character.charCodeAt(0));
+    const read = Promise.withResolvers<ArrayBuffer>();
+    const file = new File([bytes], 'replacement.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', { value: () => read.promise });
+    const picker = kit.host.querySelector<HTMLInputElement>('input[type="file"][aria-label="Replace Hero image"]')!;
+    Object.defineProperty(picker, 'files', { value: [file] });
+    await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+    const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create design')!;
+    const send = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Send to Social')!;
+    expect([create.disabled, send.disabled]).toEqual([true, true]);
+
+    await act(async () => read.resolve(bytes.buffer));
+    await kit.press('Send to Social');
+    await kit.press('Create design');
+    const hero = { kind: 'base64', mime: 'image/png', data: INLINE_HERO };
+    expect(captured).toHaveLength(3);
+    expect(captured).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ filledValues: { hero } })));
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: [{ title: 'Acme v0.3 is here', values: { hero } }] })]);
+  });
+
   it('offers Fill | Design only for a parameterised Work and leaves Design mode the editor it was', async () => {
     const kit = await mountKit();
     const modes = kit.host.querySelector(

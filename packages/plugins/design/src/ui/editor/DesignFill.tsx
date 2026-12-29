@@ -237,6 +237,7 @@ export function DesignParameterField(props: {
   value: DesignParameterValue | undefined;
   error?: string;
   fileName?: string;
+  readingImage?: boolean;
   resolveAsset?: (assetId: string) => string | null;
   onValue: (value: DesignParameterValue) => void;
   onImage: (file: File) => void;
@@ -472,6 +473,7 @@ export function DesignParameterField(props: {
             <button
               type="button"
               className="dce-btn secondary"
+              disabled={props.readingImage}
               onClick={() => fileInput.current?.click()}
             >
               {say('plugins.design.ui.replace', 'Replace')}
@@ -481,6 +483,7 @@ export function DesignParameterField(props: {
               type="file"
               hidden
               accept={DESIGN_RASTER_MIME_TYPES.join(',')}
+              disabled={props.readingImage}
               aria-label={say('plugins.design.ui.replace2', 'Replace {label}', { label })}
               onChange={(event) => {
                 const file = event.target.files?.[0];
@@ -1288,6 +1291,8 @@ export function DesignFill(props: {
   const [fileNames, setFileNames] = useState<Readonly<Record<string, string>>>(
     {},
   );
+  const [imageRead, setImageRead] = useState<{ key: string; status: 'reading' | 'failed' }>();
+  const readingImage = imageRead?.status === 'reading';
   const [addingFormat, setAddingFormat] = useState(false);
   const [sendingSocial, setSendingSocial] = useState(false);
   const [socialError, setSocialError] = useState<string>();
@@ -1428,6 +1433,7 @@ export function DesignFill(props: {
     }).finally(() => setDownloading(false));
   };
   const replaceImage = (key: string, file: File) => {
+    setImageRead({ key, status: 'reading' });
     void file.arrayBuffer().then((bytes) => {
       setValues((current) => ({
         ...current,
@@ -1438,7 +1444,8 @@ export function DesignFill(props: {
         },
       }));
       setFileNames((current) => ({ ...current, [key]: file.name }));
-    });
+      setImageRead(undefined);
+    }).catch(() => setImageRead({ key, status: 'failed' }));
   };
 
   const phone = props.chrome === 'touch';
@@ -1459,9 +1466,10 @@ export function DesignFill(props: {
       parameter={parameter}
       work={work}
       value={values[parameter.key] ?? defaultOf(parameter)}
-      {...(!single.ok && single.key === parameter.key
-        ? { error: single.reason }
-        : {})}
+      readingImage={readingImage}
+      {...(imageRead?.key === parameter.key && imageRead.status === 'failed'
+        ? { error: say('plugins.design.ui.couldNotBeRead2', 'Could not be read') }
+        : !single.ok && single.key === parameter.key ? { error: single.reason } : {})}
       {...(fileNames[parameter.key]
         ? { fileName: fileNames[parameter.key] }
         : {})}
@@ -1481,7 +1489,7 @@ export function DesignFill(props: {
     <button
       type="button"
       className="dce-btn primary"
-      disabled={!single.ok || creating}
+      disabled={!single.ok || creating || readingImage}
       onClick={createSingle}
     >
       {creating ? say('plugins.design.ui.creating', 'Creating…') : say('plugins.design.ui.createDesign', 'Create design')}
@@ -1489,7 +1497,7 @@ export function DesignFill(props: {
   );
   const sendToSocial = controls.onSendToSocial ? <>
     {socialError ? <p className="dcf-err" role="alert">{socialError}</p> : null}
-    <button type="button" className="dce-btn secondary" disabled={!single.ok || sendingSocial}
+    <button type="button" className="dce-btn secondary" disabled={!single.ok || sendingSocial || readingImage}
       onClick={sendFilledFormats}>{sendingSocial ? say('plugins.design.ui.preparingFormats', 'Preparing formats…') : say('plugins.design.ui.sendToSocial', 'Send to Social')}</button>
   </> : null;
   const slides = bulk.length;
