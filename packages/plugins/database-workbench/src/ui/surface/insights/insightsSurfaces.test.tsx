@@ -74,6 +74,7 @@ import { FindingBrief } from './FindingBrief.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { createDatabaseActions } from '../../../actions.js';
+import { savedQueryInputTypes, savedQueryOptionResources } from '../../../savedCatalogue.js';
 import { createMemoryDaemonStorageFixture } from '../../../daemonStorage.testkit.js';
 import { createDatabaseRuntime } from '../../../runtime.js';
 import { createDatabaseInsightProducers } from '../../../insights/findings.js';
@@ -1280,6 +1281,7 @@ describe('Database Insights surfaces', () => {
     const admit = async () => ({ access: { canRead: true, canWrite: false } });
     const runtime = createDatabaseRuntime({ admit, async resolve() { throw new Error('Expected held database demand'); } });
     const plugin = definePlugin({ id: 'happier.database', version: '0.0.0',
+      inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources,
       actions: { ...createDatabaseActions({ ...runtime, ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }) }),
         [DATABASE_FINDING_SETUP_LOCAL_ID]: databaseFindingEventSetupAction },
     });
@@ -1396,6 +1398,7 @@ describe('Database Insights surfaces', () => {
     const admit = async () => ({ access: { canRead: true, canWrite: false } });
     const runtime = createDatabaseRuntime({ admit, async resolve() { throw new Error('Expected held database demand'); } });
     const plugin = definePlugin({ id: 'happier.database', version: '0.0.0',
+      inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources,
       actions: createDatabaseActions({ ...runtime, ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }) }),
     });
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {

@@ -7,6 +7,7 @@ import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-s
 import { DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { createDatabaseActions } from '../actions.js';
+import { savedQueryInputTypes, savedQueryOptionResources } from '../savedCatalogue.js';
 import { createDatabaseRuntime, type DatabaseOperationAdmission } from '../runtime.js';
 import { createDatabaseConnectionResourceRuntime } from '../resources.js';
 import { plugin as nativePlugin } from '../manifest.js';
@@ -39,7 +40,7 @@ async function fixture(native: Awaited<ReturnType<typeof createNativeFindingFixt
         return { access: { canRead: true, canWrite: true } };
     };
     const runtime = createDatabaseRuntime({ resolve, admit });
-    const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions({
+    const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, actions: createDatabaseActions({
         ...runtime, ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }),
     }) });
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { ...services,
