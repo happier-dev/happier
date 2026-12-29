@@ -3065,6 +3065,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     nativeResumeTurnBarrier?.observeTerminal();
     clearTaskNotificationReaction();
     if (consumeTerminalOriginTurnCompletion()) return;
+    if (isCompactPromptText(state.activePromptText)) arbiter.observeCompaction({ phase: 'completed' });
     state.dispatchAttemptInFlight = false;
     publishActiveTurnCancelled(Date.now(), reason);
     turnTasks = null;
@@ -4455,7 +4456,31 @@ export function createClaudeUnifiedTerminalTurnOperations(
       const interrupt = { turnId: state.activeTurnId, reason };
       terminalInterrupt = interrupt;
       try {
-        if (handle) await params.ctx.agentRuntime.terminalHost.interruptTurn(handle);
+        if (handle) {
+          const terminalHost = params.ctx.agentRuntime.terminalHost;
+          await terminalHost.interruptTurn(handle);
+          if (state.activeTurnId === interrupt.turnId && isCompactPromptText(state.activePromptText)) {
+            // An interrupted manual compaction emits no PostCompact hook.
+            arbiter.observeCompaction({ phase: 'completed' });
+            if (state.activePromptText === '/compact') {
+              try {
+                const port = await terminalHost.controlPort(handle);
+                const input = port ? await terminalHost.captureInputState(handle) : null;
+                if (port && input?.stable && state.activeTurnId === interrupt.turnId
+                  && isClaudeScreenShowingRewoundPrompt(parseClaudeScreenState(input.currentInput, { cursor: input.cursor }), '/compact')) {
+                  // Escape rewinds the command. Ctrl-U removes only that bare command so a
+                  // later App prompt cannot become its custom summarization instructions.
+                  const cleared = await port.sendRawSequence('\u0015');
+                  if (cleared.status !== 'sent') {
+                    params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft was not cleared', { status: cleared.status });
+                  }
+                }
+              } catch (error) {
+                params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft clear failed', { error });
+              }
+            }
+          }
+        }
         if (providerActivityLedger.clearScheduledWake()) await publishProviderTaskInventory('scheduled-wake-interrupted');
         if (state.activeTurnId !== interrupt.turnId) return true;
         publishActiveTurnCancelled(Date.now(), reason);
@@ -4844,27 +4869,48 @@ export function createClaudeUnifiedTerminalTurnOperations(
         // Compaction supersedes any pending turn-end/idle dialog re-arm episode.
         clearTurnEndDialogProbe();
         arbiter.observeCompaction({ phase: 'started' });
+        if (observation.manualPrompt && !requestedManualCompactionId && !state.activePromptText
+          && !arbiter.hasPendingProviderPrompt(observation.manualPrompt)) {
+          nativeResumeTurnBarrier?.observePromptStart();
+          recordTerminalOriginTurnStarted(observation.manualPrompt);
+        }
         return;
       }
-      if (observation.type === 'compaction_completed') {
-        if (!rememberCompactionCompletedEventId(observation.agentEventId)) return;
-        const acceptedCompactPrompt = await nativeRuntime.confirmProviderAcceptance({ promptText: '/compact' });
-        const completesActiveCompactPrompt = acceptedCompactPrompt || isCompactPromptText(state.activePromptText);
-        arbiter.observeCompaction({ phase: 'completed' });
-        if (completesActiveCompactPrompt) {
-          publishActiveTurnComplete(Date.now(), {
-            source: 'compaction', nativeBoundaryId: observation.agentEventId ?? observation.turnId ?? null,
-          });
-          state.turnCompleted = true;
-          settleTurnCompletionWaiters();
-          // Compaction completion also transitions to idle; a queued command dialog can pop here too.
-          scheduleTurnEndDialogProbes();
-          return;
+      if (observation.type === 'compaction_completed' || observation.type === 'compaction_failed') {
+        if (observation.type === 'compaction_completed') {
+          if (!rememberCompactionCompletedEventId(observation.agentEventId)) return;
+          const acceptedCompactPrompt = await nativeRuntime.confirmProviderAcceptance({ promptText: '/compact' });
+          arbiter.observeCompaction({ phase: 'completed' });
+          if (acceptedCompactPrompt || isCompactPromptText(state.activePromptText)) {
+            completeForegroundTurn({
+              source: 'compaction', nativeBoundaryId: observation.agentEventId ?? observation.turnId ?? null,
+            });
+          } else {
+            scheduleTurnEndDialogProbes();
+          }
+        } else {
+          arbiter.observeCompaction({ phase: 'completed' });
+          if (isCompactPromptText(state.activePromptText)) {
+            const message = observation.detail || 'Claude compaction failed';
+            state.lastTurnFailure = recordClaudeUnifiedTurnFailure({
+              evidence: message,
+              fallbackMessage: message,
+              handlers,
+              logger: params.ctx.logger,
+              publishedFailureTurnIds,
+              sessionId: params.happierSessionId,
+              turnId: state.activeTurnId,
+            });
+            state.turnCompleted = true;
+            settleTurnCompletionWaiters();
+            if (state.turnCompleted) resetCompletedTurnState();
+          }
         }
-        await observeCurrentReadiness();
-        await arbiter.drain();
-        ensureReadinessWake();
-        scheduleTurnEndDialogProbes();
+        if (hasPromptDeliveryDemand()) {
+          await observeCurrentReadiness();
+          await arbiter.drain();
+          ensureReadinessWake();
+        }
         return;
       }
       if (observation.type === 'sidechain_activity') {

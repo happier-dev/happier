@@ -1086,11 +1086,14 @@ export function isClaudeScreenReadyForInput(state: ClaudeScreenState): boolean {
 
 /** Claude can rewind before first output without writing an interruption record. */
 export function isClaudeScreenShowingRewoundPrompt(state: ClaudeScreenState, submittedPrompt: string): boolean {
-  return state.userDraftPresent
+  const exactDraft = state.userDraftPresent && state.composerContent === submittedPrompt;
+  // Claude restores the bare /compact command with its optional argument hint after Escape.
+  const bareCompactionDraft = submittedPrompt === '/compact'
+    && state.composerContent === '/compact  <optional custom summarization instructions>';
+  return (exactDraft || bareCompactionDraft)
     && state.composerCursorRelation !== null
-    && state.composerContent === submittedPrompt
     && hasClaudeInteractiveComposer(state)
-    && !hasBlockingOverlay(state, { allowDraft: true })
+    && !hasBlockingOverlay(state, { allowDraft: true, allowSlashDraft: bareCompactionDraft })
     && !state.usageLimitWaitVisible;
 }
 

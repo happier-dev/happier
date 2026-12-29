@@ -4,8 +4,9 @@ export type ClaudeTerminalLifecycleObservation =
     | Readonly<{ type: 'prompt_submitted'; agentId: string; turnId: string | null; source: 'hook' | 'transcript'; promptText?: string; acceptanceEvidenceId?: string; observedAtMs?: number; providerEvidence?: 'queued_command' }>
     | Readonly<{ type: 'completion_candidate'; agentId: string; turnId: string | null; source: 'hook' | 'transcript'; acceptanceEvidenceId?: string }>
     | Readonly<{ type: 'completion_candidate_invalidated'; agentId: string; turnId: string | null; reason: 'stop_hook_feedback' }>
-    | Readonly<{ type: 'compaction_started'; agentId: string; turnId?: string | null; source: 'hook' | 'transcript' }>
+    | Readonly<{ type: 'compaction_started'; agentId: string; turnId?: string | null; source: 'hook' | 'transcript'; manualPrompt?: string }>
     | Readonly<{ type: 'compaction_completed'; agentId: string; turnId?: string | null; source: 'hook' | 'transcript'; agentEventId?: string | null }>
+    | Readonly<{ type: 'compaction_failed'; agentId: string; source: 'transcript'; detail: string }>
     | Readonly<{ type: 'sidechain_activity'; agentId: string; source: 'hook'; sidechainAgentId: string }>
     | Readonly<{ type: 'sidechain_terminal'; agentId: string; source: 'hook'; sidechainAgentId: string }>
     | Readonly<{ type: 'turn_failed'; agentId: string; turnId: string | null; reason: 'stop_failure_hook'; detail?: string; evidence?: unknown; source: 'hook'; sidechainAgentId?: string | null; acceptanceEvidenceId?: string }>
@@ -32,6 +33,7 @@ export type ClaudeTerminalHookEvent = Readonly<{
 
 export type ClaudeTerminalTranscriptEvent =
     | Readonly<{ agentId: string; kind: 'local_command_completed'; turnId?: string | null }>
+    | Readonly<{ agentId: string; kind: 'local_compaction_failed'; text: string }>
     | Readonly<{
         agentId: string;
         kind: 'user_prompt';
@@ -131,11 +133,17 @@ export function mapClaudeHookEventToTerminalLifecycleObservation(
     }
 
     if (event.eventName === 'PreCompact') {
+        const payload = event.evidence;
+        const manual = payload && typeof payload === 'object' && 'trigger' in payload && payload.trigger === 'manual';
+        const instructions = manual && 'custom_instructions' in payload && typeof payload.custom_instructions === 'string'
+            ? payload.custom_instructions.trim()
+            : '';
         return {
             type: 'compaction_started',
             agentId: event.agentId,
             ...(turnId ? { turnId } : {}),
             source: 'hook',
+            ...(manual ? { manualPrompt: instructions ? `/compact ${instructions}` : '/compact' } : {}),
         };
     }
 
@@ -156,6 +164,10 @@ export function mapClaudeHookEventToTerminalLifecycleObservation(
 export function mapClaudeTranscriptEventToTerminalLifecycleObservation(
     event: ClaudeTerminalTranscriptEvent,
 ): ClaudeTerminalLifecycleObservation | null {
+    if (event.kind === 'local_compaction_failed') {
+        return { type: 'compaction_failed', agentId: event.agentId, source: 'transcript', detail: event.text };
+    }
+
     const turnId = readTurnId(event.turnId);
 
     if (event.kind === 'queued_command') {

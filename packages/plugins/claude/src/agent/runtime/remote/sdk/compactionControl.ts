@@ -2,6 +2,7 @@ import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev
 import type { ClaudeSdkQuery } from '../../../sdk/query.js';
 import type { SDKMessage } from '../../../sdk/types.js';
 import { readClaudeCompactionMetadata } from '../../../transcripts/compactionMetadata.js';
+import { readClaudeLocalCommandStderr } from '../../../transcripts/visibility.js';
 import { isClaudePrimaryNativeActivity } from '../../nativeActivity.js';
 
 type CompactionEvent = Extract<AgentSessionRuntimeEvent, { kind: 'context-compaction' }>;
@@ -90,8 +91,8 @@ export function createClaudeSdkCompactionControl(params: Readonly<{
                     }
                     if (message.type === 'assistant' && typeof message.local_command_source === 'string') {
                         // Claude Code reports local-command stderr even when its result has is_error: false.
-                        const stderr = /^<local-command-stderr>([\s\S]*)<\/local-command-stderr>$/u.exec(message.local_command_source);
-                        if (stderr) terminal('failed', params.sanitizeErrorPreview(stderr[1]));
+                        const stderr = readClaudeLocalCommandStderr(message.local_command_source);
+                        if (stderr !== null) terminal('failed', params.sanitizeErrorPreview(stderr));
                     }
                     if (message.type === 'result') {
                         if (!settled) terminal(signal.aborted ? 'cancelled' : 'failed');

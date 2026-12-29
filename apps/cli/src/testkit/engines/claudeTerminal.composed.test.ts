@@ -82,6 +82,10 @@ type TerminalVendor = SimulatedVendor & {
   emitInterrupt(promptId: string): Promise<void>;
   queueTerminalPrompt(text: string, busyPromptId: string): Promise<void>;
   submitTerminalPrompt(text: string): Promise<string>;
+  beginManualCompaction(): Promise<void>;
+  finishManualCompaction(): Promise<void>;
+  failManualCompactionRequest(error: string): Promise<void>;
+  failManualCompaction(text: string): Promise<void>;
   beforeNextPrompt(action: (writeRow: (payload: Record<string, unknown>) => Promise<void>) => Promise<void>): void;
   emitStop(promptId: string, lastAssistantMessage?: string): Promise<void>;
   stopFailure(error: string, lastAssistantMessage: string): Promise<void>;
@@ -139,6 +143,7 @@ const withTerminal = (
   let lastRowId: string | undefined;
   let draft = '';
   let generating = false;
+  let manualCompaction = false;
   let queuedAppPrompt: string | null = null;
   let copyMode = false;
   let copyModeExitFails = false;
@@ -241,6 +246,10 @@ const withTerminal = (
   };
   vi.mocked(terminal.service.controlPort).mockResolvedValue(liveControls ? {
     ...control,
+    async sendRawSequence(sequence) {
+      if (sequence === '\u0015') draft = '';
+      return control.sendRawSequence(sequence);
+    },
     async captureScreen() {
       const result = await control.captureScreen();
       if (result.status !== 'captured') return result;
@@ -254,7 +263,9 @@ const withTerminal = (
     stable: !generating,
     currentInput: modelPickerScreen ?? permissionScreen ?? (generating
       ? (queuedAppPrompt ? `❯ ${queuedAppPrompt}\n   ⎿  Queued · ctrl+x ctrl+s to send now\n` : '')
-        + '✶ Forging… (10s · esc to interrupt)\n' + captureComposer() + (queuedAppPrompt ? '\nPress up to edit queued messages' : '')
+        + (manualCompaction
+          ? '✢ Compacting conversation… (0s · ↓ 13 tokens)\n  ⏸ manual mode on · esc to interrupt · ← for agents\n'
+          : '✶ Forging… (10s · esc to interrupt)\n') + captureComposer() + (queuedAppPrompt ? '\nPress up to edit queued messages' : '')
       : captureComposer()),
     ...(draft && !permissionScreen ? { cursor: recordedComposer ? { x: 2 + draft.length, y: 6 + Number(generating) } : { x: 4 + draft.length, y: 1 + Number(generating) } } : {}),
     observedAt: ++draftCaptures,
@@ -372,6 +383,12 @@ const withTerminal = (
       return;
     }
     stops++;
+    if (manualCompaction) {
+      manualCompaction = false;
+      generating = false;
+      draft = '/compact  <optional custom summarization instructions>';
+      return;
+    }
     if (delayInterrupt) {
       delayInterrupt = false;
       return;
@@ -417,6 +434,35 @@ const withTerminal = (
         await row({ type: 'user', promptId, origin: { kind: 'human' }, promptSource: 'typed', turnOrigin: 'human',
           message: { role: 'user', content: text } });
         return promptId;
+      },
+      async beginManualCompaction() {
+        manualCompaction = true;
+        generating = true;
+        await hook({ hook_event_name: 'PreCompact', trigger: 'manual', custom_instructions: null });
+      },
+      async finishManualCompaction() {
+        manualCompaction = false;
+        generating = false;
+        await hook({ hook_event_name: 'SessionStart', source: 'compact' });
+        await row({ type: 'system', subtype: 'compact_boundary' });
+        await hook({ hook_event_name: 'PostCompact', trigger: 'manual' });
+        await row({ type: 'user', message: { role: 'user', content:
+          '<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>',
+        } });
+      },
+      async failManualCompactionRequest(error) {
+        await hook({ hook_event_name: 'StopFailure', error, agent_id: randomUUID(), prompt_id: prompts.at(-1)?.promptId });
+      },
+      async failManualCompaction(text) {
+        manualCompaction = false;
+        generating = false;
+        await row({ type: 'user', isMeta: true, message: { role: 'user', content:
+          "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>",
+        } });
+        await row({ type: 'user', message: { role: 'user', content:
+          '<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>',
+        } });
+        await row({ type: 'system', subtype: 'local_command', content: `<local-command-stderr>${text}</local-command-stderr>` });
       },
       beforeNextPrompt(action) { beforeNextPrompt = action; },
       async emitStop(promptId, lastAssistantMessage) {
@@ -2165,6 +2211,85 @@ it('protects a busy terminal draft without creating uncertain input custody', ()
       expect(JSON.stringify(session.shown())).not.toContain('unknown_provider_input_custody');
     } finally { await session.dispose(); }
   }));
+
+it.each(['App Stop', 'natural completion'] as const)('delivers the next App prompt once after native /compact ends by %s', ending =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start a conversation');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('The initial answer.');
+      await vendor.finishTurn();
+      await session.outcome();
+      await vi.waitFor(() => expect(session.working).toBe(false));
+      await vendor.beginManualCompaction();
+      await vi.waitFor(() => expect(session.working).toBe(true));
+      if (ending === 'App Stop') {
+        await session.stop();
+        expect(vendor.stops).toBe(1);
+        expect(vendor.readDraft()).toBe('');
+      } else {
+        await vendor.finishManualCompaction();
+      }
+      await vi.waitFor(() => expect(session.working).toBe(false));
+      const outcomesBeforeFollowUp = session.readOutcomes().length;
+
+      await session.send('Continue after native compaction');
+      await vi.waitFor(() => expect(vendor.prompts[1]?.text).toContain('Continue after native compaction'));
+      await vendor.say('The follow-up answer.');
+      await vendor.finishTurn();
+      await vi.waitFor(() => {
+        expect(session.shown()).toContain('The follow-up answer.');
+        expect(session.readOutcomes().slice(outcomesBeforeFollowUp)).toMatchObject([{ status: 'completed' }]);
+        expect(session.working).toBe(false);
+      });
+      expect(vendor.prompts).toHaveLength(2);
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
+it.each([
+  { name: 'HTTP 400', stops: ['invalid_request', 'invalid_request', 'invalid_request'],
+    text: 'Compaction failed · conversation could not be reduced below the context limit' },
+  { name: 'HTTP 500', stops: ['server_error'],
+    text: 'Error during compaction: API Error: 500 CTERM2 loopback compaction failed. This is a server-side issue, usually temporary — try again in a moment.' },
+  { name: 'blocking PreCompact hook', stops: [],
+    text: 'Compaction blocked by PreCompact hook: [/tmp/refuse.sh]: Private compaction policy refused' },
+])('fails native /compact after $name and delivers the next App prompt once', ({ stops, text }) =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start a conversation');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('The initial answer.');
+      await vendor.finishTurn();
+      await session.outcome();
+      await vi.waitFor(() => expect(session.working).toBe(false));
+
+      await vendor.beginManualCompaction();
+      await vi.waitFor(() => expect(session.working).toBe(true));
+      for (const error of stops) await vendor.failManualCompactionRequest(error);
+      expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['completed']);
+      expect(session.working).toBe(true);
+
+      await vendor.failManualCompaction(text);
+      await vi.waitFor(() => {
+        expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['completed', 'failed']);
+        expect(session.shown()).toContain(text);
+        expect(session.working).toBe(false);
+      });
+
+      await session.send('Continue after failed compaction');
+      await vi.waitFor(() => expect(vendor.prompts[1]?.text).toContain('Continue after failed compaction'));
+      await vendor.say('The follow-up answer.');
+      await vendor.finishTurn();
+      await vi.waitFor(() => {
+        expect(session.shown()).toContain('The follow-up answer.');
+        expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['completed', 'failed', 'completed']);
+        expect(session.working).toBe(false);
+      });
+      expect(vendor.prompts).toHaveLength(2);
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
 
 it('delivers an App prompt and Stop while a tmux pane is in copy mode', () =>
   withTerminal(async engine => {

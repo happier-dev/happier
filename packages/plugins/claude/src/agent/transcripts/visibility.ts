@@ -26,6 +26,10 @@ export function stripClaudeAnsiControlSequences(value: string): string {
     return value.replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, '');
 }
 
+export function readClaudeLocalCommandStderr(value: string): string | null {
+    return /^<local-command-stderr>([\s\S]*)<\/local-command-stderr>$/u.exec(value)?.[1] ?? null;
+}
+
 export function isClaudeCompactHookLocalCommandStdout(value: unknown): boolean {
     const text = readClaudeTranscriptMessageText(value);
     if (!text) return false;

@@ -1,4 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { parseSpecialCommand } from '@happier-dev/plugin-sdk/sessions';
 import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId } from '../../../../protocol/providerIdentity.js';
 import { sessionStartKeepsConversation } from '../../../hooks/sessionStart.js';
 import { isSidechainSessionHook, isClaudeSidechainRuntimeEvidence } from '../../../hooks/sidechain.js';
@@ -91,7 +92,7 @@ type TranscriptBinding = Readonly<{
   transcriptPath: string;
   queuedCommandEvidence: NativeQueuedCommandEvidenceState;
   localCommandCaveatUuids: Set<string>;
-  localCommandInputUuids: Set<string>;
+  localCommandInputUuids: Map<string, 'compact' | 'immediate'>;
   observedSourceIds: Set<string>;
   taskNotificationProjector: ReturnType<typeof createClaudeTaskNotificationToolResultProjector>;
   sourceReplay: 'historical' | 'fresh';
@@ -499,10 +500,8 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
   async function emitPayload(payload: ClaudeProviderTranscriptPayload): Promise<void> {
     if (disposed) return;
     await params.onPublishPayload?.(payload);
-    // The ordered native compaction assembler is the canonical event producer.
-    // Retain this boundary for local readiness/manual settlement only; publishing
-    // its raw payload as well would create an attention-bearing duplicate row.
-    if (payload.kind !== 'compact_boundary') {
+    // Compaction boundaries and failures already have their own visible event producers.
+    if (payload.kind !== 'compact_boundary' && payload.kind !== 'local_compaction_failed') {
       await params.ctx.agentRuntime.sessionHooks.publishProviderTranscript(payload);
     }
   }
@@ -650,30 +649,36 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
       const uuid = readString(row.uuid);
       if (uuid) activeBinding.localCommandCaveatUuids.add(uuid);
     }
-    // `/clear` makes no model request and fires no Stop hook, so its local output is its only completion.
-    const isLocalInput = classification.lifecycle.kind === 'shell_input'
-      || (classification.content.kind === 'slash_command' && classification.content.text === '/clear');
-    if (!classification.sidechain && isLocalInput) {
+    const command = classification.content.kind === 'slash_command' ? classification.content.text : null;
+    const compact = command !== null && parseSpecialCommand(command).type === 'compact';
+    const immediate = classification.lifecycle.kind === 'shell_input' || command === '/clear';
+    if (!classification.sidechain && (compact || immediate)) {
       const uuid = readString(row.uuid);
       const parentUuid = readString(row.parentUuid);
-      // The no-query caveat is the native input's exact parent. Without it, shell output
-      // may be followed by inference and must retain the ordinary provider lifecycle.
+      // The caveat identifies the native local invocation. Shell input without it may run inference.
       if (uuid && parentUuid && activeBinding.localCommandCaveatUuids.delete(parentUuid)) {
-        activeBinding.localCommandInputUuids.add(uuid);
+        activeBinding.localCommandInputUuids.set(uuid, compact ? 'compact' : 'immediate');
       }
     }
     const rowRecord = row as Record<string, unknown>;
-    const isLocalOutput = classification.lifecycle.kind === 'shell_output'
-      || (rowRecord.type === 'system' && rowRecord.subtype === 'local_command');
+    const isSystemLocalOutput = rowRecord.type === 'system' && rowRecord.subtype === 'local_command';
+    const isLocalOutput = classification.lifecycle.kind === 'shell_output' || isSystemLocalOutput;
     if (!classification.sidechain && isLocalOutput) {
       const parentUuid = readString(row.parentUuid);
-      if (parentUuid && activeBinding.localCommandInputUuids.has(parentUuid)) {
+      const inputKind = parentUuid ? activeBinding.localCommandInputUuids.get(parentUuid) : undefined;
+      const base = { providerSessionId: activeBinding.providerSessionId, row };
+      if (inputKind === 'immediate') {
         await emitPayload(withOptionalTurnId(row, {
-          ...createBasePayload({ providerSessionId: activeBinding.providerSessionId, row }),
+          ...createBasePayload(base),
           kind: 'local_command_completed',
         }));
-        activeBinding.localCommandInputUuids.delete(parentUuid);
+      } else if (inputKind === 'compact' && classification.lifecycle.kind === 'local_command_stderr') {
+        // The summary's child hooks can fail during retries. The linked stderr is the command's final result.
+        await emitPayload({
+          ...createBasePayload(base), kind: 'local_compaction_failed', text: classification.lifecycle.text,
+        });
       }
+      if (parentUuid && inputKind) activeBinding.localCommandInputUuids.delete(parentUuid);
     }
     const payload = projectClaudeTranscriptRowToProviderPayload({
       providerSessionId: activeBinding.providerSessionId,
@@ -852,7 +857,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
       transcriptPath,
       queuedCommandEvidence: createNativeQueuedCommandEvidenceState(),
       localCommandCaveatUuids: new Set(),
-      localCommandInputUuids: new Set(),
+      localCommandInputUuids: new Map(),
       observedSourceIds: new Set<string>(),
       taskNotificationProjector: createClaudeTaskNotificationToolResultProjector(),
       sourceReplay: input.initialResumeCatchUp || trustedProviderSessionId === params.historicalProviderSessionId
