@@ -214,8 +214,8 @@ describe('Session organization Action scope', () => {
         }] };
         const fact = readAcknowledgedActionResult({ actionId, result })!;
         const text = JSON.stringify({ ok: true, result });
-        const row = React.createElement(ToolView, {
-            serverId, sessionId: 'session-a', metadata: null, messages: [],
+        const row = (sessionId: string) => React.createElement(ToolView, {
+            serverId, sessionId, metadata: null, messages: [],
             tool: makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
                 input: { actionId, input: { sessionIds: ['session-a'], folderId: 'destination' } },
                 result: { content: [{ type: 'text', text }], structuredContent: null, text,
@@ -223,7 +223,7 @@ describe('Session organization Action scope', () => {
             displaySettings: { ...settingsDefaults, toolViewExpandedDetailLevelDefault: 'summary', toolViewTapAction: 'expand' },
         });
         const screen = await renderScreen(React.createElement(AppSessionTranscriptSourceProvider,
-            { sessionId: 'session-a', serverId, children: row }));
+            { sessionId: 'session-a', serverId, children: row('session-a') }));
         try {
             await pressTestInstanceAsync(screen.findByTestId('tool-view-header-primary'));
             expect(screen.findByTestId('session-section-move-result')).not.toBeNull();
@@ -239,6 +239,29 @@ describe('Session organization Action scope', () => {
         folderId = 'changed-after-result';
         expect(await executeAcknowledgedActionInverse(fact, { serverId, accountId }))
             .toMatchObject({ ok: false, errorCode: 'section_membership_changed' });
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const movedSession = createSessionFixture({ id: 'session-a', serverId });
+        const movedTitle = 'Review the launch plan';
+        getStorage().getState().applySessions([{ ...movedSession, metadata: {
+            ...movedSession.metadata!, name: movedTitle,
+        } }]);
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const otherTranscript = await renderScreen(React.createElement(AppSessionTranscriptSourceProvider,
+            { sessionId: 'session-b', serverId, children: row('session-b') }));
+        try {
+            await pressTestInstanceAsync(otherTranscript.findByTestId('tool-view-header-primary'));
+            expect(otherTranscript.getTextContent()).toContain(movedTitle);
+            await pressTestInstanceAsync(otherTranscript.findByTestId('session-section-move-undo'));
+            await vi.waitFor(() => {
+                expect(alert).toHaveBeenCalledWith(t('sessionsList.sectionMoveUndoFailed'), expect.stringContaining(movedTitle));
+            });
+        } finally {
+            await otherTranscript.unmount();
+            alert.mockRestore();
+        }
         expect(folderId).toBe('changed-after-result');
         expect(await executeAcknowledgedActionInverse(fact, { serverId, accountId: 'foreign-account' }))
             .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
