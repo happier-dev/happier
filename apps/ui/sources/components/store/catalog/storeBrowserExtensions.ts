@@ -66,11 +66,15 @@ export type BrowserExtensionActionIntent = { [Action in BrowserExtensionMutation
 /** One finite, explicitly refreshed Action list shared by Store and persistent-profile presentation. */
 export function useBrowserExtensionsInventory(input: Readonly<{
   scope: ServerAccountScope | null; machineIds: readonly string[]; profileId?: string; presented: boolean;
+  offline?: readonly BrowserExtensionInventoryFailure[];
 }>) {
   const execution = useMountedActionExecution(input.scope);
   const [refreshKey, refresh] = React.useReducer((value: number) => value + 1, 0);
   const machineKey = JSON.stringify([...new Set(input.machineIds)].sort());
   const machineIds = React.useMemo<readonly string[]>(() => [...new Set(input.machineIds)].sort(), [machineKey]);
+  const offlineKey = JSON.stringify(input.offline ?? []);
+  const offline = React.useMemo(() => input.offline ?? [], [offlineKey]);
+  const publicationKey = JSON.stringify([machineKey, offlineKey]);
   const scope = input.scope;
   // One open lists each held Machine once, even if reachability changes while its request is pending.
   // Only a different Account, profile, refresh or close starts the list over.
@@ -81,21 +85,22 @@ export function useBrowserExtensionsInventory(input: Readonly<{
   const [snapshot, setSnapshot] = React.useState<Readonly<{ basis: string; result: NativeInventory }> | null>(null);
   const latest = React.useRef(snapshot);
   latest.current = snapshot;
-  const machinesRef = React.useRef(machineIds);
-  machinesRef.current = machineIds;
+  const machinesRef = React.useRef({ machineIds, offline });
+  machinesRef.current = { machineIds, offline };
   const publish = React.useCallback((answers: ReadonlyMap<string, Answer>) => {
-    const held = machinesRef.current;
-    // Until a Machine answers in this open, its last settled rows stay (a refresh never flashes empty).
+    const { machineIds, offline } = machinesRef.current;
+    const held = [...machineIds, ...offline.map(failure => failure.machineId)].sort();
+    // Only a successful answer replaces a held Machine's rows. Lost access removes it from both inputs.
     const previous = latest.current?.basis === basis ? latest.current.result.rows : EMPTY_ROWS;
     const rows = held.flatMap(machineId => {
       const answer = answers.get(machineId);
-      return answer === undefined ? previous.filter(row => row.machineId === machineId) : Array.isArray(answer) ? answer : [];
+      return Array.isArray(answer) ? answer : previous.filter(row => row.machineId === machineId);
     });
-    const failures = held.flatMap(machineId => {
+    const failures = [...machineIds.flatMap(machineId => {
       const answer = answers.get(machineId);
       return answer === undefined || Array.isArray(answer) ? [] : [answer as BrowserExtensionInventoryFailure];
-    });
-    const coverage: NativeInventory['coverage'] = held.some(machineId => !answers.has(machineId)) ? 'loading'
+    }), ...offline];
+    const coverage: NativeInventory['coverage'] = machineIds.some(machineId => !answers.has(machineId)) ? 'loading'
       : failures.length === 0 ? 'available' : failures.length === held.length ? { unavailable: failures } : { partial: failures };
     setSnapshot(previous => {
       if (previous?.basis !== basis) return { basis, result: { rows, coverage, continuation: refresh } };
@@ -114,10 +119,10 @@ export function useBrowserExtensionsInventory(input: Readonly<{
     if (open.current?.key !== openKey) open.current = { key: openKey, answers: new Map(), pending: new Map(), published: null };
     const current = open.current;
     const missing = machineIds.filter(machineId => !current.answers.has(machineId) && !current.pending.has(machineId));
-    if (missing.length === 0) {
-      // Reachability can change without another read. Publication follows the currently held Machines.
-      if (current.published !== machineKey) { current.published = machineKey; publish(current.answers); }
-      return;
+    // Reachability and access can change without another read. Publish the held set before further answers arrive.
+    if (current.published !== publicationKey) {
+      current.published = publicationKey;
+      publish(current.answers);
     }
     for (const machineId of missing) {
       const controller = new AbortController();
@@ -150,15 +155,14 @@ export function useBrowserExtensionsInventory(input: Readonly<{
         current.answers.set(machineId, answer);
         // The first answer of a refresh keeps the others' last rows; publish once something is known.
         const previous = latest.current?.basis === basis ? latest.current.result.rows : EMPTY_ROWS;
-        const held = machinesRef.current;
-        const settled = held.every(id => current.answers.has(id));
-        if (settled) current.published = JSON.stringify(held);
-        if (held.includes(machineId) && (settled || Array.isArray(answer) && answer.length > 0 || previous.length === 0)) {
+        const readable = machinesRef.current.machineIds;
+        const settled = readable.every(id => current.answers.has(id));
+        if (readable.includes(machineId) && (settled || Array.isArray(answer) && answer.length > 0 || previous.length === 0)) {
           publish(current.answers);
         }
       });
     }
-  }, [openKey, machineKey, input.presented, scope, execution.ready, execution.execute, machineIds, input.profileId, basis, publish]);
+  }, [openKey, publicationKey, input.presented, scope, execution.ready, execution.execute, machineIds, input.profileId, basis, publish]);
   // A refresh of the same list keeps its last settled rows on screen until the new answer lands.
   const result: NativeInventory = input.presented && scope && snapshot?.basis === basis
     ? snapshot.result : { rows: EMPTY_ROWS, coverage: 'loading', continuation: refresh };
@@ -189,21 +193,15 @@ export function useInstalledBrowserExtensions(input: StoreInstalledInput, demand
     }
     return { reachable, offline };
   }, [admitted.scope, held.machines, presenceNowMs]);
-  const native = useBrowserExtensionsInventory({ scope: admitted.scope, presented, machineIds: reachability.reachable });
+  const native = useBrowserExtensionsInventory({ scope: admitted.scope, presented, machineIds: reachability.reachable, offline: reachability.offline });
   if (!admitted.scope) return { rows: EMPTY_ROWS, coverage: admitted.coverage };
   if (!demand.presented) return { rows: EMPTY_ROWS, coverage: 'loading' };
   if (input.projectKey) return { rows: EMPTY_ROWS, coverage: 'available' };
   if (held.failure) return { rows: EMPTY_ROWS, coverage: { unavailable: held.failure } };
   if (!held.snapshot) return { rows: EMPTY_ROWS, coverage: 'loading' };
   if (held.snapshot.kind !== 'resolved') return { rows: EMPTY_ROWS, coverage: { unavailable: held.snapshot } };
-  if (native.coverage === 'loading') return native;
-  const answered = typeof native.coverage === 'object' ? 'partial' in native.coverage ? native.coverage.partial
-    : 'unavailable' in native.coverage ? native.coverage.unavailable : [] : [];
-  const failures: readonly BrowserExtensionInventoryFailure[] = [...answered as readonly BrowserExtensionInventoryFailure[], ...reachability.offline];
-  const coverage: InstalledBrowserExtensionsResult['coverage'] = failures.length === 0 ? 'available'
-    : failures.length === held.machines.length ? { unavailable: failures } : { partial: failures };
-  if (coverage === 'available' && (held.snapshot.settled !== true || held.snapshot.observation !== 'live')) {
+  if (native.coverage === 'available' && (held.snapshot.settled !== true || held.snapshot.observation !== 'live')) {
     return { rows: native.rows, coverage: { partial: held.snapshot }, continuation: native.refresh };
   }
-  return { ...native, coverage };
+  return native;
 }

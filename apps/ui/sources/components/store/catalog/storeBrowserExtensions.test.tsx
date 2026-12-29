@@ -39,8 +39,11 @@ it('retains finite list loading, profile-qualified entries, typed unavailable an
     return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId, execution: { ok: true, result: value } } };
   } });
   let presented = false;
+  let reachable = true;
+  let held = true;
+  const offline = [{ machineId, reason: { kind: 'action', code: 'target_unavailable' } }] as const;
   const hook = await renderHook(() => useBrowserExtensionsInventory({ scope: account.accountLifetime.scope,
-    machineIds: [machineId], presented }));
+    machineIds: held && reachable ? [machineId] : [], offline: held && !reachable ? offline : [], presented }));
   try {
     await flushHookEffects();
     expect(homes.requestsFor(path)).toHaveLength(0);
@@ -81,9 +84,22 @@ it('retains finite list loading, profile-qualified entries, typed unavailable an
     await vi.waitFor(() => expect(hook.getCurrent().coverage).toMatchObject({ unavailable: [{
       machineId, reason: { kind: 'browser', value: { status: 'unavailable', code: 'managed_browser_required' } },
     }] }));
-    expect(hook.getCurrent().rows).toEqual([]);
+    expect(hook.getCurrent().rows).toHaveLength(2);
+    expect(hook.getCurrent().rows[1]).toBe(unchangedProfile);
+    expect(hook.getCurrent().rows[0]).toMatchObject({ native: { extension: { version: '2.0' } } });
     const { inventoryFamilyDiagnosticCode } = await import('@/components/store/inventory/inventoryCoverage');
     expect(inventoryFamilyDiagnosticCode(hook.getCurrent().coverage as never)).toBe('managed_browser_required');
+    const lastKnownRows = hook.getCurrent().rows;
+    reachable = false;
+    await hook.rerender();
+    await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ rows: lastKnownRows, coverage: { unavailable: offline } }));
+    expect(homes.requestsFor(path)).toHaveLength(3);
+    held = false;
+    await hook.rerender();
+    await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ rows: [], coverage: 'available' }));
+    expect(homes.requestsFor(path)).toHaveLength(3);
+
+    held = reachable = true;
     value = { status: 'ready', entries: [] };
     await act(async () => hook.getCurrent().refresh());
     await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ rows: [], coverage: 'available' }));
