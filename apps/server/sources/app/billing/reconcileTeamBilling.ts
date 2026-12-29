@@ -24,8 +24,9 @@ import { findTeamPolarCheckoutOrder, provePolarCustomer, type PaidPolarCheckout 
 import { isMonthlySubscription, readPolarSubscriptionPayment, readRemainingPolarPeriodShare } from "./polarProductFacts";
 import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
 import {
-    isReversedPolarReferralOrder, removeRevokedPolarReferralCredits, schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal,
+    removeRevokedPolarReferralCredits, schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal,
 } from './customerReferralRewards';
+import { isReversedPolarReferralOrder } from './polarOrderCorrections';
 import type { RevenueCatClient } from './revenueCatClient';
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
 import { AUTOMATIC_TEAM_SEAT_PURCHASE, countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleNextTeamSeatConfirmationInTx, scheduleReleasedTeamSeatInTx } from "./teamSeats";

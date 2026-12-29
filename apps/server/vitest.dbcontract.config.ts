@@ -45,6 +45,7 @@ export default defineConfig({
             "sources/app/teams/credentials/resourceActivity.sqlite.integration.spec.ts",
             "sources/app/teams/credentials/resourceLimits.sqlite.integration.spec.ts",
             "sources/app/teams/usageSharing.sqlite.integration.spec.ts",
+            "sources/app/billing/customerReferralRewards.sqlite.integration.spec.ts",
             "sources/app/billing/teamBilling.sqlite.integration.spec.ts",
             "sources/app/billing/teamPlanJourney.sqlite.integration.spec.ts",
             "sources/app/teams/directory/directoryProjectionRepository.sqlite.integration.spec.ts",

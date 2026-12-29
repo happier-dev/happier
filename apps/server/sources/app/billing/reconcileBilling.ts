@@ -28,12 +28,12 @@ import type { RevenueCatClient, RevenueCatSubscriber, RevenueCatSupporterRefund 
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import {
     earnCustomerReferralRewardInTx,
-    isReversedPolarReferralOrder,
     removeRevokedPolarReferralCredits,
     schedulePlayReferralCredits,
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
+import { isReversedPolarReferralOrder } from "./polarOrderCorrections";
 import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, readStoreCoverageEnd, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { latestDate, settleTransferredSubscriberPeriodInTx } from "./subscriberPeriods";

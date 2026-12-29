@@ -353,14 +353,22 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
                     const orderId = refund?.success ? refund.data.order_id : envelope.data.order_id;
                     if (typeof orderId !== 'string') return reply.code(202).send({ ok: true });
                     // A dispute has no order metadata. Resolve its current order instead of trusting event claims.
-                    // Its server-written metadata names the ref. That ref's reconcile proves the Polar customer
-                    // and attributes the order in the ledger, which the refund or dispute movement then follows.
+                    // Server-written metadata names the ref. Reconcile can complete ledger attribution
+                    // once it proves the Polar customer.
                     order = await deps.readOrder(orderId);
                     ref = order.metadata?.reference_id;
                     teamId = order.metadata?.team_id;
                     if (typeof teamId === 'string') ref = teamId;
                 }
                 if (typeof ref !== "string") return reply.code(202).send({ ok: true });
+                // Record verified losses before reconcile can qualify a credit using a stale paid invoice.
+                if (order) {
+                    const env = deps.env ?? await readRequestHomeEnv(request);
+                    const revokedOrderId = refund?.success ? await recordVerifiedPolarRefund(order, refund.data,
+                        envelope.type as 'refund.created' | 'refund.updated', env)
+                        : dispute?.success ? await recordVerifiedPolarDispute(order, dispute.data, env) : undefined;
+                    if (revokedOrderId) await deps.removeRevokedReferralCredits(revokedOrderId);
+                }
                 if (typeof teamId === 'string') {
                     await deps.reconcileTeam(ref, request);
                 } else {
@@ -372,13 +380,6 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
                     const paidOrder = envelope.type === 'order.paid' && typeof envelope.data.id === 'string' && envelope.timestamp
                         ? { orderId: envelope.data.id, paidAt: new Date(envelope.timestamp) } : undefined;
                     await deps.reconcile(ref, request, checkout?.status === 'paid' ? checkout : undefined, paidOrder);
-                }
-                if (order) {
-                    const env = deps.env ?? await readRequestHomeEnv(request);
-                    const revokedOrderId = refund?.success ? await recordVerifiedPolarRefund(order, refund.data,
-                        envelope.type as 'refund.created' | 'refund.updated', env)
-                        : dispute?.success ? await recordVerifiedPolarDispute(order, dispute.data, env) : undefined;
-                    if (revokedOrderId) await deps.removeRevokedReferralCredits(revokedOrderId);
                 }
             } catch (error) {
                 if (isProviderError(error)) {
