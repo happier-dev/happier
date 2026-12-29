@@ -52,8 +52,9 @@ export async function deliverExternalActionRequest(input: Readonly<{
         && refusal.data.requestId !== input.envelope.requestId) return fail('invalid_action_output');
       if (refusal.success) {
         const failure = projectRelayedHomeAuthorizationFailure(projectExternalActionHttpFailureV1(refusal.data));
+        const diagnostic = 'diagnostic' in refusal.data ? refusal.data.diagnostic : undefined;
         if (input.describeOfflineReceiver && failure.errorCode === 'target_unavailable'
-          && 'diagnostic' in refusal.data && refusal.data.diagnostic?.reason === 'machine_offline') {
+          && diagnostic && 'reason' in diagnostic && diagnostic.reason === 'machine_offline') {
           return { ...failure, error: await input.describeOfflineReceiver() };
         }
         return failure;
