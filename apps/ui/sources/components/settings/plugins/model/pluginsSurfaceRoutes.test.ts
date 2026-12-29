@@ -25,6 +25,7 @@ import {
     readStoreDirectoryRoute,
     readStoreProjectRoute,
     readStoreMachineRoute,
+    readStoreBrowserProfileRoute,
     storeMachineRouteParams,
     storeProjectRouteParams,
     pluginsOpenItemParams,
@@ -250,7 +251,7 @@ describe('plugins surface routes', () => {
         const ref = { type: 'registryItem', kind: 'mcpServer', sourceId: 'catalog:team', itemId: 'docs/server', version: '1.2.3' } as const;
         const project = { serverId: 'home', projectKey: 'web' };
         const machine = { serverId: 'home', machineId: 'vps' };
-        h.adapter.setParams('plugins', { machine: JSON.stringify(machine), ...storeProjectRouteParams(project), selection: JSON.stringify(ref), source: 'catalog:team', q: 'docs', filters: '{"source":{"include":["catalog:team"],"exclude":[]}}', scroll: '420', focus: 'docs-row' });
+        h.adapter.setParams('plugins', { machine: JSON.stringify(machine), browserProfile: 'work-browser', ...storeProjectRouteParams(project), selection: JSON.stringify(ref), source: 'catalog:team', q: 'docs', filters: '{"source":{"include":["catalog:team"],"exclude":[]}}', scroll: '420', focus: 'docs-row' });
         const screen = await renderScreen(h.tree());
         expect(readSelection(screen).selection.storeOpenItem).toEqual(ref);
         expect(readSelection(screen).directory.state).toMatchObject({ query: 'docs', filters: {
@@ -263,6 +264,7 @@ describe('plugins surface routes', () => {
         expect(h.href()).toContain('/plugins/listing?selection=');
         expect(readStoreProjectRoute(h.current().params)).toEqual(project);
         expect(h.current().params.machine).toBe(JSON.stringify(machine));
+        expect(readStoreBrowserProfileRoute(h.current().params)).toBe('work-browser');
         expect(h.parent().target.params).toMatchObject({ q: ' docs ', scroll: '420', focus: 'docs-row' });
         expect(h.parent().target.params).not.toHaveProperty('selection');
         boundary.width = 390;

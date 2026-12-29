@@ -17,6 +17,7 @@ import {
     readStoreDirectoryRoute,
     readStoreProjectRoute,
     readStoreMachineRoute,
+    readStoreBrowserProfileRoute,
     type PluginsOpenItem,
 } from './pluginsSurfaceRoutes';
 
@@ -35,9 +36,10 @@ export function usePluginsOpenItem(continuationId?: string) {
     React.useEffect(() => () => releaseMcpAddDraftContinuation(continuationId), [continuationId]);
     const router = useRouter();
     const pathname = usePathname();
-    const params = useGlobalSearchParams<{ view?: string; plugin?: string; source?: string; itemId?: string; version?: string; selection?: string; project?: string; machine?: string }>();
+    const params = useGlobalSearchParams<{ view?: string; plugin?: string; source?: string; itemId?: string; version?: string; selection?: string; project?: string; machine?: string; browserProfile?: string }>();
     const project = React.useMemo(() => readStoreProjectRoute(params), [params.project]);
     const machine = React.useMemo(() => readStoreMachineRoute(params), [params.machine]);
+    const browserProfile = React.useMemo(() => readStoreBrowserProfileRoute(params), [params.browserProfile]);
     const onHome = isPluginsHomePathname(pathname);
     const openItem = onHome ? readPluginsOpenItem(params) : null;
     const view = params.view === 'browse' ? 'browse' as const : 'installed' as const;
@@ -69,10 +71,10 @@ export function usePluginsOpenItem(continuationId?: string) {
             retainMcpAddDraftContinuation(continuationId);
             // Back returns to the directory, including when it no longer has room for a pane.
             router.setParams(storeOpenItemParams(null));
-            router.pushRetainingCurrent(buildStoreListingRoute(storeOpenItem, project, continuationId, machine));
+            router.pushRetainingCurrent(buildStoreListingRoute(storeOpenItem, project, continuationId, machine, browserProfile));
         });
         if (result !== true) fireAndForget(result, { tag: 'usePluginsOpenItem.openStoreAsPage' });
-    }, [router, storeOpenItem, project, continuationId, machine]);
+    }, [router, storeOpenItem, project, continuationId, machine, browserProfile]);
 
     // Stable while the same item stays open, so consumers can depend on it.
     const pluginId = openItem?.pluginId ?? null;
