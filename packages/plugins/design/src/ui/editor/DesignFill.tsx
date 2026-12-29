@@ -1011,6 +1011,8 @@ function BulkTable(props: {
   recordAt: (index: number) => DesignBulkRecord | undefined;
   entryAt: (index: number) => BulkEntry | undefined;
   parameters: readonly DesignParameterV1[];
+  /** What the chosen format asks for; a column of another format stays, without its star. */
+  formatParameters: readonly DesignParameterV1[];
   selected: number;
   onSelect: (index: number) => void;
   onEdit: (index: number, column: string, value: string) => void;
@@ -1138,7 +1140,7 @@ function BulkTable(props: {
         {columns.map(({ column, parameter }) => (
           <span key={column} role="columnheader">
             {column}
-            {'required' in parameter && parameter.required ? (
+            {'required' in parameter && parameter.required && props.formatParameters.includes(parameter) ? (
               <i aria-label="required">*</i>
             ) : null}
           </span>
@@ -1314,6 +1316,7 @@ export function DesignFill(props: {
   const parameters = bulk.parameters;
   const byKey = useMemo(() => new Map(parameters.map(parameter => [parameter.key, parameter])), [parameters]);
   const fillParameters = useMemo(() => designFillParameters(work), [work]);
+  const formatParameters = useMemo(() => designFillParameters(work, [formatFrameId]), [formatFrameId, work]);
   const visibleParameters = fillParameters.filter(parameter => designParameterIsShown(parameter, byKey, values));
 
   // Single: the typed row through the owner, deferred so typing stays ahead of the preview.
@@ -1860,6 +1863,7 @@ export function DesignFill(props: {
             recordAt={bulk.recordAt}
             entryAt={bulk.entryAt}
             parameters={parameters}
+            formatParameters={formatParameters}
             selected={selected}
             onSelect={setSelected}
             onEdit={bulk.edit}

@@ -282,10 +282,15 @@ describe('Design Fill', () => {
     await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!,
       'headline,storyCaption,campaign\nLaunch,,Spring\nFollow-up,Read more,');
     await kit.press('Use rows');
+    const starredColumns = () => [...kit.host.querySelectorAll('[role=columnheader]')]
+      .filter(header => header.querySelector('[aria-label=required]')).map(header => header.textContent);
     await switchFormat('Open Graph', 'Story / Reel');
     expect(rowProblem()).toContain('Row 1 · Story caption');
+    expect(starredColumns()).toContain('storyCaption*');
     await switchFormat('Story / Reel', 'Open Graph');
     expect(rowProblem()).toContain('Row 2 · Campaign');
+    expect(starredColumns()).not.toContain('storyCaption*');
+    expect(starredColumns()).toContain('campaign*');
     const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create 1 slide');
     expect(create?.disabled).toBe(false);
     await switchFormat('Open Graph', 'Story / Reel');

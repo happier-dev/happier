@@ -464,8 +464,9 @@ function applicableTemplateParameters(parameters: readonly DesignParameterV1[], 
 }
 
 /** Fill and template/apply share the selected formats' lock and binding decision. */
-export function designFillParameters(work: DesignWorkV1): readonly DesignParameterV1[] {
-    const plans = new Map(Object.entries(work.frames).map(([id, frame]) => [id, planTemplateFrame(frame)]));
+export function designFillParameters(work: DesignWorkV1, frameIds: readonly string[] = Object.keys(work.frames)): readonly DesignParameterV1[] {
+    const plans = new Map(Object.entries(work.frames).filter(([id]) => frameIds.includes(id))
+        .map(([id, frame]) => [id, planTemplateFrame(frame)]));
     return applicableTemplateParameters(work.parameters ?? [], plans, work.frames);
 }
 
