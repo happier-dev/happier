@@ -271,7 +271,7 @@ it.skipIf(process.platform === 'win32').each(['preparing', 'publishing', 'viewer
       const update = session.updateAgentState.bind(session);
       let wasAttached = false;
       vi.spyOn(session, 'updateAgentState').mockImplementation(async updater => {
-        const next = updater(session.getAgentStateSnapshot());
+        const next = updater(session.getAgentStateSnapshot() ?? {});
         const attached = next.localControl?.attached === true;
         if (phase === 'publishing' ? attached : wasAttached && !attached) {
           waiting.resolve();

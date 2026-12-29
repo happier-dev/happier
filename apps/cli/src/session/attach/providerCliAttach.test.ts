@@ -221,7 +221,7 @@ describe('createProviderCliAttachSurface', () => {
             }),
             resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: '/fixture/opencode', command: '/fixture/opencode', args: [] }),
             env: { OPENCODE_SERVER_PASSWORD: 'ambient-wrong', OPENCODE_PASSWORD: 'ambient-wrong' },
-            fetchFn,
+            fetchFn: fetchFn as unknown as typeof fetch,
             spawnProcess,
         });
         const metadata = {
