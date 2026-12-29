@@ -322,7 +322,7 @@
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket 沒有此檔案的差異。",
   "plugins.bitbucket.ui.fileDiffShortened": "此差異過長，無法在此顯示。其餘內容在 Bitbucket 上。",
   "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "準備 Bitbucket Cloud 拉取請求審查工作區",
-  "plugin.scmBitbucket.name": "Bitbucket 程式碼託管",
+  "plugin.scmBitbucket.name": "Bitbucket",
   "plugin.scmBitbucket.description": "偵測 Bitbucket Cloud 遠端，提供儲存庫操作，並將其拉取請求帶入「PR 和議題」。",
   "plugin.scmBitbucket.hosting": "Bitbucket Cloud 儲存庫。",
   "plugins.scmBitbucket.text.discoverBitbucketCloudWorkspaces": "探索 Bitbucket Cloud 工作區",

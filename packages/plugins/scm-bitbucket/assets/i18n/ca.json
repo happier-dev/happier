@@ -322,7 +322,7 @@
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket no té diff per a aquest fitxer.",
   "plugins.bitbucket.ui.fileDiffShortened": "Aquest diff és massa llarg per mostrar-lo aquí. La resta és a Bitbucket.",
   "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Prepara l'espai de treball per revisar una sol·licitud de fusió a Bitbucket Cloud",
-  "plugin.scmBitbucket.name": "Allotjament de codi a Bitbucket",
+  "plugin.scmBitbucket.name": "Bitbucket",
   "plugin.scmBitbucket.description": "Detecta remots de Bitbucket Cloud, gestiona repositoris i en porta les pull requests a «PR i incidències».",
   "plugin.scmBitbucket.hosting": "Repositoris de Bitbucket Cloud.",
   "plugins.scmBitbucket.text.discoverBitbucketCloudWorkspaces": "Descobreix espais de treball de Bitbucket Cloud",

@@ -322,7 +322,7 @@
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket n’a pas de diff pour ce fichier.",
   "plugins.bitbucket.ui.fileDiffShortened": "Ce diff est trop long pour être affiché ici. La suite est sur Bitbucket.",
   "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Préparer un espace de revue pour une pull request Bitbucket Cloud",
-  "plugin.scmBitbucket.name": "Hébergement de code Bitbucket",
+  "plugin.scmBitbucket.name": "Bitbucket",
   "plugin.scmBitbucket.description": "Détecte les dépôts distants Bitbucket Cloud, gère les dépôts et apporte leurs pull requests dans « PR et tickets ».",
   "plugin.scmBitbucket.hosting": "Dépôts Bitbucket Cloud.",
   "plugins.scmBitbucket.text.discoverBitbucketCloudWorkspaces": "Trouver des espaces de travail Bitbucket Cloud",

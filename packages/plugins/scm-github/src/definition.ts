@@ -437,7 +437,7 @@ function createGithubPlugin(): GithubPlugin {
   const plugin = definePlugin({
   id: GITHUB_PLUGIN_ID,
   version: '0.0.0',
-  displayName: { key: 'plugin.scmGithub.name', fallback: 'GitHub SCM hosting provider' },
+  displayName: { key: 'plugin.scmGithub.name', fallback: 'GitHub' },
   description: { key: 'plugin.scmGithub.description', fallback: 'Detects GitHub remotes and provides GitHub repository operations.' },
   brand: { iconResourceId: GITHUB_BRAND_RESOURCE_ID, monochrome: true },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
