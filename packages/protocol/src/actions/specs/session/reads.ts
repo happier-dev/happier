@@ -4,6 +4,7 @@ import type { ActionInputOption } from '../../actionInputHints.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
 import { LegacySessionReadIncludeMetaSchema, SessionStoredTranscriptRoleSchema, SessionTranscriptGetPublicInputSchema, SessionTranscriptGetExternalShareableInputV1Schema, SessionTranscriptGetInputSchema, SessionTranscriptGetVoiceInputSchema, SessionTranscriptGetExternalShareableResultV1Schema, SessionTranscriptGetResultSchema } from './transcript.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
+import { ActionSessionAddressV1Schema } from '../../sessionAddressV1.js';
 import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
 import { actionInputRefinementMessage } from '../../executor/actionInputValidation.js';
 import { z } from '../../../zodRuntimePolicy.js';
@@ -482,6 +483,8 @@ export const SESSION_READ_ACTION_SPECS: ReturnType<typeof createSessionReadActio
 
 
 function createSessionDiscoveryActionSpecs() {
+  const voiceSessionList = 'When asked about another Home, first call listSessions with {} to discover homes. The Home whose serverId equals boundHomeId is this call’s Home. For the other Home, copy its exact serverId from homes and call listSessions again with that serverId. If the requested Home is offline or unreachable, name it and stop. All Session rows belong to the result’s serverId. Keep that serverId with nextCursor.';
+  const voiceSessionActivity = 'Read what a Session is doing. For another Home, copy the matching row’s sessionId and its listSessions page’s serverId. For this call’s Home, serverId may be omitted.';
   return Object.freeze([
   {
     id: 'session.list', returnsContent: 'none', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approval: {result: 'required'},
@@ -500,11 +503,10 @@ function createSessionDiscoveryActionSpecs() {
         inputSchema: lazyZodSchema(() => z.strictObject({
           limit: SessionListActionInputV1Schema.shape.limit,
           cursor: SessionListActionInputV1Schema.shape.cursor,
+          serverId: z.optional(ActionSessionAddressV1Schema.shape.serverId),
         })),
-        inputHints: {
-          description: 'Call with {} to see recent sessions in the bound Home. Use the returned sessionId for that Home. Optional limit and cursor page the same list.',
-          fields: [],
-        },
+        toolDescription: voiceSessionList,
+        inputHints: { description: voiceSessionList, fields: [] },
       },
     },
     surfaces: {
@@ -548,6 +550,15 @@ function createSessionDiscoveryActionSpecs() {
     safety: 'safe',
     placements: ['voice_panel'],
     bindings: { voiceClientToolName: 'getSessionActivity', mcpToolName: 'session_activity_get' },
+    surfaceBindings: {
+      voice: {
+        inputSchema: lazyZodSchema(() => z.safeExtend(SessionActivityInputSchema, {
+          serverId: z.optional(ActionSessionAddressV1Schema.shape.serverId),
+        })),
+        toolDescription: voiceSessionActivity,
+        inputHints: { description: voiceSessionActivity, fields: [] },
+      },
+    },
     examples: {
       voice: { argsExample: '{"sessionId":"{{sessionId}}"}' },
     },

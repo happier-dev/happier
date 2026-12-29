@@ -239,8 +239,8 @@ const WORKFLOW_NOTES_BY_ACTION_ID: Readonly<Record<string, readonly VoiceGuidanc
   ],
   'session.activity.get': [
     { text: 'Use getSessionTranscript instead when the user asks what was said, asks to read transcript/messages, or needs conversation text; keep getSessionActivity for a lightweight status or activity digest', requiresActionIds: ['session.transcript.get'] },
-    { text: 'Use listSessions before choosing sessionId internally', requiresActionIds: ['session.list'] },
-    { text: 'If the exact session title is not in the first listSessions page, continue with its next cursor', requiresActionIds: ['session.list'] },
+    { text: 'For the other Home, start with listSessions({}). In homes, choose the requested Home whose serverId differs from boundHomeId. Use that exact serverId to list its Sessions, then pass the matching sessionId and page’s serverId to getSessionActivity. If that Home is offline, name it and say its activity could not be checked', requiresActionIds: ['session.list'] },
+    { text: 'If the exact Session title is not on the page, continue with nextCursor and the same serverId', requiresActionIds: ['session.list'] },
   ],
   'session.transcript.get': [
     { text: 'For the bound Session, call getSessionTranscript with {"limit":10}. Use listSessions when a different Session is named', requiresActionIds: ['session.list'] },

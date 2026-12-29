@@ -256,6 +256,7 @@ export const ACTION_SPEC_GET_ACTION_ID_V1 = 'action.spec.get' as const;
 export const AGENT_BACKENDS_LIST_ACTION_ID_V1 = 'agents.backends.list' as const;
 export const AGENT_MODELS_LIST_ACTION_ID_V1 = 'agents.models.list' as const;
 export const PATHS_LIST_RECENT_ACTION_ID_V1 = 'paths.list_recent' as const;
+export const SESSION_ACTIVITY_GET_ACTION_ID_V1 = 'session.activity.get' as const;
 export const SESSION_LIST_ACTION_ID_V1 = 'session.list' as const;
 export const SESSION_TARGET_TRACKED_SET_ACTION_ID_V1 = 'session.target.tracked.set' as const;
 export const SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 = 'session.needs_you.raise' as const;
@@ -1190,7 +1191,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.target.primary.set',
     SESSION_TARGET_TRACKED_SET_ACTION_ID_V1,
     SESSION_LIST_ACTION_ID_V1,
-    'session.activity.get',
+    SESSION_ACTIVITY_GET_ACTION_ID_V1,
     SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1,
   ],
   /**

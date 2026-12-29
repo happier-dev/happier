@@ -711,6 +711,15 @@ export function redactVoiceToolResultForProvider(
       }
     }
   }
+  if (actionId === SESSION_LIST_ACTION_ID_V1 && prefs?.shareDeviceInventory !== true) {
+    if (resultRecord.ok === false && Object.hasOwn(readResultRecord(resultRecord.details), 'homes')) {
+      const { homes: _homes, ...details } = readResultRecord(resultRecord.details);
+      value = resultRecord = { ...resultRecord, details };
+    } else if (Object.hasOwn(resultRecord, 'homes')) {
+      const { homes: _homes, ...page } = resultRecord;
+      value = resultRecord = page;
+    }
+  }
   const workflowStart = actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
   if (resultRecord.ok === false && (resultRecord.errorCode === 'action_disabled'
     || workflowStart && resultRecord.errorCode === 'invalid_input')) {

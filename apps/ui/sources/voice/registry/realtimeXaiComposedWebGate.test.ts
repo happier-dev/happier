@@ -569,7 +569,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(storage.getState().sessionPending[address.sessionId]?.messages.map(({ text }) => text)).toEqual(['Add a test', 'Check the van']);
       expect(await useTool('getSessionActivity', { sessionId: address.sessionId })).toMatchObject({ ok: true, active: true });
       expect(await useTool('getSessionRecentMessages', { sessionId: address.sessionId })).toMatchObject({ ok: true });
-      expect(await useTool('listSessions', {})).toMatchObject({ ok: true, sessions: [{ sessionId: address.sessionId, address: { serverId: address.serverId }, title: 'Fix the login page' }] });
+      expect(await useTool('listSessions', {})).toMatchObject({ ok: true, serverId: address.serverId, sessions: [{ sessionId: address.sessionId, title: 'Fix the login page' }] });
       expect(await useTool('openSession', { sessionId: address.sessionId })).toMatchObject({ ok: true, status: 'opened', address });
       expect(call.messages.map(message => message.path)).toEqual(Array(2).fill(`/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`));
     } finally { await call.dispose(); }

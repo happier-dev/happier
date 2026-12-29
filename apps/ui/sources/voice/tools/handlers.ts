@@ -3,10 +3,9 @@ import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/pro
 import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSchema, getActionSpec, isVoiceSdkSafeActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
-import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import type { ExecutionRunOptionDetailV1 } from '@happier-dev/protocol/inputs/executionRunOptionDetailsV1';
 import { MemorySearchResultV1Schema } from '@happier-dev/protocol/memory/memorySearch';
@@ -51,7 +50,10 @@ import {
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { randomUUID } from '@/platform/randomUUID';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { readUsableHomeServerIds } from '@/sync/domains/scope/usableHomeServerIds';
+import { getSessionListQueryHomeAvailability } from '@/sync/domains/session/listing/sessionListQueryRuntime';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { resolveAskUserQuestionDecisionAnswers } from '@/voice/requests/resolveAskUserQuestionDecisionAnswers';
 import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -731,6 +733,22 @@ export function createVoiceToolHandlers(
       input = operands;
       parameters = input;
     }
+    const listsSessions = actionId === SESSION_LIST_ACTION_ID_V1;
+    const boundHomeId = listsSessions
+      ? ctx?.serverId ?? currentAddress?.serverId ?? deps.currentServerId ?? getActiveServerSnapshot().serverId
+      : undefined;
+    let requestedHomeId: string | undefined;
+    if ((listsSessions || actionId === SESSION_ACTIVITY_GET_ACTION_ID_V1) && input?.serverId !== undefined) {
+      const spec = getActionSpec(actionId);
+      const parsed = (spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema).safeParse(input);
+      if (!parsed.success) {
+        return serializeVoiceActionExecuteResult(actionId, actionInputValidationFailure(parsed.error), { canonicalResult });
+      }
+      const { serverId: requestedHome, ...operands } = input;
+      requestedHomeId = normalizeId(requestedHome) || undefined;
+      input = operands;
+      parameters = input;
+    }
     const hasNaturalSessionReference = Boolean(
       normalizeId(input?.sessionId) || normalizeId(input?.sessionTitle),
     );
@@ -749,10 +767,10 @@ export function createVoiceToolHandlers(
     const waitingRequests = actionRequestId && (!ctx?.approvalStaysWithCaller || decidesApproval)
       ? (await getRegisteredVoiceVisualFeature())?.waitingRequests : undefined;
     const approvalScope = decidesApproval ? waitingRequests?.read().find(card => card.artifactId === input?.artifactId)?.scope : undefined;
-    const serverId = approvalScope?.serverId ?? boundAddress?.serverId ?? defaultTarget?.serverId
+    const serverId = approvalScope?.serverId ?? boundAddress?.serverId ?? requestedHomeId ?? boundHomeId ?? defaultTarget?.serverId
       ?? ctx?.serverId ?? (normalizeId(input?.sessionTitle) ? null : capturedTargetServerId) ?? (
       !hasNaturalSessionReference ? currentAddress?.serverId ?? deps.currentServerId : null
-    ) ?? (actionId === 'session.list' ? getActiveServerSnapshot().serverId : null)
+    )
       ?? (opensOrSends ? getActionSpec(actionId).invocationServerIdForInput?.(parameters) : null)
       ?? ((opensOrSends || isGit) && typeof input?.sessionId === 'string'
         ? resolvePreferredServerIdForSessionId(input.sessionId.trim()) ?? null : null);
@@ -824,9 +842,13 @@ export function createVoiceToolHandlers(
       ...(serverId ? { serverId } : {}), ...(ctx?.signal ? { signal: ctx.signal } : {}) }))?.find(run => run.runId === namedRunId) : undefined;
     if (namedRun) actionInput = { ...asPlainObject(actionInput), sessionId: namedRun.sessionId ?? null };
     const handle = deps.readVoiceAgentHandle?.();
+    const presentHomes = boundHomeId !== undefined && (!handle?.actionInvocation || handle.actionInvocation.caller.kind === 'host');
+    // Start the App’s credential projection while the Home reads its page.
+    if (presentHomes) readUsableHomeServerIds();
+
     const runScope = handle?.accountLifetime.scope;
     const runOnAnotherHome = serverId && runScope && !areServerProfileIdentifiersEquivalent(serverId, runScope.serverId)
-      && opensOrSends && handle?.actionInvocation?.caller.kind === 'host';
+      && (opensOrSends || requestedHomeId !== undefined) && handle?.actionInvocation?.caller.kind === 'host';
     const expectedAccountId = approvalScope?.accountId ?? (runOnAnotherHome ? undefined : runScope?.accountId);
     const onSessionReplyAwaited = ctx?.onSessionReplyAwaited;
     const executeWithReply = onSessionReplyAwaited ? createFrontDoorActionExecute(undefined, {
@@ -993,9 +1015,18 @@ export function createVoiceToolHandlers(
         }).then(requireActionSuccess), { tag: 'VoiceTools.openCreatedSession' });
       }
     }
-    const awareness = !canonicalResult && res.ok && actionId === 'session.list' ? parseSessionAwarenessListResultV1(res.result) : null;
+    if (presentHomes && (res.ok || res.errorCode === 'home_unavailable')) {
+      const homes = (readUsableHomeServerIds() ?? [boundHomeId]).map(id => ({
+        serverId: id,
+        serverName: resolveHomeListDisplayLabel(getServerProfileById(id), id, boundHomeId),
+        availability: getSessionListQueryHomeAvailability(id),
+      }));
+      const pageHome = { serverId, boundHomeId, homes };
+      res = res.ok ? { ...res, result: { ...asPlainObject(res.result), ...pageHome } }
+        : { ...res, details: { ...asPlainObject(res.details), ...pageHome } };
+    }
     // Where Voice looks for "this", it also hears which Session is open. It is only named, never acted on.
-    const screen = (res.ok ? actionId === 'session.list' : res.errorCode === 'session_not_selected')
+    const screen = (res.ok ? listsSessions : res.errorCode === 'session_not_selected')
       && isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID) ? readInvocationUiContext(ctx) : undefined;
     const openSession = screen && describeVoiceCurrentUi(screen, screen.readCurrentUiContext())?.session;
     if (openSession) res = res.ok ? { ...res, result: { ...asPlainObject(res.result), openSession } }
@@ -1004,17 +1035,6 @@ export function createVoiceToolHandlers(
     const alternativeAgent = spawnFailure?.code === 'spawn_failed' && spawnSelection
       ? await readVoiceSpawnAlternative(spawnSelection, actionExecute, ctx?.signal) : undefined;
     const resultOptions = { canonicalResult, executedPayload, agentTarget: spawnAgentTarget, alternativeAgent, spawnFailure, spawnObservedSession };
-    if (canonicalResult) return serializeVoiceActionExecuteResult(actionId, res, resultOptions);
-    if (awareness) {
-      return jsonOk({
-        ...awareness,
-        ...(openSession ? { openSession } : {}),
-        sessions: awareness.sessions.map((session) => ({
-          ...session,
-          address: normalizeSessionAddress(serverId, session.sessionId),
-        })),
-      });
-    }
     return serializeVoiceActionExecuteResult(actionId, res, resultOptions);
   };
 

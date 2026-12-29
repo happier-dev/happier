@@ -19,7 +19,7 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientC
 import { SessionMessageV1Schema, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, readSessionMessageProvenanceV1, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -754,13 +754,9 @@ function failSessionListPage(page: 'first' | 'second', serverUrl?: string): () =
   return () => { account.request.mockImplementation(answers); };
 }
 
-// The mounted Sessions pane, not retained lookup rows, owns Voice membership.
-function retainFixtureSessionListCorpus(): void {
-  retainVoiceSessionReferenceCorpus({
-    addresses: Object.entries(state.sessionListIndexByServerId).flatMap(([serverId, entries]) =>
-      (entries as Array<{ sessionId: string }>).map(({ sessionId }) => ({ serverId, sessionId }))),
-    complete: true,
-  });
+async function refreshFixtureOrdinarySessionList(): Promise<void> {
+  const { refreshOrdinarySessionList } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
+  await refreshOrdinarySessionList(homeA);
 }
 
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -1888,7 +1884,7 @@ describe('voice tool handlers', () => {
       .map(result => redactVoiceToolResultValue(result, { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }));
     const named = await lists();
     for (const list of named) expect(list).toMatchObject({ sessions: expect.any(Array), openSession: { sessionId: 's2' } });
-    expect(named[0]).toHaveProperty('sessions[0].address');
+    expect(named[0]).toMatchObject({ serverId: homeA, boundHomeId: homeA });
     // A tool that needs a Session and was given none says which one is open, so Voice can go on.
     const commit = () => tools.action_execute!({ actionId: 'scm.commit.create', input: { message: 'Commit changes', scope: { kind: 'all-pending' } } })
       .then(result => JSON.parse(result));
@@ -2536,7 +2532,6 @@ describe('voice tool handlers', () => {
     state.sessionListIndexByServerId[homeA].push({
       type: 'session', sessionId: child.id, serverId: homeA, serverName: 'Server A',
     });
-    retainFixtureSessionListCorpus();
     const listed = JSON.parse(await tools.listSessions({ limit: 20 }));
     expect(listed.sessions, JSON.stringify(listed)).toEqual(expect.arrayContaining([
       expect.objectContaining({ sessionId: response.sessionId }),
@@ -4193,7 +4188,7 @@ describe('voice tool handlers', () => {
     const tools = createVoiceToolHandlers({ currentServerId: homeA, resolveSessionId: explicit => explicit || 's1' });
     const discovery = JSON.parse(await tools.getActionSpec({ id: 'session.list' }));
     expect(discovery.ok, JSON.stringify(discovery)).toBe(true);
-    expect(Object.keys(discovery.actionSpec.inputSchema.properties).sort()).toEqual(['cursor', 'limit']);
+    expect(Object.keys(discovery.actionSpec.inputSchema.properties).sort()).toEqual(['cursor', 'limit', 'serverId']);
     expect(discovery.actionSpec.inputSchema.required ?? []).toEqual([]);
 
     const listed = JSON.parse(await tools.listSessions({}));
@@ -4647,7 +4642,6 @@ describe('voice tool handlers', () => {
   });
 
   it('pages the recent Sessions and never lets Voice ask the list for message text', async () => {
-    retainFixtureSessionListCorpus();
     const tools = createVoiceToolHandlers({ resolveSessionId: explicit => explicit || 's1' });
 
     const firstRaw = await tools.listSessions({ limit: 1 });
@@ -4665,18 +4659,49 @@ describe('voice tool handlers', () => {
       .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
   });
 
-  it('lists sessions only for the captured Home and reaches another Home through its explicit scope', async () => {
-    retainFixtureSessionListCorpus();
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
+  it('reads all three Home pages in bound Voice with only the first page loaded in the App', async () => {
+    const ids = ['first-page-session', 'second-page-session', 'last-page-session'];
+    const cursors = [null, 'second-page', 'last-page', null];
+    const records = ids.map(id => sessionHttpRecord(id, homeA, createSessionFixture({ id, serverId: homeA, active: false })));
+    const answers = account.request.getMockImplementation()!;
+    account.request.mockImplementation(createCompactSessionListFetchBoundary(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname !== '/v2/sessions' || url.origin !== homeUrlA) return answers(input, init);
+      const page = cursors.indexOf(url.searchParams.get('cursor'));
+      if (page < 0) throw new Error('Voice did not reuse the Home cursor');
+      return Response.json(createSessionListSourceFixture({
+        sessions: [records[page]!], nextCursor: cursors[page + 1] ?? null, hasNext: page < 2,
+      }));
+    }));
+    await refreshFixtureOrdinarySessionList();
+    expect(storage.getState().ordinarySessionListMembershipByServerId[homeA]?.filter(id => ids.includes(id))).toEqual([ids[0]]);
+    const tools = createVoiceToolHandlers({
+      resolveSessionId: () => 's1',
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' },
+    });
+    let cursor: string | null = null;
+    for (const [page, sessionId] of ids.entries()) {
+      const raw = await tools.listSessions(cursor === null ? {} : { cursor }, { serverId: homeA });
+      const result = JSON.parse(raw);
+      expect(result, raw).toMatchObject({
+        ok: true, sessions: [expect.objectContaining({ sessionId })], nextCursor: cursors[page + 1] ?? null, hasNext: page < 2,
+      });
+      cursor = result.nextCursor;
+    }
+  });
 
-    const res = await tools.listSessions({ limit: 10 });
-    const parsed = JSON.parse(res) as any;
-    expect(parsed, res).toHaveProperty('sessions');
-
-    const homeIds = parsed.sessions.map((session: { sessionId: string }) => session.sessionId);
-    expect(homeIds).toContain('s1');
-    expect(homeIds).not.toContain('s_other');
+  it('discovers and reads a Session on another signed-in Home from a bound Voice call', async () => {
+    const tools = createVoiceToolHandlers({
+      resolveSessionId: () => 's1',
+      currentServerId: homeA,
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' },
+    });
+    const callContext = { serverId: homeA };
+    const invoiceRow = state.sessionListRowsByServerId[homeB]!.s_other!;
+    state = { ...state, sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+      [homeB]: { s_other: { ...invoiceRow, metadata: { ...invoiceRow.metadata!,
+        summary: { text: 'Invoices on Home B', updatedAt: 1 }, summaryText: 'Invoices on Home B' } } },
+    } };
 
     const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
     const { isSessionListQueryHomeOnline } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
@@ -4692,10 +4717,46 @@ describe('voice tool handlers', () => {
       }), { scope: 'device' });
       await waitForTestEvent(storage.subscribe, () => isSessionListQueryHomeOnline(homeB), Boolean);
       expect(isSessionListQueryHomeOnline(homeB)).toBe(true);
-      const otherRaw = await tools.listSessions({ limit: 10 }, { serverId: homeB });
-      const otherHome = JSON.parse(otherRaw);
-      expect(otherHome, otherRaw).toMatchObject({ ok: true, sessions: [{ sessionId: 's_other' }] });
-      expect(otherHome.sessions).toHaveLength(1);
+      const raw = await tools.listSessions({}, callContext);
+      const result = JSON.parse(raw);
+      expect(result, raw).toMatchObject({
+        ok: true,
+        homes: expect.arrayContaining([
+          { serverId: homeA, serverName: 'Server A', availability: expect.any(String) },
+          { serverId: homeB, serverName: 'Server B', availability: 'online' },
+        ]),
+        boundHomeId: homeA, serverId: homeA,
+        sessions: expect.arrayContaining([expect.objectContaining({ sessionId: 's1' })]),
+      });
+      expect(result.homes).toHaveLength(2);
+      expect(result.sessions.map((session: { sessionId: string }) => session.sessionId)).not.toContain('s_other');
+
+      const otherHomeId = result.homes.find((home: { serverName: string }) => home.serverName === 'Server B').serverId;
+      const { execution: other } = await executeReverseVoiceAction(
+        SESSION_LIST_ACTION_ID_V1, { serverId: otherHomeId }, 'voice-other-home-list',
+      );
+      expect(other, JSON.stringify(other)).toMatchObject({
+        ok: true, result: { boundHomeId: homeA, serverId: homeB,
+          sessions: [expect.objectContaining({ sessionId: 's_other', title: 'Invoices on Home B' })] },
+      });
+      if (!other.ok) throw new Error(other.errorCode);
+      const page = other.result as { serverId: string; sessions: Array<{ sessionId: string }> };
+      expect(page.sessions[0]).not.toHaveProperty('address');
+
+      const { execution: activity } = await executeReverseVoiceAction(SESSION_ACTIVITY_GET_ACTION_ID_V1, {
+        sessionId: page.sessions[0]!.sessionId, serverId: page.serverId, view: 'awareness',
+      }, 'voice-other-home-activity');
+      expect(activity, JSON.stringify(activity)).toMatchObject({
+        ok: true, result: { sessionId: 's_other', title: 'Invoices on Home B' },
+      });
+
+      stopConcurrentSessionCacheSync();
+      const offline = await tools.listSessions({ serverId: otherHomeId }, callContext);
+      expect(JSON.parse(offline), offline).toMatchObject({
+        ok: false, errorCode: 'home_unavailable',
+        details: { boundHomeId: homeA, serverId: homeB,
+          homes: expect.arrayContaining([{ serverId: homeB, serverName: 'Server B', availability: 'offline' }]) },
+      });
       expect(getActiveServerSnapshot().serverId).toBe(homeA);
     } finally {
       stopConcurrentSessionCacheSync();
