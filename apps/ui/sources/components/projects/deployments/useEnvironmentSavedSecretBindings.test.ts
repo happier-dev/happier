@@ -53,7 +53,8 @@ describe('Environment Saved Secret creation through the existing owner', () => {
         expect(JSON.stringify(hook.getCurrent().bindings).includes('local-secret-sentinel')).toBe(false);
         expect(hook.getCurrent().editor.bulk).toBeNull();
         expect(home.settingsWrites).toEqual([]);
-        expect(home.request.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/materials'))).toHaveLength(0);
+        // An encrypted secret's content is read once, for the name the list shows.
+        expect(home.request.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/materials'))).toHaveLength(mode === 'e2ee' ? 1 : 0);
         expect(hook.getCurrent().creation.busy).toBe(false);
     });
 

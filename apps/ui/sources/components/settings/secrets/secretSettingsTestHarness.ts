@@ -274,7 +274,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
                 storedContent:body.storedContent,recipientEnvelope:ownerEnvelope?{encryptedDataKey:ownerEnvelope.encryptedDataKey,
                     recipientContentPublicKeyFingerprint:ownerEnvelope.recipientContentPublicKeyFingerprint}:null,
                 entry:{ref:`happier:shared-secret:v1:${body.resourceId}`,source:'shared_resource',relationship:'owner',ownerAccountId:accountId,
-                    name:body.displayName,kind:body.kind,encryptionMode:body.encryptionMode,revision:1,materialStatus:'ready',
+                    name:body.displayName??null,kind:body.kind,encryptionMode:body.encryptionMode,revision:1,materialStatus:'ready',
                     audience:{accounts:[],teams:[],groups:[]},capabilities:{use:true,reveal:true,rename:true,rotate:true,manageAccess:true,delete:true}},
             }));
             if (loseCreationResponse) throw new TypeError('Response lost after accepting resource creation');

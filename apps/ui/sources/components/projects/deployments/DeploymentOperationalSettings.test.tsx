@@ -631,7 +631,10 @@ it.each(['plain', 'e2ee'] as const)('edits and removes registry access through t
     await screen.pressByTestIdAsync(`${registry}.save`);
     await vi.waitFor(() => expect(writes.at(-1)).toEqual({ set: [{ ...binding, registryOrigin: 'https://other.registry',
       source: { ...binding.source, resourceRevision: entry.revision } }], remove: [] }));
-    expect(home.request.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/resources/materials'))).toHaveLength(0);
+    // The list opens an encrypted secret's content only for its name.
+    if (mode === 'plain') {
+      expect(home.request.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/resources/materials'))).toHaveLength(0);
+    }
   } finally { controller.retire(); context.dispose(); }
 });
 
