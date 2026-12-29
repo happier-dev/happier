@@ -639,8 +639,16 @@ export class SessionHolderStreamProcess extends HolderProcess {
     private whenStarted(send: (id: number) => void, callback: (error?: Error | null) => void): void {
         if (this.streamId !== undefined) { send(this.streamId); return; }
         if (this.exited) { callback(Object.assign(new Error('Stream process is not running'), { code: 'EPIPE' })); return; }
-        this.once('spawn', () => send(this.streamId!));
-        this.once('error', (error: Error) => callback(error));
+        const started = () => {
+            this.off('error', failed);
+            send(this.streamId!);
+        };
+        const failed = (error: Error) => {
+            this.off('spawn', started);
+            callback(error);
+        };
+        this.once('spawn', started);
+        this.once('error', failed);
     }
 
     /** Terminal streams: new size in character cells. */

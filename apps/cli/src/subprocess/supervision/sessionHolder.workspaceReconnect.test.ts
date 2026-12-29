@@ -2,13 +2,13 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Duplex, PassThrough, Transform } from 'node:stream';
+import { Duplex, PassThrough, Transform, Writable } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
-import { openSessionHolderWorkspaceChannel, openSessionHolderWorkspaceClient, spawnSessionHolderChild, type SessionHolderChild, type SessionHolderTarget } from './sessionHolder';
+import { openSessionHolderWorkspaceChannel, openSessionHolderWorkspaceClient, SessionHolderChild, spawnSessionHolderChild, type SessionHolderTarget } from './sessionHolder';
 import { executeWorkspaceShell } from '@/workspaces/source/executeWorkspaceShell';
 import { createHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
 import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -51,6 +51,65 @@ describe('a workspace on a server that cannot be reached', () => {
             await expect(run(source => executeWorkspaceShell({ source, rootPath: '/home/dev/notes', command: 'hostname',
                 signal: new AbortController().signal }))).rejects.toMatchObject(refused);
         });
+});
+
+it.each(['write and end', 'end'] as const)('settles queued stdin once after spawn and disconnect (%s)', async (operation) => {
+    const incoming = new PassThrough();
+    const sent: string[] = [];
+    let requestId: string | undefined;
+    const outgoing = new Writable({
+        write(frame: Buffer, _encoding, done) {
+            const kind = String.fromCharCode(frame[0]!);
+            if (kind === 'q') requestId = JSON.parse(frame.subarray(5).toString()).id;
+            else sent.push(kind);
+            done();
+        },
+    });
+    const connection = Duplex.from({ readable: incoming, writable: outgoing });
+    const client = new SessionHolderChild('fixture.ops');
+    client.attachSocket(connection, () => undefined);
+    try {
+        const command = client.spawnStream({ argv: ['fixture-command'] });
+        const writeResults: Array<Error | null | undefined> = [];
+        const finalResults: Array<Error | null | undefined> = [];
+        command.on('error', () => undefined);
+        // Observe settlements before Writable can suppress errors on an already closed stdin.
+        const write = command.stdin._write.bind(command.stdin);
+        command.stdin._write = (chunk, encoding, done) => write(chunk, encoding, error => {
+            writeResults.push(error);
+            done(error);
+        });
+        const final = command.stdin._final.bind(command.stdin);
+        command.stdin._final = done => final(error => {
+            finalResults.push(error);
+            done(error);
+        });
+        if (operation === 'write and end') command.stdin.write('input');
+        const ended = new Promise<void>((resolve, reject) => {
+            command.stdin.once('error', reject);
+            command.stdin.end(resolve);
+        });
+
+        expect(requestId).toBeDefined();
+        expect(sent).toEqual([]);
+        const reply = Buffer.from(JSON.stringify({ id: requestId, ok: true, value: { stream: 7 } }));
+        const header = Buffer.alloc(5);
+        header.write('r');
+        header.writeUInt32BE(reply.length, 1);
+        incoming.write(Buffer.concat([header, reply]));
+        await ended;
+        expect(sent).toEqual(operation === 'write and end' ? ['I', 'C'] : ['C']);
+
+        const closed = new Promise<void>(resolve => command.once('close', resolve));
+        connection.destroy();
+        await closed;
+        expect(writeResults.map(Boolean)).toEqual(operation === 'write and end' ? [false] : []);
+        expect(finalResults.map(Boolean)).toEqual([false]);
+    } finally {
+        client.detach();
+        incoming.destroy();
+        outgoing.destroy();
+    }
 });
 
 /** The Session's Git and file commands run beside its Agent, over a connection of their own (`<socket>.ops`). */
