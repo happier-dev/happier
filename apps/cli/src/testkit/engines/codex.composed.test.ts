@@ -1791,10 +1791,9 @@ it('keeps App steers single when the native item follows the reply or the turn e
     expect(secondSteer.clientUserMessageId).toBe('input-4');
     await vendor.finishTurn();
     expect(await session.outcome()).toMatchObject({ status: 'completed' });
-    await vi.waitFor(() => expect(session.readRefusals()).toEqual(['delivery_outcome_uncertain']));
-
     lateReply.resolve();
     await lateReplySent;
+    await vi.waitFor(() => expect(session.readRefusals()).toEqual(['delivery_outcome_uncertain']));
     await vendor.replay!(nativeUserEcho(secondSteer, 'late-steer'));
     // A reply on the new turn drains the earlier items through the same stream.
     await session.send('Continue after the late item');

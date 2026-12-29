@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
-import { buildAgentAccountUsageRecordId } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentAccountUsageRecordId, STEER_REQUIRES_OWN_TURN } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAccountUsageRecordSnapshotInput,
   AgentAccountUsageSnapshot,
@@ -32,7 +32,7 @@ const clientState = vi.hoisted(() => {
     options?: Readonly<{ timeoutMs?: number | null }>;
   }> = [];
   let turnStartCount = 0;
-  let failNextSteer = false;
+  let rejectNextSteer: Error | null = null;
   let rejectNextInterrupt: Error | null = null;
   let rejectNextTurnStart: Error | null = null;
   let rejectNextThreadStart: Error | null = null;
@@ -111,7 +111,7 @@ const clientState = vi.hoisted(() => {
       cleanBackgroundTerminals.mockReset();
       requests.length = 0;
       turnStartCount = 0;
-      failNextSteer = false;
+      rejectNextSteer = null;
       rejectNextInterrupt = null;
       rejectNextTurnStart = null;
       rejectNextThreadStart = null;
@@ -151,8 +151,8 @@ const clientState = vi.hoisted(() => {
     setGoalRead(read: () => unknown) {
       readGoal = read;
     },
-    failNextSteer() {
-      failNextSteer = true;
+    failNextSteer(error = new Error('Codex app-server steer failed')) {
+      rejectNextSteer = error;
     },
     rejectNextInterruptAsAlreadyCompleted() {
       rejectNextInterrupt = createCodexAppServerRpcError({
@@ -348,9 +348,10 @@ const clientState = vi.hoisted(() => {
         return { turnId: `turn-${turnStartCount}` };
       }
       if (method === 'turn/steer') {
-        if (failNextSteer) {
-          failNextSteer = false;
-          throw new Error('Codex app-server steer failed');
+        if (rejectNextSteer) {
+          const error = rejectNextSteer;
+          rejectNextSteer = null;
+          throw error;
         }
         if (deferNextSteer) {
           deferNextSteer = false;
@@ -5586,7 +5587,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     );
   });
 
-  it('settles an exact steer when its provider turn is interrupted with the steer reply still pending', async () => {
+  it.each(['interrupted', 'completed'] as const)('settles an exact steer on Stop when the provider reports %s before replying', async status => {
     const runtime = createRuntime();
     await runtime.send({ v: 1, text: 'original prompt' }, { turnId: 'host-turn-interrupted' });
     emitNotification('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
@@ -5608,16 +5609,22 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     try {
       const cancellation = runtime.cancel();
       await waitForRequestCount('turn/interrupt', 1);
-      emitNotification('turn/interrupted', {
+      emitNotification(status === 'interrupted' ? 'turn/interrupted' : 'turn/completed', {
         threadId: 'thread-1',
-        turn: { id: 'turn-1', status: 'interrupted' },
+        turn: { id: 'turn-1', status },
       });
       await expect(cancellation).resolves.toEqual({ status: 'cancelled' });
 
       await vi.waitFor(() => {
-        expect(steerOutcome).toMatchObject({
-          status: 'unavailable', diagnosticCode: 'input_stopped_delivery_uncertain', retryable: false,
-        });
+        if (status === 'completed') {
+          expect(steerOutcome).toMatchObject({
+            message: 'Codex provider turn ended before correlated user-message acceptance was observed',
+          });
+        } else {
+          expect(steerOutcome).toMatchObject({
+            status: 'unavailable', diagnosticCode: 'input_stopped_delivery_uncertain', retryable: false,
+          });
+        }
       });
     } finally {
       clientState.resolveDeferredSteer();
@@ -5743,7 +5750,9 @@ describe('Codex app-server temporary recoverable turn failures', () => {
 
     emitNotification('turn/completed', completedTurn('turn-terminal-only'));
 
-    await expect(steerSend).rejects.toThrow('requires an active provider turn');
+    await expect(steerSend).resolves.toMatchObject({
+      status: 'rejected', retryable: true, diagnosticCode: STEER_REQUIRES_OWN_TURN,
+    });
     expect(clientState.requests.filter((request) => request.method === 'turn/steer')).toEqual([]);
     await runtime.dispose();
   });
@@ -5765,7 +5774,9 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     });
     emitNotification('turn/completed', completedTurn('turn-terminal-race'));
 
-    await expect(steerSend).rejects.toBeInstanceOf(Error);
+    await expect(steerSend).resolves.toMatchObject({
+      status: 'rejected', retryable: true, diagnosticCode: STEER_REQUIRES_OWN_TURN,
+    });
     expect(clientState.requests.filter((request) => request.method === 'turn/steer')).toEqual([]);
 
     clientState.resolveDeferredTurnStart('turn-terminal-race');
@@ -6133,6 +6144,22 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       );
     });
     expect(JSON.stringify(logger.debug.mock.calls)).not.toContain(privateMessage);
+  });
+
+  it('preserves a different native refusal with the same invalid-request code', async () => {
+    const runtime = createRuntime();
+    const refusal = createCodexAppServerRpcError({ method: 'turn/steer', code: -32600, message: 'invalid steer target' });
+    try {
+      await runtime.send({ v: 1, text: 'original prompt' });
+      clientState.failNextSteer(refusal);
+
+      await expect(runtime.send(
+        { v: 1, text: 'steer into active turn' },
+        { deliverAs: 'steer', userMessageSeq: 78 },
+      )).rejects.toBe(refusal);
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('propagates an in-flight steer failure', async () => {

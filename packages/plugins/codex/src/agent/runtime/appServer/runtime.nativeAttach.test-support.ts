@@ -127,6 +127,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   /** Codex rust-v0.163.0 counts Unicode scalars in UserInput::Text, not skill/image items. */
   maxInputUnicodeCharacters?: number;
   turnSteerFailure?: Readonly<{ code: number; message: string }>;
+  beforeTurnSteerRequest?: () => Promise<void>;
   beforeTurnSteerResponse?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown> }>) => void | Promise<void>;
   onTurnSteerResponse?: () => void;
   disconnectBeforeTurnStartResponse?: boolean;
@@ -383,8 +384,11 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       }
       if (message.method === 'turn/start' && options.turnStartFailure) error = options.turnStartFailure;
       if (message.method === 'turn/steer') {
-        await options.beforeTurnSteerResponse?.({ socket, params });
-        error = options.turnSteerFailure;
+        await options.beforeTurnSteerRequest?.();
+        const turn = turns.find((entry) => entry.id === params.expectedTurnId);
+        error = options.turnSteerFailure ?? (turn && turn.status !== 'inProgress'
+          ? { code: -32600, message: 'no active turn to steer' } : undefined);
+        if (!error) await options.beforeTurnSteerResponse?.({ socket, params });
         result = { turnId: params.expectedTurnId };
       }
       if (message.method !== 'turn/start' || error || !options.dropSuccessfulTurnStartResponse) {

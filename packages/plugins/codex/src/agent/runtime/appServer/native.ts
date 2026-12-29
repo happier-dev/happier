@@ -27,6 +27,7 @@ import {
   createAgentSessionPreAdmissionOutput,
   createCloudTurnRuntime,
   publishAgentSessionInputCustody,
+  STEER_REQUIRES_OWN_TURN,
   type AgentSessionPreAdmissionBuffer,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -852,6 +853,7 @@ function createCodexNativeAppServerConversationRuntime(
         return { status: 'admitted' };
       }
       const failure = toNativeSendFailure(result.status, result.diagnostic, result);
+      if (result.diagnosticCode === STEER_REQUIRES_OWN_TURN) return failure;
       publishAgentSessionInputCustody(request, result.diagnosticCode === 'input_stopped_delivery_uncertain'
         ? { kind: 'unknown', diagnostic: failure.diagnostic }
         : { kind: 'rejected', ...failure }, emit);

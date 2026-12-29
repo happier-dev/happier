@@ -580,9 +580,37 @@ export async function openSession(
     canSteerPrompt: () => operations.canSteerPrompt?.() ?? isTurnInFlight(),
     applyConfigDeltaInFlight: delta => operations.applyConfigDeltaInFlight?.(delta) ?? Promise.resolve({ status: 'unsupported' }),
     isProviderNativeCommand: prompt => operations.isProviderNativeCommand?.(prompt) === true,
-    steerText: async (steered, meta) => { await operations.steerInFlightTurn!(steered, meta); }, registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
-    rejectPromptBeforeProvider: ({ localIds, reason }) => { for (const id of localIds ?? []) refused.set(id, reason ?? 'refused'); },
-    reportPromptEffectMayHaveOccurred: ({ localIds }) => { for (const id of localIds ?? []) refused.set(id, 'delivery_outcome_uncertain'); },
+    steerText: async (steered, meta) => {
+      homeSession?.client.markPendingProviderInputDispatched([
+        ...(meta?.localIds ?? []), ...(meta?.localId ? [meta.localId] : []),
+      ]);
+      await operations.steerInFlightTurn!(steered, meta);
+    },
+    registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
+    rejectPromptBeforeProvider: info => {
+      for (const id of info.localIds ?? []) refused.set(id, info.reason ?? 'refused');
+      if (!homeSession) return;
+      if (info.failure) {
+        for (const localInputId of info.localIds ?? []) {
+          accepted.observeProviderInputOutcome({
+            type: 'input-rejected',
+            localInputId,
+            userMessageSeq: info.userMessageSeq,
+            ...(info.userMessageSeqs ? { userMessageSeqs: info.userMessageSeqs } : {}),
+            diagnostic: { code: info.failure.code, severity: 'error' },
+            retryable: info.failure.retryable,
+          });
+        }
+        return;
+      }
+      accepted.observeProviderInputOutcome({ type: 'rejected_before_write', ...info });
+    },
+    reportPromptEffectMayHaveOccurred: info => {
+      for (const id of info.localIds ?? []) refused.set(id, 'delivery_outcome_uncertain');
+      if (homeSession) accepted.observeProviderInputOutcome({
+        type: 'possible_write', reason: 'provider_steer_outcome_unknown', ...info,
+      });
+    },
     interruptActiveTurn: async () => {
       if (operations.canInterruptForPendingInput?.() === false) return { status: 'deferred_until_turn_end' };
       await stopTurn!();

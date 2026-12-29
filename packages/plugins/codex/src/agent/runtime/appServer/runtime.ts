@@ -33,6 +33,7 @@ import {
   canPublishSessionResumeIdentity,
   buildAgentAccountUsageRecordId,
   resolvePromptCacheLastUseAtMs,
+  STEER_REQUIRES_OWN_TURN,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError, PluginError, redactBugReportSensitiveText, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isChangeTitleToolNameAlias, readPendingLocalId } from '@happier-dev/plugin-sdk/sessions';
@@ -351,6 +352,10 @@ type PendingTurn = {
   resolve: () => void;
   reject: (error: Error) => void;
 };
+
+class CodexSteerRequiresOwnTurnError extends Error {}
+
+const steerTurnCompleted = new Error('Codex provider turn ended before correlated user-message acceptance was observed');
 
 class CodexStoppedSteerError extends Error {
   constructor(readonly code: 'input_stopped_before_read' | 'input_stopped_delivery_uncertain') {
@@ -2261,7 +2266,8 @@ export function createCodexAppServerRuntime(
     }
     rejectPendingProviderAcceptancesForHostTurn(
       activeTurn.sessionTurnId,
-      new Error('Codex provider turn ended before correlated user-message acceptance was observed'),
+      status === 'completed' && activeTurn.interruptionReason !== 'user'
+        ? steerTurnCompleted : new Error(steerTurnCompleted.message),
     );
     pendingTurn = null;
     clearPendingHappierTitleToolNamesForTurn(activeTurn.sessionTurnId);
@@ -3830,15 +3836,15 @@ export function createCodexAppServerRuntime(
   ): Promise<void> => {
     const message = input.text;
     const activeTurn = pendingTurn;
-    if (!activeTurn) throw new Error('Codex app-server steer requires an active turn');
+    if (!activeTurn) throw new CodexSteerRequiresOwnTurnError();
     const assertActiveTurnSteerable = (): void => {
       if (pendingTurn !== activeTurn || !canSteerPrompt()) {
-        throw new Error('Codex app-server steer requires an active provider turn');
+        throw new CodexSteerRequiresOwnTurnError();
       }
     };
     const agentTurnId = await waitForActiveProviderTurnId(activeTurn);
     assertActiveTurnSteerable();
-    if (!agentTurnId) throw new Error('Codex app-server steer requires an active provider turn id');
+    if (!agentTurnId) throw new CodexSteerRequiresOwnTurnError();
     const appServerClient = await ensureClient();
     assertActiveTurnSteerable();
     const userMessageSeq = readRuntimeUserMessageSeq(options);
@@ -3859,8 +3865,13 @@ export function createCodexAppServerRuntime(
       }, responseWait ? { signal: responseWait.signal } : undefined);
       if (acceptance) {
         // The matching item proves delivery even if the RPC reply is lost.
-        // A successful RPC alone still waits for the item or the turn's end.
-        await Promise.race([acceptance.promise, response.then(() => acceptance.promise)]);
+        try {
+          await Promise.race([acceptance.promise, response.then(() => acceptance.promise)]);
+        } catch (error) {
+          // Completion can precede the refusal of the issued request.
+          if (error === steerTurnCompleted) await response;
+          throw error;
+        }
       } else {
         await response;
       }
@@ -4443,6 +4454,12 @@ export function createCodexAppServerRuntime(
               diagnostic: unread ? 'Codex stopped before reading this message.' : 'Codex stopped without confirming receipt.',
               retryable: false,
             };
+          }
+          const rejection = readJsonRpcApplicationRejection(error);
+          if (error instanceof CodexSteerRequiresOwnTurnError
+            || (rejection?.method === 'turn/steer' && rejection.providerErrorCode === -32600
+              && error instanceof Error && error.message === 'no active turn to steer')) {
+            return { status: 'rejected', retryable: true, diagnosticCode: STEER_REQUIRES_OWN_TURN };
           }
           const refusal = resolveStructuredInputRefusal(error, 'turn/steer');
           if (!refusal) throw error;

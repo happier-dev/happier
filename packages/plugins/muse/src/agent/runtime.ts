@@ -3,14 +3,14 @@ import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { classifyJsonRpcSubmissionFailure, readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { AgentExecutionRunConversationSendOptionsV1, AgentPermissionIntent, AgentRuntime, AgentSessionCatalogControl, AgentSessionConfigurationUpdate, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext,
   AgentSessionHostServices, AgentSessionCompactResult, AgentSessionCancelResult, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentExecutionRunConversationRuntimeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema, readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema, readDistinctNativeForkChildSessionId, STEER_REQUIRES_OWN_TURN } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ACTIVITY_SESSION_SYSTEM_RECORD_KINDS, SESSION_SYSTEM_RECORD_ACTIVITY_NAMESPACE,
   buildWorkflowRunSystemRecordLocalId, createWorkflowActivityPublisher, SessionWorkflowRunSnapshotV1Schema,
   type SessionWorkflowRunSnapshotV1 } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { createMuseCatalog, type MuseCatalog } from './catalog.js';
 import { MUSE_AGENT } from './definition.js';
 import { createMuseEventProjection, readMuseRecord } from './events.js';
-import { openMuseMsp, type MuseMsp } from './msp.js';
+import { isMuseMspSteerTurnEnded, openMuseMsp, type MuseMsp } from './msp.js';
 import { createMuseInteractions } from './interactions.js';
 import { createMuseManagedHooks } from './managedHooks.js';
 import { museNativeSkillCatalogItem, readMuseNativeSkills, resolveMuseTurnInput } from './inputs.js';
@@ -611,7 +611,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
         const method = input.delivery.kind === 'steer' ? 'turn/steer' : 'turn/start';
         const expectedTurnId = input.delivery.kind === 'steer' ? readSteerTurn(input.delivery.turnId) : undefined;
         if (input.delivery.kind === 'steer' && !expectedTurnId) return { status: 'rejected', retryable: true,
-          diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning', message: 'The native Muse turn is no longer running.' } };
+          diagnostic: { code: STEER_REQUIRES_OWN_TURN, severity: 'warning', message: 'The native Muse turn is no longer running.' } };
         let commandId: string | undefined;
         try {
           const result = await msp.command(method, { sessionId: nativeSessionId,
@@ -631,6 +631,10 @@ async function openMuseConversation<SessionId extends string | undefined>(
           if (accepted) return { status: 'admitted' };
           const failure = classifyJsonRpcSubmissionFailure(error, { method, effectObserved: false });
           if (failure.kind === 'rejected_before_effect') {
+            if (method === 'turn/steer' && failure.details.providerErrorCode === -32030 && isMuseMspSteerTurnEnded(error)) {
+              return { status: 'rejected', retryable: true,
+                diagnostic: { code: STEER_REQUIRES_OWN_TURN, severity: 'warning' } };
+            }
             const diagnostic = { code: 'provider_request_rejected', severity: 'error' as const,
               details: { ...failure.details } };
             projection.publish({ kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: false });

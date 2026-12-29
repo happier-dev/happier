@@ -36,6 +36,7 @@ type CodexEngine = SimulatedEngine & {
     holdInterruptTerminal(): void;
     finishInterruptedTurn(): void;
     deferNextSteerEcho(response?: Promise<void>): Promise<void>;
+    holdSteerBeforeHandling(release: Promise<void>): Promise<void>;
     askForTool(
       request: CodexToolRequest,
       runAllowedTool?: Parameters<SimulatedEngine['vendor']['askForTool']>[1],
@@ -72,6 +73,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   let interruptResponse: Promise<void> | undefined;
   let nextTurnStarted: Promise<void> | undefined;
   let holdInterruptTerminal = false;
+  let heldSteer: { release: Promise<void>; received(): void } | undefined;
   let deferredSteer: { response?: Promise<void>; sent(): void } | undefined;
   const recordedThreads = new Set<string>();
   const childModelRequests = new Map<string, { turnId: string; abort: AbortController; interruptible: boolean }>();
@@ -169,6 +171,11 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         holdNextTurnStarted(release) { nextTurnStarted = release; },
         holdInterruptTerminal() { holdInterruptTerminal = true; },
         finishInterruptedTurn() { endTurn({ status: 'interrupted' }); },
+        holdSteerBeforeHandling(release) {
+          const received = Promise.withResolvers<void>();
+          heldSteer = { release, received: received.resolve };
+          return received.promise;
+        },
         deferNextSteerEcho(response) {
           const sent = Promise.withResolvers<void>();
           deferredSteer = { ...(response ? { response } : {}), sent: sent.resolve };
@@ -314,6 +321,13 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         return { code: -32000, message: "model 'gpt-6.1-sol' is not enabled in rustponsesapi" };
       }
       return undefined;
+    },
+    async beforeTurnSteerRequest() {
+      const held = heldSteer;
+      heldSteer = undefined;
+      if (!held) return;
+      held.received();
+      await held.release;
     },
     // The app server confirms a steer with the message it added to the turn.
     async beforeTurnSteerResponse({ socket, params }) {
