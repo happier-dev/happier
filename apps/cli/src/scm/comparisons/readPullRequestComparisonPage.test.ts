@@ -89,15 +89,20 @@ describe('hosted comparison unified evidence', () => {
         sourceAction: { action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' }, input: {} } } },
       // Authenticated source Action transport is the boundary; framing stays real.
       readPage: async () => ({ kind: 'changedFiles', omittedRowCount: 0, projectionTruncated: false,
-        rows: [{ path, previousPath, status: 'renamed', diffAvailable: true,
-          evidence: { state: 'available', patch: '@@ -1 +1 @@\n-old\n+new\n' } }],
+        rows: [
+          { path, previousPath, status: 'renamed', diffAvailable: true,
+            evidence: { state: 'available', patch: '@@ -1 +1 @@\n-GIT binary patch\n+Binary files a/a and b/a differ\n' } },
+          { path: 'bytes.bin', status: 'modified', diffAvailable: true,
+            evidence: { state: 'available', patch: 'Binary files a/bytes.bin and b/bytes.bin differ\r\n' } },
+        ],
         comparison: { beforeOid: 'a'.repeat(40), baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40),
           locator: { providerId: 'github', repository: 'owner/repo', number: 17 },
-          totalFileCount: 1, enumeratedFileCount: 1, freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] },
+          totalFileCount: 2, enumeratedFileCount: 2, freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] },
       }),
     });
     expect(comparison.state).toBe('complete');
-    expect(comparison.files[0]).toMatchObject({ path, previousPath, changeKind: 'renamed' });
+    expect(comparison.files[0]).toMatchObject({ path, previousPath, changeKind: 'renamed', binary: false });
+    expect(comparison.files[1]).toMatchObject({ path: 'bytes.bin', binary: true });
     const unifiedDiff = comparison.files[0]?.unifiedDiff ?? '';
     // Parse outside a repository: Git otherwise filters paths by the package's worktree prefix.
     const cwd = mkdtempSync(join(tmpdir(), 'happier-pr-framing-'));

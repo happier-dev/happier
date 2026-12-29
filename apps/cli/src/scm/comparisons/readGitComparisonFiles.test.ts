@@ -108,6 +108,30 @@ describe('SCM evidence allocation contracts', () => {
         expect(decodedCaptureReads).toHaveLength(0);
     });
 
+    it('retains the difference between text hunks and binary patches when reopening a comparison', async () => {
+        const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-binary-markers-' });
+        directories.push(fixture.rootPath);
+        await writeFile(join(fixture.rootPath, fixture.trackedPath), 'text\rGIT binary patch\nBinary files a/a and b/a differ\n');
+        await writeFile(join(fixture.rootPath, 'bytes.bin'), Buffer.from([0, 1, 255]));
+
+        const captured = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree' } });
+        try {
+            const stored = await readCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id });
+            const { state, files } = stored.comparison.inventory;
+            expect(state).toBe('complete');
+            expect(files.find(file => file.path === fixture.trackedPath)).toMatchObject({
+                binary: false,
+                evidence: { state: 'available', unifiedDiff: expect.stringContaining('+text\rGIT binary patch\n') },
+            });
+            expect(files.find(file => file.path === 'bytes.bin')).toMatchObject({
+                binary: true,
+                evidence: { state: 'available', unifiedDiff: expect.stringContaining('\nGIT binary patch\n') },
+            });
+        } finally {
+            await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id });
+        }
+    });
+
     it('persists complete captured evidence with chunks no larger than its largest file record', async () => {
         const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-write-allocation-' });
         directories.push(fixture.rootPath);

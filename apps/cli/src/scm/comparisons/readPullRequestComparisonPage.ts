@@ -2,6 +2,7 @@ import * as z from 'zod/mini';
 import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FileChangeKind, ScmComparison, ScmComparisonSource } from '@happier-dev/protocol';
 import { ScmPullRequestChangedFilesPageV1Schema, ScmPullRequestHeadEvidenceV1Schema, type ScmPullRequestChangedFilesPageV1 } from '@happier-dev/protocol/scm/comparison';
+import { hasGitBinaryPatchMarker } from '../hasGitBinaryPatchMarker';
 import { readGitComparisonFiles, type GitComparisonFile } from './readGitComparisonFiles';
 
 export type PullRequestComparisonSourceAction = NonNullable<Extract<ScmComparisonSource, { kind: 'pullRequest' }>['locator']['sourceAction']>;
@@ -76,7 +77,7 @@ function projectRow(row: ScmPullRequestChangedFilesPageV1['rows'][number]): Host
   const oldPath = kind === 'added' ? '/dev/null' : beforePath;
   const newPath = kind === 'deleted' ? '/dev/null' : afterPath;
   return { path: row.path, ...(row.previousPath ? { previousPath: row.previousPath } : {}), changeKind: kind,
-    binary: patch === undefined ? null : /GIT binary patch|Binary files .* differ/i.test(patch),
+    binary: patch === undefined ? null : hasGitBinaryPatchMarker(patch),
     ...(patch !== undefined ? { unifiedDiff: `diff --git ${beforePath} ${afterPath}\n--- ${oldPath}\n+++ ${newPath}\n${patch}` } : {}),
     ...(unavailableReason ? { unavailableReason } : {}) };
 }
