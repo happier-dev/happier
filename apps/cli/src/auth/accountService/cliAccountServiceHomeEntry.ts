@@ -14,6 +14,7 @@ import type { CliAccountServiceRestrictedCredential as SessionCliAccountServiceR
 
 export type CliAccountServiceRequestedMethod =
   | Readonly<{ kind: 'key'; action?: 'login' | 'provision'; mode?: 'keyed' }>
+  | Readonly<{ kind: 'certificate'; action: 'login' | 'provision'; mode: 'keyed' | 'keyless' }>
   | Readonly<{
       kind: 'provider';
       providerId: string;

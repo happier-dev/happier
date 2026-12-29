@@ -9,6 +9,7 @@ import { expect, it, vi } from 'vitest';
 
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { executeCliConnectedCommunityIndexPublisher } from '@/api/communityIndexPublisher';
+import { authenticateCliAccountService } from '@/auth/accountService/cliAccountServiceAuth';
 import { createCliAccountServiceSessionOwner } from '@/auth/accountService/cliAccountServiceSession';
 import { refreshCliDesignCloudPublication } from '@/session/actions/cliActionDeps/designCloudRefresh';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -42,7 +43,7 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
   let homeHandle = 'home';
   let homeCapability = 'home-admission';
   const seen: string[] = [];
-  const http = createServer((request, response) => {
+  const http = createServer(async (request, response) => {
     const capability = request.headers[admissionHeader];
     const binding = typeof capability === 'string' ? capabilities.get(capability) : undefined;
     if (!binding) {
@@ -50,6 +51,16 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
       return;
     }
     seen.push(request.url ?? '');
+    if (request.url === '/account/v1/auth/mtls') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const directorySignIn = binding === 'account' && body.credentialKind === 'account_directory';
+      response.writeHead(directorySignIn ? 200 : 403, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify(directorySignIn ? { success: true, token: 'fixture-directory' } : { error: 'not-eligible' }),
+      );
+      return;
+    }
     if (request.url === '/home/redirect') {
       response.writeHead(502, { 'x-happier-home-client-certificate-status': '307', location: '/home/v1/machines' }).end();
       return;
@@ -142,6 +153,13 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     const accountFetch = createAccountServiceTransportFetch();
     expect(await (await accountFetch(`${origin}/account/v1/features`)).json())
       .toEqual({ path: '/account/v1/features', binding: 'account' });
+    await expect(authenticateCliAccountService({
+      service: { endpoint: `${origin}/account`, canonicalServerUrl: origin, serverIdentityId: 'srv_managed_directory',
+        advertisedMethods: { keyLoginAvailable: false, oauthProviderIds: [], preferredProvisionProviderId: null } },
+      method: { kind: 'certificate', action: 'login', mode: 'keyless' },
+    }, {
+      request: (path, init) => accountFetch(`${origin}/account${path}`, init),
+    })).resolves.toEqual({ kind: 'authenticated', credential: { token: 'fixture-directory' } });
     expect(await resolveConfiguredHomeTransportForUrl('https://managed-home.invalid:8444/home/v1/features')).toBeUndefined();
     const daemonHome = await prepareDaemonHomeIrohTransport({ runtime: null, profile: { serverUrl: endpoint } });
     await daemonHome.release();

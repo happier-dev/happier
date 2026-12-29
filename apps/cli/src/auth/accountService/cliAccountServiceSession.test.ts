@@ -388,6 +388,25 @@ describe('CLI Account Service session owner', () => {
     await expect(readFile(settingsPath, 'utf8')).resolves.toBe('{"servers":{"studio":{}}}');
   });
 
+  it('remembers explicit sign-out at this service across reopening and clears it on a fresh sign-in', async () => {
+    const happyHomeDir = await createHome();
+    const owner = createCliAccountServiceSessionOwner({ happyHomeDir });
+    const selected = service();
+    await owner.selectService(selected);
+    await owner.rejectCredential(selected);
+    await expect(owner.hasDeliberateSignOut(selected)).resolves.toBe(false);
+    await owner.logout();
+
+    const reopened = createCliAccountServiceSessionOwner({ happyHomeDir });
+    await expect(reopened.hasDeliberateSignOut(selected)).resolves.toBe(true);
+    await expect(reopened.hasDeliberateSignOut({ ...selected, endpoint: selected.endpoint + '/other' })).resolves.toBe(false);
+    await expect(reopened.hasDeliberateSignOut({ ...selected, serverIdentityId: 'srv_other' })).resolves.toBe(false);
+    await reopened.authenticate({
+      service: selected, timeoutMs: 30_000, acquireCredential: async () => ({ token: 'fresh-credential' }),
+    });
+    await expect(reopened.hasDeliberateSignOut(selected)).resolves.toBe(false);
+  });
+
   it('clear removes only its dedicated record and cancels pending authentication', async () => {
     const happyHomeDir = await createHome();
     const owner = createCliAccountServiceSessionOwner({ happyHomeDir });

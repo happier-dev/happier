@@ -73,6 +73,7 @@ export class CliAccountServiceSessionError extends Error {
 export type CliAccountServiceSessionOwner = Readonly<{
   readSelection(): Promise<CliAccountServiceSelectionAuthority | null>;
   readCredential(service: CliAccountServiceSelectionAuthority): Promise<CliAccountServiceRestrictedCredential | null>;
+  hasDeliberateSignOut(service: CliAccountServiceSelectionAuthority): Promise<boolean>;
   selectService(service: CliAccountServiceSelection): Promise<CliAccountServiceSelection>;
   replaceCredential(input: Readonly<{
     service: CliAccountServiceSelectionAuthority;
@@ -94,6 +95,7 @@ type StoredCliAccountServiceSessionV1 = Readonly<{
   v: 1;
   selectedService: CliAccountServiceSelectionAuthority;
   restrictedCredential: CliAccountServiceRestrictedCredential | null;
+  deliberateSignOut?: true;
 }>;
 
 type PersistedCliAccountServiceRestrictedCredentialV1 = Readonly<{
@@ -107,6 +109,7 @@ type PersistedCliAccountServiceSessionV1 = Readonly<{
   v: 1;
   selectedService: CliAccountServiceSelectionAuthority;
   restrictedCredential: PersistedCliAccountServiceRestrictedCredentialV1 | null;
+  deliberateSignOut?: true;
 }>;
 
 type PendingAuthentication = {
@@ -292,17 +295,17 @@ function persistStoredRecord(record: StoredCliAccountServiceSessionV1): Persiste
 }
 
 function parseStoredRecord(value: unknown): StoredCliAccountServiceSessionV1 | null {
-  if (!isRecord(value) || !hasExactKeys(value, ['v', 'selectedService', 'restrictedCredential'])) {
-    return null;
-  }
-  if (value.v !== 1) return null;
+  if (!isRecord(value) || value.v !== 1) return null;
+  const keys = ['v', 'selectedService', 'restrictedCredential'];
+  const deliberateSignOut = value.deliberateSignOut === true && value.restrictedCredential === null;
+  if (!hasExactKeys(value, deliberateSignOut ? [...keys, 'deliberateSignOut'] : keys)) return null;
   const selectedService = normalizeSelectionAuthority(value.selectedService);
   const restrictedCredential = value.restrictedCredential === null
     ? null
     : parsePersistedCredential(value.restrictedCredential);
   if (!selectedService || (value.restrictedCredential !== null && !restrictedCredential)) return null;
 
-  return { v: 1, selectedService, restrictedCredential };
+  return { v: 1, selectedService, restrictedCredential, ...(deliberateSignOut ? { deliberateSignOut: true } : {}) };
 }
 
 function requireSelection(value: CliAccountServiceSelection): CliAccountServiceSelection {
@@ -525,6 +528,14 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
       });
     },
 
+    async hasDeliberateSignOut(serviceInput) {
+      const service = requireSelectionAuthority(serviceInput);
+      return await serialize(async () => {
+        const record = await readStoredRecord();
+        return record?.deliberateSignOut === true && selectionsHaveSameCredentialAuthority(record.selectedService, service);
+      });
+    },
+
     async selectService(serviceInput) {
       const service = requireSelection(serviceInput);
       assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', service.endpoint);
@@ -558,7 +569,7 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
       await serialize(async () => {
         const record = requireSelectedService(await readStoredRecord(), service);
         cancelPending({ kind: 'cancelled' });
-        await writeStoredRecord({ ...record, restrictedCredential: credential });
+        await writeStoredRecord({ v: 1, selectedService: record.selectedService, restrictedCredential: credential });
       });
     },
 
@@ -643,8 +654,8 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
       await serialize(async () => {
         cancelPending({ kind: 'cancelled' });
         const record = await readStoredRecord();
-        if (!record || record.restrictedCredential === null || isHiddenByPolicy(record.selectedService)) return;
-        await writeStoredRecord({ ...record, restrictedCredential: null });
+        if (!record || record.deliberateSignOut || isHiddenByPolicy(record.selectedService)) return;
+        await writeStoredRecord({ ...record, restrictedCredential: null, deliberateSignOut: true });
       });
     },
 

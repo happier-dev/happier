@@ -766,7 +766,9 @@ happier auth service use <endpoint>
 happier auth service logout
 ```
 
-`status` verifies the selected service's current identity and sign-in role before naming it. `use` selects a service and signs in to it: in a terminal it asks how you want to sign in, and a still-valid stored sign-in is reused without asking. It only signs in; it never enters or switches your active Home (run `happier setup` for that). Without a terminal, `use` succeeds only when a valid sign-in is already stored; otherwise it exits with an error and names the command to run in a terminal. `logout` drops only this CLI's sign-in credential; Homes you already entered keep their own credentials.
+`status` verifies the selected service's current identity and sign-in role before naming it. `use` selects a service and signs in to it: in a terminal it starts the sign-in method the service publishes for automatic use, or lets you choose. A still-valid stored sign-in is reused without asking. It only signs in; it never enters or switches your active Home (run `happier setup` for that). Without a terminal, `use` succeeds only when a valid sign-in is already stored; otherwise it exits with an error and names the command to run in a terminal. `logout` drops only this CLI's sign-in credential; Homes you already entered keep their own credentials. After you sign out, you choose how to sign back in to that service.
+
+If your sign-in service offers certificate sign-in, you can use the certificate configured for that service's HTTPS address. A linked Account can list its Homes without unlocking encrypted content. Creating an Account for a new certificate asks for your approval.
 
 ### Repair an existing setup
 

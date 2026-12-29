@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import tweetnacl from 'tweetnacl';
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
-import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, createMtlsAccountEnrollmentContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -89,6 +89,98 @@ describe('CLI Account Service recovery-key representation', () => {
 });
 
 describe('CLI Account Service authentication', () => {
+  it('requests a Directory-only certificate credential at the selected service without an unlock', async () => {
+    const observed: unknown[] = [];
+    const result = await authenticateCliAccountService({
+      service: { ...selection, endpoint: selection.endpoint + '/directory' },
+      method: { kind: 'certificate', action: 'login', mode: 'keyed' },
+    }, {
+      request: async (route, init) => {
+        observed.push([route, JSON.parse(String(init?.body))]);
+        return Response.json({ success: true, token: 'directory-credential' });
+      },
+    });
+    expect(result).toEqual({ kind: 'authenticated', credential: { token: 'directory-credential' } });
+    expect(observed).toEqual([['/v1/auth/mtls', { credentialKind: 'account_directory' }]]);
+  });
+
+  it.each([false, true])('sends explicit Plain provisioning only after consent (%s)', async accepted => {
+    const bodies: unknown[] = [];
+    const result = await authenticateCliAccountService({
+      service: selection, method: { kind: 'certificate', action: 'provision', mode: 'keyless' },
+    }, {
+      prompt: async () => accepted ? 'yes' : '',
+      request: async (_, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return Response.json({ success: true, token: 'directory-credential' });
+      },
+    });
+    expect(result.kind).toBe(accepted ? 'authenticated' : 'cancelled');
+    expect(bodies).toEqual(accepted ? [{ credentialKind: 'account_directory', provisionPlain: true }] : []);
+  });
+
+  it('enrolls a new encrypted Directory Account with a Directory-bound claim', async () => {
+    const code = 'directory-only-enrollment-claim';
+    const challenge = keyChallenge('directory_certificate_challenge');
+    const continuation = createMtlsAccountEnrollmentContinuationV1(code);
+    const paths: string[] = [];
+    let acceptedProof = false;
+    const result = await authenticateCliAccountService({
+      service: selection, method: { kind: 'certificate', action: 'provision', mode: 'keyed' },
+    }, {
+      prompt: async () => 'yes',
+      request: async (route, init) => {
+        paths.push(route);
+        const body = JSON.parse(String(init?.body));
+        if (route === '/v1/auth/mtls') {
+          if (body.credentialKind !== 'account_directory' || body.provisionE2ee !== true || !body.proofHash) {
+            return Response.json({ error: 'not-eligible' }, { status: 403 });
+          }
+          return Response.json({ success: true, pending: code });
+        }
+        if (route === '/v1/auth/challenge') {
+          if (JSON.stringify(body.continuation) !== JSON.stringify(continuation)) return new Response(null, { status: 400 });
+          return Response.json(challenge);
+        }
+        if (route !== '/v1/auth/mtls/claim' || body.purpose !== 'account_directory' || body.code !== code
+          || body.provisionE2ee !== true || !body.proof || body.challengeId !== challenge.challengeId) {
+          return new Response(null, { status: 400 });
+        }
+        const locator = decodeBase64(body.publicKey);
+        acceptedProof = tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
+          proofSuite: 'ed25519', purpose: continuation.kind, credentialKind: 'account_directory',
+          continuation: continuation.digest, challenge, locator,
+        }), decodeBase64(body.signature), locator);
+        return acceptedProof
+          ? Response.json({ success: true, token: 'new-directory-credential' })
+          : Response.json({ error: 'invalid-code' }, { status: 401 });
+      },
+    });
+    expect(paths).toEqual(['/v1/auth/mtls', '/v1/auth/challenge', '/v1/auth/mtls/claim']);
+    expect(acceptedProof).toBe(true);
+    expect(result).toMatchObject({
+      kind: 'authenticated', credential: { token: 'new-directory-credential' },
+    });
+    if (result.kind === 'authenticated') {
+      expect(result.credential.accountContentRoot?.length).toBe(32);
+      expect(result.recoveryKey?.length).toBe(32);
+    }
+  });
+
+  it('keeps the Directory purpose when an older service refuses certificate sign-in', async () => {
+    const calls: unknown[] = [];
+    const result = await authenticateCliAccountService({
+      service: selection, method: { kind: 'certificate', action: 'login', mode: 'keyless' },
+    }, {
+      request: async (route, init) => {
+        calls.push([route, JSON.parse(String(init?.body))]);
+        return Response.json({ error: 'invalid-step-up-request' }, { status: 400 });
+      },
+    });
+    expect(result).toEqual({ kind: 'update_required' });
+    expect(calls).toEqual([['/v1/auth/mtls', { credentialKind: 'account_directory' }]]);
+  });
+
   it('uses explicit tagged recovery through ordinary Home authority to open unchanged Directory labels', async () => {
     const accountId = 'account-directory-1';
     const oldSecret = new Uint8Array(32).fill(17);

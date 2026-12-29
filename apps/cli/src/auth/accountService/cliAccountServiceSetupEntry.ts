@@ -29,6 +29,8 @@ import {
   type ProjectedAuthenticationCatalog,
 } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
+import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
+import { readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
@@ -218,7 +220,30 @@ async function validateStoredAccountServiceCredential(input: Readonly<{
   }
 }
 
-function discoverMethods(catalog: ProjectedAuthenticationCatalog) {
+type CertificateMethod = Extract<CliAccountServiceRequestedMethod, { kind: 'certificate' }>;
+type PublishedMethods = ReturnType<typeof discoverMethods>;
+
+function discoverMethods(
+  catalog: ProjectedAuthenticationCatalog,
+  entry: Extract<Awaited<ReturnType<typeof fetchCliHomeAuthEntry>>, { kind: 'ready' }>['projection'] | null,
+  canUseCertificate: boolean,
+) {
+  const projection = entry?.state === 'ready' ? entry : null;
+  const certificateMethods = canUseCertificate && projection
+    ? catalog.methods.flatMap((method, methodIndex) => method.id === 'mtls'
+      ? method.enabledActions.flatMap((published, actionIndex) => {
+        if (published.id !== 'login' && published.id !== 'provision') return [];
+        const row = projection.actions.find(action => action.methodId === 'mtls' && action.origin === 'home'
+          && action.action === published.id && action.mode === published.mode);
+        if (!row) return [];
+        const mode = row.mode === 'either'
+          ? row.action === 'provision' && row.recommendedProvisionMode !== 'plain' ? 'keyed' : 'keyless'
+          : row.mode;
+        const requested: CertificateMethod = { kind: 'certificate', action: published.id, mode };
+        return [{ ...requested, publishedMode: row.mode, catalogOrder: [methodIndex, actionIndex] as const }];
+      })
+      : [])
+    : [];
   const keyMethods = catalog.methods
     .flatMap((method, methodIndex) => method.id === 'key_challenge'
       ? method.enabledActions.flatMap((action, actionIndex) => (
@@ -242,11 +267,22 @@ function discoverMethods(catalog: ProjectedAuthenticationCatalog) {
         displayName: method.presentation?.displayName ?? method.id,
         action: action.id,
         mode,
+        publishedMode: action.mode,
         catalogOrder: [methodIndex, actionIndex] as const,
       }];
     });
   });
   const oauthProviderIds = [...new Set(oauthMethods.map((method) => method.providerId))];
+  const automatic = projection?.autoRedirect;
+  let automaticMethod: CliAccountServiceRequestedMethod | undefined;
+  if (automatic?.methodId === 'mtls') {
+    const certificate = certificateMethods.find(row => row.action === automatic.action && row.publishedMode === automatic.mode);
+    if (certificate) automaticMethod = { kind: 'certificate', action: certificate.action, mode: certificate.mode };
+  } else if (automatic) {
+    const oauth = oauthMethods.find(row => row.providerId === automatic.methodId
+      && row.action === automatic.action && row.publishedMode === automatic.mode);
+    if (oauth) automaticMethod = { kind: 'provider', providerId: oauth.providerId, action: oauth.action, mode: oauth.mode };
+  }
   return {
     advertisedMethods: {
       keyLoginAvailable: keyMethods.some((method) => method.action === 'login'),
@@ -255,6 +291,8 @@ function discoverMethods(catalog: ProjectedAuthenticationCatalog) {
     },
     keyMethods,
     oauthMethods,
+    certificateMethods,
+    automaticMethod,
   };
 }
 
@@ -264,14 +302,7 @@ type CliAccountServiceDiscoveryResult =
       service: CliAccountServiceSelection;
       /** The service endpoint also publishes a Home, i.e. the dual-role deployment. */
       serviceIsAlsoHome: boolean;
-      keyMethods: readonly Readonly<{ action: 'login' | 'provision'; mode: 'keyed'; catalogOrder: readonly [number, number] }>[];
-      oauthMethods: readonly Readonly<{
-        providerId: string;
-        displayName: string;
-        action: 'login' | 'provision';
-        mode: 'keyed' | 'keyless';
-        catalogOrder: readonly [number, number];
-      }>[];
+      methods: PublishedMethods;
     }>
   | Readonly<{ kind: 'account_service_unavailable' }>
   | Readonly<{ kind: 'identity_mismatch' }>;
@@ -321,32 +352,33 @@ async function discoverService(
       ? projectAuthenticationMethodCatalog(snapshot.features)
       : null;
   if (!catalog) return { kind: 'account_service_unavailable' };
-  const methods = discoverMethods(catalog);
+  const canUseCertificate = readHomeHttpsOrigin(endpoint) !== null
+    && normalizeAccountServiceEndpoint(input.requestOrigin) === endpoint;
+  const methods = discoverMethods(catalog, entry.kind === 'ready' ? entry.projection : null, canUseCertificate);
   return {
     kind: 'ready',
     service: { endpoint, serverIdentityId, canonicalServerUrl, advertisedMethods: methods.advertisedMethods },
     serviceIsAlsoHome: Boolean(snapshot.features.homeConnectionDescriptor),
-    oauthMethods: methods.oauthMethods,
-    keyMethods: methods.keyMethods,
+    methods,
   };
 }
 
 async function chooseMethod(
   service: CliAccountServiceSelection,
-  keyMethods: readonly Readonly<{ action: 'login' | 'provision'; mode: 'keyed'; catalogOrder: readonly [number, number] }>[],
-  oauthMethods: readonly Readonly<{
-    providerId: string;
-    displayName: string;
-    action: 'login' | 'provision';
-    mode: 'keyed' | 'keyless';
-    catalogOrder: readonly [number, number];
-  }>[],
+  { keyMethods, oauthMethods, certificateMethods }: PublishedMethods,
   input: CliAccountServiceSetupEntryInput,
   preferredSignInMethod?: string,
 ): Promise<Readonly<{ method: CliAccountServiceRequestedMethod; key?: CliAccountServiceRecoveryKey }> | null> {
   const presentedMethods = [
     ...oauthMethods.map((method, index) => ({ kind: 'oauth' as const, method, displayIndex: index + 1 })),
     ...keyMethods.map((method) => ({ kind: 'key' as const, method })),
+    ...certificateMethods.map((method, index) => {
+      const short = method.action === 'login' ? 'c' : `c${index + 1}`;
+      const id = `certificate:${method.action}:${method.mode}`;
+      const label = method.action === 'login' ? 'Sign in with a certificate'
+        : `New here? Use a certificate (${method.mode === 'keyed' ? 'with end-to-end encryption' : 'without encryption'})`;
+      return { kind: 'certificate' as const, method, short, id, label };
+    }),
   ].sort((left, right) => left.method.catalogOrder[0] - right.method.catalogOrder[0]
     || left.method.catalogOrder[1] - right.method.catalogOrder[1]);
   const choices = [
@@ -358,7 +390,9 @@ async function chooseMethod(
             : [])],
           short: String(entry.displayIndex),
         }
-      : {
+      : entry.kind === 'certificate'
+        ? { id: entry.id, keys: [entry.short], short: entry.short }
+        : {
           id: `key:${entry.method.action}:keyed`,
           keys: entry.method.action === 'login' ? ['k', 'key'] : ['n', 'new'],
           short: entry.method.action === 'login' ? 'k' : 'n',
@@ -378,7 +412,9 @@ async function chooseMethod(
         ? entry.method.action === 'provision'
           ? `  ${entry.displayIndex}) New here? Continue with ${entry.method.displayName} (${entry.method.mode === 'keyed' ? 'with end-to-end encryption' : 'without encryption'})`
           : `  ${entry.displayIndex}) Continue with ${entry.method.displayName}${preferenceLabel(entry.method.providerId)}`
-        : entry.method.action === 'login'
+        : entry.kind === 'certificate'
+          ? `  ${entry.short}) ${entry.label}`
+          : entry.method.action === 'login'
           ? `  k) Use an account key${preferenceLabel('key_challenge')}`
           : '  n) New here? Create an account key'),
       '  x) Cancel',
@@ -387,6 +423,11 @@ async function chooseMethod(
     { defaultId: choices[0]!.id, maxAttempts: 3, promptInputFn },
   );
   if (selected === 'cancel') return null;
+  const exactCertificate = presentedMethods.find(row => row.kind === 'certificate' && row.id === selected);
+  if (exactCertificate?.kind === 'certificate') {
+    const { action, mode } = exactCertificate.method;
+    return { method: { kind: 'certificate', action, mode } };
+  }
   const exactKeyMethod = keyMethods.find((method) => selected === `key:${method.action}:keyed`) ?? null;
   const exactOauthMethod = exactKeyMethod
     ? null
@@ -444,6 +485,7 @@ export async function runCliAccountServiceSetupEntry(
   let contextPolicy = context.kind === 'none' ? undefined : context.policy;
   let selfTransport: CliHomeEnrollmentTransport | null = null;
   let freshRecoveryKey: Uint8Array | undefined;
+  let setupProgress: ReturnType<typeof createStepPrinter> | undefined;
   let recoveredDirectoryHistory: Readonly<{ accountId: string; history: RecoverySelectedResealHistory }> | undefined;
   let selfTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
   if (context.kind !== 'none') {
@@ -663,25 +705,12 @@ export async function runCliAccountServiceSetupEntry(
       }
     }
   }
-  const preferredSignInMethod = getOrganizationPolicySignInMethodPreference(organizationPolicy, 'accountService', service.endpoint);
-  const selected = existingAuthentication
-    ? null
-    : await chooseMethod(service, discovery.keyMethods, discovery.oauthMethods, input, preferredSignInMethod);
-  const authenticationInput = existingAuthentication
-    ? { existingAuthentication } as const
-    : selected
-      ? {
-          method: selected.method,
-          ...(selected.key ? { key: selected.key } : {}),
-        } as const
-      : null;
-  if (!authenticationInput) return { kind: 'cancelled' };
-  if (input.stopAfter === 'sign_in' && 'existingAuthentication' in authenticationInput) {
+  if (input.stopAfter === 'sign_in' && existingAuthentication) {
     return { kind: 'signed_in', endpoint: service.endpoint };
   }
   const profileIds = new Map<string, string>();
   const homeLabels = new Map<string, string>();
-  const progress = createStepPrinter({ appearance: 'planet' });
+  const progress = setupProgress = createStepPrinter({ appearance: 'planet' });
   // The animated step printer owns its own terminal rows and redraws over
   // anything written under it. Every message and prompt this entry emits goes
   // through `announce`/`withoutProgress`, which yield the terminal first and
@@ -767,20 +796,50 @@ export async function runCliAccountServiceSetupEntry(
       if (outcome === 'account_service_unavailable') return { kind: 'account_service_unavailable' };
       if (outcome === 'identity_mismatch') return { kind: 'identity_mismatch' };
       if (outcome === 'destination_mismatch') return { kind: 'destination_mismatch' };
+      if (outcome === 'cancelled') return { kind: 'cancelled' };
       return { kind: 'failed' };
     }
     return { kind: 'authenticated', target: service, credential: auth.credential };
   };
 
+  const target = { endpoint: service.endpoint, expectedServerIdentityId: service.serverIdentityId };
+  const waitOptions = {
+    ...(input.signal ? { signal: input.signal } : {}),
+    ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
+  };
+  const automaticMethod = discovery.methods.automaticMethod;
+  if (!existingAuthentication && automaticMethod && input.promptInputFn && !await session.hasDeliberateSignOut(service)) {
+    const runAutomatically = automaticMethod.kind !== 'provider' || automaticMethod.action !== 'provision'
+      || /^y(?:es)?$/iu.test((await withoutProgress(() => input.promptInputFn!(
+        `Allow this sign-in service to create an Account ${automaticMethod.mode === 'keyed' ? 'with end-to-end encryption' : 'without encryption'} if needed [y/N]? `,
+        { signal: input.signal },
+      ))).trim());
+    if (runAutomatically) {
+      const result = await authenticateExactMethod({ service: target, method: automaticMethod, ...waitOptions })
+        .finally(() => progress.pause());
+      if (result.kind === 'authenticated') {
+        if (input.stopAfter === 'sign_in') return { kind: 'signed_in', endpoint: service.endpoint };
+        existingAuthentication = result;
+      } else if (input.signal?.aborted || result.kind === 'identity_mismatch' || result.kind === 'destination_mismatch') {
+        return result;
+      } else {
+        progress.info('Automatic sign-in did not finish. Choose a way to continue.');
+      }
+    }
+  }
+  const preferredSignInMethod = getOrganizationPolicySignInMethodPreference(organizationPolicy, 'accountService', service.endpoint);
+  const selected = existingAuthentication
+    ? null
+    : await withoutProgress(() => chooseMethod(service, discovery.methods, input, preferredSignInMethod));
+  const authenticationInput = existingAuthentication ? { existingAuthentication } as const : selected;
+  if (!authenticationInput) {
+    progress.pause();
+    return { kind: 'cancelled' };
+  }
+
   if (input.stopAfter === 'sign_in' && 'method' in authenticationInput) {
     try {
-      const signedIn = await authenticateExactMethod({
-        service: { endpoint: service.endpoint, expectedServerIdentityId: service.serverIdentityId },
-        method: authenticationInput.method,
-        ...(authenticationInput.key ? { key: authenticationInput.key } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-        ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
-      });
+      const signedIn = await authenticateExactMethod({ service: target, ...authenticationInput, ...waitOptions });
       return signedIn.kind === 'authenticated' ? { kind: 'signed_in', endpoint: service.endpoint } : signedIn;
     } finally {
       progress.pause();
@@ -1311,6 +1370,7 @@ export async function runCliAccountServiceSetupEntry(
     progress.pause();
   });
   } finally {
+    setupProgress?.pause();
     freshRecoveryKey?.fill(0);
     clearRecoverySelectedResealHistory(recoveredDirectoryHistory?.history);
     if (selfTransport) await selfTransport.close().catch(() => undefined);

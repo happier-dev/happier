@@ -2659,6 +2659,75 @@ describe('production CLI Account Service approval continuation', () => {
     );
   });
 
+  it('starts the published Directory certificate action when signed out by expiry, but pauses after deliberate sign-out', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-certificate-entry-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir });
+    await session.selectService(accountService);
+    await session.rejectCredential(accountService);
+    fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
+    fetchCliHomeAuthEntryMock.mockResolvedValue({
+      kind: 'ready',
+      projection: {
+        v: 1, scope: { kind: 'home' }, state: 'ready',
+        actions: [{ kind: 'authenticate', origin: 'home', methodId: 'mtls', action: 'login', mode: 'keyed', presentation: { displayName: 'Certificate' } }],
+        autoRedirect: { methodId: 'mtls', action: 'login', mode: 'keyed' },
+      },
+    });
+    authenticateCliAccountServiceMock.mockResolvedValue({ kind: 'identity_mismatch' });
+
+    const headless = { endpoint: accountService.endpoint, stopAfter: 'sign_in' as const, timeoutMs: 10_000 };
+    await expect(runCliAccountServiceSetupEntry(headless)).resolves.toEqual({ kind: 'cancelled' });
+    expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
+    const input = { ...headless, promptInputFn: async () => 'x' };
+    await expect(runCliAccountServiceSetupEntry(input)).resolves.toEqual({ kind: 'identity_mismatch' });
+    expect(authenticateCliAccountServiceMock).toHaveBeenCalledWith(
+      expect.objectContaining({ method: { kind: 'certificate', action: 'login', mode: 'keyed' } }),
+      expect.anything(),
+    );
+
+    authenticateCliAccountServiceMock.mockClear();
+    await session.logout();
+    promptMultipleChoiceMock.mockResolvedValueOnce('cancel');
+    await expect(runCliAccountServiceSetupEntry(input)).resolves.toEqual({ kind: 'cancelled' });
+    expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
+  });
+
+  it('lets the person select the advertised certificate after the service automatic provider refuses', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-auto-provider-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
+    fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
+    const action = { methodId: 'company', action: 'login', mode: 'keyless' } as const;
+    fetchCliHomeAuthEntryMock.mockResolvedValue({
+      kind: 'ready',
+      projection: {
+        v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: action,
+        actions: [
+          { ...action, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Company', providerKind: 'oidc' } },
+          { ...action, methodId: 'mtls', kind: 'authenticate', origin: 'home', presentation: { displayName: 'Certificate' } },
+        ],
+      },
+    });
+    const requested: unknown[] = [];
+    authenticateCliAccountServiceMock.mockImplementation(async (request) => {
+      const { method } = request as Parameters<typeof import('./cliAccountServiceAuth').authenticateCliAccountService>[0];
+      requested.push(method);
+      return method.kind === 'provider' ? { kind: 'account_service_unavailable' } : { kind: 'identity_mismatch' };
+    });
+    promptMultipleChoiceMock.mockResolvedValueOnce('certificate:login:keyless');
+    await expect(runCliAccountServiceSetupEntry({
+      endpoint: accountService.endpoint, stopAfter: 'sign_in', promptInputFn: async () => 'c', timeoutMs: 10_000,
+    })).resolves.toEqual({ kind: 'identity_mismatch' });
+    expect(requested).toEqual([
+      { kind: 'provider', providerId: 'company', action: 'login', mode: 'keyless' },
+      { kind: 'certificate', action: 'login', mode: 'keyless' },
+    ]);
+  });
+
   it('does not downgrade to feature methods when auth-entry fails with a supported-endpoint error', async () => {
     fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService));
     fetchCliHomeAuthEntryMock.mockResolvedValue({ kind: 'unavailable' });
