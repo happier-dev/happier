@@ -57,7 +57,7 @@ export function SessionLogScreen() {
     const routeHydrationState = useHydrateSessionForRoute(
         sessionId,
         'SessionLogRoute.ensureSessionVisible',
-        routeScope.hydrationOptions,
+        { ...routeScope.hydrationOptions, hydrateMessages: false },
     );
     const sessionHydrated = isSessionRouteHydrationAvailable(routeHydrationState);
     const scopedServerId = routeScope.hydrationOptions?.serverId?.trim() || undefined;

@@ -25,7 +25,7 @@ export function SessionTabGroupsRoute() {
     // A phone opened straight on this page goes back to its Session.
     const phoneBack = usePhoneDestinationBack('session-tab-groups:back',
         buildScopedSessionRouteHref({ sessionId: sessionId ?? '', serverId: routeScope.serverId }));
-    const hydration = useHydrateSessionForRoute(sessionId, 'SessionTabGroupsRoute.ensureSessionVisible', routeScope.hydrationOptions);
+    const hydration = useHydrateSessionForRoute(sessionId, 'SessionTabGroupsRoute.ensureSessionVisible', { ...routeScope.hydrationOptions, hydrateMessages: false });
     const session = useSession(sessionId, routeScope.serverId ?? undefined);
     const serverId = routeScope.serverId ?? session?.serverId ?? null;
     const machineId = useSessionMachineControlTarget(sessionId, serverId)?.machineId ?? null;
