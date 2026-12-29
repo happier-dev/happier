@@ -16,6 +16,7 @@ import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/qwen/src/agent/acp/definition';
 import { DEVIN_ACP_RUNTIME_DECLARATION } from '../../../../../../../packages/plugins/devin/src/agent/acp/runtimeDeclaration';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
@@ -435,6 +436,111 @@ it.each(GROK_ASK_USER_QUESTION_METHODS)('restores a pending %s question across r
         try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
       }
       await Promise.allSettled(runners.map(runner => runner.dispose()));
+    }
+  });
+}, 30_000);
+
+it('restores Qwen’s configured mode after adopting its Session', async () => {
+  await withTempDir('happier-acp-adopt-mode-', async dir => {
+    const script = writeAcpTestAgentScript({ dir, fileName: 'qwen.mjs', source: `
+      import { createInterface } from 'node:readline';
+      const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+      // Qwen Code 0.32 reports the process's chosen approval mode in session/new.
+      let mode = process.argv[process.argv.indexOf('--approval-mode') + 1];
+      if (!process.argv.includes('--approval-mode')) mode = 'auto';
+      const modes = ['plan', 'default', 'auto-edit', 'auto', 'yolo'];
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) continue;
+        if (method === 'initialize') send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        else if (method === 'session/new') send({ id, result: { sessionId: 'held-qwen', modes: {
+          currentModeId: mode, availableModes: modes.map(id => ({ id, name: id })),
+        } } });
+        else if (method === 'session/set_mode') {
+          mode = params.modeId;
+          send({ id, result: {} });
+        } else if (method === 'session/prompt') {
+          send({ method: 'session/update', params: { sessionId: params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: mode } } } });
+          send({ id, result: { stopReason: 'end_turn' } });
+        } else send({ id, error: { code: -32601, message: 'Method not supported' } });
+      }
+    ` });
+    const complete = async <T>(label: string, operation: Promise<T>): Promise<T> => {
+      let settled = false;
+      void operation.then(() => { settled = true; }, () => { settled = true; });
+      await waitForCondition(() => settled, { timeoutMs: 5_000, intervalMs: 10, label });
+      return await operation;
+    };
+    const unexpected = async () => { throw new Error('Unexpected service invocation'); };
+    const openRunner = async (request: Parameters<typeof createPublicAcpSession>[0], adoption?: string) => {
+      const controller = new AbortController();
+      const { signal } = controller;
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+        prepareAgentNativeLaunch: async () => undefined, resolveExecutable: unexpected, resolvePath: async () => dir });
+      const runtime = await complete(adoption ? 'adopted Qwen runner start' : 'initial Qwen runner start', runAddedHostedSession({
+        environment: adoption ? { [SESSION_HOLDER_ADOPT_ENV_KEY]: adoption } : {}, workingDirectory: dir, end() {},
+      }, async () => {
+        readHostedSessionScope()!.sessionId = 'session';
+        return await createPublicAcpSession(request, {
+          transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' } },
+          definition: QWEN_ACP_RUNTIME_DEFINITION,
+        }, {
+          pluginId: 'happier.agent.qwen', agentId: 'qwen', signal, isCurrent: () => true, exec,
+          nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec, undefined, undefined, undefined, 'primary'),
+          systemTools: { async resolve({ toolId }) {
+            return { toolId, launch: { kind: 'binary', executablePath: process.execPath, args: [script] } };
+          } },
+          interactions: { request: unexpected }, media: { registerSourceRoot: unexpected },
+          models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+        });
+      }));
+      return {
+        runtime,
+        dispose() {
+          controller.abort();
+          void Promise.resolve(runtime.dispose()).catch(() => undefined);
+        },
+      };
+    };
+    const saved = { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: 'yolo' as const, updatedAtMs: 1 }, options: {} };
+    const reportMode = async (runtime: Awaited<ReturnType<typeof openRunner>>['runtime'], turnId: string) => {
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = runtime.watch(event => events.push(event));
+      try {
+        expect(await complete(`Qwen prompt ${turnId}`, runtime.send({ inputIds: [turnId], input: { text: 'report mode' },
+          delivery: { kind: 'newTurn', turnId } }))).toEqual({ status: 'admitted' });
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId })));
+        return events.filter(event => event.kind === 'message-delta').map(event => event.text).join('');
+      } finally { subscription.dispose(); }
+    };
+
+    heldAgentReports.length = 0;
+    const runners: Awaited<ReturnType<typeof openRunner>>[] = [];
+    let held: (typeof heldAgentReports)[number]['heldAgentsV1'][number] | undefined;
+    try {
+      const first = await openRunner({ kind: 'create', sessionId: 'session', cwd: dir, configuration: saved });
+      runners.push(first);
+      await waitForCondition(() => heldAgentReports.length > 0, { timeoutMs: 5_000, intervalMs: 10, label: 'primary holder report' });
+      held = heldAgentReports.at(-1)!.heldAgentsV1[0]!;
+      expect(await reportMode(first.runtime, 'first')).toBe('yolo');
+      await complete('Qwen holder handoff', handOverSessionHolderClients());
+
+      const second = await openRunner({ kind: 'resume', sessionId: 'session', providerSessionId: 'held-qwen',
+        cwd: dir, configuration: saved }, JSON.stringify(held));
+      runners.push(second);
+      expect(await reportMode(second.runtime, 'resumed')).toBe('yolo');
+      expect(await complete('Qwen Default choice', second.runtime.updateConfiguration!({
+        ...saved, permissionIntent: { value: 'default', updatedAtMs: 2 },
+      }))).toEqual({ status: 'applied', changed: ['permissionIntent'] });
+      expect(await reportMode(second.runtime, 'next')).toBe('auto');
+    } finally {
+      held ??= heldAgentReports.at(-1)?.heldAgentsV1[0];
+      if (held) for (const pid of [held.holderPid, held.agentPid]) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+      }
+      for (const runner of runners) runner.dispose();
     }
   });
 }, 30_000);

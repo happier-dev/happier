@@ -1920,6 +1920,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const authSelector = readAuthSelector(options);
   const parameterizedModelPicker = readParameterizedModelPicker(options);
   const permissionMapping = options.definition?.permissionModeMapping;
+  const planModeEntry = options.definition?.planModeEntry;
   const modeDescriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId));
   const approvalLevelModeIds = readApprovalLevelModeIds(modeDescriptor, permissionMapping);
   const readAgentModeId = (configuration: AgentSessionConfigurationSnapshot | null): string | null => {
@@ -2767,6 +2768,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       ? readToolListRefusal(request.configuration, nextConfiguration.permissionIntent.value, permissionMapping) : null;
     if (toolListRefusal) return { status: 'rejected', diagnostic: diagnostic(toolListRefusal.code, toolListRefusal.message) };
     const previousAgentModeId = readAgentModeId(previous);
+    if (!applyOptions?.initial && activeTurn && planModeEntry && previousAgentModeId === planModeEntry.modeId
+      && modeChanged && update.mode.value === null && backend.getSessionModeState()?.currentModeId === planModeEntry.modeId) {
+      // The Agent still owns the approval. A mode update ahead of its answer can invalidate the plan.
+      return { status: 'rejected', diagnostic: diagnostic('acp_turn_already_active') };
+    }
     if (permissionChanged && !applyOptions?.initial && !permissionMapping) {
       return {
         status: 'unsupported',
@@ -2792,6 +2798,20 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       getSessionId: () => providerSessionId,
       ensureBackend: async () => backend,
     };
+    const hasActivePrompt = () => activeTurn !== null || backend.hasResumedHeldPrompt();
+    const applyMode = async (modeId: string) => {
+      if (planModeEntry && modeId === planModeEntry.modeId) {
+        const modes = backend.getSessionModeState();
+        if (modes?.currentModeId === modeId && hasActivePrompt()) return;
+        const permission = nextConfiguration.permissionIntent.value ?? 'default';
+        const selected = resolvePermissionMode(permissionMapping?.[permission], modes);
+        const restoreModeId = selected === modeId ? planModeEntry.restoreFallbackModeId : selected;
+        if (restoreModeId && restoreModeId !== modes?.currentModeId) {
+          await applyAcpRuntimeSessionMode(controlContext, restoreModeId);
+        }
+      }
+      await applyAcpRuntimeSessionMode(controlContext, modeId);
+    };
     try {
       applyOptions?.signal?.throwIfAborted();
       if (permissionSessionModeIds && providerSessionId) {
@@ -2805,8 +2825,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ignoreUnavailable: applyOptions?.initial === true || modeId === workflowDefaultMode,
         });
       } else if (agentModeId !== null) {
-        if (modeChanged || agentModeId !== previousAgentModeId) {
-          await applyAcpRuntimeSessionMode(controlContext, agentModeId);
+        if (modeChanged || agentModeId !== previousAgentModeId
+          || (permissionChanged && agentModeId === planModeEntry?.modeId && !hasActivePrompt())) {
+          await applyMode(agentModeId);
         }
       } else if (modeChanged || permissionChanged) {
         // Native overrides own the ACP mode until cleared. A null mapping leaves the Agent its own
@@ -2829,7 +2850,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const nextMode = (selection === null || leavesAgentMode) && !applyOptions?.initial ? mappedMode ?? openedModeId : mappedMode;
         if (typeof nextMode === 'string' && nextMode.trim().length > 0
           && !(defaultCandidates && nextMode === advertisedModes?.currentModeId)) {
-          await applyAcpRuntimeSessionMode(controlContext, nextMode);
+          await applyMode(nextMode);
         }
       }
       if (modeChanged) changed.push('mode');

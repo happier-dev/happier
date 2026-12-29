@@ -423,6 +423,10 @@ function writePublicComposerAgent(dir: string): string {
           result.modes = { currentModeId: inputPolicyModes[0],
             availableModes: inputPolicyModes.map(id => ({ id, name: id })) };
         }
+        if (result.sessionId && scenario === 'configuration-update-qwen') {
+          selectedMode = 'auto';
+          result.modes = { currentModeId: selectedMode, availableModes: [{ id: 'auto', name: 'Auto' }, { id: 'auto-edit', name: 'Auto Edit' }] };
+        }
         if (result.sessionId && scenario === 'configuration-update-gemini') {
           selectedMode = 'default';
           result.modes = { currentModeId: selectedMode, availableModes: geminiApprovalModes.map(id => ({ id, name: id })) };
@@ -6044,13 +6048,12 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it('launches Qwen with approval-mode enforcement before opening the ACP session', async () => {
-    await withTempDir('happier-public-acp-qwen-permission-argv-', async (dir) => {
-      await mkdir(path.join(dir, 'generated'), { recursive: true });
-      const fixture = createFixture(dir, 'launch-argv');
+  it('applies the saved Qwen permission before the first prompt', async () => {
+    await withTempDir('happier-public-acp-qwen-first-prompt-', async (dir) => {
+      const fixture = createFixture(dir, 'configuration-update-qwen');
       const session = await createPublicAcpSession({
         kind: 'create',
-        sessionId: 'host-qwen-permission-argv',
+        sessionId: 'host-qwen-first-prompt',
         cwd: dir,
         configuration: {
           mode: { value: null, updatedAtMs: 10 },
@@ -6061,18 +6064,18 @@ describe('createPublicAcpSession', () => {
       }, {
         ...fixture.options,
         definition: QWEN_ACP_RUNTIME_DEFINITION,
-      }, fixture.dependencies);
+      }, { ...fixture.dependencies, agentId: 'qwen' });
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => events.push(event));
       try {
-        const capturePath = path.join(dir, 'generated', 'generated.png');
-        await waitForCondition(
-          () => existsSync(capturePath),
-          { timeoutMs: 5_000, intervalMs: 10, label: 'Qwen launch argv capture' },
-        );
-        expect(JSON.parse(readFileSync(capturePath, 'utf8'))).toEqual([
-          '--approval-mode',
-          'auto-edit',
-        ]);
+        await session.send({ inputIds: ['qwen-first'], input: { text: 'Report the approval mode' },
+          delivery: { kind: 'newTurn', turnId: 'qwen-first-turn' } });
+        await collectUntil(events, 'turn-complete');
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta',
+          text: JSON.stringify({ selectedMode: 'auto-edit', selectedModel: null, selectedOptions: {} }),
+        }));
       } finally {
+        subscription.dispose();
         await session.dispose();
       }
     });

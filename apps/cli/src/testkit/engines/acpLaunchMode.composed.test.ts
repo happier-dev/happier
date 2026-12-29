@@ -269,6 +269,65 @@ it.each([
     } finally { await session.dispose(); }
   }, undefined, ['default', 'plan']));
 
+it.each([
+  { entry: 'opening', permission: 'read-only', restoredMode: 'default' },
+  { entry: 'idle permission change', permission: 'read-only', restoredMode: 'default' },
+  { entry: 'selected Plan', permission: 'yolo', restoredMode: 'yolo' },
+  { entry: 'selected Plan', permission: 'default', restoredMode: 'auto' },
+] as const)('restores $restoredMode for Qwen after $entry with $permission', ({ entry, permission, restoredMode }) =>
+  withQwenEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(entry === 'selected Plan' ? { ...engine, acpSessionModeId: 'plan' } : engine,
+      entry === 'idle permission change' ? 'Read the draft' : 'Make a plan',
+      undefined, undefined, undefined, entry === 'idle permission change' ? 'default' : permission);
+    try {
+      if (entry === 'idle permission change') {
+        await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('auto'));
+        await vendor.finishTurn();
+        await session.outcome();
+        await session.choosePermission(permission);
+        await session.send('Make a plan');
+      }
+      await vi.waitFor(() => expect(vendor.prompts.at(-1)?.mode).toBe('plan'));
+      await vendor.replay!([planRequests.qwen]);
+      await answerPlan(session, 'approved');
+      await vendor.replay!([]);
+      expect(vendor.readRestoredPlanMode()).toBe(restoredMode);
+    } finally { await session.dispose(); }
+  }, undefined, ['auto', 'default', 'plan', 'auto-edit', 'yolo']));
+
+it.each(['Build', 'Plan'] as const)('restores Default in Qwen after changing from Yolo to Read only with %s selected', mode =>
+  withQwenEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Review the draft',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      await vendor.finishTurn();
+      await session.outcome();
+
+      await session.choosePermission('read-only');
+      if (mode === 'Build') await session.chooseMode('');
+      expect(session.readMetadata()?.sessionModeOverrideV1?.modeId).toBe(mode === 'Build' ? null : 'plan');
+      await session.send('Make a plan');
+      await vi.waitFor(() => expect(vendor.prompts[1]?.mode).toBe('plan'));
+      await vendor.replay!([planRequests.qwen]);
+      await answerPlan(session, 'approved');
+      await vendor.replay!([]);
+      expect.soft(vendor.readRestoredPlanMode()).toBe('default');
+      await vendor.finishTurn();
+      await session.outcome();
+
+      if (mode === 'Build') {
+        await session.send('Continue reviewing the draft');
+        await vi.waitFor(() => expect(vendor.prompts[2]).toBeDefined());
+        expect(vendor.prompts[2]?.mode).toBe('default');
+        await vendor.finishTurn();
+        await session.outcome();
+      }
+    } finally { await session.dispose(); }
+  }, undefined, ['auto', 'default', 'plan', 'auto-edit', 'yolo']));
+
 it('applies the saved permission in Qwen after approving a plan', () =>
   withQwenEngine(async engine => {
     const { vendor } = engine;

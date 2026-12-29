@@ -45,10 +45,7 @@ export const QWEN_ACP_RUNTIME_DEFINITION: AcpDefinition & {
   history: QWEN_ACP_HISTORY,
   modelConfigOptionId: 'model',
   permissionModeMapping: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT,
-  permissionModeArgv: {
-    flag: '--approval-mode',
-    map: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT,
-  },
+  planModeEntry: { modeId: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT.plan, restoreFallbackModeId: 'default' },
   mcp: { policy: 'pass_through' },
   sessionUpdates: {
     nativeChildStop: {

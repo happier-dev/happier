@@ -102,6 +102,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     readOpenMcpNames(): readonly string[][];
     vendor: {
       emitStdout(line: string): void;
+      readRestoredPlanMode(): string | undefined;
       loseConversation(): void;
       holdNextLoad(): Promise<HeldLoad>;
       fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }>;
@@ -130,6 +131,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let live: { socket: Socket; sessionId: string; promptId: Message['id']; correlationId: string; turnId: number } | null = null;
     const answers = new Map<Message['id'], { socket: Socket; resolve(result: Message['result']): void; reject(error: Error): void }>();
     let heldLoad: ((load: HeldLoad) => void) | undefined;
+    let restoredPlanMode: string | undefined;
     let recordedApproval: Promise<void> | undefined;
     let recordedStop: (() => Promise<void>) | undefined;
     const write = (socket: Socket, message: object) => { socket.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
@@ -234,6 +236,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       if (catalog) resetRecordedEffort();
       const nativeModel = () => `${choices.model}-${choices.effort}`;
       let mode = replayModes?.[0];
+      let prePlanMode: string | undefined;
       const describe = () => ({
         ...(replayModes ? { modes: { currentModeId: mode, availableModes: replayModes.map(id => ({ id, name: id })) } } : {}),
         ...(wire.models === 'suffix' ? { configOptions: [
@@ -260,7 +263,13 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             const pending = answers.get(id);
             answers.delete(id);
             if (error) pending?.reject(Object.assign(new Error(error.message), { code: error.code, data: error.data }));
-            else pending?.resolve(result);
+            else {
+              if (agentId === 'qwen' && mode === 'plan' && result?.outcome?.optionId === 'restore_previous') {
+                restoredPlanMode = mode = prePlanMode ?? 'default';
+                update({ sessionUpdate: 'current_mode_update', currentModeId: mode });
+              }
+              pending?.resolve(result);
+            }
             continue;
           }
           if (method === 'initialize') {
@@ -282,6 +291,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             }
           } else if (method === 'authenticate' && params.methodId === wire.authMethod) write(socket, { id, result: {} });
           else if (method === 'session/new' && refusal !== null) write(socket, { id, error: refusal });
+          else if (method === 'fixture/qwen_launch' && replayModes?.includes(params.mode)) mode = params.mode;
           else if (method === 'fixture/gemini_home' && wire.journal === 'gemini') {
             geminiLaunchHome = typeof params.home === 'string' ? params.home : undefined;
           } else if (method === 'session/new') {
@@ -347,6 +357,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             write(socket, { id, result: describe() });
           }
           else if (method === 'session/set_mode' && replayModes?.includes(params.modeId)) {
+            if (agentId === 'qwen' && mode !== 'plan' && params.modeId === 'plan') prePlanMode = mode;
             mode = params.modeId;
             write(socket, { id, result: {} });
           }
@@ -434,6 +445,12 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       const socket = require('node:net').connect(${port}, '127.0.0.1');
       if (${wire.journal === 'gemini'}) {
         socket.write(JSON.stringify({ jsonrpc: '2.0', method: 'fixture/gemini_home', params: { home: process.env.GEMINI_CLI_HOME } }) + '\\n');
+      }
+      if (${agentId === 'qwen'}) {
+        const flag = process.argv.indexOf('--approval-mode');
+        if (flag >= 0) socket.write(JSON.stringify({
+          jsonrpc: '2.0', method: 'fixture/qwen_launch', params: { mode: process.argv[flag + 1] },
+        }) + '\\n');
       }
       process.stdin.pipe(socket);
       require('node:readline').createInterface({ input: socket }).on('line', line => line.startsWith('log ')
@@ -598,6 +615,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             return askPermission({ title: 'Edit', kind: 'edit', locations: [{ path }],
               content: [{ type: 'diff', path, oldText, newText }] });
           },
+          readRestoredPlanMode: () => restoredPlanMode,
           refuseStart(message, code = -32603, data) { refusal = { code, message, ...(data === undefined ? {} : { data }) }; },
           loseConversation() { conversationLost = true; },
           holdNextLoad() {
