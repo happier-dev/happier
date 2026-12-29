@@ -52,19 +52,63 @@ async function readAdvisoryProjection<T>(read: () => Promise<readonly T[]>): Pro
   }
 }
 
+type ProviderConnectionDescriptionInput = Readonly<{
+  machineId: string;
+  connectionId?: string;
+  authoringPreview?: DaemonProviderConnectionsDescribeRequestV1['authoringPreview'];
+  registryProjection?: ProviderConnectionRegistryProjection;
+  lifetime?: ProviderOperationLifetime;
+  admitSavedSecrets?: boolean;
+  loadDescribeProjection?: LoadProviderConnectionDescribeProjection;
+}>;
+
+type ProviderConnectionDiscoveryProjection = Omit<ProviderConnectionDescription, 'localInstallations' | 'localInstallationsStatus'> & Readonly<{
+  installationRegistry: ProviderConnectionRegistryProjection['registry'] | null;
+  lifetime: ProviderOperationLifetime;
+}>;
+
 export async function describeProviderConnections(
   deps: ProviderConnectionServiceDeps,
-  input: Readonly<{
-    machineId: string;
-    connectionId?: string;
-    authoringPreview?: DaemonProviderConnectionsDescribeRequestV1['authoringPreview'];
-    registryProjection?: ProviderConnectionRegistryProjection;
-    lifetime?: ProviderOperationLifetime;
-    admitSavedSecrets?: boolean;
-    loadDescribeProjection?: LoadProviderConnectionDescribeProjection;
-  }>,
+  input: ProviderConnectionDescriptionInput,
   admittedSnapshot?: ProviderConnectionServiceSnapshot,
 ): Promise<ProviderConnectionServiceResult<ProviderConnectionDescription>> {
+  const projection = await readProviderConnectionDiscoveryProjection(deps, input, admittedSnapshot);
+  if (projection.status === 'error') return projection;
+  const { installationRegistry, lifetime, ...description } = projection;
+
+  const localInstallationsReader = deps.localInstallations;
+  let installationRead: ProviderLocalInstallationReadResult = {
+    status: description.discoveryCandidatesTruncated || installationRegistry !== null ? 'incomplete' : 'complete', installations: [],
+  };
+  if (installationRegistry !== null && localInstallationsReader) {
+    try {
+      installationRead = await localInstallationsReader({
+        machineId: input.machineId,
+        registry: installationRegistry,
+        candidates: description.discoveryCandidates,
+        signal: lifetime.signal,
+      });
+    } catch {
+      installationRead = { status: 'incomplete', installations: [] };
+    }
+  }
+  const localInstallations = installationRead.installations.map((installation) => ({
+    ...installation,
+    managedStartAvailable: installation.managedStartAvailable
+      && deps.startManagedProviderRuntime !== undefined,
+  }));
+  return {
+    ...description,
+    localInstallations,
+    localInstallationsStatus: installationRead.status,
+  };
+}
+
+export async function readProviderConnectionDiscoveryProjection(
+  deps: ProviderConnectionServiceDeps,
+  input: ProviderConnectionDescriptionInput,
+  admittedSnapshot?: ProviderConnectionServiceSnapshot,
+): Promise<ProviderConnectionServiceResult<ProviderConnectionDiscoveryProjection>> {
   if (!deps.featureGate.isEnabled('providers')) {
     return {
       status: 'error',
@@ -421,33 +465,12 @@ export async function describeProviderConnections(
         connections: views,
       }))
     : [];
-  const localInstallationsReader = deps.localInstallations;
-  let installationRead: ProviderLocalInstallationReadResult = {
-    status: admission.scoped || discoveryEnabled ? 'incomplete' : 'complete', installations: [],
-  };
-  if (discoveryEnabled && localInstallationsReader) {
-    try {
-      installationRead = await localInstallationsReader({
-        machineId: input.machineId,
-        registry: discoveryRegistry,
-        candidates: discoveryCandidates,
-        signal: lifetime.signal,
-      });
-    } catch {
-      installationRead = { status: 'incomplete', installations: [] };
-    }
-  }
-  const localInstallations = installationRead.installations.map((installation) => ({
-    ...installation,
-    managedStartAvailable: installation.managedStartAvailable
-      && deps.startManagedProviderRuntime !== undefined,
-  }));
   return {
     status: 'success', connections: views, available,
     discoveryCandidates: [...discoveryCandidates],
     discoveryCandidatesTruncated: admission.scoped,
-    localInstallations: [...localInstallations],
-    localInstallationsStatus: installationRead.status,
+    installationRegistry: discoveryEnabled ? discoveryRegistry : null,
+    lifetime,
     diagnostics: diagnostics.map(redactProviderSettingsDiagnostic),
     diagnosticsTruncated: false,
     availableTruncated: admission.scoped,
