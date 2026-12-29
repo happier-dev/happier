@@ -19887,6 +19887,7 @@ const enSettingsAccount = {
   encryptionCloudFilesOffHint: "You can download its files once it runs. That uses cloud hours.",
   encryptionCloudDownloadPreparing: "Preparing the download…",
   encryptionCloudDownloaded: ({ name }: { name: string }) => `Downloaded ${name}`,
+  encryptionCloudDownloadCheck: ({ name }: { name: string }) => `Check that ${name} was saved before you delete.`,
   encryptionCloudDownloadRunning: "Wait for your download to finish, or cancel it.",
   encryptionCloudDownloadHolds: "A download failed. Try again, or skip it.",
   encryptionCloudRunsStop: "Scheduled runs on cloud machines stop until you allow them again.",

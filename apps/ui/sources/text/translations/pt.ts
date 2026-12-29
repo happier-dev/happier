@@ -17822,6 +17822,7 @@ settingsSession: {
     encryptionCloudFilesOffHint: "Você poderá baixar os arquivos quando ele estiver ligado. Isso consome horas de nuvem.",
     encryptionCloudDownloadPreparing: "Preparando o download…",
     encryptionCloudDownloaded: ({ name }: { name: string }) => `${name} baixado`,
+    encryptionCloudDownloadCheck: ({ name }: { name: string }) => `Confira se ${name} foi salvo antes de excluir.`,
     encryptionCloudDownloadRunning: "Aguarde o download terminar ou cancele-o.",
     encryptionCloudDownloadHolds: "Um download falhou. Tente de novo ou pule-o.",
     encryptionCloudRunsStop: "As execuções agendadas em máquinas na nuvem param até você permiti-las novamente.",

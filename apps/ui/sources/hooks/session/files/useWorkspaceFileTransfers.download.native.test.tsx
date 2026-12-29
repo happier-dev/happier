@@ -102,7 +102,8 @@ describe('workspace file native download actions through the prepared carrier', 
             await expect(pending).resolves.toEqual({ ok: true });
         });
         expect(handoffState).toMatchObject({ status: 'downloading', cancelable: false });
-        expect(transfers.api().downloadState.status).toBe('done');
+        // Android says when a save ended, but nothing about the app that was chosen, or that none was.
+        expect(transfers.api().downloadState).toMatchObject({ status: 'done', completion: action === 'save' ? 'confirmed' : 'unobservable' });
         if (action === 'save') expect((await fs).files.size).toBe(0);
         else expect([...((await fs).files.values())]).toEqual([[1, 2, 3]]);
     });
@@ -262,6 +263,7 @@ describe('workspace file native download actions through the prepared carrier', 
         const transfers = await renderTransfers();
         await act(async () => { expect(await transfers.api().startDownload({ path: 'recording.mp4', asZip: false })).toEqual({ ok: true }); });
         expect(actions.iosShare).toHaveBeenCalledWith(expect.stringMatching(/\.mp4$/));
+        expect(transfers.api().downloadState).toMatchObject({ status: 'done', completion: 'confirmed' });
         expect(actions.saveFile).not.toHaveBeenCalled();
         expect((await fs).files.size).toBe(0);
     });

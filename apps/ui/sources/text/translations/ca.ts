@@ -16800,6 +16800,7 @@ settingsSession: {
         encryptionCloudFilesOffHint: "Podràs baixar-ne els fitxers quan estigui en marxa. Això consumeix hores de núvol.",
         encryptionCloudDownloadPreparing: "S’està preparant la baixada…",
         encryptionCloudDownloaded: ({ name }: { name: string }) => `S’ha baixat ${name}`,
+        encryptionCloudDownloadCheck: ({ name }: { name: string }) => `Comprova que ${name} s’hagi desat abans de suprimir.`,
         encryptionCloudDownloadRunning: "Espera que acabi la baixada o cancel·la-la.",
         encryptionCloudDownloadHolds: "Una baixada ha fallat. Torna-ho a provar o omet-la.",
         encryptionCloudRunsStop: "Les execucions programades en màquines al núvol s’aturen fins que les tornis a permetre.",

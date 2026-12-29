@@ -17560,6 +17560,7 @@ settingsSession: {
     encryptionCloudFilesOffHint: "Файлы можно скачать, когда он работает. На это расходуются облачные часы.",
     encryptionCloudDownloadPreparing: "Подготовка к скачиванию…",
     encryptionCloudDownloaded: ({ name }: { name: string }) => `Скачано: ${name}`,
+    encryptionCloudDownloadCheck: ({ name }: { name: string }) => `Перед удалением проверьте, что файл ${name} сохранён.`,
     encryptionCloudDownloadRunning: "Дождитесь окончания скачивания или отмените его.",
     encryptionCloudDownloadHolds: "Скачать не удалось. Повторите попытку или пропустите.",
     encryptionCloudRunsStop: "Запланированные запуски на облачных машинах остановятся, пока вы не разрешите их снова.",

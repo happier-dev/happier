@@ -25,7 +25,8 @@ const DOWNLOAD_STATES = {
     before: { status: 'idle' },
     preparing: { status: 'downloading', name: '/home/happier/field-guide', downloadedBytes: 0, totalBytes: 0 },
     running: { status: 'downloading', name: 'field-guide.zip', downloadedBytes: 11_500_000, totalBytes: 31_000_000 },
-    done: { status: 'done', name: 'field-guide.zip', totalBytes: 31_000_000 },
+    done: { status: 'done', name: 'field-guide.zip', totalBytes: 31_000_000, completion: 'confirmed' },
+    check: { status: 'done', name: 'field-guide.zip', totalBytes: 31_000_000, completion: 'unobservable' },
     failed: { status: 'error', error: '', reason: 'tooLarge' },
 } as const satisfies Record<string, WorkspaceDownloadState>;
 

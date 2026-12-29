@@ -17573,6 +17573,7 @@ settingsSession: {
     encryptionCloudFilesOffHint: "Tu pourras télécharger ses fichiers une fois qu’il aura démarré. Cela consomme des heures cloud.",
     encryptionCloudDownloadPreparing: "Préparation du téléchargement…",
     encryptionCloudDownloaded: ({ name }: { name: string }) => `${name} téléchargé`,
+    encryptionCloudDownloadCheck: ({ name }: { name: string }) => `Vérifie que ${name} est bien enregistré avant de supprimer.`,
     encryptionCloudDownloadRunning: "Attends la fin du téléchargement ou annule-le.",
     encryptionCloudDownloadHolds: "Un téléchargement a échoué. Réessaie ou ignore-le.",
     encryptionCloudRunsStop: "Les exécutions planifiées sur des machines cloud s’arrêtent jusqu’à ce que vous les autorisiez de nouveau.",

@@ -17,7 +17,7 @@ import { isAbsoluteLocalPath } from '@/utils/path/resolvePathRelativeToRoot';
 import { resolveUploadRelativePath } from '@/sync/domains/transfers/uploadRelativePath';
 import { resolveLocalUploadSourceSizeBytes } from '@/sync/runtime/files/localUploadSourceReader';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
-import { shareNativeCacheFile, type NativeCacheFileSink } from '@/sync/runtime/files/nativeCacheFileSink';
+import { shareNativeCacheFile, type NativeCacheFileShareResult, type NativeCacheFileSink } from '@/sync/runtime/files/nativeCacheFileSink';
 import { type WebDownloadFileSink, WEB_DOWNLOAD_SIZE_LIMIT_ERROR } from './webDownloadFileSink';
 import { createPlatformDownloadFileSink } from '@/sync/runtime/files/platformDownloadFileSink';
 import { resolveWebDownloadMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
@@ -73,6 +73,8 @@ type WorkspaceUploadFailure = Readonly<{
     details?: FilesystemEffectFailureDetailsV1;
 }>;
 
+type DownloadCompletion = Extract<NativeCacheFileShareResult, { status: 'shared' }>['completion'];
+
 export type WorkspaceDownloadState =
     | Readonly<{ status: 'idle' }>
     | Readonly<{
@@ -82,7 +84,8 @@ export type WorkspaceDownloadState =
         totalBytes: number;
         cancelable?: boolean;
     }>
-    | Readonly<{ status: 'done'; name: string; totalBytes: number }>
+    /** `completion` is what the receiving side told: 'unobservable' when a browser or an app took the file and nobody says whether it kept it. */
+    | Readonly<{ status: 'done'; name: string; totalBytes: number; completion: DownloadCompletion }>
     | Readonly<{ status: 'canceled' }>
     /** `reason` is why it ended, in the surface's words; `error` is the transport's text. */
     | Readonly<{ status: 'error'; error: string; reason: TransferFailureReason }>;
@@ -790,7 +793,7 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                         setCurrentDownloadState({ status: 'canceled' });
                         return { ok: false, error: 'Download canceled', canceled: true };
                     }
-                    setCurrentDownloadState({ status: 'done', name: content.fileName, totalBytes: content.bytes.byteLength });
+                    setCurrentDownloadState({ status: 'done', name: content.fileName, totalBytes: content.bytes.byteLength, completion: 'unobservable' });
                     return { ok: true };
                 }
                 if (source.kind === 'unavailable') {
@@ -897,6 +900,7 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                     return { ok: false, error: 'Download canceled', canceled: true };
                 }
 
+                let completion: DownloadCompletion = 'unobservable';
                 if (useWebSink) {
                     if (!webSinkRef.current) {
                         setCurrentDownloadState(downloadFailure('Download sink unavailable'));
@@ -935,6 +939,7 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                         }
                         if (shared.status === 'unavailable') throw new Error(t('files.fileSharingUnavailable'));
                         keepNativeSink = shared.retainCacheFile;
+                        completion = shared.completion;
                     }
                     if (!keepNativeSink) await cleanupNativeSinkOnce();
                 } else {
@@ -949,7 +954,7 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                 }
 
                 setCurrentDownloadState((prev) => prev.status === 'downloading'
-                    ? { status: 'done', name: prev.name, totalBytes: prev.totalBytes }
+                    ? { status: 'done', name: prev.name, totalBytes: prev.totalBytes, completion }
                     : prev);
                 return { ok: true };
             } catch (error) {

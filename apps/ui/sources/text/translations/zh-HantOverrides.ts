@@ -14764,6 +14764,7 @@ settingsSession: {
         encryptionCloudFilesOffHint: "啟動後即可下載其中的檔案。這會消耗雲端時數。",
         encryptionCloudDownloadPreparing: "正在準備下載…",
         encryptionCloudDownloaded: ({ name }: { name: string }) => `已下載 ${name}`,
+        encryptionCloudDownloadCheck: ({ name }: { name: string }) => `刪除前，請確認 ${name} 已儲存。`,
         encryptionCloudDownloadRunning: "請等待下載完成，或取消下載。",
         encryptionCloudDownloadHolds: "下載失敗。請重試或略過。",
         encryptionCloudRunsStop: "雲端機器上的排程執行會停止，直到你重新允許。",

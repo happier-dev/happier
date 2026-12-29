@@ -17237,6 +17237,7 @@ settingsSession: {
     encryptionCloudFilesOffHint: "启动后即可下载其中的文件。这会消耗云端时数。",
     encryptionCloudDownloadPreparing: "正在准备下载…",
     encryptionCloudDownloaded: ({ name }: { name: string }) => `已下载 ${name}`,
+    encryptionCloudDownloadCheck: ({ name }: { name: string }) => `删除前，请确认 ${name} 已保存。`,
     encryptionCloudDownloadRunning: "请等待下载完成，或取消下载。",
     encryptionCloudDownloadHolds: "下载失败。请重试或跳过。",
     encryptionCloudRunsStop: "云端机器上的计划运行会停止，直到你重新允许。",

@@ -2520,7 +2520,10 @@ it('downloads a workspace from the question, and deletes only once its file is t
             expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBe(true);
             expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudDownloadRunning');
             await act(async () => { guestDownloads[0]!.settle(); });
-            await vi.waitFor(() => expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudDownloaded'));
+            // A browser takes the file and never says whether it was saved, so the row asks the person to look.
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudDownloadCheck'));
+            expect(card.getTextContent()).not.toContain('settingsAccount.encryptionCloudDownloaded');
+            expect(card.root.findAllByType((await import('@/components/ui/status/StatusDot')).StatusDot)).toHaveLength(0);
             expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBeUndefined();
             expect(await row()).toMatchObject({ desired: 'start' });
             await card.pressByTestIdAsync(DELETE);
@@ -2556,6 +2559,70 @@ it('says why a download failed and holds Delete until it is there or skipped', a
         expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
         expect(migrations).toEqual([]);
         expect(await mode()).toBe('plain');
+    });
+});
+
+it('saves with one press on Android and calls only a confirmed save downloaded', async () => {
+    clearGuestDownloads();
+    const { Platform } = await import('react-native');
+    const native = { saveFile: vi.fn(async () => ({ canceled: true })), shareFile: vi.fn(async () => {}) };
+    const files = (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock();
+    vi.doMock('expo-file-system', () => files.module);
+    vi.doMock('expo-modules-core', async importOriginal => ({ ...await importOriginal<typeof import('expo-modules-core')>(), requireOptionalNativeModule: () => native }));
+    onTestFinished(() => { vi.doUnmock('expo-file-system'); vi.doUnmock('expo-modules-core'); });
+    await withHomeComputer(async ({ press, addWorkingSessions }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { work } = await press({ approve: false, inspectReview: async () => {
+            const previous = Platform.OS;
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
+            try {
+                const card = await openQuestion();
+                await card.pressByTestIdAsync(DOWNLOAD);
+                expect(guestDownloads).toHaveLength(1);
+                await act(async () => { guestDownloads[0]!.settle(); });
+                await vi.waitFor(() => expect(native.saveFile).toHaveBeenCalledTimes(1));
+                await vi.waitFor(() => expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBeUndefined());
+                expect(card.getTextContent()).not.toContain('settingsAccount.encryptionCloudDownload');
+                native.saveFile.mockResolvedValue({ canceled: false });
+                await card.pressByTestIdAsync(DOWNLOAD);
+                await act(async () => { guestDownloads[1]!.settle(); });
+                await vi.waitFor(() => expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudDownloaded'));
+                expect(native.shareFile).not.toHaveBeenCalled();
+                await card.unmount();
+            } finally { Object.defineProperty(Platform, 'OS', { configurable: true, value: previous }); }
+        } });
+        await act(async () => { await work; });
+    });
+});
+
+it('keeps a started download listed and holding Delete when a workspace that covers its folder arrives', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, first }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { enrolledMachineId } = await db.managedMachine.findUniqueOrThrow({ where: { id: first }, select: { enrolledMachineId: true } });
+        const scope = readActiveServerAccountScope()!;
+        const { work } = await press({ approve: false, inspectReview: async () => {
+            const card = await openQuestion();
+            await card.pressByTestIdAsync(DOWNLOAD);
+            await act(async () => {
+                storage.getState().activateProjectAccountRowsScope(scope);
+                storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+                    workspaceRefs: [{ id: 'covering', serverId: scope.serverId, machineId: enrolledMachineId!, rootPath: '/home/test', projectKey: 'home', createdAtMs: 1 }],
+                    relationships: [], organizations: [], revisionsByPhysicalKey: {} });
+            });
+            expect(card.findByTestId('cloud-computer-files.download:/home/test')).toBeTruthy();
+            expect(card.findByTestId('cloud-computer-files.cancel:/home/test/field-guide')).toBeTruthy();
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBe(true);
+            expect(guestDownloads[0]!.signal?.aborted).toBe(false);
+            await act(async () => { guestDownloads[0]!.settle({ error: 'gone', errorCode: 'machine_carrier_unavailable' }); });
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('files.transfers.failureReasons.carrierUnavailable'));
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBe(true);
+            await card.pressByTestIdAsync('cloud-computer-files.skip:/home/test/field-guide');
+            expect(card.findByTestId('cloud-computer-files:/home/test/field-guide')).toBeNull();
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBeUndefined();
+            await card.unmount();
+        } });
+        await act(async () => { await work; });
     });
 });
 

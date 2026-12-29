@@ -235,6 +235,7 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
         expect(click).toHaveBeenCalledTimes(1);
         expect(write).toHaveBeenCalledExactlyOnceWith(new Uint8Array([1, 2, 3, 4]));
         expect(close).toHaveBeenCalledTimes(1);
+        expect(hook.getCurrent().downloadState).toMatchObject({ status: 'done', completion: 'unobservable' });
         expect(createObjectURL).toHaveBeenCalledWith(diskFile);
         expect(remove).not.toHaveBeenCalled();
         expect(removeEntry).not.toHaveBeenCalled();

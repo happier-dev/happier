@@ -17544,6 +17544,7 @@ settingsSession: {
     encryptionCloudFilesOffHint: "Pliki pobierzesz, gdy komputer będzie działać. To zużywa godziny w chmurze.",
     encryptionCloudDownloadPreparing: "Przygotowywanie pobierania…",
     encryptionCloudDownloaded: ({ name }: { name: string }) => `Pobrano ${name}`,
+    encryptionCloudDownloadCheck: ({ name }: { name: string }) => `Przed usunięciem sprawdź, czy plik ${name} został zapisany.`,
     encryptionCloudDownloadRunning: "Poczekaj na koniec pobierania albo je anuluj.",
     encryptionCloudDownloadHolds: "Pobieranie nie powiodło się. Spróbuj ponownie lub je pomiń.",
     encryptionCloudRunsStop: "Zaplanowane uruchomienia na maszynach w chmurze zatrzymają się, dopóki ponownie na nie nie zezwolisz.",

@@ -18004,6 +18004,7 @@ settingsSession: {
     encryptionCloudFilesOffHint: "起動するとファイルをダウンロードできます。クラウド時間を消費します。",
     encryptionCloudDownloadPreparing: "ダウンロードを準備しています…",
     encryptionCloudDownloaded: ({ name }: { name: string }) => `${name} をダウンロードしました`,
+    encryptionCloudDownloadCheck: ({ name }: { name: string }) => `削除する前に、${name} が保存されていることを確認してください。`,
     encryptionCloudDownloadRunning: "ダウンロードが終わるまで待つか、キャンセルしてください。",
     encryptionCloudDownloadHolds: "ダウンロードに失敗しました。再試行するか、スキップしてください。",
     encryptionCloudRunsStop: "クラウドマシンでのスケジュール実行は、もう一度許可するまで停止します。",

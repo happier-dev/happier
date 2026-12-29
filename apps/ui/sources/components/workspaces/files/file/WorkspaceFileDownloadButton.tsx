@@ -20,7 +20,7 @@ function normalizeWorkspaceScope(scope: WorkspaceScopeBase | null): WorkspaceSco
 
 const DOWNLOAD_ACTIONS = ['save', 'open', 'share'] as const satisfies readonly WorkspaceFileDownloadAction[];
 
-/** One press to download; on Android it first asks where the file goes. `actions` narrows that to what the caller has a use for. */
+/** One press to download; on Android it first asks where the file goes. `actions` narrows that to what the caller has a use for: one alone asks nothing. */
 export function WorkspaceDownloadTrigger(props: Readonly<{
     actions?: readonly WorkspaceFileDownloadAction[];
     disabled?: boolean;
@@ -29,6 +29,7 @@ export function WorkspaceDownloadTrigger(props: Readonly<{
 }>) {
     const [open, setOpen] = React.useState(false);
     const { actions = DOWNLOAD_ACTIONS, disabled = false, onDownload, children } = props;
+    if (actions.length === 1) return children(() => onDownload(actions[0]), null);
     if (Platform.OS !== 'android') return children(() => onDownload(), null);
     const titles = { save: t('common.saveAs'), open: t('files.repositoryTree.actions.openWith'), share: t('files.repositoryTree.actions.share') };
     return (
