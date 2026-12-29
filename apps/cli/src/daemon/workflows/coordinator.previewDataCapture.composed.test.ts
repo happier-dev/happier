@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as identityStore from '@/daemon/identity/store';
 import { EnvironmentSecretAdmissionRequestV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
+import { DeploymentTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { PluginAccountStorageMutationRequestV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -26,7 +27,7 @@ import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnec
     sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import * as supabase from '../../../../../packages/plugins/deployment-supabase/src/index';
 import * as neon from '../../../../../packages/plugins/deployment-neon/src/index';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
@@ -52,7 +53,7 @@ import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayIn
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentTargetLinkInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -124,10 +125,16 @@ describe('Workflow preview data creation capture composition', () => {
         { name: 'removes its Neon branch after failure', providerKind: 'neon', terminal: 'failed' },
         { name: 'removes its Neon branch after cancellation', providerKind: 'neon', terminal: 'cancelled' },
         { name: 'replays an approved Neon branch delete only for its creating Run', providerKind: 'neon', terminal: 'succeeded', replay: true },
+        { name: 'correlates a grouped branch creation with its Run without authored ids', providerKind: 'neon', terminal: 'succeeded', hostCorrelation: true },
+        { name: 'refuses a grouped branch create authored with another Run id', providerKind: 'neon', terminal: 'succeeded', hostCorrelation: true, foreignCreate: true },
+        { name: 'allows link teardown after the Run branch becomes current', providerKind: 'neon', terminal: 'succeeded', hostCorrelation: true, linkedBranch: true },
     ] as const)('$name', async scenario => {
         const { providerKind } = scenario;
         const terminal = 'terminal' in scenario ? scenario.terminal : undefined;
         const replayDelete = 'replay' in scenario;
+        const hostCorrelation = 'hostCorrelation' in scenario;
+        const foreignCreate = 'foreignCreate' in scenario;
+        const linkedBranch = 'linkedBranch' in scenario;
         const foreignRunId = 'c860941f-455e-4320-9c2a-f4d12f750ae0';
         const isNeon = providerKind === 'neon';
         const plugin = isNeon ? neon : supabase;
@@ -190,6 +197,30 @@ describe('Workflow preview data creation capture composition', () => {
             if (request.url.includes('/receipts') || /\/deployments(?:\?|$)/.test(request.url)) receiptRequests.push(request.url);
         });
         let sourceDuringDeploy: Metadata | undefined;
+        const linkTransitions: Array<ReturnType<typeof DeploymentTransitionInputV1Schema.parse>> = [];
+        if (linkedBranch) {
+            let receipt = createDeploymentReceiptHeaderV1({ id: 'linked-branch-teardown', environmentId: template.id,
+                targetLinkId: data.id, operation: 'teardown', requestKey: 'close-linked-branch', actionOperationId: 'close-operation',
+                state: 'queued', settledAtMs: undefined, acceptedExecution: { v: 1, controller: { machineId, installationId: 'installation-host' } } });
+            let admitted = false;
+            app.get('/v1/deployments/receipts/:deploymentId', async () => ({ ok: true, deployment: receipt }));
+            app.get('/v1/deployments/environments/:environmentId/deployments', async () => ({ ok: true, items: admitted ? [receipt] : [], nextCursor: null }));
+            app.get('/v1/deployments/environments/:environmentId/domains', async () => ({ ok: true,
+                environmentId: template.id, revision: template.revision, domains: [], nextCursor: null }));
+            app.post<{ Body: { contentArtifactId: string } }>('/v1/deployments/environments/:environmentId/teardown', async request => {
+                receipt = { ...receipt, contentArtifactId: request.body.contentArtifactId };
+                admitted = true;
+                return receiptResult();
+            });
+            app.post('/v1/deployments/environments/:environmentId/deployments/:deploymentId/transitions', async request => {
+                const transition = DeploymentTransitionInputV1Schema.parse(request.body);
+                linkTransitions.push(transition);
+                receipt = { ...receipt, state: transition.state, revision: receipt.revision + 1 };
+                return receiptResult();
+            });
+            const receiptResult = () => ({ ok: true, environmentId: template.id, revision: template.revision,
+                deploymentId: receipt.id, deploymentRevision: receipt.revision, state: receipt.state });
+        }
         const homeErrors: { path: string; message: string }[] = [];
         app.addHook('onError', async (request, _reply, error) => { homeErrors.push({ path: request.url, message: error.message }); });
         app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
@@ -390,9 +421,15 @@ describe('Workflow preview data creation capture composition', () => {
                         expect(body.annotation_value).toMatchObject({ 'happier.run': runId });
                         expect(body.annotation_value).not.toHaveProperty('happier.invocation');
                         const source = environments.get(template.id)!;
-                        source.environment.revision++;
-                        source.targetLinks[1]!.revision++;
-                        source.targetLinks[1]!.activeDeploymentId = 'running-source-deploy';
+                        if (linkedBranch) {
+                            seed(data.contentArtifactId, 'deployment-target-link.v1', { ...provider, providerResourceOrigin: 'createdBranch',
+                                providerIdentity: { ...provider.providerIdentity, providerEnvironment: neonBranch.id },
+                                providerEnvironment: { kind: 'native', selection: { branchId: neonBranch.id } } });
+                        } else {
+                            source.environment.revision++;
+                            source.targetLinks[1]!.revision++;
+                            source.targetLinks[1]!.activeDeploymentId = 'running-source-deploy';
+                        }
                         sourceDuringDeploy = structuredClone(source);
                     }
                     neonAnnotation = body.annotation_value;
@@ -473,7 +510,9 @@ describe('Workflow preview data creation capture composition', () => {
         try {
             const native = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl: origin, machineId,
                 savedSecretOperationContext: operation, resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
-                runtime: { async acquire() { throw new Error('Deployment holds before native preflight in this proof'); } } });
+                runtime: { async acquire() { throw new Error('Deployment holds before native preflight in this proof'); } },
+                ...(linkedBranch ? { acquirePluginRuntimeRegistryLease: () => mounted.controller.acquireRuntimeRegistry({
+                    resolveRuntimeRegistry: async () => mounted.registry }) } : {}) });
             const list: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['listContributedActionDefinitions']> =
                 selection => listRuntimeContributedActionDefinitions(mounted.registry, selection);
             let approvalAction: string | undefined;
@@ -535,6 +574,7 @@ describe('Workflow preview data creation capture composition', () => {
                 managedMachineAction: createAccountServerActionDeps({ token, credentials, serverId: 'home',
                     serverIdentityId: 'home', serverHttpBaseUrl: origin }).managedMachineAction,
                 prepareDeploymentEnvironmentCreate: native.prepareDeploymentEnvironmentCreate,
+                ...(linkedBranch ? { prepareDeploymentTeardown: native.prepareDeploymentTeardown } : {}),
                 resolveEnvironmentApprovalScope: native.resolveEnvironmentApprovalScope,
                 approvalsCreate: async ({ request }) => {
                     approvalAction = request.actionId;
@@ -620,8 +660,20 @@ describe('Workflow preview data creation capture composition', () => {
                     input: { ...common, providerIdentity: result('run-create', 'providerIdentity'),
                         providerEnvironment: result('run-create', 'providerEnvironment'), branchId: result('run-create', 'branchId'),
                         correlation: { kind: 'object' as const, fields: { runId: runInput, invocationId: result('read-create', 'invocationId') } } } }))] };
-            const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: terminal ? cleanup : composed.definition,
-                context: { source: { kind: 'inline' }, inputs: terminal ? { runId } : {}, machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+            const grouped: WorkflowDefinitionV1 = { ...cleanup, inputs: [], alwaysAtEnd: [],
+                blocks: [{ kind: 'group', id: 'setup', body: [{
+                    kind: 'action', id: 'run-create', actionId, input: { ...common, name: literal('workflow-data'),
+                        initialization: literal('parent-schema'), providerIdentity: literal(provider.providerIdentity),
+                        providerEnvironment: literal(provider.providerEnvironment),
+                        ...(foreignCreate ? { correlation: literal({ runId: foreignRunId }) } : {}) },
+                }], always: [{
+                    kind: 'action', id: 'run-delete', actionId: deleteActionId,
+                    input: { ...common, providerIdentity: result('run-create', 'providerIdentity'),
+                        providerEnvironment: result('run-create', 'providerEnvironment'), branchId: result('run-create', 'branchId'),
+                        correlation: result('run-create', 'correlation') },
+                }] }] };
+            const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: hostCorrelation ? grouped : terminal ? cleanup : composed.definition,
+                context: { source: { kind: 'inline' }, inputs: terminal && !hostCorrelation ? { runId } : {}, machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
                     origin: { kind: 'direct', originSessionId: 'person-session', authenticatedStarterV1: {
                         requestRef: 'person-started-preview', requester: { serverId: 'home', accountId } } },
                     authorization: { principal: { kind: 'host' } } }, admission: { kind: 'user' },
@@ -692,6 +744,48 @@ describe('Workflow preview data creation capture composition', () => {
                 if (result.kind !== 'available') throw new Error('Retained progress unavailable');
                 return result.content;
             });
+            if (hostCorrelation) {
+                const diagnostic = JSON.stringify({ outcome, mutations, homeErrors,
+                    progress: progress.map(row => ({ block: row.invocationPath.blockId, reason: row.reason, result: row.result })) });
+                if (foreignCreate) {
+                    expect(progress.find(row => row.invocationPath.blockId === 'run-create'), diagnostic)
+                        .toMatchObject({ reason: { code: 'action_forbidden' } });
+                    expect(mutations, diagnostic).toEqual([]);
+                    return;
+                }
+                const creation = stored.rows().find(row => progress.some(entry => entry.invocationPath.blockId === 'run-create'
+                    && entry.logicalInvocationRecordId === row.index.id));
+                if (!creation) throw new Error(diagnostic);
+                if (linkedBranch) {
+                    expect(progress.find(row => row.invocationPath.blockId === 'run-delete'), diagnostic)
+                        .toMatchObject({ reason: { code: 'target_mismatch' } });
+                    expect(neonRemoved).toBe(false);
+                    const teardown = await executor.execute('deployments.teardown', {
+                        serverId: 'home', environmentId: template.id, targetLinkId: data.id, expectedRevision: template.revision,
+                        expectedTargetLinkRevision: data.revision, requestKey: 'close-linked-branch', reason: 'manual',
+                        dataCreation: { runId, invocationId: creation.index.id },
+                    }, { surface: 'cli', authority: 'present_user', runtimeAccountId: accountId, actionCaller: { kind: 'host' },
+                        actionRequestId: 'close-linked-branch', serverId: 'home', serverIdentityId: 'home',
+                        externalActionTarget: { kind: 'machine', machineId },
+                        machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+                            installationId: 'installation-host', role: 'manage', encryptionMode: 'plain' },
+                        verifyMachineAdmissionCurrent: async () => true,
+                        actionsSettings: normalizeActionsSettingsV1(undefined),
+                        presentUserConfirmation: { actionId: 'deployments.teardown' },
+                        operationAcceptance: { operationId: 'close-operation', accept() {} } });
+                    expect(teardown, JSON.stringify({ teardown, mutations, homeErrors })).toMatchObject({ ok: true, result: { state: 'succeeded' } });
+                    expect(neonRemoved).toBe(true);
+                    expect(linkTransitions).toEqual([expect.objectContaining({ state: 'succeeded',
+                        teardownProof: expect.objectContaining({ retainedProviderResource: false }) })]);
+                    return;
+                }
+                expect(outcome, diagnostic).toMatchObject({ state: 'succeeded' });
+                expect(progress.find(row => row.invocationPath.blockId === 'run-create')?.result, diagnostic)
+                    .toMatchObject({ correlation: { runId, invocationId: creation.index.id } });
+                expect(neonRemoved, diagnostic).toBe(true);
+                expect(environments.get(template.id)).toEqual(sourceDuringDeploy);
+                return;
+            }
             if (replayDelete) {
                 const diagnostic = JSON.stringify({ outcome, mutations, homeErrors, approvalDiagnostics, progress: progress.map(row => ({ block: row.invocationPath.blockId, reason: row.reason })) });
                 expect(outcome, diagnostic).toMatchObject({ state: 'paused', reason: 'approval_required' });

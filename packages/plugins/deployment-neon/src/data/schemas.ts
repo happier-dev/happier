@@ -70,6 +70,10 @@ const branchSave = { ...save, database: identifier.optional(), role: identifier.
 export type BranchSaveIntent = SaveIntent & { database?: string; role?: string };
 export const createBranchInput = union([object(createBranch, closed), object({ ...createBranch, ...branchSave }, closed)]);
 export type CreateBranchInput = ReturnType<typeof createBranchInput.parse>;
+const authoredCreateBranch = { ...createBranch, correlation: correlationSchema.optional() };
+export const authoredCreateBranchInput = union([
+  object(authoredCreateBranch, closed), object({ ...authoredCreateBranch, ...branchSave }, closed),
+]);
 export const deleteBranchInput = object({ branchId: identifier.optional(), correlation: correlationSchema.optional() }, closed);
 export const deleteProjectInput = object({}, closed);
 export const observeProjectInput = object({}, closed);

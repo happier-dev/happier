@@ -50,7 +50,7 @@ export const dataActions = {
   'branches-create': { ...write, title: { key: 'bundledPlugins.deploymentNeon.text.createANeonPreviewBranch', fallback: 'Create a Neon preview branch' },
     changesAccount: true,
     description: 'Create a preview branch from the reviewed parent branch in the linked Neon project.', confirmation: { title: { key: 'bundledPlugins.deploymentNeon.text.createThisPreviewDatabaseBranchQuestion', fallback: 'Create this preview database branch?' } },
-    inputSchema: schemas.inputSchema(schemas.createBranchInput, true), resultSchema: schemas.mutationResult,
+    inputSchema: schemas.inputSchema(schemas.authoredCreateBranchInput, true), resultSchema: schemas.mutationResult,
     run: (input: JsonValue, ctx: PluginAccountActionContext) => provider.createBranch(schemas.readInput(schemas.createBranchInput, input), context(ctx)) },
   'branches-delete': { ...write, dangerLevel: 'destructive', changesAccount: true, title: { key: 'bundledPlugins.deploymentNeon.text.deleteTheOwnedNeonPreviewBranch', fallback: 'Delete the owned Neon preview branch' },
     description: 'Delete the reviewed preview branch Happier owns in the linked Neon project.', confirmation: { title: { key: 'bundledPlugins.deploymentNeon.text.deleteThisPreviewDatabaseBranchAndItsQuestion', fallback: 'Delete this preview database branch and its data?' } },

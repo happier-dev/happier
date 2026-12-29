@@ -179,6 +179,7 @@ type TargetActionFormAdmission = Readonly<{
     connectedAccountPurposeBindings?: ReadonlyMap<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding>;
     deploymentSource?: PluginInvocationServicesSeed['deploymentSource'];
     managedWorkloads?: PluginInvocationServicesSeed['managedWorkloads'];
+    branchCreationCorrelation?: import('@/deployments/targets/admitDeploymentTargetRoleForHost').DeploymentTargetRoleAdmissionForHost['branchCreationCorrelation'];
     /** Captured by target-role admission, never derived from handler input. */
     readDataRole?: PluginInvocationServicesSeed['readDataRole'];
 }>;
@@ -643,6 +644,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         let deploymentSource: PluginInvocationServicesSeed['deploymentSource'];
         let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
         let readDataRole: PluginInvocationServicesSeed['readDataRole'];
+        let branchCreationCorrelation: TargetActionFormAdmission['branchCreationCorrelation'];
         const redactDiagnosticText = params.redactDiagnosticText;
         const qualifiedActionId = indexed.invocation.qualifiedId;
         const automaticPaidEffect = !invocation.readObservation && retainAutomaticPaidActionResultAfterStop(
@@ -692,6 +694,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             deploymentSource = admission.deploymentSource;
                             managedWorkloads = admission.managedWorkloads;
                             readDataRole = admission.readDataRole;
+                            branchCreationCorrelation = admission.branchCreationCorrelation;
                             return null;
                         }
                         return admission;
@@ -699,6 +702,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 }
                 : {}),
             handler: async ({ input, qualifiedId, signal, isReadOnly }) => {
+                const effectInput = branchCreationCorrelation && isJsonObject(input) ? { ...input, correlation: branchCreationCorrelation } : input;
                 const abortContext = () => {
                     lifetime.settleContext();
                 };
@@ -944,7 +948,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         const carriesGuestHostKey = seed.managedBootstrapCredential?.role === 'acquire'
                             && isJsonObject(input) && typeof input.guestHostPublicKey === 'string';
                         const remote = projectContributedActionExecuteResult(await executeBrokeredAction({
-                            input,
+                            input: effectInput,
                             ...(carriesGuestHostKey ? { readGuestHostPrivateKey: async () => {
                                 const service = createMachineProvisionersInvocationService({ seed });
                                 if (!service) throw new PluginError({ code: 'plugin_service_unavailable' });
@@ -1098,7 +1102,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         return null;
                     }
                     return await runTracedExternalActionInnerStage('contributed.handler', () =>
-                        registration.handler(input, context, admittedContext), { invocationId: correlationId });
+                        registration.handler(effectInput, context, admittedContext), { invocationId: correlationId });
                 } finally {
                     signal.removeEventListener(
                         'abort',

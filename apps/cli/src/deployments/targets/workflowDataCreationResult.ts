@@ -83,9 +83,12 @@ export function readWorkflowDataCreationResult(opened: unknown, reference: Deplo
     const result = WorkflowDataCreationResultSchema.parse(execution.output);
     if (action.pluginId !== result.source.pluginId || action.pluginId !== result.deleteAction.pluginId) return refuseTargetMismatch();
     const correlation = result.operands.correlation;
+    const authoredCorrelation = Reflect.get(raw, 'correlation');
     const run = z.partial(DeploymentDataCreationReferenceV1Schema, { invocationId: true }).safeParse(correlation);
     if (run.success && (run.data.runId !== reference.runId
-        || !sameStrictJsonValue(correlation, Reflect.get(raw, 'correlation')))) return refuseTargetMismatch();
+        || (run.data.invocationId !== undefined && run.data.invocationId !== record.index.id)
+        || ((authoredCorrelation !== undefined || run.data.invocationId === undefined)
+            && !sameStrictJsonValue(correlation, authoredCorrelation)))) return refuseTargetMismatch();
     const parentBranchRef = run.success && Object.hasOwn(raw, 'parentBranchRef')
         ? DeploymentDataParentBranchRefV1Schema.parse(Reflect.get(raw, 'parentBranchRef')) : undefined;
     return { input, result, action, runOwned: run.success, parentBranchRef };

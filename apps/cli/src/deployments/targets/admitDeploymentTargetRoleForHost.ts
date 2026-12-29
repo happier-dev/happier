@@ -12,7 +12,7 @@ import { DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1 } from '@happier-dev/pr
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readWorkflowDataCreationResult, workflowDataCreationTargetsSourceBranch, type WorkflowDataCreationResult }
     from './workflowDataCreationResult';
-import { DeploymentDataCreationReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDataCreationReferenceV1Schema, type DeploymentDataCreationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { z } from 'zod/mini';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { DatabaseManagedDeploymentTargetV1 } from '@happier-dev/plugin-sdk/database';
@@ -152,11 +152,12 @@ export type DeploymentTargetRoleAdmissionForHost<Detail extends DeploymentTarget
     environment: Detail;
     receipt?: DeploymentReceiptDetailV1;
     role: string;
+    branchCreationCorrelation?: DeploymentDataCreationReferenceV1;
     /** Existing accepted native mutation, captured once by role admission. */
     workloadControl?: MachineNativeEffectOperation;
     /** Actual effect custody selected once at ordinary daemon role admission. */
     executionEnvironment?: Readonly<{ phase: 'runtime'; machineId: string; installationId: string }>;
-}> | Readonly<{ input: DeploymentTargetRoleInputV1; role: PreEnvironmentDraftReadRole | 'branches.delete' | 'projects.delete' | 'projects.observe' | 'domains.add' | 'domains.remove' | 'domains.verify' | 'variables.read' | 'variables.sync'; environment?: never; receipt?: never; executionEnvironment?: never; workloadControl?: never;
+}> | Readonly<{ input: DeploymentTargetRoleInputV1; role: PreEnvironmentDraftReadRole | 'branches.delete' | 'projects.delete' | 'projects.observe' | 'domains.add' | 'domains.remove' | 'domains.verify' | 'variables.read' | 'variables.sync'; environment?: never; receipt?: never; executionEnvironment?: never; workloadControl?: never; branchCreationCorrelation?: never;
     /** The accepted teardown receipt its executor handed to this reviewed removal child. */
     acceptedReceipt?: NonNullable<NonNullable<ActionExecutorContext['invocationServices']>['deploymentAcceptedReceipt']> }>;
 /** The accepted receipt an executor hands its reviewed child, read back by the teardown child arm below. */
@@ -303,17 +304,25 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
         return refuse('action_forbidden');
     }
     const branchDelete = matched.every(entry => entry.binding.role === 'branches.delete');
-    const correlation = !preparation && branchDelete && isRecord(request.input) ? request.input.correlation : undefined;
+    const branchCreate = matched.every(entry => entry.binding.role === 'branches.create');
+    const correlation = !preparation && (branchCreate || branchDelete) && isRecord(request.input) ? request.input.correlation : undefined;
+    const { actionCaller, executionRunWorkflowRunId, externalActionExecutionAuthorization, actionRequestId,
+        readWorkflowInvocation, workflowSessionInput } = request.context;
+    const origin = externalActionExecutionAuthorization?.binding.workflowActionOrigin;
+    const runId = origin && origin.requestId === actionRequestId ? origin.runId
+        : actionCaller?.kind === 'workflowRun' && actionCaller.runId === executionRunWorkflowRunId ? actionCaller.runId : undefined;
+    let branchCreationCorrelation: DeploymentDataCreationReferenceV1 | undefined;
+    if (!preparation && branchCreate) {
+        if (isRecord(correlation) && 'runId' in correlation && correlation.runId !== runId) return refuse('action_forbidden');
+        if (runId && correlation === undefined && workflowSessionInput?.purpose === 'invocation' && workflowSessionInput.runId === runId) {
+            branchCreationCorrelation = { runId, invocationId: workflowSessionInput.invocationRecordId };
+        }
+    }
     let runCreation: ReturnType<typeof readWorkflowDataCreationResult> | undefined;
-    if (isRecord(correlation) && 'runId' in correlation) {
+    if (branchDelete && isRecord(correlation) && 'runId' in correlation) {
         const reference = DeploymentDataCreationReferenceV1Schema.safeParse(correlation);
         if (!reference.success) return refuse('deployment_invalid');
-        const { actionCaller, executionRunWorkflowRunId, externalActionExecutionAuthorization, actionRequestId, readWorkflowInvocation } = request.context;
-        const origin = externalActionExecutionAuthorization?.binding.workflowActionOrigin;
-        const ownLocalRun = actionCaller?.kind === 'workflowRun' && actionCaller.runId === reference.data.runId
-            && executionRunWorkflowRunId === reference.data.runId;
-        const ownExternalRun = origin?.runId === reference.data.runId && origin.requestId === actionRequestId;
-        if (!(ownLocalRun || ownExternalRun) || !readWorkflowInvocation) return refuse('action_forbidden');
+        if (runId !== reference.data.runId || !readWorkflowInvocation) return refuse('action_forbidden');
         const opened = await readWorkflowInvocation(reference.data);
         const failure = parseActionExecuteFailure(opened);
         if (failure) throw createActionExecuteFailureError(failure);
@@ -526,5 +535,6 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     const role = candidates[0]!.binding.role;
     return { input, environment: detail, ...(receipt ? { receipt } : {}),
         ...(executionEnvironment && workloadControl && !isDeploymentTargetRoleReadOnlyV1(role) && role !== 'cancel' ? { executionEnvironment } : {}),
-        ...(workloadControl ? { workloadControl } : {}), role: candidates[0]!.binding.role };
+        ...(workloadControl ? { workloadControl } : {}),
+        ...(branchCreationCorrelation ? { branchCreationCorrelation } : {}), role };
 }

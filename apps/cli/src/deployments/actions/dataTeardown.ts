@@ -17,7 +17,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { DeploymentReceiptDispatchV1 } from '../createCliDeploymentActionDeps';
 import type { OwnServerDeploymentTargetHostInput, OwnServerDeploymentTransition } from '../targets/ownServer/ownServerDeploymentTarget';
-import { readWorkflowDataCreationResult, workflowDataCreationTargetsSourceBranch } from '../targets/workflowDataCreationResult';
+import { readWorkflowDataCreationResult } from '../targets/workflowDataCreationResult';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { createDataProjectTeardownForHost } from './dataProjectTeardown';
@@ -96,7 +96,6 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
                 const source = row.targetLink.source.contribution;
                 if (retained.input.serverId !== input.serverId || retained.input.environmentId !== input.environmentId
                     || retained.input.targetLinkId !== input.targetLinkId || !sameStrictJsonValue(source, retained.result.source)) return failure('target_mismatch');
-                if (workflowDataCreationTargetsSourceBranch(retained, row.content?.providerIdentity)) return failure('target_mismatch');
                 const principal = retained.input.credentialPrincipal;
                 if (principal.kind !== 'account' || principal.target.kind !== 'account') return failure('deployment_access_denied');
                 if (!host.acquirePluginRuntimeRegistryLease) return failure('unsupported_action');

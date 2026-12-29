@@ -436,7 +436,10 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               hostReviewedChild?: ActionExecutorContext['hostReviewedChild'];
             } = { authority: origin.authority, runtimeAccountId: origin.accountId,
               ...(origin.caller.kind === 'workflowRun'
-                ? { executionRunWorkflowRunId: origin.caller.runId, actionRequestId: origin.requestId } : {}),
+                ? { executionRunWorkflowRunId: origin.caller.runId, actionRequestId: origin.requestId,
+                    ...(origin.workflowInvocationRecordId === undefined ? {} : { workflowSessionInput: {
+                      purpose: 'invocation' as const, runId: origin.caller.runId, invocationRecordId: origin.workflowInvocationRecordId,
+                    } }) } : {}),
               ...workflowRequester?.context,
               ...workflowStepSecrets,
               recordOperationCredentialUse,
