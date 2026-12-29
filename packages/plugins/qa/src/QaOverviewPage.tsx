@@ -340,7 +340,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                         <ReadNotices overview={overview} onRetry={props.onRetry} />
                         {composer}
                         {needsYou.length === 0 ? null : <NeedsYou tests={needsYou} phone={phone} onOpenRun={onOpenRun} />}
-                        {empty ? null : <Stack style={{ paddingTop: needsYou.length === 0 ? 0 : HAPPIER_PAGE_METRICS.sectionGapPx - HAPPIER_PAGE_METRICS.sectionHeaderGapPx }}><ContentInset>
+                        {empty ? null : <Stack style={{ paddingTop: needsYou.length === 0 && composer === null ? 0 : HAPPIER_PAGE_METRICS.sectionGapPx - HAPPIER_PAGE_METRICS.sectionHeaderGapPx }}><ContentInset>
                             <CollectionToolbar slots={slots} sectionSwitch={<Row gap="small" align="center" style={{ flexGrow: 1 }}>
                                 {slots.title}{loading ? null : <Text variant="heading" tone="secondary" value={String(shown)} />}
                             </Row>}
