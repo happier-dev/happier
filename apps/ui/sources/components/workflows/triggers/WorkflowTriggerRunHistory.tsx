@@ -521,7 +521,7 @@ function DispositionInvocationOutcome({ invocation, definition }: Readonly<{
     const { index, progress } = invocation;
     const { blockId } = progress.invocationPath;
     const block = progress.blockKind === 'root' ? null : findWorkflowBlock(definition, blockId);
-    const label = progress.blockKind === 'root' ? t('structuredResult.result')
+    const label = progress.blockKind === 'root' ? t('tools.structuredResult.result')
         : block === null ? blockId : workflowBlockReferenceLabel(block);
     const lifecycle = describeWorkflowInvocationLifecycle(index.lifecycle, { blockKind: progress.blockKind });
     const branch = progress.container?.kind === 'if' ? progress.container.selected : null;
