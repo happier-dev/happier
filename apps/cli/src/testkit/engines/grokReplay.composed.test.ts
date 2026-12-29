@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import { withGrokEngine } from './acp';
-import { openSession, startRun, type EngineConversation } from './host';
+import { openSession, startRun, withRuntimeObserver, type EngineConversation } from './host';
 
 const loadTimeoutMs = 60_000;
 const row = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
@@ -29,6 +29,31 @@ function useControlledLoadClock(): () => void {
     vi.useRealTimers();
   };
 }
+
+it('keeps the Grok draft when stopped after a retry notice and before any replacement', () =>
+  withGrokEngine(async engine => {
+    const { vendor } = engine;
+    const draft = 'The first answer is unfinished.';
+    let retryAttempt: number | undefined;
+    const session = await openSession(withRuntimeObserver(engine, event => {
+      if (event.kind === 'turn-progress') retryAttempt = event.retry?.attempt;
+    }), 'Write a report');
+    const answerText = () => session.readAppTranscriptSources().rows.flatMap(row =>
+      row.role === 'agent' ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : [],
+    ).join('');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say(draft);
+      await vi.waitFor(() => expect(answerText()).toBe(draft));
+
+      await vendor.acp!.notify('x.ai/session_notification', { sessionUpdate: 'retry_state', type: 'retrying', attempt: 1 });
+      await vi.waitFor(() => expect(retryAttempt).toBe(1));
+      await session.stop();
+
+      expect(await session.outcome()).toMatchObject({ status: 'cancelled' });
+      expect(answerText()).toBe(draft);
+    } finally { await session.dispose(); }
+  }));
 
 for (const surface of ['Session', 'retained Run'] as const) {
   it.each(['replays history', 'stays silent', 'stalls after a row', 'exits during replay'] as const)(

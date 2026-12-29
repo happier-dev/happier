@@ -1164,10 +1164,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const canInterruptOutput = sessionUpdates?.isInterruptedOutputNotice;
   const publishAssistantDelta = (turn: ActiveTurn, text: string, message: ProjectedBackendMessage) => {
     const nativeMessageId = canInterruptOutput && message.type === 'model-output' ? message.messageId : undefined;
-    const messageId = nativeMessageId ?? (isRunInteraction ? (turn.assistantMessageId ??= randomUUID()) : undefined);
-    publish({ kind: 'message-delta', turnId: turn.turnId, channel: 'assistant', text,
-      ...(messageId === undefined ? {} : { messageId }),
-    }, message);
+    const messageId = turn.assistantMessageId = nativeMessageId ?? turn.assistantMessageId ?? randomUUID();
+    publish({ kind: 'message-delta', turnId: turn.turnId, channel: 'assistant', text, messageId }, message);
+  };
+  const markAssistantSegmentInterrupted = (turn: ActiveTurn) => {
+    if (turn.assistantMessageId) turn.assistantSegment.interrupted = true;
   };
   const flushOutputFailureNotice = (turn: ActiveTurn) => {
     const notice = turn.outputFailureNotice;
@@ -1549,9 +1550,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       case 'model-output': {
         const text = message.textDelta ?? message.fullText ?? '';
         if (!message.messageId && sessionUpdates?.isOutputNotice?.(text)) {
-          if (turn.assistantSegment.nativeMessageId && canInterruptOutput?.(text)) {
-            turn.assistantSegment.interrupted = true;
-          }
+          if (canInterruptOutput?.(text)) markAssistantSegmentInterrupted(turn);
           if (!isRunInteraction) {
             await dependencies.transcripts?.publishSessionEvent({ type: 'message', message: redactBugReportSensitiveText(text.trim()) });
           }
@@ -1563,12 +1562,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             providerSessionId, hasNativeMessageId: Boolean(message.messageId),
             startsAssistantSegment: !turn.assistantSegment.text,
           }) : null;
-        if (canInterruptOutput && text && message.messageId && message.messageId !== turn.assistantSegment.nativeMessageId) {
-          const { nativeMessageId, interrupted, text: draft } = turn.assistantSegment;
-          if (nativeMessageId && interrupted) {
-            publish({ kind: 'transcript-message-retracted', turnId, messageIds: [nativeMessageId] }, message);
-            turn.assistantTurnText = turn.assistantTurnText.slice(0, turn.assistantTurnText.length - draft.length);
+        const startsNativeMessage = canInterruptOutput && text && message.messageId
+          && message.messageId !== turn.assistantSegment.nativeMessageId;
+        if (text && !notice && turn.assistantSegment.interrupted && (!canInterruptOutput || startsNativeMessage)) {
+          if (turn.assistantMessageId) {
+            publish({ kind: 'transcript-message-retracted', turnId, messageIds: [turn.assistantMessageId] }, message);
+            turn.assistantTurnText = turn.assistantTurnText.slice(0, turn.assistantTurnText.length - turn.assistantSegment.text.length);
           }
+          turn.assistantMessageId = undefined;
+          turn.assistantSegment = { text: '' };
+        }
+        if (startsNativeMessage) {
           turn.assistantSegment = { text: '', nativeMessageId: message.messageId };
         }
         if (canInterruptOutput || outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
@@ -1620,6 +1624,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const retry = message.sessionUpdateProjection?.retry;
         if (retry !== undefined && activeTurn === turn && !disposed && !runtimeEnded
           && !dependencies.signal.aborted && dependencies.isCurrent()) {
+          if (retry !== null) markAssistantSegmentInterrupted(turn);
           publish({ kind: 'turn-progress', turnId, ...(retry === null ? {} : { retry }) });
         }
         if (message.name === 'thinking') {

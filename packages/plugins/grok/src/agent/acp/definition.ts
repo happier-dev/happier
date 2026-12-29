@@ -1,4 +1,5 @@
 import type {
+  AgentAcpNotificationExtension,
   AgentAcpRuntimeDefinition,
   AgentAcpRuntimeExtensions,
   AgentSessionRuntimeContext,
@@ -28,6 +29,7 @@ import { GROK_ACP_MANAGED_HOOKS } from './managedHooks.js';
 import { GROK_PROMPT_USAGE } from './usage.js';
 import {
   createGrokSessionNotificationObserver,
+  handleGrokRetryNotification,
   GROK_SESSION_NOTIFICATION_METHODS,
   projectGrokBackgroundReplyCompletion,
   projectGrokChildLifecycle,
@@ -138,6 +140,10 @@ export function createGrokAcpRuntimeExtensions(
     return buildGrokQuestionResponse(request, result);
   };
 
+  const onSessionNotification: AgentAcpNotificationExtension = (params, extensionContext) => {
+    if (!handleGrokRetryNotification(params, extensionContext)) return sessionNotification?.(params, extensionContext);
+  };
+
   return Object.freeze({
     requests: Object.freeze(Object.fromEntries(
       GROK_ASK_USER_QUESTION_METHODS.map((method) => [method, askQuestion]),
@@ -151,7 +157,7 @@ export function createGrokAcpRuntimeExtensions(
         },
       ])),
       [GROK_MCP_SERVERS_UPDATED_METHOD]: handleGrokMcpServersUpdated,
-      ...(sessionNotification ? Object.fromEntries(GROK_SESSION_NOTIFICATION_METHODS.map((method) => [method, sessionNotification])) : {}),
+      ...Object.fromEntries(GROK_SESSION_NOTIFICATION_METHODS.map((method) => [method, onSessionNotification])),
     }),
   });
 }

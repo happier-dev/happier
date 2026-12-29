@@ -1874,6 +1874,7 @@ function writePublicComposerAgent(dir: string): string {
                   _meta: { example: { toolCall: { internal: false, mcp: { server: 'docs', tool: 'lookup' } } } } } } });
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'ohmypi-retry-notifications' || scenario === 'ohmypi-retry-before-ack') {
+              if (scenario === 'ohmypi-retry-notifications') update(sessionId, 'Interrupted draft');
               for (const [method, params] of [
                 ['_omp/retry/start', { sessionId: 'foreign-session', attempt: 10, delayMs: 2000, maxAttempts: 10 }],
                 ['_omp/retry/start', { sessionId, attempt: 0, delayMs: 2000, maxAttempts: 3 }],
@@ -2424,7 +2425,17 @@ describe('createPublicAcpSession', () => {
             return;
           }
           await collectUntil(events, 'turn-complete');
-          expect(events.filter(event => event.kind === 'message-delta')).toMatchObject([{ text: 'OK' }]);
+          const messages = events.flatMap(event => event.kind === 'message-delta' ? [event] : []);
+          expect(messages).toMatchObject([{ text: 'Interrupted draft', messageId: expect.any(String) }, { text: 'OK' }]);
+          expect(messages[1]!.messageId).not.toBe(messages[0]!.messageId);
+          expect(events.filter(event => event.kind === 'message-delta' || event.kind === 'turn-progress'
+            || event.kind === 'transcript-message-retracted')).toEqual([
+            messages[0],
+            expect.objectContaining({ kind: 'turn-progress', retry: { attempt: 2, reason: 'unknown' } }),
+            expect.objectContaining({ kind: 'turn-progress' }),
+            expect.objectContaining({ kind: 'transcript-message-retracted', turnId: 'retry-turn', messageIds: [messages[0]!.messageId] }),
+            messages[1],
+          ]);
           expect(events.filter(event => event.kind === 'turn-progress')
             .map(event => ({ turnId: event.turnId, retry: event.retry ?? null }))).toEqual([
             { turnId: 'retry-turn', retry: { attempt: 2, reason: 'unknown' } },
