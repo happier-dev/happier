@@ -1508,7 +1508,9 @@ export class RpcHandlerManager {
                         if (!admitted) return await deny('caller_input_authorization');
                         const binding = callerInputAuthorization.binding;
                         // Carry the receiver's exact admission through Session Start to its readiness children.
-                        const issued = await invokeHostReviewedChildV1({
+                        const issued = await invokeHostReviewedChildV1<{
+                            ok: true; context: NonNullable<RpcHandlerContext['reviewedChildActionContext']>;
+                        }>({
                             parent: admitted.parent,
                             child: { action: 'session.spawn_new', role: execution.reviewedChild?.role ?? execution.effectActionId,
                                 input: admitted.child },

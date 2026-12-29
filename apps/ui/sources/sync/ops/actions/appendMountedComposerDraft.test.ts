@@ -171,7 +171,7 @@ describe('appendMountedComposerDraft', () => {
         const { window } = new JSDOM('<div id="list"><div id="passage"><p>Before</p><div data-happier-code-block="true"><pre>  alder,\n    birch,\ncedar</pre><button>Copy</button></div><p>After</p></div></div>', { url: 'http://localhost/' });
         const list = window.document.querySelector('#list')!;
         list.id = buildChatListNativeId(ref.sessionId, 'test');
-        const passage = window.document.querySelector<HTMLElement>('#passage')!;
+        const passage = window.document.querySelector('#passage') as HTMLElement;
         const code = passage.querySelector('pre')!.firstChild!;
         const markedCode = '  alder,\n    birch,';
         const range = window.document.createRange();

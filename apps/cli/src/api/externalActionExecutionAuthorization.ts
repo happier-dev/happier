@@ -158,7 +158,7 @@ import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, type WorkspaceSyncSo
   type WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
-import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema, readForeignSessionCollectorRelaySourceV1, isExternalActionHomeRelayAccountEligible, projectExternalActionPendingResetStartAdmissionV1, projectExternalActionApprovalDecisionAdmissionV1, projectExternalActionTeamQuotaResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { HandoffFiniteCarrierClaimV1Schema, OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -594,7 +594,7 @@ export async function readReviewedSessionActionCreation(input: Readonly<{
   const params = wrapper.success ? wrapper.data.input : input.params;
   const admitted = (root: unknown, child: unknown, discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1) => {
     const parentInput = projectNativeJsonValueForTransport(root);
-    if (!parentInput || typeof parentInput !== 'object' || Array.isArray(parentInput)) return null;
+    if (!isJsonObject(parentInput)) return null;
     return { parent: { actionId: binding.actionId, input: parentInput }, child: projectNativeJsonValueForTransport(child), discussionParticipantLaunch };
   };
   if (binding.actionId !== 'discussion.second_opinion.start') {
