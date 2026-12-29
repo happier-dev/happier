@@ -339,6 +339,7 @@ export async function startExecutionRunWithSelectionV1(
   const notGranted = refuseExecutionRunStartOutsideCallerGrantV1(admitted, context);
   if (notGranted) return notGranted;
   return deps.executionRunStart(sessionId, admitted, { ...opts,
+    ...(context.reviewVerification ? { reviewVerification: context.reviewVerification } : {}),
     ...(current ? { agentStartContext: current } : {}),
     ...(context.startedCrewRunRow ? { startedCrewRow: context.startedCrewRunRow, startedCrewRole: context.startedCrewRunRole } : {}),
     ...(context.approvalProfileId === undefined ? {} : { approvalProfileId: context.approvalProfileId }),

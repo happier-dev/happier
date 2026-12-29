@@ -61,6 +61,22 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import type { AgentExecutionRunConversationRuntimeV1, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { openFiniteConversationFixture } from '../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
+import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import * as daemonControlClient from '@/daemon/controlClient';
+import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
+import { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpLocalContextSchema } from '@/mcp/runtime/sessionMcpLocalContext';
+import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { ReviewCommentCreateRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -133,7 +149,8 @@ const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.age
 const engine = buildBackendTargetKeyV2(agentTarget);
 const otherAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
 const otherEngine = buildBackendTargetKeyV2(otherAgentTarget);
-const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+const defaultWorkspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+const workspace = defaultWorkspace;
 const credentials = { token: 'native-boundary-fixture', encryption: null };
 // Persisted user choices at the Account-settings boundary, not an executor
 // bypass or a mocked policy decision. Default confirmation is tested separately.
@@ -262,6 +279,10 @@ type Fixtures = {
   sessionInputEnqueue?: typeof enqueueWorkflowSessionInput;
   onFreshSessionStart?: (launch: unknown) => void;
   machineAdmission?: ActionExecutorContext['machineAdmission'];
+  nativeDetachedRuns?: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
+  projectDirectory?: string;
+  additionalEngine?: string;
+  requesterWorkAttributionV1?: ActionExecutorContext['requesterWorkAttributionV1'];
   observeNativeStart?: (
     ...args: [...Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>, runId: string]
   ) => Promise<void>;
@@ -271,6 +292,9 @@ type Fixtures = {
  * Admission, role selection, reference binding, both leaf adapters, Action
  * preparation/completion, loop bookkeeping and result decoding remain real. */
 function harness(fixtures: Fixtures = {}) {
+  const workspace = fixtures.projectDirectory
+    ? { ...defaultWorkspace, directory: fixtures.projectDirectory, checkoutRootPath: fixtures.projectDirectory }
+    : defaultWorkspace;
   // Artifact storage and the admitted Home aggregate read are boundaries. The
   // real Review record port owns start, coverage projection and settlement.
   const reviewRecords = createInMemoryReviewRecordPortV1({
@@ -312,7 +336,8 @@ function harness(fixtures: Fixtures = {}) {
     resolveRunReportPolicy: async () => ({ preset: 'important' }),
     readPluginWorkflows: fixtures.readPluginWorkflows,
     resolveMaterializationContext: async (_args, target) => ({
-      roleSelection: { defaultEngine: { agentTargetKey: engine }, availableAgentTargetKeys: [engine, otherEngine] },
+      roleSelection: { defaultEngine: { agentTargetKey: engine },
+        availableAgentTargetKeys: [engine, otherEngine, ...(fixtures.additionalEngine ? [fixtures.additionalEngine] : [])] },
       effects: {
         resolveTargetAvailability: fixtures.machineMaterialization
           ? (await fixtures.machineMaterialization(target)).effects.resolveTargetAvailability : async () => true,
@@ -483,6 +508,9 @@ function harness(fixtures: Fixtures = {}) {
       }
       const runId = `native-${launches.length}`;
       launches.push({ sessionId, request, ...(options ? { options } : {}) });
+      if (sessionId === null && fixtures.nativeDetachedRuns?.executionRunStart) {
+        return await fixtures.nativeDetachedRuns.executionRunStart(sessionId, request, options);
+      }
       await fixtures.observeNativeStart?.(sessionId, request, options, runId);
       let value: JsonValue = 'native result';
       const instructions = typeof request.instructions === 'string' ? request.instructions : '';
@@ -516,8 +544,11 @@ function harness(fixtures: Fixtures = {}) {
         intent: typeof request.intent === 'string' ? request.intent : 'agent' });
       return { runId, callId: `call-${runId}`, sidechainId: `sidechain-${runId}` };
     },
-    executionRunGet: async (_sessionId, input) => {
+    executionRunGet: async (_sessionId, input, options) => {
       const run = nativeRuns.get(input.runId);
+      if (!run && fixtures.nativeDetachedRuns?.executionRunGet) {
+        return await fixtures.nativeDetachedRuns.executionRunGet(_sessionId, input, options);
+      }
       if (!run) throw new Error('Missing native run');
       return { run: { runId: input.runId, callId: `call-${input.runId}`, sidechainId: `sidechain-${input.runId}`,
         intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'workspace_write',
@@ -649,7 +680,7 @@ function harness(fixtures: Fixtures = {}) {
     inputRoles?: NonNullable<ActionExecutorContext['agentStartContext']>['roles'] }): ActionExecutorContext => {
     const role = ResolvedRoleV1Schema.safeParse(params.role);
     return {
-    ...buildWorkflowActionContext(params),
+    ...buildWorkflowActionContext(params, fixtures.requesterWorkAttributionV1),
     ...(fixtures.machineAdmission ? { machineAdmission: fixtures.machineAdmission, verifyMachineAdmissionCurrent: async () => true } : {}),
     surface: 'agent', serverId: fixtures.serverId ?? 'home', authority: 'account_automation', callerPermissionMode: params.authorization.admittedPermissionCeiling,
     ...(fixtures.actionsSettings ? { actionsSettings: fixtures.actionsSettings } : {}),
@@ -2310,22 +2341,6 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.aggregateReads).toEqual([binding.reviewId]);
     expect(h.commentReads).toEqual([]);
   });
-  it('carries only the compiled verification leaf’s Review into detached Run admission', async () => {
-    const h = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
-    const reviewers = [{ kind: 'engine' as const, engineId: engine }];
-    const run = await h.run(builtin('review-and-converge'), { reviewers, steps: [
-      { kind: 'review', reviewers, instructions: 'Find defects' },
-      { kind: 'verify', reviewers, instructions: 'Verify persisted findings' },
-    ] });
-    expect(run.state).toBe('succeeded');
-    const [review, verify] = h.launches.filter(({ request }) => request.intent === 'review');
-    const { reviewId } = ReviewRoundBindingV1Schema.parse(
-      (verify?.request.intentInput as { reviewRound?: unknown } | undefined)?.reviewRound,
-    );
-    expect(review?.options).not.toHaveProperty('reviewVerification');
-    expect(verify?.request.permissionMode).toBe('read_only');
-    expect(verify?.options).toMatchObject({ reviewVerification: { reviewId, verify: true } });
-  });
   it.each([
     { name: 'plain guest', mode: 'plain' as const, custodian: 'installed-account', approvalProfileId: undefined },
     { name: 'encrypted owner', mode: 'e2ee' as const, custodian: 'team-reviewer', approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
@@ -2714,20 +2729,43 @@ describe('built-ins through accepted materialization and native leaf adapters', 
   it.each([
     { name: 'Machine custodian', custodianAccountId: 'account' },
     { name: 'guest requester', custodianAccountId: 'installed-account' },
-  ])('checks the resolved finding and reopens it when an Agent Session starts the implementation Workflow ($name)', ({ custodianAccountId }) =>
-    withConfiguredDaemonTestHome({ prefix: 'review-fix-checker-', machineId: workspace.machineId }, async ({ homeDir }) => {
+  ])('checks the resolved finding and reopens it when an Agent Session starts the implementation Workflow ($name)', async ({ custodianAccountId }) => {
       const requester = 'account';
-      const { installationId } = await readOrCreateInstallationIdentity();
-      const machineAdmission = { actorAccountId: requester, custodianAccountId, machineId: workspace.machineId, installationId,
-        role: 'manage' as const, encryptionMode: 'plain' as const };
       const tokenFor = (id: string) => `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
       const requesterCredentials: StoredCredentials = { token: tokenFor(requester), encryption: null };
+      const installedCredentials = { token: tokenFor(custodianAccountId), encryption: null };
       const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
-      const installedExecutor = createCliActionExecutorFromCredentials({
-        credentials: { token: tokenFor(custodianAccountId), encryption: null },
-        serverId: 'home', serverIdentityId: 'srv_home', serverApiUrl: 'https://home.example.test',
-        machineId: workspace.machineId, pluginActionExecutionOwner: 'current_process',
+      const authorize = (header: unknown) => expect(header).toBe(`Bearer ${requesterCredentials.token}`);
+      const { io } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
+      socket.io.mockImplementation(io);
+      onTestFinished(() => { socket.io.mockReset(); });
+      const home = await createProjectSessionRuntimeFixture({
+        accountId: requester, credentials: requesterCredentials, serverId: 'home', serverUrl: 'https://home.example.test',
+        homeServerIdentityId: 'srv_home', accountSettings: AccountSettingsSchema.parse({ actionsSettingsV1: actionsSettings }),
+        machineAccess: { custodianAccountId, role: 'manage' }, additionalAccountCredentials: [installedCredentials],
+        async readAdditionalHttpResponse(url, config) {
+          const path = new URL(url).pathname;
+          if (path === '/v1/artifacts/review') {
+            authorize(config?.headers?.Authorization);
+            const review = await h.readReview('review');
+            if (!review) throw new Error('Review unavailable');
+            return { status: 200, data: { id: review.reviewId, ownerAccountId: requester, access: 'owner', publicAudience: 'none',
+              encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+              header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: review.reviewId, title: review.title }),
+              body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: review.rounds }) }),
+              seq: 1, createdAt: 1, updatedAt: 1 } };
+          }
+          if (path === '/v1/reviews/comments/selected' || path === '/v1/reviews/comments') {
+            authorize(config?.headers?.Authorization);
+            return { status: 200, data: path.endsWith('/selected') ? { comment: stored() } : { items: [stored()], cursor: null } };
+          }
+          return undefined;
+        },
       });
+      const { directory: homeDir, installation: { installationId } } = home;
+      await updateMachineRegistration(() => ({ machineId: workspace.machineId }));
+      const machineAdmission = { actorAccountId: requester, custodianAccountId, machineId: workspace.machineId, installationId,
+        role: 'manage' as const, encryptionMode: 'plain' as const };
       let head = 'a'.repeat(40);
       const finding = (id: string, body: string) => ReviewCommentV1Schema.parse({
         v: 1, id, accountId: requester, reviewId: 'review', findingIdentity: (id === 'selected' ? 'a' : 'b').repeat(64),
@@ -2748,33 +2786,11 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       };
       let checkerRunId: string | undefined;
       let checkerReopen: unknown;
+      let checkerSuggestion: unknown;
+      let ordinaryReadOnlyChecked = false;
       let nativeFailure: unknown;
       let preparedStructural: StoredReviewCommentV1['structural'] | undefined;
       const receipt = 'checker-reopen-receipt';
-      const authorize = (header: unknown) => expect(header).toBe(`Bearer ${requesterCredentials.token}`);
-      const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
-        authorize(config?.headers?.Authorization);
-        if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: requester } };
-        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
-          mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-        } };
-        if (url.endsWith('/v2/account/settings')) {
-          const settings = AccountSettingsSchema.parse({ actionsSettingsV1: actionsSettings });
-          return { status: 200, data: { version: 1, content: { t: 'plain', v: settings } } };
-        }
-        if (url.endsWith('/v1/artifacts/review')) {
-          const review = await h.readReview('review');
-          if (!review) throw new Error('Review unavailable');
-          return { status: 200, data: { id: review.reviewId, ownerAccountId: requester, access: 'owner', publicAudience: 'none',
-            encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
-            header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: review.reviewId, title: review.title }),
-            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: review.rounds }) }),
-            seq: 1, createdAt: 1, updatedAt: 1 } };
-        }
-        expect(url).toBe(`https://home.example.test/v1/reviews/comments/${selected.id}`);
-        return { status: 200, data: { comment: stored() } };
-      });
       const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
         authorize(config?.headers?.Authorization);
         const path = new URL(url).pathname;
@@ -2785,12 +2801,12 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           proof: { machineId: workspace.machineId, installationId, method: 'POST', path } });
         if (path === '/v1/reviews/comments/mutations/prepare') {
           const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
-          expect(request.mutation).toMatchObject({ actionId: 'reviews.comments.transition', input: {
-            reviewId: 'review', commentId: selected.id, expectedState: 'resolved', toState: 'open', expectedServerRevision: 2,
-          } });
+          expect(request.mutation.input).toMatchObject({ reviewId: 'review', commentId: selected.id,
+            expectedServerRevision: selected.serverRevision });
+          expect(request.mutation.actionId).toBe(selected.state === 'resolved' ? 'reviews.comments.transition' : 'reviews.comments.setDisposition');
           const { structural, sensitiveEnvelope } = stored();
           const { records, failed } = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: requester,
-            actor: principal.actor, current: [structural], runtime: { now: () => 3, createId: prefix => `${prefix}-reopen` } });
+            actor: principal.actor, current: [structural], runtime: { now: () => selected.serverRevision + 1, createId: prefix => `${prefix}-${selected.serverRevision}` } });
           preparedStructural = records[0]?.structural;
           const previous = { structural, source: { v: 1, layout: 'canonical_v1', envelope: sensitiveEnvelope } };
           return { status: 200, data: { v: 1, request, receipt,
@@ -2807,42 +2823,121 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         selected = opened.comment;
         return { status: 200, data: { v: 1, comments: [comment], replayed: false, failed: [] } };
       });
-      onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+      onTestFinished(() => { post.mockRestore(); });
 
+      vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      runGit(homeDir, ['init', '--initial-branch=main']);
+      const attribution = home.bootstrap.attribution;
+      const boundary = { serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', happyHomeDir: homeDir,
+        getObservedServerIdentityId: () => 'srv_home' };
+      const materializeRequesterHome = vi.spyOn(daemonControlClient, 'requestExecutionRunConnectedServicesMaterialization')
+        .mockImplementation(async request => ({ ok: true, result: { activationId: 'isolated-home', env: {},
+        connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, registration: { v: 1, activationId: 'isolated-home',
+          runKey: request.runId, agentId: request.agentId, materializationKey: request.runId, sessionDirectory: request.cwd,
+          connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, connectedServiceSelectionsEnv: {}, materializedRoot: null } } }));
+      const releaseRequesterHome = vi.spyOn(daemonControlClient, 'releaseExecutionRunConnectedServices')
+        .mockResolvedValue({ ok: true, released: true });
+      onTestFinished(() => { materializeRequesterHome.mockRestore(); releaseRequesterHome.mockRestore(); });
+      const open: NonNullable<AgentRuntime['executionRuns']>['open'] = async request => {
+        if (request.kind !== 'create') throw new Error('Unexpected native continuation');
+        const ordinary = request.input.text.includes('Try the same review actions without verification.');
+        if (!ordinary) checkerRunId = request.runId;
+        const relay = request.mcpServers?.happier;
+        if (!relay) throw new Error('Native Run did not publish the Happier MCP relay');
+        const sessionContext = SessionMcpLocalContextSchema.parse({
+          ...JSON.parse(await readFile(relay.env?.[SESSION_MCP_CONTEXT_FILE_ENV] ?? '', 'utf8')),
+          bearerToken: relay.env?.[SESSION_MCP_BEARER_ENV],
+        });
+        return await openFiniteConversationFixture({ request, open() {
+          let publish: Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0] | undefined;
+          return {
+            watch(listener) { publish = listener; return { dispose() { publish = undefined; } }; },
+            async send(input) {
+              publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+              publish?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+              try {
+                const execute = (actionId: ActionId, operand: unknown) => callSessionMcpTool({
+                  source: 'happier', toolName: 'action_execute', args: { actionId, input: operand }, sessionContext,
+                });
+                const reopen = { reviewId: 'review', commentId: selected.id, expectedState: 'resolved', toState: 'open',
+                  expectedServerRevision: 2, clientMutationId: 'checker-reopens', reason };
+                const suggestion = { reviewId: 'review', commentId: selected.id, expectedServerRevision: selected.serverRevision,
+                  disposition: 'suggest_ignore', reason: 'The other occurrence is guarded.', clientMutationId: 'checker-suggests' };
+                const commentId = ordinary ? selected.id : outside.id;
+                const postCount = post.mock.calls.length;
+                await expect(execute('reviews.comments.transition', { ...reopen, commentId }))
+                  .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                await expect(execute('reviews.comments.setDisposition', { ...suggestion, commentId }))
+                  .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                expect(post).toHaveBeenCalledTimes(postCount);
+                if (ordinary) {
+                  ordinaryReadOnlyChecked = true;
+                } else {
+                  checkerReopen = await execute('reviews.comments.transition', reopen);
+                  checkerSuggestion = await execute('reviews.comments.setDisposition', {
+                    ...suggestion, expectedServerRevision: selected.serverRevision,
+                  });
+                }
+              } catch (error) { nativeFailure = error; }
+              publish?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: 'Checked the fix.' });
+              publish?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+              return { status: 'admitted' };
+            },
+            async dispose() {},
+          };
+        } });
+      };
+      const plugin = definePlugin({ id: 'acme.fix-checker', version: '1.0.0', displayName: 'Fixture checker',
+        entrypoints: { daemon: './daemon.mjs' }, agents: { checker: { declaration: { title: 'Fixture checker', runtime: { kind: 'custom' },
+          primary: 'executionRuns', capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true, workspaceWrites: 'deny' },
+            tools: { delivery: 'native_mcp' } } }, factory: () => ({ executionRuns: { open } }) } } });
+      const selectedAgent = { kind: 'agent' as const, identity: { pluginId: plugin.manifest.id, localId: 'checker' } };
+      const pluginRuntime = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: homeDir, runtimeOptions: {
+        scopedActionRuntime: { credentials: installedCredentials, actionsSettingsProvider: { getActionsSettings: () => actionsSettings } },
+        resolveCurrentMachineId: () => workspace.machineId, externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'srv_home' },
+        agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, accountAutomation: true, requester: attribution },
+          read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+      }, plugins: [{ manifest: plugin.manifest, files: {
+        'daemon.mjs': `let open; export function configure(callback) { open = callback; return { activate }; }
+          export function activate(api) { api.agents.register('checker', () => ({ executionRuns: { open } })); }`,
+      }, instantiateCommittedModule(module) {
+        if (typeof module.configure !== 'function') throw new Error('Native Agent boundary is unavailable');
+        return module.configure(open) as import('@/plugins/runtime/types').PluginDaemonModuleNamespace;
+      } }] });
+      const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: pluginRuntime.registry });
+      const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({ resolveAgentIdentity: () => selectedAgent.identity });
+      const manager = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: homeDir, happyHomeDir: homeDir,
+        sendAcp: async () => {}, machineId: workspace.machineId, runtimeAccountId: custodianAccountId,
+        resolveExecutionRunProfileCatalog: () => ({ engineRegistry, profileCatalog }) });
+      const transport = createWorkflowRunMachineTransport({ runId, credentials: requesterCredentials,
+        requesterWorkAttributionV1: attribution, machineAdmission, boundary, isCurrent: async () => home.isHomeCurrent(),
+        transport: { machineId: workspace.machineId, async invoke(method, request, options) {
+          const bootstrap = options?.rpcContext?.requesterSessionBootstrap;
+          if (!bootstrap) throw new Error('Detached requester bootstrap was not admitted');
+          const ingress: RpcHandlerContext = { ...options?.rpcContext, signal: home.signal, localActionContext: options?.localActionContext };
+          const handlers = new Map<string, RpcHandler>();
+          registerExecutionRunActionRpcHandlers({ registerHandler: (name, handler) => { handlers.set(name, handler); } }, {
+            defaultSessionId: null, machineId: workspace.machineId, serverId: 'home', runtimeAccountId: custodianAccountId,
+            executor: createExecutionRunRpcActionExecutor({ manager, context: {
+              sessionId: null, cwd: homeDir, machineId: workspace.machineId, serverId: 'home', serverUrl: boundary.serverHttpBaseUrl,
+              runtimeAccountId: custodianAccountId, projectLaunchContext: { ingress, requester: { bootstrap, isCurrent: bootstrap.isCurrent },
+                isCurrent: bootstrap.isCurrent, resolveRuntime: async () => null },
+            }, policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+            isExecutionRunsEnabled: () => true }),
+          });
+          const handler = handlers.get(method);
+          if (!handler) throw new Error(`Run RPC was not registered: ${method}`);
+          return await handler(request, ingress);
+        } },
+      });
+      const deps = createCliActionDeps({ credentials: requesterCredentials, token: requesterCredentials.token,
+        sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: boundary.serverHttpBaseUrl,
+        machineActionDirectTargetTransport: transport.transport });
+      onTestFinished(async () => { await manager.dispose(); await transport.dispose(); await pluginRuntime.dispose(); });
       const h: ReturnType<typeof harness> = harness({ machineAdmission, comments: () => [selected, outside],
-        useReviewCommentListFilters: true, scmHead: () => head,
-        observeNativeStart: async (_sessionId, request, options, executionRunId) => {
-          if (typeof request.instructions !== 'string' || !request.instructions.includes('Read the exact supplied Git commit')) return;
-          checkerRunId = executionRunId;
-          try {
-            const context = options?.runtimeAccountContext;
-            expect(context?.machineAdmission).toEqual(machineAdmission);
-            if (!context?.machineAdmission || !context.verifyMachineAdmissionCurrent) throw new Error('Requester admission is missing');
-            bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
-            const bootstrap = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requesterCredentials,
-              attribution: { accountId: requester, serverId: 'home', machineId: workspace.machineId, installationId },
-              machineAdmission: context.machineAdmission, verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent,
-              boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', happyHomeDir: homeDir,
-                getObservedServerIdentityId: () => 'srv_home' } });
-            if (!bootstrap) throw new Error('Workflow requester bootstrap is missing');
-            onTestFinished(bootstrap.cleanupOnFailure);
-            const openTools = (actorAccountId: string) => openNativeReviewTools({ context, requester: bootstrap.admitted,
-              installedExecutor, directory: homeDir, runId: executionRunId, actorAccountId, reviewVerification: context.reviewVerification });
-            const reopen = { reviewId: 'review', commentId: selected.id, expectedState: 'resolved', toState: 'open',
-              expectedServerRevision: 2, clientMutationId: 'checker-reopens', reason };
-            const unassigned = await openTools('unassigned-account');
-            await expect(unassigned('reviews.comments.transition', reopen))
-              .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
-            const checker = await openTools(requester);
-            await expect(checker('reviews.comments.transition', { ...reopen, commentId: outside.id }))
-              .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-            expect(post).not.toHaveBeenCalled();
-            checkerReopen = await checker('reviews.comments.transition', reopen);
-          } catch (error) {
-            nativeFailure = error;
-            throw error;
-          }
-        },
+        useReviewCommentListFilters: true, scmHead: () => head, projectDirectory: homeDir,
+        additionalEngine: buildBackendTargetKeyV2(selectedAgent), requesterWorkAttributionV1: attribution, nativeDetachedRuns: deps,
         session: (id) => {
           expect(id).toBe('fix');
           selected = ReviewCommentV1Schema.parse({ ...selected, state: 'resolved', serverRevision: 2 });
@@ -2852,13 +2947,17 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       });
       await h.admitReview(ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: engine }], instructions: 'Find defects' }));
       const caller = { kind: 'session' as const, sessionId: 'origin', starterDepth: 0, turnDepth: 0 };
-      const project = { machineId: workspace.machineId, directory: workspace.directory };
+      const project = { machineId: workspace.machineId, directory: homeDir };
       const participant = { kind: 'model', launch: { agentTarget, executionTarget: { serverId: 'home', machineId: workspace.machineId },
-        directory: { kind: 'path', path: workspace.directory } } };
+        directory: { kind: 'path', path: homeDir } } };
+      const definition = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [[selected.id]], checkFix: true });
       const start = await h.executeAction('workflow.run.start', {
-        runId, source: { kind: 'inline', definition: buildImplementReviewFindingsWorkflowV1({
-          reviewId: 'review', groups: [[selected.id]], checkFix: true,
-        }) }, inputs: { implementer: participant, checker: participant },
+        runId, source: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [...definition.blocks, {
+          kind: 'step', id: 'ordinary-read-only',
+          document: { text: 'Try the same review actions without verification.', references: [], attachments: [] },
+          execution: { agentTarget: selectedAgent, executionTarget: { kind: 'detached_run' }, permissionMode: 'read-only' },
+          result: { kind: 'text' },
+        }] }) }, inputs: { implementer: participant, checker: { ...participant, launch: { ...participant.launch, agentTarget: selectedAgent } } },
       }, {
         surface: 'agent', serverId: 'home', authority: 'account_automation', actionCaller: caller, machineAdmission,
         verifyMachineAdmissionCurrent: async () => true,
@@ -2872,7 +2971,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(h.openRetainedSnapshot(runId).authorization.principal).toMatchObject({ kind: 'session', sessionId: 'origin' });
       const run = await h.runRetained(runId);
       if (nativeFailure) throw nativeFailure;
-      expect(run).toMatchObject({ state: 'succeeded' });
+      expect(run, JSON.stringify({ run, checkerOpened: checkerRunId !== undefined,
+        ordinaryReadOnlyChecked, failedSteps: h.store.list().filter(row => row.lifecycle === 'failed').map(row => [row.blockId, row.reason]) }))
+        .toMatchObject({ state: 'succeeded' });
       const checker = h.launches.find(({ request }) => typeof request.instructions === 'string'
         && request.instructions.includes('Read the exact supplied Git commit'));
       expect(checker?.request.permissionMode).toBe('read_only');
@@ -2889,16 +2990,33 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(checkerFindings).toHaveLength(1);
       expect(checkerRunId).toBeDefined();
       expect(checkerReopen, JSON.stringify(checkerReopen)).toMatchObject({ ok: true, result: { comment: { state: 'open' } } });
+      expect(checkerSuggestion, JSON.stringify(checkerSuggestion)).toMatchObject({ ok: true, result: { comment: { id: selected.id } } });
+      expect(ordinaryReadOnlyChecked).toBe(true);
       const readAgain = createCliActionExecutor({ token: requesterCredentials.token, credentials: requesterCredentials, sessionId: '',
         mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', pluginActionExecutionOwner: 'current_process',
         actionsSettingsProvider: { getActionsSettings: () => actionsSettings } });
       await expect(readAgain.execute('reviews.comments.get', { reviewId: 'review', commentId: selected.id }, {
         surface: 'cli', authority: 'present_user',
-      })).resolves.toMatchObject({ ok: true, result: { comment: { accountId: requester, state: 'open', serverRevision: 3,
+      })).resolves.toMatchObject({ ok: true, result: { comment: { accountId: requester, state: 'open', serverRevision: 4,
+        dispositions: { [`workflow:${runId}:executionRun:${checkerRunId}`]: 'suggest_ignore' },
         transitions: [expect.objectContaining({ fromState: 'resolved', toState: 'open', reason,
           transitionedBy: { kind: 'workflow', runId, executionRunId: checkerRunId } })],
       } } });
-    }));
+
+      const verifiedReview = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
+      const reviewers = [{ kind: 'engine' as const, engineId: engine }];
+      await expect(verifiedReview.run(builtin('review-and-converge'), { reviewers, steps: [
+        { kind: 'review', reviewers, instructions: 'Find defects' },
+        { kind: 'verify', reviewers, instructions: 'Verify persisted findings' },
+      ] })).resolves.toMatchObject({ state: 'succeeded' });
+      const [review, judge] = verifiedReview.launches.filter(({ request }) => request.intent === 'review');
+      const { reviewId } = ReviewRoundBindingV1Schema.parse(
+        (judge?.request.intentInput as { reviewRound?: unknown } | undefined)?.reviewRound,
+      );
+      expect(review?.options).not.toHaveProperty('reviewVerification');
+      expect(judge?.request.permissionMode).toBe('read_only');
+      expect(judge?.options?.reviewVerification).toEqual({ reviewId, verify: true });
+    });
 
   it('verifies an authored pass in the selected Session and saves its suggestion without another panel', async () => {
     let comment = ReviewCommentV1Schema.parse({ v: 1, id: 'finding', accountId: 'account', reviewId: 'review',

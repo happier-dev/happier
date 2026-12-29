@@ -1000,7 +1000,6 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               },
               {
                 ...reviewLaunchOptions,
-                ...(ctx.reviewVerification ? { reviewVerification: ctx.reviewVerification } : {}),
                 ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}),
               }, ctx,
             );
