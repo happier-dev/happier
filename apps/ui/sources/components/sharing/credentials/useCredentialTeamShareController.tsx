@@ -7,11 +7,14 @@ import type {
 } from '@happier-dev/protocol/teams';
 
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import type { TeamCredentialAudiencePrincipal } from '@/components/settings/teams/credentials/TeamCredentialAudiencePicker';
 import {
+    audienceSummary,
     credentialApprovalFailureMessage,
     credentialDeleteFailureMessage,
     credentialDirectExportFailureMessage,
     credentialFailureMessage,
+    resourceDirectExposure,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import {
     confirmTeamCredentialDisclosure,
@@ -80,16 +83,16 @@ type SharedState = Readonly<{
     offer: CredentialTeamOffer;
     resourceId: string;
     revision: number;
-    /** The Team-wide routes this sheet set; null when a Team admin decides who uses it. */
+    /** The Home's Team-wide grant, if it is editable here. */
     routes: readonly TeamCredentialRouteV1[] | null;
+    audience: ReturnType<typeof lockedUse> | null;
     placement: TeamCredentialBrokerPlacementV1 | null;
     agreement: HeldAgreement;
 }>;
 
 type Phase =
     | Readonly<{ kind: 'resolving' }>
-    | Readonly<{ kind: 'placement'; offer: CredentialTeamOffer }>
-    /** Members can only use it as their own login: nothing is offered until the person gives them the value. */
+    | Readonly<{ kind: 'placement'; offer: CredentialTeamOffer; routes: readonly TeamCredentialRouteV1[] }>
     | Readonly<{ kind: 'level'; offer: CredentialTeamOffer }>
     | Readonly<{ kind: 'creating'; offer: CredentialTeamOffer; routes: readonly TeamCredentialRouteV1[]; placement: TeamCredentialBrokerPlacementV1 | null; approval: boolean }>
     | Readonly<{ kind: 'shared'; shared: SharedState; saving: 'level' | 'placement' | 'copies' | 'remove' | null; error: string | null }>
@@ -106,6 +109,8 @@ type PlacementRow = Readonly<{
 /** An offer this Team already holds: its row opens on the offer's own administration read. */
 type HeldOffer = Readonly<{ resourceId: string }>;
 
+type SelectedMember = Extract<TeamCredentialAudiencePrincipal, { kind: 'member' }>;
+
 type TeamShareRow = Readonly<{
     teamId: string;
     /** Set for a Team that held the credential when the sheet opened; null for one added here. */
@@ -114,6 +119,8 @@ type TeamShareRow = Readonly<{
     /** The create's retry identity: retrying the same offer never offers this credential twice. */
     requestId: string;
     phase: Phase;
+    /** Null selects the whole Team. An empty selection waits for a member or an explicit switch back. */
+    members: readonly SelectedMember[] | null;
     confirmingRemove: boolean;
 }>;
 
@@ -143,7 +150,13 @@ function levelOf(routes: readonly TeamCredentialRouteV1[]): 'view' | 'edit' {
     return routes.includes('direct') ? 'edit' : 'view';
 }
 
-function lockedUse(reason: ShareUiReason, routes = USE_ROUTES): ShareGrantRowModel['level'] {
+function blockedLevels(offer: CredentialTeamOffer, ownLoginOnly: boolean, members: TeamShareRow['members']): readonly ('view' | 'edit')[] {
+    if (members?.length === 0) return ['view', 'edit'];
+    if (ownLoginOnly) return ['view'];
+    return directOffered(offer) ? [] : ['edit'];
+}
+
+function lockedUse(reason: ShareUiReason, routes = USE_ROUTES): Extract<ShareGrantRowModel['level'], { kind: 'locked' }> {
     return { kind: 'locked', value: levelOf(routes), reason };
 }
 
@@ -163,7 +176,8 @@ function rowModel(row: TeamShareRow, ownLoginOnly: boolean): ShareGrantRowModel 
         case 'placement':
             return { ...base, level: lockedUse({ code: 'credential_placement_required', message: t('shareSheet.credentials.reasons.choosePlacement') }), removal, operation: { kind: 'idle' } };
         case 'level':
-            return { ...base, level: { kind: 'editable', value: 'view', unchosen: true, options: ['view', 'edit'], blocked: ['view'] },
+            return { ...base, level: { kind: 'editable', value: 'view', unchosen: true, options: ['view', 'edit'],
+                blocked: blockedLevels(phase.offer, ownLoginOnly, row.members) },
                 removal, operation: { kind: 'idle' } };
         case 'creating':
             return {
@@ -182,7 +196,7 @@ function rowModel(row: TeamShareRow, ownLoginOnly: boolean): ShareGrantRowModel 
         case 'shared': {
             const { shared } = phase;
             const level: ShareGrantRowModel['level'] = shared.routes === null
-                ? lockedUse({ code: 'credential_admin_chooses', message: t('shareSheet.credentials.reasons.adminChooses') })
+                ? shared.audience ?? lockedUse({ code: 'credential_admin_chooses', message: t('shareSheet.credentials.reasons.adminChooses') })
                 : shared.agreement.locked ? lockedUse(shared.agreement.locked, shared.routes)
                 : directOffered(shared.offer)
                     ? { kind: 'editable', value: levelOf(shared.routes), options: ['view', 'edit'],
@@ -198,17 +212,14 @@ function rowModel(row: TeamShareRow, ownLoginOnly: boolean): ShareGrantRowModel 
 }
 
 /**
- * One credential's Teams on the one share sheet. Adding a Team offers this exact credential to it
- * through the Team credential owner (`teams.credentials.create`), so its members can use it through
- * your machine at once; "Give them the value" widens that same resource to direct delivery after the
- * owner's disclosure question. Nothing here decides who may offer, which machines may broker or which
- * credentials can be delivered: each is the Home's answer for the chosen Team.
+ * Shares a credential through the Team credential owner. A manager can offer it to everyone in
+ * the Team or to selected members. The Home owns the audience, broker and delivery decisions.
  */
 export function useCredentialTeamShareController(input: Readonly<{
     scope: ServerAccountScope;
     source: TeamCredentialSourceHint;
     /** Opens the Team's page for an offer, where its owner can turn it on or withdraw it. */
-    openResource: (teamId: string, resourceId: string) => void;
+    openResource: (teamId: string, resourceId: string, section?: 'access') => void;
     /** The Pool's accounts as the sheet lists them; `null` when the credential isn't a Pool. */
     pool: TeamCredentialPoolAccountsRead | null;
     /** Use through the holding machine gives members nothing. */
@@ -249,7 +260,8 @@ export function useCredentialTeamShareController(input: Readonly<{
         });
     }, []);
     const setPhase = React.useCallback((teamId: string, phase: Phase) => {
-        update(teamId, (row) => ({ ...row, phase, confirmingRemove: false }));
+        update(teamId, (row) => ({ ...row, phase, confirmingRemove: false,
+            members: phase.kind === 'shared' ? null : row.members }));
     }, [update]);
 
     // The Teams that already hold this credential open as their own rows, from the source owner's administration read.
@@ -278,6 +290,7 @@ export function useCredentialTeamShareController(input: Readonly<{
                             phase: resource.enabled ? { kind: 'resolving' } : heldRefusal(team.id, held, {
                                 code: 'credential_turned_off', message: resourceStateLabel('resource_unavailable'),
                             }),
+                            members: null,
                             confirmingRemove: false,
                         });
                     }
@@ -293,18 +306,28 @@ export function useCredentialTeamShareController(input: Readonly<{
 
     const address = React.useCallback((teamId: string): TeamAddress => ({ serverId: scope.serverId, teamId }), [scope.serverId]);
 
-    const create = React.useCallback(async (teamId: string, offer: CredentialTeamOffer, placement: TeamCredentialBrokerPlacementV1 | null,
+    const sharedPhase = React.useCallback((teamId: string, summary: TeamCredentialResourceSummaryV1,
+        offer: CredentialTeamOffer, agreement = NEW_AGREEMENT): Phase => ({
+        kind: 'shared',
+        shared: {
+            offer, resourceId: summary.id, revision: summary.revision,
+            routes: offer.managesAudience ? summary.allMembersAllowedRoutes : null,
+            placement: summary.brokerPlacement, agreement,
+            audience: offer.managesAudience && summary.allMembersAllowedRoutes === null ? lockedUse({
+                code: 'credential_scoped_audience', message: audienceSummary(summary),
+                action: { label: t('teams.credentials.detail.access'), onPress: () => openResource(teamId, summary.id, 'access') },
+            }, resourceDirectExposure(summary) === 'none' ? USE_ROUTES : VALUE_ROUTES) : null,
+        },
+        saving: null,
+        error: null,
+    }), [openResource]);
+
+    const create = React.useCallback(async (row: TeamShareRow, offer: CredentialTeamOffer, placement: TeamCredentialBrokerPlacementV1 | null,
         deliveryRoutes = USE_ROUTES) => {
-        const row = rowsRef.current.get(teamId);
-        if (!row) return;
+        const { teamId, members } = row;
         setPhase(teamId, { kind: 'creating', offer, routes: deliveryRoutes, placement, approval: false });
-        const routes = offer.managesAudience ? deliveryRoutes : null;
-        const sharedFrom = (summary: TeamCredentialResourceSummaryV1): Phase => ({
-            kind: 'shared',
-            shared: { offer, resourceId: summary.id, revision: summary.revision, routes, placement, agreement: NEW_AGREEMENT },
-            saving: null,
-            error: null,
-        });
+        const routes = offer.managesAudience && members === null ? deliveryRoutes : null;
+        const saved = (summary: TeamCredentialResourceSummaryV1) => setPhase(teamId, sharedPhase(teamId, summary, offer));
         const refused = (code: string | null, message: string | null) => {
             if (code === 'share_again_required') {
                 setPhase(teamId, heldRefusal(teamId, { resourceId: row.requestId }, {
@@ -330,14 +353,14 @@ export function useCredentialTeamShareController(input: Readonly<{
                 requestPolicy: null,
                 allMembersAllowedRoutes: routes ? [...routes] : null,
                 groupGrants: [],
-                memberGrants: [],
+                memberGrants: (members ?? []).map(({ id }) => ({ teamMembershipId: id, allowedRoutes: [...deliveryRoutes] })),
                 usageLimits: [],
                 handlers: {
-                    onApprovalSucceeded: (summary) => setPhase(teamId, sharedFrom(summary)),
+                    onApprovalSucceeded: saved,
                     onApprovalFailed: (code) => refused(code, credentialApprovalFailureMessage(code)),
                 },
             });
-            if (outcome.kind === 'succeeded') setPhase(teamId, sharedFrom(outcome.value));
+            if (outcome.kind === 'succeeded') saved(outcome.value);
             else if (outcome.kind === 'name_unsealed') refused(null, null);
             else refused(outcome.failure.code, credentialFailureMessage(outcome.failure));
         } catch (cause) {
@@ -348,7 +371,7 @@ export function useCredentialTeamShareController(input: Readonly<{
             }
             setPhase(teamId, { kind: 'failed', offer, routes: deliveryRoutes, placement, message: t('teams.errors.generic') });
         }
-    }, [address, heldRefusal, requestApproval, scope, setPhase]);
+    }, [address, heldRefusal, requestApproval, scope, setPhase, sharedPhase]);
 
     const resolve = React.useCallback((teamId: string, resolution: Resolution) => {
         const row = rowsRef.current.get(teamId);
@@ -357,36 +380,37 @@ export function useCredentialTeamShareController(input: Readonly<{
             setPhase(teamId, row.held === null ? { kind: 'refused', reason: resolution.reason } : heldRefusal(teamId, row.held, resolution.reason));
             return;
         }
+        const { offer } = resolution;
         if (row.held !== null) {
-            const summary = resolution.held;
-            if (!summary) return;
-            setPhase(teamId, { kind: 'shared', shared: {
-                offer: resolution.offer,
-                resourceId: summary.id,
-                revision: summary.revision,
-                // The offer's own Team-wide grant, never inferred from its delivery ceiling.
-                routes: resolution.offer.managesAudience ? summary.allMembersAllowedRoutes : null,
-                placement: summary.brokerPlacement,
-                agreement: resolution.agreement ?? NEW_AGREEMENT,
-            }, saving: null, error: null });
+            if (resolution.held) setPhase(teamId, sharedPhase(teamId, resolution.held, offer, resolution.agreement));
             return;
         }
-        if (ownLoginOnly) {
-            if (!directOffered(resolution.offer)) { setPhase(teamId, { kind: 'refused', reason: directRefusal(resolution.offer) }); return; }
-            setPhase(teamId, { kind: 'level', offer: resolution.offer });
+        if (ownLoginOnly && !directOffered(offer)) {
+            setPhase(teamId, { kind: 'refused', reason: directRefusal(offer) });
+            return;
+        }
+        if (ownLoginOnly || offer.managesAudience) {
+            setPhase(teamId, { kind: 'level', offer });
             setOpenRowRequest({ key: row.principal.key });
             return;
         }
-        const only = onlyTeamCredentialBrokerPlacement(resolution.offer.brokerPresentation);
-        if (resolution.offer.managesAudience) {
-            // Where its use runs is the one thing left, so its row opens on it; it is asked only when there is a choice.
-            setOpenRowRequest({ key: row.principal.key });
-            if (only) void create(teamId, resolution.offer, only);
-            else setPhase(teamId, { kind: 'placement', offer: resolution.offer });
-            return;
-        }
-        void create(teamId, resolution.offer, only);
-    }, [create, heldRefusal, ownLoginOnly, setPhase]);
+        void create(row, offer, onlyTeamCredentialBrokerPlacement(offer.brokerPresentation));
+    }, [create, heldRefusal, ownLoginOnly, setPhase, sharedPhase]);
+
+    const chooseMember = React.useCallback((teamId: string, member: SelectedMember) => {
+        update(teamId, (row) => row.phase.kind === 'level' && row.phase.offer.managesAudience
+            && !row.members?.some(({ id }) => id === member.id) ? { ...row, members: [...(row.members ?? []), member] } : row);
+    }, [update]);
+
+    const removeMember = React.useCallback((teamId: string, membershipId: string) => {
+        update(teamId, (row) => row.phase.kind === 'level' && row.members !== null
+            ? { ...row, members: row.members.filter(({ id }) => id !== membershipId) } : row);
+    }, [update]);
+
+    const chooseEveryone = React.useCallback((teamId: string) => {
+        update(teamId, (row) => row.phase.kind === 'level' && row.phase.offer.managesAudience
+            ? { ...row, members: null } : row);
+    }, [update]);
 
     /**
      * The one write that changes a shared Team's terms: who may use which routes (its level) and where its use
@@ -460,7 +484,7 @@ export function useCredentialTeamShareController(input: Readonly<{
     const choosePlacement = React.useCallback((teamId: string, placement: TeamCredentialBrokerPlacementV1 | null) => {
         const row = rowsRef.current.get(teamId);
         if (!row || placement === null) return;
-        if (row.phase.kind === 'placement') { void create(teamId, row.phase.offer, placement); return; }
+        if (row.phase.kind === 'placement') { void create(row, row.phase.offer, placement, row.phase.routes); return; }
         // A shared Team moves where its use runs through the same write as its level.
         if (row.phase.kind !== 'shared' || row.phase.shared.routes === null) return;
         const current = row.phase.shared.placement;
@@ -475,7 +499,17 @@ export function useCredentialTeamShareController(input: Readonly<{
         const row = rowsRef.current.get(teamId);
         if (row?.phase.kind === 'level') {
             const { offer } = row.phase;
-            if (level === 'edit' && await confirmTeamCredentialDisclosure([row.principal.displayName])) await create(teamId, offer, null, OWN_LOGIN_ROUTES);
+            if (blockedLevels(offer, ownLoginOnly, row.members).includes(level)) return;
+            if (level === 'edit') {
+                const recipients = offer.managesAudience
+                    ? row.members?.map(({ name }) => name) ?? [row.principal.displayName]
+                    : [];
+                if (!await confirmTeamCredentialDisclosure(recipients) || !mounted.current || rowsRef.current.get(teamId) !== row) return;
+            }
+            const routes = ownLoginOnly ? OWN_LOGIN_ROUTES : level === 'edit' ? VALUE_ROUTES : USE_ROUTES;
+            const placement = ownLoginOnly ? null : onlyTeamCredentialBrokerPlacement(offer.brokerPresentation);
+            if (placement === null && routes.includes('brokered')) setPhase(teamId, { kind: 'placement', offer, routes });
+            else await create(row, offer, placement, routes);
             return;
         }
         if (!row || row.phase.kind !== 'shared' || row.phase.saving !== null) return;
@@ -486,7 +520,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         const widening = routes.includes('direct');
         if (widening && !await confirmTeamCredentialDisclosure([row.principal.displayName])) return;
         await replace(teamId, { routes, placement: shared.placement, saving: 'level', widening });
-    }, [create, ownLoginOnly, replace]);
+    }, [create, ownLoginOnly, replace, setPhase]);
 
     const remove = React.useCallback(async (teamId: string) => {
         const row = rowsRef.current.get(teamId);
@@ -524,7 +558,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         const teamId = principal.ref.teamId;
         if (rowsRef.current.has(teamId)) return;
         setRows((current) => new Map(current).set(teamId, {
-            teamId, held: null, principal, requestId: randomUUID(), phase: { kind: 'resolving' }, confirmingRemove: false,
+            teamId, held: null, principal, requestId: randomUUID(), phase: { kind: 'resolving' }, members: null, confirmingRemove: false,
         }));
     }, []);
 
@@ -534,7 +568,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         const { offer, placement, routes } = row.phase;
         // A yes covers the accounts the person saw, and a pool can change in between: giving the value is asked again.
         if (routes.includes('direct')) setPhase(teamId, { kind: 'level', offer });
-        else void create(teamId, offer, placement, routes);
+        else void create(row, offer, placement, routes);
     }, [create, setPhase]);
 
     const setConfirmingRemove = React.useCallback((teamId: string, confirming: boolean) => {
@@ -556,10 +590,14 @@ export function useCredentialTeamShareController(input: Readonly<{
         }
         if (phase.kind === 'shared' && phase.shared.placement !== null) {
             return [[row.teamId, { brokerPresentation: phase.shared.offer.brokerPresentation, placement: phase.shared.placement,
-                editable: phase.saving === null }]];
+                editable: phase.saving === null && phase.shared.routes !== null }]];
         }
         return [];
     })), [rows]);
+
+    const audienceDrafts = React.useMemo(() => new Map([...rows.values()].flatMap((row) => (
+        row.phase.kind === 'level' && row.phase.offer.managesAudience ? [[row.teamId, row.members] as const] : []
+    ))), [rows]);
 
     const readableCopies = React.useMemo(() => new Map([...rows.values()].flatMap((row) => {
         if (row.phase.kind !== 'shared' || row.phase.shared.routes === null) return [];
@@ -584,6 +622,10 @@ export function useCredentialTeamShareController(input: Readonly<{
         grants,
         resolving,
         placementRows,
+        audienceDrafts,
+        chooseMember,
+        removeMember,
+        chooseEveryone,
         readableCopies,
         setReadableCopies,
         openRowRequest,
@@ -595,7 +637,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         remove,
         retry,
         setConfirmingRemove,
-    }), [add, choosePlacement, grants, openRowRequest, placementRows, readableCopies, remove, requestRemove, resolve, resolving, retry, setConfirmingRemove, setLevel, setReadableCopies]);
+    }), [add, audienceDrafts, chooseEveryone, chooseMember, choosePlacement, grants, openRowRequest, placementRows, readableCopies, remove, removeMember, requestRemove, resolve, resolving, retry, setConfirmingRemove, setLevel, setReadableCopies]);
 }
 
 const NO_PROVIDER_MACHINES: readonly ProviderSettingsMachineRowV1[] = Object.freeze([]);

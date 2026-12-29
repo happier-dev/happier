@@ -316,7 +316,7 @@ export default {
           id: 'credentials',
           wide: true,
           title: 'You decide what it serves.',
-          text: 'Decide what a shared model account serves, and who uses it. Share a connected account, a pool of accounts or a model source with the Team, then decide which models, how much reasoning effort and which sessions can use it. The usage view shows who used how much, by day.',
+          text: 'Decide what a shared model account serves, and who uses it. Share a connected account, a pool of accounts or a model source with the whole Team or selected members, then decide which models, how much reasoning effort and which sessions can use it. The usage view shows who used how much, by day.',
           points: [
             '<b>Pick what it serves.</b> Choose the allowed models and reasoning effort; models Happier has not checked yet are labeled as such.',
             '<b>Pick where it works.</b> Any session you allow, only sessions in this Team, or sessions this Team can see.',

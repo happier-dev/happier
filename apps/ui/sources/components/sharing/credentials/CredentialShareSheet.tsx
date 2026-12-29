@@ -6,6 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
+import { TeamCredentialAudiencePicker } from '@/components/settings/teams/credentials/TeamCredentialAudiencePicker';
 import { TeamCredentialBrokerPlacementSection } from '@/components/settings/teams/credentials/teamCredentialEditorDraft';
 import { useOpenedTeamCredentialBrokerPoolNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 import { teamCredentialSourceLocatorForHint } from '@/components/settings/teams/credentials/teamCredentialSourceHint';
@@ -13,12 +14,14 @@ import { TeamCredentialReadableCopiesSection } from '@/components/settings/teams
 import { useTeamCredentialPoolAccounts } from '@/hooks/teams/useTeamCredentialPoolAccounts';
 import { TeamCredentialSharingTermsNote } from '@/components/settings/teams/credentials/TeamCredentialSharingTermsNote';
 import {
+  teamCredentialAccessPath,
   teamCredentialDetailPath,
   type TeamCredentialSourceHint,
 } from '@/components/settings/teams/teamsRoutes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { Icon } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -36,9 +39,10 @@ import type {
 } from '../shareSheetTypes';
 import { CredentialTeamOfferResolver, useCredentialTeamShareController } from './useCredentialTeamShareController';
 
-const NO_TEAM_CONTEXTS: readonly [] = [];
+const EMPTY: readonly [] = [];
 const NO_OPERATIONS = Object.freeze({});
 const TEAM_ONLY_PRINCIPAL_KINDS = Object.freeze(['team'] as const);
+const MEMBERS_ONLY = Object.freeze(['member'] as const);
 
 /**
  * A credential's meaning of the one share sheet. "Let them use it": the Team's agents use it through
@@ -66,9 +70,8 @@ function createCredentialShareAdapter(
     title: t('shareSheet.credentials.title'),
     description: [source.kind === 'connected_pool' ? t('teams.credentials.share.accountsDescription') : null, accounts, description]
       .filter(Boolean).join('\n'),
-    // Every recipient here is a Team (the directory lists no people), so the Team terms line always applies.
+    // The chosen Team owns the share, including grants to its individual members.
     footnote: <TeamCredentialSharingTermsNote />,
-    // Credentials go to Teams only (the directory below lists no people), so the field says so.
     searchPlaceholder: t('shareSheet.credentials.searchPlaceholder'),
     levels: {
       view: { label: t('shareSheet.credentials.levels.canUse'), help: (ownLoginOnly ? ownLogin : undefined) ?? t('shareSheet.credentials.help.use') },
@@ -95,8 +98,8 @@ function TeamShareBrokerPlacement(
 }
 
 /**
- * Adding a Team offers this credential to it in place (teams.credentials.create); the Team's
- * credential page stays the entry for everything else about it (Groups, members, limits).
+ * The Team scopes the People picker. Saved individual grants are managed in the Team's
+ * credential access editor.
  */
 function CredentialShareModal(
   props: CustomModalInjectedProps &
@@ -108,16 +111,17 @@ function CredentialShareModal(
   const directory = useSessionAccessDirectory({
     scope,
     availability: 'available',
-    contextTeams: NO_TEAM_CONTEXTS,
+    contextTeams: EMPTY,
     operations: NO_OPERATIONS,
     principalKinds: TEAM_ONLY_PRINCIPAL_KINDS,
     revision: 0,
     enabled: true,
   });
   const sections = directory.sections;
-  const openResource = React.useCallback((teamId: string, resourceId: string) => {
+  const openResource = React.useCallback((teamId: string, resourceId: string, section?: 'access') => {
     onClose();
-    router.push(teamCredentialDetailPath({ serverId: scope.serverId, teamId }, resourceId) as never);
+    const address = { serverId: scope.serverId, teamId };
+    router.push((section === 'access' ? teamCredentialAccessPath(address, resourceId) : teamCredentialDetailPath(address, resourceId)) as never);
   }, [onClose, router, scope.serverId]);
   const pool = useTeamCredentialPoolAccounts(scope.serverId, React.useMemo(() => teamCredentialSourceLocatorForHint(source), [source]));
   const service = sharedAccountService(source);
@@ -128,9 +132,31 @@ function CredentialShareModal(
     const teamId = teamIdOf(row.grant);
     const broker = teamId === null ? undefined : controller.placementRows.get(teamId);
     const copies = teamId === null ? undefined : controller.readableCopies.get(teamId);
-    if (teamId === null || (broker === undefined && copies === undefined)) return null;
+    if (teamId === null) return null;
+    const audience = controller.audienceDrafts.get(teamId);
+    if (audience === undefined && broker === undefined && copies === undefined) return null;
     return (
       <>
+      {audience !== undefined ? (
+        <>
+          {audience === null || audience.length === 0 ? <Item title={t('teams.credentials.audience.everyone')}
+            showChevron={false} onPress={audience === null ? undefined : () => controller.chooseEveryone(teamId)} />
+            : audience.map(({ id, name }) => <Item key={id} title={name}
+              detail={t('teams.credentials.audience.remove')} showChevron={false}
+              testID={`credential-share-remove-member:${id}`} onPress={() => controller.removeMember(teamId, id)} />)}
+          <TeamCredentialAudiencePicker
+            scope={scope}
+            address={{ serverId: scope.serverId, teamId }}
+            allowedKinds={MEMBERS_ONLY}
+            excludedGroupIds={EMPTY}
+            excludedMemberIds={audience?.map(({ id }) => id) ?? EMPTY}
+            label={t('shareSheet.browsePeople')}
+            disabled={false}
+            onChoose={(principal) => { if (principal.kind === 'member') controller.chooseMember(teamId, principal); }}
+            testID={`credential-share-people:${teamId}`}
+          />
+        </>
+      ) : null}
       {broker ? <TeamShareBrokerPlacement
         scope={scope}
         testIDPrefix={`credential-share-placement:${teamId}`}
