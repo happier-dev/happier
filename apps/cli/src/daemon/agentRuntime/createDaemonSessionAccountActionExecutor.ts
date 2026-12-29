@@ -30,7 +30,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, SideChatCurrentUiRouteV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
-import { isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { isSharedRequesterActionV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
@@ -58,7 +58,7 @@ import type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from '@happier-dev/p
 import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { hasAgentMachineDriveActionV1, readActionNamedMachinesV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { isApprovalRequiredByActionsSettings, readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ActionCurrentSessionScopeFailureDetailsV1Schema, isHeadlessSessionResumeInputV1, type ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 import { createExternalActionStartDiagnosticRecorder, runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { readMachineSelectorIds } from '@/daemon/externalActions/reconcileExternalActionTarget';
@@ -486,7 +486,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // A plugin's child already names its Machine: the host's transport found the Action
     // there, and an agent's own list omits it. Only this host passes both values; the
     // Session's operation carries neither, so an agent's own call is always looked up.
-    if (operation.actionId === 'action.invoke' && !(pluginInvocation && targetMachineId)) {
+    let needsSharedAccountApprovalOrigin = false;
+    if (operation.actionId === ACTION_INVOKE_ACTION_ID_V1 && !(pluginInvocation && targetMachineId)) {
       const reader = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
       const actual = await readContributedActionExecutionPlacement(operation.input,
         request => reader.execute('action.spec.get', request, context));
@@ -495,6 +496,13 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       // A client contribution runs in the person's App under this turn's own caller and
       // requester, as built-in client Actions do; a Machine root cannot be delivered there.
       if (actual.placement === 'account' || actual.placement === 'client') executionPlacement = actual.placement;
+      // Preserve local custody for read-only parents and declarations that hand Agent calls to an App.
+      needsSharedAccountApprovalOrigin = actual.placement === 'account'
+        && (readExplicitActionApprovalPreferenceV1(actual.definition.id as `${string}/actions/${string}`, actionSettingsProvider.getActionsSettings(), context)
+          ?? actual.definition.safety === 'danger')
+        && actual.definition.execution?.agentInvokingUi === undefined
+        && context.actionRequestAttributionV1?.requester != null
+        && isSharedRequesterActionV1(context);
     }
     // Origin-required Session RPCs retain the authenticated source Machine
     // channel. Wrapping them in an external root loses native Session authority
@@ -723,7 +731,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           || ACTION_ID_FAMILIES_V1.todo_session_link.some(id => id === operation.actionId)
           || ACTION_ID_FAMILIES_V1.list_reorder.some(id => id === operation.actionId)
           || operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1))
-        && !(operation.actionId === 'action.invoke' && executionPlacement !== 'machine')
+        && (operation.actionId !== ACTION_INVOKE_ACTION_ID_V1 || executionPlacement === 'machine' || needsSharedAccountApprovalOrigin)
         && !requesterAppReview
         ? await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.authorization',
           () => readRequesterHomeWithinActionLifetime(async () => !await authority.isCurrent() ? null

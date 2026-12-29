@@ -1,5 +1,5 @@
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
@@ -21,7 +21,7 @@ import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { SessionMessageContentSchema, UserMessageSchema } from '@/api/types';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -81,7 +81,7 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
   chain?: 'machine' | 'account'; cancelsChild?: boolean;
   /** The Machine plugin's own `lead` Action uses its `effect` Action of this danger level in the same daemon. */
   effect?: 'externalSideEffect' | 'writesRemote' | 'destructive'; actionsSettings?: ActionsSettingsV1;
-  runnerAuthority?: boolean }> = {}) {
+  runnerAuthority?: boolean; directAccountWrite?: boolean; parentDanger?: 'confirms' }> = {}) {
   onTestFinished(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -94,8 +94,11 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
   const callingPluginId = options.chain ? machinePluginId : accountPluginId;
   // Read-only parents need no Ask of their own under any profile, so an Ask can only be the child's.
   const startAction = { id: 'start', title: 'Start from an Agent', scopes: ['global'], surfaces: options.chain ? ['plugin'] : ['agent'],
-    dangerLevel: 'safe', readOnly: true, placementBindings: [],
+    ...(options.parentDanger ? { dangerLevel: 'writesRemote', confirmation: { title: 'Start' } } : { dangerLevel: 'safe', readOnly: true }), placementBindings: [],
     execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } }, inputSchema: objectSchema };
+  const accountWrite = { ...startAction, id: 'change', title: 'Change a record', readOnly: false,
+    dangerLevel: 'writesRemote', confirmation: { title: 'Change a record' },
+    execution: { ...startAction.execution, invokingUi: true } };
   const firstAction = { ...startAction, id: 'first', title: 'Start first', surfaces: ['agent'] };
   const machineActions = [...machineContributes.actions ?? [], ...(options.chain ? [{ id: 'chain', title: 'Start on the Machine',
     scopes: ['global'], surfaces: ['agent', 'plugin', 'cli'], dangerLevel: 'safe', readOnly: true, placementBindings: [],
@@ -166,8 +169,9 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
   const app = fastify();
   onTestFinished(() => app.close());
   const directory = await mkdtemp(join(tmpdir(), 'session-plugin-child-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const manifest = createPluginManifestV2Fixture({ id: callingPluginId, entrypoints: {},
-    contributes: { actions: options.chain ? machineActions : [startAction] } });
+    contributes: { actions: options.chain ? machineActions : options.directAccountWrite ? [startAction, accountWrite] : [startAction] } });
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: '@example/session-parent', type: 'module',
     exports: { './happier-plugin-ui/account-runtime': './index.mjs' } }), 'utf8');
   await writeFile(join(directory, 'index.mjs'), `export const manifest = ${JSON.stringify(manifest)};
@@ -177,6 +181,10 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
         return await context.services.actions.execute({ pluginId: '${machinePluginId}', localId: 'record' }, {},
           { signal: cancel.signal${options.machineId ? `, machineId: '${options.machineId}'` : ''} });
       });
+      ${options.directAccountWrite ? `api.actions.register('change', async () => {
+        globalThis.__sessionPluginChildEffects.push('account-change');
+        return { changed: true };
+      });` : ''}
       ${options.chain ? `api.actions.register('first', async (_input, context) =>
         context.services.actions.execute({ pluginId: '${machinePluginId}', localId: 'chain' }, {}));` : ''}
     }
@@ -333,12 +341,22 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
     const body = JSON.parse((decodePlainArtifactStoredContent(String(ask.body)) as { body: string }).body) as Record<string, unknown>;
     return (body.request ?? body) as Record<string, unknown>;
   };
+  const changeStoredProof = (proof: 'missing' | 'altered') => {
+    const row = [...asks.values()][0];
+    if (!row) throw new Error('No approval request was saved');
+    const stored = decodePlainArtifactStoredContent(String(row.body)) as { body: string };
+    const body = JSON.parse(stored.body);
+    const origin = (body.request ?? body).executionOriginV1;
+    if (proof === 'missing') delete origin.externalActionInputSignature;
+    else origin.externalActionInputSignature = Buffer.alloc(64, 1).toString('base64url');
+    asks.set(String(row.id), { ...row, body: encodePlainArtifactStoredContent({ ...stored, body: JSON.stringify(body) }) });
+  };
   // The answer as the Session's daemon receives it: Home names the person who decided.
-  const answer = async (accountId: string, decision: 'approve' | 'reject') => await runWithServerHttpBaseUrl(homeUrl, async () =>
+  const answer = async (accountId: string, decision: 'approve' | 'reject', accessCurrent = true) => await runWithServerHttpBaseUrl(homeUrl, async () =>
     await owner.executor.execute('approval.request.decide', { artifactId: [...asks.keys()][0]!, decision }, {
       surface: 'rpc', authority: 'present_user', runtimeAccountId: 'requester', requesterApprovalDecision: { sessionId: h.sessionId,
-        actor: { kind: 'accountUser', accountId, relationship: accountId === 'requester' ? 'owner' : 'sharedApprover' }, isCurrent: async () => true } }));
-  return { invoke, answer, sent, startWithoutSession, start: () => invoke({ pluginId: callingPluginId,
+        actor: { kind: 'accountUser', accountId, relationship: accountId === 'requester' ? 'owner' : 'sharedApprover' }, isCurrent: async () => accessCurrent } }));
+  return { invoke, answer, changeStoredProof, sent, startWithoutSession, start: () => invoke({ pluginId: callingPluginId,
     localId: options.chain === 'machine' ? 'chain' : options.chain ? 'first' : 'start' }), effects, relayed, direct, askViewers, readAsk, sessionId: h.sessionId };
 }
 
@@ -531,4 +549,68 @@ it.each(['approve', 'reject'] as const)('tells only the Session that asked, once
     text: expect.objectContaining({ actionId: formatQualifiedPluginActionId(effectAction), ...(decision === 'approve'
       ? { status: 'executed', execution: expect.objectContaining({ ok: true, result: { changed: true } }) } : { status: 'rejected' }) }) }]);
   expect(ask.readAsk()).toMatchObject({ status: decision === 'approve' ? 'executed' : 'rejected', delivery: { status: 'accepted' } });
+}, 120_000);
+
+const accountWrite = { pluginId: accountPluginId, localId: 'change' };
+
+it.each(['approve', 'reject'] as const)('lets the steerer %s their own Account plugin Ask in the owner’s Session', async decision => {
+  const request = await sessionPluginChild({ requester: 'guest', runnerAuthority: true, directAccountWrite: true });
+  const pending = request.invoke(accountWrite);
+  await waitForAsk(request, pending);
+  expect(request.readAsk()).toMatchObject({
+    kind: 'plugin_target_action', status: 'open',
+    requesterConfirmation: { requesterAccountId: 'guest', executionAccountId: 'requester' },
+    executionOriginV1: {
+      accountId: 'requester',
+      actionRequestAttributionV1: { requester: { accountId: 'guest' } },
+      externalActionExecutionAuthorization: { binding: { accountId: 'requester' } },
+      externalActionInputSignature: expect.any(String),
+    },
+  });
+  expect(request.askViewers).toContain('guest');
+  expect(await request.answer('requester', decision)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  expect(request.effects).toEqual([]);
+
+  const answered = await request.answer('guest', decision);
+  expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
+  expect(await pending).toMatchObject({ ok: true, result: { outcome: decision === 'approve'
+    ? { ok: true, result: { changed: true } }
+    : { ok: false } } });
+  await request.answer('guest', decision);
+  expect(request.effects).toEqual(decision === 'approve' ? ['account-change'] : []);
+  expect(request.readAsk()).toMatchObject({ status: decision === 'approve' ? 'executed' : 'rejected' });
+}, 120_000);
+
+it.each(['lost-access', 'missing', 'altered'] as const)('refuses the steerer’s Account plugin approval for %s', async refusal => {
+  const request = await sessionPluginChild({ requester: 'guest', runnerAuthority: true, directAccountWrite: true });
+  const controller = new AbortController();
+  const pending = request.invoke(accountWrite, controller.signal);
+  try {
+    await waitForAsk(request, pending);
+    if (refusal !== 'lost-access') request.changeStoredProof(refusal);
+    expect(await request.answer('guest', 'approve', refusal !== 'lost-access')).toMatchObject({ ok: false });
+    expect(request.effects).toEqual([]);
+  } finally {
+    controller.abort();
+    await pending.catch(() => undefined);
+  }
+}, 120_000);
+
+const setStart = (approvalRequired: boolean) => setActionApprovalOverride({ settings: normalizeActionsSettingsV1({ v: 1 }),
+  actionId: formatQualifiedPluginActionId({ pluginId: accountPluginId, localId: 'start' }), surface: 'agent', approvalRequired });
+it('PROBE allowed parent keeps its Machine child', async () => {
+  const child = await sessionPluginChild({ requester: 'guest', parentDanger: 'confirms', actionsSettings: setStart(false) });
+  const pending = child.start();
+  await waitForAsk(child, pending);
+  expect(child.readAsk()).toMatchObject({ qualifiedActionId: machinePluginId + '/actions/record' });
+  expect(await child.answer('guest', 'approve')).toMatchObject({ ok: true });
+  expect(await pending).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { recorded: true } } } });
+}, 120_000);
+it('PROBE safe parent set to Ask asks the guest', async () => {
+  const child = await sessionPluginChild({ requester: 'guest', actionsSettings: setStart(true) });
+  const pending = child.start();
+  await waitForAsk(child, pending);
+  expect(child.readAsk()).toMatchObject({ qualifiedActionId: accountPluginId + '/actions/start', requesterConfirmation: { requesterAccountId: 'guest' } });
+  expect(await child.answer('requester', 'approve')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  await child.answer('guest', 'reject'); await pending;
 }, 120_000);
