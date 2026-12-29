@@ -2,6 +2,7 @@ import * as React from 'react';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { getDiffStats } from '@/components/ui/code/model/diff/calculateDiff';
 import { readBotTemplateRole } from './openBotTemplate';
+import { readBotTemplateOpenRefusal } from './botTemplateOpenRefusal';
 import { BOT_TEMPLATE_ACTION_IDS_V1, BotTemplateActionOutputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { readUiBotTemplateAuthorDraft } from '@/sync/ops/actions/botTemplateActionDeps';
@@ -22,6 +23,7 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
         buffer: BotTemplateEditorBuffer | null;
         failed: boolean;
         errorCode?: string;
+        needsEncryption?: boolean;
     }> | null>(null);
     React.useEffect(() => binding && execution.ready
         ? subscribeBotTemplateArtifactChanges(binding, retry, artifactId) : undefined, [binding, execution.ready, artifactId]);
@@ -50,7 +52,8 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
             const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
             // A template created again at this address starts over at version 1: the deleted one's content is no baseline.
             if (code === 'artifact_not_found' && buffers.get(key) === pending) buffers.delete(key);
-            if (mounted && binding.isCurrent()) setRead({ key, accountLifetime, buffer: null, failed: true, errorCode: typeof code === 'string' ? code : undefined });
+            if (mounted && binding.isCurrent()) setRead({ key, accountLifetime, buffer: null, failed: true, ...(typeof code === 'string' ? { errorCode: code,
+                needsEncryption: readBotTemplateOpenRefusal({ ok: false, errorCode: code, error: code, details: Reflect.get(error, 'details') }) === 'plain_account' } : {}) });
         });
         return () => { mounted = false; };
     }, [key, binding, execution.ready, artifactId, serverId, attempt]);
@@ -67,7 +70,7 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
     return { buffer: currentRead?.buffer ?? null,
         // No read starts for a Home this App can't open.
         failed: currentRead?.failed ?? (resolution.kind !== 'bound' && resolution.kind !== 'resolving'),
-        errorCode: currentRead?.errorCode, retry, save, execute: execution.execute, scope: binding?.scope ?? null };
+        errorCode: currentRead?.errorCode, needsEncryption: currentRead?.needsEncryption === true, retry, save, execute: execution.execute, scope: binding?.scope ?? null };
 }
 
 /** Compare the portable draft with the original Role in the editor's addressed Account. */

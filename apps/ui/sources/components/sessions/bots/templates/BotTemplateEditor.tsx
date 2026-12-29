@@ -46,6 +46,7 @@ import { BotTemplateMemorySection, BotTemplateSkillsSection } from './BotTemplat
 import { BotTemplateNeedsSection } from './BotTemplateNeedsSection';
 import { BotTemplateAgentSection } from './BotTemplateAgentSection';
 import { requestBotTemplateDraft } from './openBotTemplate';
+import { describeBotTemplateOpenRefusal } from './botTemplateOpenRefusal';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { showBotTemplateDraftCopy } from './botTemplateDraftDestination';
 import { useDeleteBotTemplateDraft } from './useDeleteBotTemplate';
@@ -77,6 +78,9 @@ export function BotTemplateEditor(props: Readonly<{ artifactId: string; serverId
             const result = session ? await requestBotTemplateDraft(editor.execute, session, props.serverId) : null;
             if (!result?.ok) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('botTemplates.unavailable'), { closedCodesOnly: true }));
         } } : null;
+    // Retrying can't open it: the person reads what this Account needs instead.
+    if (editor.needsEncryption) return <SurfaceStateCard testID="bot-template-load" kind="unavailable" iconName="lock"
+        title={t('botTemplates.unavailable')} reason={describeBotTemplateOpenRefusal('plain_account')} />;
     if (!editor.buffer || !editor.scope) return <SurfaceStateCard testID="bot-template-load" kind={editor.failed ? 'error' : 'loading'}
         title={editor.errorCode === 'update_required' ? t('connect.updateRequiredTitle')
             : editor.failed ? t('botTemplates.unavailable') : t('common.loading')}
