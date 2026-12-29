@@ -90,7 +90,7 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
     }), artifactKind ? heldCopyScope : noSubscription);
     const { failed, retry } = useArtifactInventoryRead(artifactKind !== null && !held.loaded, kinds);
     const { artifactId, version } = held;
-    const waitingForCopy = artifactKind !== null && (reviewed !== null || exactBotCopy) && artifactId === null && !held.loaded;
+    const waitingForCopy = artifactKind !== null && artifactId === null && !held.loaded;
     const resolving = waitingForCopy && !failed;
     const retryCopy = waitingForCopy && failed ? retry : null;
     return React.useMemo(() => ({ copy: artifactId && version ? { artifactId, version } : null, resolving,

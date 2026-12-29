@@ -242,37 +242,90 @@ it('records first use after the Workflow adoption Action saves a copy in the rec
     expect(acceptedWrites).toEqual([1]);
 });
 
-it('opens an earlier Workflow copy on a later listing visit and can deliberately make another', async () => {
-    const { answer, fixture, sourceId } = await setup('workflow-held', 'workflow');
-    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
-    const { createWorkflowDefinitionRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
-    const { t } = await import('@/text');
+it.each(['delayed', 'refused'] as const)('settles a cold Workflow inventory read before first Use (%s)', async outcome => {
+    const sourceUrl = 'https://artifact-demand.example.test/v1/community-index/catalog.json';
+    const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const itemId = 'release-checklist';
-    const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId } as const;
-    for (const version of ['1', '2']) {
+    const listingPath = `/v1/community-index/listings/${itemId}/versions/`;
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    const { createWorkflowDefinitionRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
+    const { createArtifactInventoryDemandHarness } = await import('@/dev/testkit/harness/artifactInventoryDemandHarness');
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { sync } = await import('@/sync/sync');
+    const { t } = await import('@/text');
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Catalog', url: sourceUrl,
+            format: 'happier-catalog', kinds: ['workflow'], enabled: true, addedAt: 1 }] } }] });
+    const workflowKinds = JSON.stringify([WORKFLOW_DEFINITION_ARTIFACT_KIND_V1]);
+    const pending = createDeferred<void>();
+    let refuseWorkflow = outcome === 'refused';
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+            return Response.json(createRootLayoutFeaturesResponse({ features: {
+                workflows: { enabled: true }, communityIndex: { enabled: true },
+            } }));
+        }
+        if (url.pathname === '/v1/artifacts' && (!init?.method || init.method === 'GET')) {
+            const kinds = url.searchParams.get('kinds');
+            if (url.searchParams.has('approvalStates') || (refuseWorkflow && kinds === workflowKinds)) {
+                return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+            }
+        }
+        if (!url.pathname.startsWith(listingPath)) return catalog.handle(url.pathname + url.search, init);
+        const version = url.pathname.slice(listingPath.length);
         const payload = freezeRegistryWorkflowV1({ version, definition: { version: 1, inputs: [], defaults: {},
             blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check the release', references: [], attachments: [] } }] } });
-        answer(`/v1/community-index/listings/${itemId}/versions/${version}`, { body: { fetchedAt: 1, payload,
-            summary: { sourceId, kind: 'workflow', itemId, version, title: 'Release checklist' } } });
-    }
+        return Response.json({ fetchedAt: 1, payload, summary: { sourceId, kind: 'workflow', itemId, version, title: 'Release checklist' } });
+    } });
+    onTestFinished(async () => { pending.resolve(); await standardCleanup(); await fixture.dispose(); });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => fixture.accountId, encryptionMode: 'plain' });
+    fixture.artifactStore = boundary;
+    const { storage } = await import('@/sync/domains/state/storage');
+    const scope = storage.getState().settingsScope!;
+    storage.setState({ artifacts: {}, artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });
+    if (outcome === 'delayed') fixture.holdList = (_signal, url) =>
+        url?.searchParams.get('kinds') === workflowKinds ? pending.promise : Promise.resolve();
+
     const onOpen = vi.fn();
-    const open = (version: string) => renderScreen(<StoreListingBody reference={{ ...reference, version }}
+    const open = (version: string) => renderScreen(<StoreListingBody
+        reference={{ type: 'registryItem', kind: 'workflow', sourceId, itemId, version }}
         presentation="pane" onClose={() => {}} onOpen={onOpen} />);
     const first = await open('1');
-    await waitForHomeGovernance(() => expect(first.getTextContent()).toContain(t('common.use')));
+    const primary = () => first.findByTestId('store.workflow:primary');
+    await waitForHomeGovernance(() => expect(primary()).not.toBeNull());
+    if (outcome === 'delayed') {
+        await waitForHomeGovernance(() => expect(fixture.pages.some(page => page.kinds === workflowKinds)).toBe(true));
+        expect(primary()?.props.disabled).toBe(true);
+        await act(async () => {
+            await expect(sync.fetchArtifactsList({ selection: 'inboxOpen' })).rejects.toThrow();
+        });
+        expect(first.findByTestId('store.workflow:retry-copy')).toBeNull();
+        await act(async () => { pending.resolve(); });
+    } else {
+        const retry = 'store.workflow:retry-copy';
+        await waitForHomeGovernance(() => expect(first.findByTestId(retry)).not.toBeNull());
+        expect(primary()?.props.disabled).toBe(true);
+        refuseWorkflow = false;
+        await first.pressByTestIdAsync(retry);
+    }
+    await waitForHomeGovernance(() => expect(primary()?.props.disabled).toBe(false));
+    expect(first.getTextContent()).toContain(t('common.use'));
+    expect(first.findByTestId('store.workflow:retry-copy')).toBeNull();
+    expect(boundary.list()).toHaveLength(0);
     await first.pressByTestIdAsync('store.workflow:primary');
-    await waitForHomeGovernance(() => expect(fixture.boundary.list()).toHaveLength(1));
-    const [saved] = fixture.boundary.list();
+    await waitForHomeGovernance(() => expect(boundary.list()).toHaveLength(1));
+    const [saved] = boundary.list();
     await first.unmount();
 
     const returned = await open('2');
     await waitForHomeGovernance(() => expect(returned.getTextContent()).toContain(t('capabilities.store.added')));
     expect(returned.getTextContent()).not.toContain(t('common.update'));
     await returned.pressByTestIdAsync('store.workflow:primary');
-    expect(onOpen).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(saved!.id, fixture.home.id));
-    expect(fixture.boundary.list()).toHaveLength(1);
+    expect(onOpen).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(saved!.id, scope.serverId));
+    expect(boundary.list()).toHaveLength(1);
     await returned.pressByTestIdAsync('store.workflow.duplicate');
-    await waitForHomeGovernance(() => expect(fixture.boundary.list()).toHaveLength(2));
+    await waitForHomeGovernance(() => expect(boundary.list()).toHaveLength(2));
 });
 
 it.each([
@@ -1108,6 +1161,7 @@ it('updates the copy a person already has from its listing, and asks before losi
         await screen.unmount();
         return text;
     };
+    expect(await readBack()).toHaveLength(0);
     const unheld = await press('1');
     expect(unheld).toContain(copy('capabilities.store.community.listing.useCopies'));
     // A listing's copy already is public; only Publish says what becomes public.
@@ -1395,7 +1449,7 @@ it('opens an encrypted Prompt copy before and after each Store update and with a
     await reopen(versions[2]!, 3, true);
 });
 
-it('recovers the exact reviewed copy after its inventory read fails', async () => {
+it.each(['reviewed', 'cold'] as const)('protects the %s listing while its held copy is unresolved', async (entry) => {
     const sourceUrl = 'https://artifact-demand.example.test/v1/community-index/catalog.json';
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const itemId = 'patch-review';
@@ -1428,18 +1482,33 @@ it('recovers the exact reviewed copy after its inventory read fails', async () =
     const artifactId = await adoptStoreWave2Artifact('prompt', { sourceId, itemId, version: '1' }, recipient);
     const { storage } = await import('@/sync/domains/state/storage');
     storage.setState({ artifacts: {}, artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });
-    fixture.listFailure = 403;
-    router.setParams({ storeCopy: artifactId });
+    fixture.listFailure = entry === 'reviewed' ? 403 : null;
+    let releaseList = () => {};
+    if (entry === 'cold') {
+        const pending = new Promise<void>(resolve => { releaseList = resolve; });
+        fixture.holdList = () => pending;
+        onTestFinished(releaseList);
+    }
+    router.setParams({ storeCopy: entry === 'reviewed' ? artifactId : undefined });
     const open = () => renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version: '2' }}
         presentation="pane" onClose={() => {}} />);
     const listing = await open();
     const primary = () => listing.findByTestId('store.prompt:primary');
-    await waitForHomeGovernance(() => expect(primary()?.props.accessibilityHint, listing.getTextContent()).toBe(t('artifacts.browser.loadFailedTitle')));
+    if (entry === 'reviewed') {
+        await waitForHomeGovernance(() => expect(primary()?.props.accessibilityHint, listing.getTextContent()).toBe(t('artifacts.browser.loadFailedTitle')));
+    } else {
+        await waitForHomeGovernance(() => expect(fixture.pages.length).toBeGreaterThan(0));
+        await waitForHomeGovernance(() => expect(primary()).not.toBeNull());
+    }
     expect(primary()?.props.disabled).toBe(true);
     expect(boundary.list().map(row => row.id)).toEqual([artifactId]);
 
-    fixture.listFailure = null;
-    await listing.pressByTestIdAsync('store.prompt:retry-copy');
+    if (entry === 'reviewed') {
+        fixture.listFailure = null;
+        await listing.pressByTestIdAsync('store.prompt:retry-copy');
+    } else {
+        await act(async () => releaseList());
+    }
     await waitForHomeGovernance(() => expect(listing.getTextContent()).toContain(t('common.update')));
     expect(primary()?.props.disabled).toBe(false);
     await listing.pressByTestIdAsync('store.prompt:primary');
@@ -1447,6 +1516,7 @@ it('recovers the exact reviewed copy after its inventory read fails', async () =
     expect(boundary.list().map(row => row.id)).toEqual([artifactId]);
     await listing.unmount();
 
+    if (entry === 'cold') return;
     router.setParams({ storeCopy: 'deleted-store-copy' });
     const deleted = await open();
     await waitForHomeGovernance(() => expect(deleted.getTextContent()).toContain(t('common.use')));
