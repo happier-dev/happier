@@ -81,6 +81,21 @@ describe('ChangeMarkerPeek removed lines', () => {
 });
 
 describe('ChangeMarkerPeek review actions', () => {
+  it('explains why an encoding-only change cannot be discarded in a dirty draft', async () => {
+    const encodingChange = buildEditorChangeMarkers('a.ts', null, '@@ -1 +1 @@\n-line\n+\uFEFFline\n')[0]!;
+    expect(encodingChange.encodingOnly).toBe(true);
+    const props = { marker: encodingChange, controller: { ...controller, selected: encodingChange },
+      resolveChangeActions: () => actionsWith(async () => ({ ok: false, reason: 'unavailable' })) };
+    const screen = await renderScreen(<ChangeMarkerPeek {...props} dirty />);
+    expect.soft(screen.getTextContent()).toContain(t('hunkReview.noticeUnsupported'));
+    expect(screen.findAllHostsByTestId('change-marker-peek-discard')).toHaveLength(0);
+    expect(screen.findHostByTestId('change-marker-peek-keep')).toBeTruthy();
+
+    await screen.update(<ChangeMarkerPeek {...props} dirty={false} />);
+    expect(screen.findHostByTestId('change-marker-peek-discard')).toBeTruthy();
+    expect(screen.getTextContent()).not.toContain(t('hunkReview.noticeUnsupported'));
+  });
+
   it('draws the change verbs and refuses a draft Discard over lines the person edited, in place', async () => {
     const keep = vi.fn();
     const actions = actionsWith(

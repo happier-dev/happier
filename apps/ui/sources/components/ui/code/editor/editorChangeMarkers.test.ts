@@ -76,6 +76,13 @@ describe('editor change markers from canonical review units', () => {
         expect(marker.key).toBe(buildReviewUnits('file.ts', null, diff)[0]!.key);
         expect(revertEditorChangeInDraft('new\n', marker)).toEqual({ ok: true, text: 'old\n' });
     });
+    it.each([['old', '\uFEFFold'], ['\uFEFFold', 'old']])('retains a BOM-only marker after rederiving its draft range (%j → %j)', (before, after) => {
+        const markers = buildEditorChangeMarkers('file.ts', null, `@@ -1 +1 @@\n-${before}\n+${after}\n`);
+        expect(rederiveEditorChangeMarkers('old\n', 'old\nmore\n', markers)).toMatchObject([
+            { key: markers[0].key, startLine: 1, endLine: 1 },
+        ]);
+    });
+
     it('keeps an encoding-only marker but reports draft reversal unavailable, and retains embedded BOM characters', () => {
         const markers = buildEditorChangeMarkers('file.ts', null, '@@ -1 +1 @@\n-old\n+\uFEFFold\n');
         expect(markers).toHaveLength(1);

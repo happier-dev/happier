@@ -97,7 +97,7 @@ export const ChangeMarkerPeek = React.memo(function ChangeMarkerPeek(
     setOneRow((previous) => (previous === next ? previous : next));
     onHeightChange?.(event.nativeEvent.layout.height);
   }, [onHeightChange]);
-  const actionRow = actions ? <ChangeMarkerPeekActions marker={marker} actions={actions} /> : null;
+  const actionRow = actions ? <ChangeMarkerPeekActions marker={marker} actions={actions} dirty={props.dirty} /> : null;
   const header = (
     <View style={stylesheet.header}>
       <Text style={stylesheet.summary} numberOfLines={1}>
@@ -213,7 +213,7 @@ function refusalMessage(result: unknown): string | null {
  * already edited those lines it is refused in place ("You edited this change") and nothing is written.
  */
 const ChangeMarkerPeekActions = React.memo(function ChangeMarkerPeekActions(
-  props: Readonly<{ marker: EditorChangeMarker; actions: HunkReviewChangeActions<EditorChangeRevertResult> }>,
+  props: Readonly<{ marker: EditorChangeMarker; actions: HunkReviewChangeActions<EditorChangeRevertResult>; dirty: boolean }>,
 ) {
   const { theme } = useUnistyles();
   const { actions, marker } = props;
@@ -225,10 +225,12 @@ const ChangeMarkerPeekActions = React.memo(function ChangeMarkerPeekActions(
   const kept = actions.state === 'kept';
   const busy = actions.state === 'discarding';
   const refused = refusal?.key === marker.key ? refusal.message : null;
-  const discardReason = actions.discard ? refused ?? actions.disabledReason('discard') : null;
+  const draftDiscardUnsupported = props.dirty && marker.encodingOnly === true;
+  const discard = draftDiscardUnsupported ? undefined : actions.discard;
+  const discardReason = draftDiscardUnsupported ? t('hunkReview.noticeUnsupported')
+    : discard ? refused ?? actions.disabledReason('discard') : null;
   const keepReason = actions.disabledReason('keep');
   const shownReason = discardReason ?? keepReason;
-  const discard = actions.discard;
   const onDiscard = React.useCallback(async () => {
     if (!discard) return;
     const message = refusalMessage(await discard());

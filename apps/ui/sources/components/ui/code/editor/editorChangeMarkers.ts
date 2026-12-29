@@ -4,7 +4,7 @@ import type { ScmChangeOccurrence } from '@happier-dev/protocol/scm/comparison';
 import type { EditorDecoration } from './codeEditorTypes';
 import { diffArrays } from 'diff';
 
-export type EditorChangeMarker = Extract<EditorDecoration, { kind: string }> & Readonly<{ hunk: Hunk; rangeNewLines?: number }>;
+export type EditorChangeMarker = Extract<EditorDecoration, { kind: string }> & Readonly<{ hunk: Hunk; rangeNewLines?: number; encodingOnly?: true }>;
 export type EditorChangeMarkerSeed = Readonly<{ key: string; text: string; items: readonly EditorChangeMarker[] }>;
 export type EditorChangeRevertResult = HunkApplyResult | Readonly<{ ok: false; reason: 'unavailable' }>;
 
@@ -28,13 +28,20 @@ export function buildEditorChangeMarkers(path: string, layer: ScmChangeOccurrenc
             // File decoding removes only a leading BOM. Review identity remains the raw-byte unit key.
             return (firstOldLine || firstNewLine) && line.text.startsWith('\uFEFF') ? { ...line, text: line.text.slice(1) } : line;
         });
+        const encodingOnly = lines.some((line, index) => line !== changed[index])
+            && hunkSideText(lines, 'new') === hunkSideText(lines, 'old');
         const hunk: Hunk = { ...original, oldStart: oldOffset + (oldLines ? 1 : 0), newStart: newOffset + (newLines ? 1 : 0), oldLines, newLines,
             lines, firstChange: 0, lastChange: lines.length - 1 };
         const startLine = Math.max(1, hunk.newStart);
         return { id: unit.key, key: unit.key, kind: oldLines === 0 ? 'added' : newLines === 0 ? 'deleted' : 'modified',
             startLine, endLine: startLine + Math.max(0, newLines - 1), removedLines: lines.filter((line) => line.kind === 'remove').map((line) => line.text),
-            ...(newLines === 0 ? { anchor: hunk.newStart === 0 ? 'before' as const : 'after' as const } : {}), hunk };
+            ...(newLines === 0 ? { anchor: hunk.newStart === 0 ? 'before' as const : 'after' as const } : {}), ...(encodingOnly ? { encodingOnly: true as const } : {}), hunk };
     });
+}
+
+function hunkSideText(lines: Hunk['lines'], side: 'old' | 'new'): string {
+    const excluded = side === 'old' ? 'add' : 'remove';
+    return lines.filter(line => line.kind !== excluded).map(line => line.text + (line.noEol ? '' : '\n')).join('');
 }
 
 export function revertEditorChangeInDraft(draftText: string, marker: EditorChangeMarker): EditorChangeRevertResult {
@@ -92,8 +99,7 @@ export function rederiveEditorChangeMarkers(seedText: string, draftText: string,
         const { hunk } = marker;
         const from = hunk.oldLines ? hunk.oldStart - 1 : hunk.oldStart;
         const old = oldRange(from, hunk.oldLines);
-        const oldText = hunk.lines.filter(line => line.kind !== 'add').map(line => line.text + (line.noEol ? '' : '\n')).join('');
-        if (draftLines.slice(old.start, old.end).join('') === oldText) return [];
+        if (!marker.encodingOnly && draftLines.slice(old.start, old.end).join('') === hunkSideText(hunk.lines, 'old')) return [];
         const { start, end } = newRange(hunk.newLines ? hunk.newStart - 1 : hunk.newStart, hunk.newLines);
         const startLine = hunk.newLines === 0 ? Math.max(1, start) : Math.max(1, Math.min(draftLines.length, start + 1));
         return [{ ...marker, startLine, endLine: Math.max(startLine, end), rangeNewLines: end - start,
