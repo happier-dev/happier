@@ -935,10 +935,10 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             const body = request.body;
             const { code, proof } = body;
             const admissionReference = "admissionReference" in body ? body.admissionReference : undefined;
-            const directoryBody = "purpose" in body && body.purpose === "account_directory" ? body : null;
-            const requestHomeEnv = directoryBody ? await readRequestHomeEnv(request) : null;
+            const isDirectoryBody = "purpose" in body && body.purpose === "account_directory";
+            const requestHomeEnv = isDirectoryBody ? await readRequestHomeEnv(request) : null;
             const directoryScope = requestHomeEnv ? await resolveDirectoryMtlsScope(requestHomeEnv) : null;
-            if (directoryBody && !directoryScope) return reply.code(403).send({ error: "not-eligible" });
+            if (isDirectoryBody && !directoryScope) return reply.code(403).send({ error: "not-eligible" });
             const preparation = requestHomeEnv ? await prepareSameServiceHomeEntry({ env: requestHomeEnv }) : null;
             try {
                 const finalized = await inTx(async (tx) => {
@@ -954,18 +954,18 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     });
                     if (!acquired) throw new MtlsFinalizationAbort("invalid-code");
                     const { authorization } = acquired.claim;
-                    if (directoryBody && preparation) {
+                    if (isDirectoryBody && preparation) {
                         const context = {
                             env, homeGovernancePolicy, identity: acquired.claim.identity, requestIp: request.ip,
                             directory: { preparation },
                         };
-                        if ("challengeId" in directoryBody) return await finalizeMtlsAccountEnrollmentInTx(tx, context, acquired, directoryBody);
-                        if ("provisionE2ee" in directoryBody) {
+                        if ("challengeId" in body) return await finalizeMtlsAccountEnrollmentInTx(tx, context, acquired, body);
+                        if ("provisionE2ee" in body) {
                             await resolveMtlsAccountEnrollmentInTx(tx, context, "confirm_new", acquired);
                             return { pending: code, teamInvitation: undefined };
                         }
                         return await finalizeMtlsAuthenticationInTx(tx, {
-                            ...context, directory: { ...directoryBody, preparation }, claim: acquired,
+                            ...context, directory: { ...body, preparation }, claim: acquired,
                         });
                     }
                     if ("accountId" in authorization) {
@@ -1046,7 +1046,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     return reply.code(409).send({ error: "identity-unavailable" });
                 }
                 if (error instanceof FreshAccountProvisionAbort
-                    && (error.code === 'terms_acceptance_required' || directoryBody && error.code === 'not-eligible')) {
+                    && (error.code === 'terms_acceptance_required' || isDirectoryBody && error.code === 'not-eligible')) {
                     return reply.code(403).send({ error: error.code });
                 }
                 if (error instanceof TeamInvitationFreshAccountAdmissionAbort) {

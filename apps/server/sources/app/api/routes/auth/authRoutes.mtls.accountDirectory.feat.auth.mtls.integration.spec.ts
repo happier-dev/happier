@@ -2,6 +2,7 @@ import { createApiServer } from "../../apiServer";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { enableSchemaValidation } from "../../utils/enableSchemaValidation";
 import { createHash } from "node:crypto";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
@@ -13,6 +14,7 @@ import { registerAccountProfileRoute } from "@/app/api/routes/account/registerAc
 import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
 import { registerAuthEntryRoute } from "./registerAuthEntryRoute";
+import type { Fastify } from "../../types";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { enableAuthentication } from "../../utils/enableAuthentication";
@@ -62,7 +64,7 @@ describe("Account Service certificate entry (integration)", () => {
             HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER: "x-happier-client-cert-email",
             HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_UPN_HEADER: "x-happier-client-cert-upn",
         });
-        const app = trackApp(createApiServer());
+        const app = trackApp(createApiServer().withTypeProvider<ZodTypeProvider>() as unknown as Fastify);
         registerMtlsAuthRoutes(app);
         const enter = (subject: string, upn = subject) => app.inject({
             method: "POST",
