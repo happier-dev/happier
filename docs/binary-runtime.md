@@ -506,13 +506,19 @@ versions retain `0.2.10`. Stack source builds advertise `home-payload`; release
 binary, standalone server bundle and Docker producers stamp `public-release`.
 The identity also carries the Home's public release channel (`stable`, `preview`,
 or `publicdev`, the dev channel); release packaging supplies that channel.
-Older Homes without a valid identity report `guest_cli_identity_unavailable`;
-the supplier does not infer a release line from their package version.
+Older Homes without a valid identity report `guest_cli_identity_unavailable`.
+An official Alpha App or CLI connecting over standalone SSH can still use its
+signed rolling Alpha release when the Home's identity is missing or unreadable.
 
-Official Happier controllers install signed CLI releases on other computers.
-The shared supplier selects the signed release for the Home's line and channel,
-including when the Home was built from source. If that Home has no compatible
-signed release, use an App or CLI built from source.
+Official Happier controllers install signed CLI releases on other computers,
+including when the Home was built from source. The supplier stays on the Home's
+major.minor line and chooses the newest release in the first eligible channel
+with a release. It tries the Home's channel, the controller's channel, Stable,
+then the other public channels. Only Alpha releases can go into the Alpha
+profile. All other profiles use non-Alpha releases. If no eligible release has
+been published, update the Home or the App to a released version.
+
+On a managed computer with a Stable release in its Dev profile, `happier self update` follows Dev. The App or Home selects a release again on Update or Retry.
 
 A source-built controller can recover a managed guest with the Home's local
 payload and its retained Account/Home profile. Use the existing managed Machine

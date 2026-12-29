@@ -465,7 +465,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unreadTitle: ({ name }: { name: string }) => `Impossible de vérifier ${name} pour l’instant`,
             unreadCause: "Son état est illisible pour l’instant. L’ordinateur existe peut-être encore et peut être facturé tant qu’il tourne. Si cela dure, ouvrez sa page dans Machines pour l’annuler ou le gérer depuis un autre ordinateur.",
             homeFilesMissing: "Home n’a pas encore de fichiers d’installation pour cet ordinateur. Réessaie dans quelques minutes.",
-            signedReleaseMissing: "Aucune version signée de Happier n’est compatible avec ce Home. Si tu as compilé ce Home à partir du code source, utilise une app ou une CLI Happier compilée à partir du code source.",
+            signedReleaseMissing: "Aucune version signée de Happier n’a encore été publiée pour la version de ce Home. Mets à jour le Home ou l’app vers une version publiée.",
             setupChanged: "L’ordinateur a changé pendant que Happier le configurait, donc la configuration s’est arrêtée. Réessaie.",
             absentUnderCurrentKey: ({ provider, then }: { provider?: string; then?: 'delete' | 'archive' }) => `${provider ?? "Le fournisseur"} ne trouve pas cette machine avec la connexion actuelle. Si tu as changé la clé, vérifie ton ancien compte là-bas.${then === 'delete' ? ' Si elle n’existe plus, supprime-la ici.' : then === 'archive' ? ' Si elle n’existe plus, archive-la ici.' : ''}`,
             notFoundShort: "Introuvable chez le fournisseur",

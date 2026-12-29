@@ -60,6 +60,7 @@ import type { ManagedPresetHydrator } from './presetHydration';
 import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { resolveManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed';
 import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import { resolveManagedGuestCliBuildIdentity, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { readManagedGuestCliLocalBuildPayloadMetadata } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -681,9 +682,10 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                 const projection = configuration.optionProjection;
                 const guest = projection?.kind === 'ready' ? projection.nativeFacts?.preparationGuest : undefined;
                 if (projection?.kind === 'ready' && guest) {
+                    const preferredChannel = resolveManagedCliReleaseChannelSync({ argv: process.argv }).ringId;
                     const readCliIdentity = async (signal?: AbortSignal) => (await resolveManagedGuestCliBuildIdentity({
                         target: guest.target, ...selectManagedPresetPreparationCliDelivery(retainedProvisioner.definition, machine.homeId),
-                        homeUrl: params.input.serverUrl, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
+                        homeUrl: params.input.serverUrl, preferredChannel, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
                         signal, fetchImpl: params.input.guestCliFetch,
                         homeFetchImpl: params.input.guestCliFetch ?? fetchWithConfiguredHomeTransport,
                     })).identity;

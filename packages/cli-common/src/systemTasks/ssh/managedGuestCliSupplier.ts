@@ -3,7 +3,7 @@ import { GuestCliIdentityV1Schema, type GuestCliIdentityV1, type GuestCliPayload
 import type { ManagedGuestCliBuildInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationBuildInputV1';
 import { ManagedGuestCliBuildTargetV1Schema, type ManagedGuestCliBuildTargetV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { homeGuestCliVersionIdV1 } from '@happier-dev/protocol/machines/managed/homeGuestCliV1';
-import { normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
 import { assertManagedGuestCliVersion, ManagedGuestCliReleaseError, resolveManagedGuestCliRelease } from '../../firstPartyRuntime/resolveManagedGuestCliRelease.js';
 import { doesVersionMatchReleaseRing } from '../../update/releaseRingVersion.js';
@@ -52,7 +52,7 @@ export function resolveManagedGuestCliHomePlacement(input: Readonly<{
   if (input.managedEnrollment || input.channel !== 'alpha') {
     return { requireHomePayload: true, homeUrl: input.homeUrl, ...(input.guestCli ? { guestCli: input.guestCli } : {}) };
   }
-  // Standalone alpha historically follows its own ring with older or public Homes.
+  // Standalone alpha can use its own rolling release if the Home has no readable identity.
   return allowsManagedGuestCliSourcePayload() ? {} : { requireHomePayload: false, homeUrl: input.homeUrl };
 }
 
@@ -160,21 +160,27 @@ function assertAlphaLocalPayloadVersion(identity: GuestCliIdentityV1, candidateV
 }
 
 async function selectManagedGuestCliSource(identity: GuestCliIdentityV1, useHomePayload: boolean,
-  input: Pick<ManagedGuestCliSourceRequest, 'localPayloadVersion' | 'signal' | 'fetchImpl'>, installedVersion?: string,
+  input: Pick<ManagedGuestCliSourceRequest, 'channel' | 'localPayloadVersion' | 'signal' | 'fetchImpl'>
+    & Readonly<{ preferredChannel?: PublicReleaseRingId }>,
+  installedVersion?: string,
 ): Promise<Readonly<{ kind: 'home-payload' }> | Readonly<{ kind: 'public-release'; versionId: string }>> {
+  const official = !allowsManagedGuestCliSourcePayload();
   try {
     if (useHomePayload) {
       if (installedVersion) assertManagedGuestCliVersion({ candidateVersion: input.localPayloadVersion ?? '', installedVersion });
       return { kind: 'home-payload' };
     }
-    const release = await resolveManagedGuestCliRelease({ line: identity.line, channel: identity.channel, installedVersion, signal: input.signal,
-      ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}) });
+    const profile = normalizePublicReleaseRingId(input.channel) || identity.channel;
+    const release = await resolveManagedGuestCliRelease({
+      line: identity.line, channel: identity.channel, installedVersion, signal: input.signal, fetchImpl: input.fetchImpl,
+      officialInstall: official ? { profile, preferredChannel: input.preferredChannel ?? profile } : undefined,
+    });
     return { kind: 'public-release', versionId: release.versionId };
   } catch (error) {
-    if (identity.source === 'home-payload' && error instanceof ManagedGuestCliReleaseError
+    if (official && error instanceof ManagedGuestCliReleaseError
       && error.code === 'managed_guest_cli_release_unavailable') {
       throw new SystemTaskExecutionError('managed_guest_cli_signed_release_missing',
-        'No signed Happier release matches this Home. If you built this Home from source, use a Happier app or CLI built from source.',
+        `No signed Happier release for this Home's version (${identity.line}) is published yet. Update the Home or the App to a released version.`,
         { cause: error });
     }
     if (error instanceof ManagedGuestCliReleaseError || error instanceof GitHubReleaseRateLimitError) {
@@ -202,6 +208,8 @@ type ManagedGuestCliBuildSourceRequest<Local extends ManagedGuestCliLocalBuildMe
   homeUrl: string;
   /** The Home itself already knows what it offers and does not ask over its own address. */
   guestCli?: GuestCliIdentityV1;
+  /** Controller release preference. The prepared image still uses the Home’s profile. */
+  preferredChannel?: PublicReleaseRingId;
   target?: Readonly<{ os: string; arch: string }>;
   guestDownload?: Readonly<{ homeId: string }>;
   readLocalPayload?: (target: ManagedGuestCliBuildTarget) => Promise<Local>;

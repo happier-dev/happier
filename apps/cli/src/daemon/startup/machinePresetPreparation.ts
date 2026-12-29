@@ -24,6 +24,7 @@ import { createManagedOpaquePresetReviewedChildPortV1, bindManagedMachineRoleCre
     openManagedMachinePresetForPreparation,
     settleManagedMachinePresetPreparationOperationV1, type ManagedMachinePresetPreparationRootV1 } from '@happier-dev/cli-common/machines/managed';
 import { captureManagedMachineRoleCredentialConfigurationsV1 } from '@happier-dev/cli-common/machines/managed/reconcile';
+import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import { prepareManagedGuestCliBuildInput, resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { prepareManagedGuestCliLocalBuildPayload, readManagedGuestCliLocalBuildPayloadMetadata } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -193,8 +194,9 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         const incumbentStatus = content.prepared?.status;
         const recoveryGuest = incumbentStatus === 'building' || content.preparation?.whenHappierUpdates === 'rebuild-automatically'
             ? await readGuest(content.launch) : undefined;
+        const preferredChannel = resolveManagedCliReleaseChannelSync({ argv: process.argv }).ringId;
         const cliIdentity = recoveryGuest ? (await resolveManagedGuestCliBuildIdentity({ homeUrl: host.serverBaseUrl,
-            ...recoveryGuest, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
+            ...recoveryGuest, preferredChannel, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
             homeFetchImpl: fetchWithConfiguredHomeTransport,
             ...(signal ? { signal } : {}) })).identity : undefined;
         // An incumbent image belongs to the connected configuration it was built with, as Archive cleans it.
@@ -222,7 +224,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
                 const launch = capturedContent.launch;
                 const guest = recoveryGuest ?? await readGuest(launch);
                 const cli = await prepareManagedGuestCliBuildInput({ homeUrl: host.serverBaseUrl,
-                    ...guest, prepareLocalPayload: prepareManagedGuestCliLocalBuildPayload,
+                    ...guest, preferredChannel, prepareLocalPayload: prepareManagedGuestCliLocalBuildPayload,
                     homeFetchImpl: fetchWithConfiguredHomeTransport,
                     ...(signal ? { signal } : {}) });
                 const setup = capturedContent.setup ? prepareMachineSetupPreparationV1({ operationId: acceptance.operationId,
