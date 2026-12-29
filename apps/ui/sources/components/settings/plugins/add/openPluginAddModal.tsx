@@ -94,12 +94,13 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
         catalog: {
             query, onQueryChange: changeQuery, searchPlaceholder: t('settingsPlugins.discoverSearchPlaceholder'),
             items, itemKey: keyOf, anatomy, loading: catalog.loadingDiscover,
-            ...(catalog.discoverNextCursor ? { loadMore: { label: t('common.more'), loading: catalog.loadingMoreDiscover,
+            ...(catalog.discoverHasNextPage ? { loadMore: { label: t('common.more'), loading: catalog.loadingMoreDiscover,
                 onPress: async () => { catalog.loadMoreDiscover(); } } } : {}),
             sourceFailures: catalog.discoverDiagnostics.map(diagnostic => {
-                const title = sources.sources.find(source => source.id === diagnostic.id)?.title;
-                return { sourceId: diagnostic.id, message: title ? `${title} · ${diagnostic.message}` : diagnostic.message,
-                    onRetry: catalog.refreshDiscover };
+                const title = diagnostic.sourceTitle;
+                return { sourceId: diagnostic.sourceId ?? diagnostic.id,
+                    message: title ? `${title} · ${diagnostic.message}` : diagnostic.message,
+                    onRetry: catalog.resolveDiscoverRetry(diagnostic.sourceId) ?? catalog.refreshDiscover };
             }),
             empty: <SurfaceStateCard kind={catalog.discoverError ? 'error' : seedRequested ? 'unavailable' : 'empty'} size="line"
                 title={catalog.discoverError ?? t(seedRequested ? 'settingsPlugins.surfaces.listingNotFoundTitle' : 'settingsPlugins.surfaces.emptyTitle')}

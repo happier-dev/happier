@@ -323,7 +323,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
         fields: discoverFields, facts: discoverFacts,
         search: { value: state.discoverSearchText, set: state.setDiscoverSearchText },
         corpusCoverage: state.discoverError && !state.discoverEntries.length ? 'unavailable'
-            : state.loadingDiscover || state.discoverStale || state.discoverNextCursor !== null
+            : state.loadingDiscover || state.discoverStale || state.discoverHasNextPage
                 || state.discoverSourceStatuses.some(source => source.freshness !== 'fresh') ? 'partial' : 'complete',
     });
     const visibleDiscoverEntries = React.useMemo(() => !storePluginsKind || !discoverFilter.active ? state.discoverEntries
@@ -563,6 +563,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                                     // Use the settled query plus the conditions currently applied to its results.
                                     searchText={storePluginsKind ? discoverResultQuery : state.discoverResultsSearchText}
                                     onClearSearch={storePluginsKind ? clearDiscoverFilters : state.clearDiscoverSearch}
+                                    resolveSourceRetry={state.resolveDiscoverRetry}
                                     onRetry={state.canRefreshDiscover ? state.refreshDiscover : undefined}
                                     onOpenSources={openPluginSources}
                                 />
@@ -580,7 +581,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                         selectedListing={openItem?.kind === 'listing' && paneOpen ? openItem : null}
                         loading={state.loadingDiscover}
                         loadingMore={state.loadingMoreDiscover}
-                        canLoadMore={state.discoverNextCursor !== null}
+                        canLoadMore={state.discoverHasNextPage}
                         installedPluginById={state.installedPluginById}
                         projectionByPluginId={state.pluginProjectionById}
                         machineId={state.executionMachineId}

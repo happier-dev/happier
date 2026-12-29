@@ -207,7 +207,8 @@ export type PluginSettingsScreenState = Readonly<{
     discoverEntries: readonly PluginMarketplaceCatalogEntry[];
     /** The browsing Account owns local drafts from catalog suggestions. */
     catalogAccountLifetime: ReturnType<typeof usePluginCatalog>['execution']['binding'];
-    discoverNextCursor: string | null;
+    discoverHasNextPage: boolean;
+    resolveDiscoverRetry: PluginCatalogState['resolveDiscoverRetry'];
     /** Selectable source chips beside All: enabled configured sources plus community npm. */
     discoverSources: readonly Readonly<{ id: string; title: string; kind: PluginMarketplaceCatalogSourceKind }>[];
     /** Freshness from the Account Registry acquisition that supplied the shown page. */

@@ -40,6 +40,7 @@ import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContri
 
 /** The machine's contribution projection facts a plugin row reads: its Agent mark and what it adds. */
 type PluginProjectionFactsById = Readonly<Record<string, Pick<PluginProjectionEntry, 'iconAgentId' | 'contributionKinds' | 'installedPackage'> | undefined>>;
+import type { PluginCatalogState } from './model/usePluginCatalog';
 import type { PluginsCollectionState } from './model/pluginsCollectionState';
 import { PluginDiagnosticsSection } from './diagnostics/PluginDiagnosticsSection';
 import {
@@ -1082,7 +1083,8 @@ export function DiscoverStatusSummary(props: Readonly<{
     /** The query the results answer; null means no query has returned yet. */
     searchText?: string | null;
     onClearSearch?: () => void;
-    /** Asks every source again; offered on each source notice when a refresh can run. */
+    resolveSourceRetry?: PluginCatalogState['resolveDiscoverRetry'];
+    /** Retries the catalog when a notice has no source-specific recovery. */
     onRetry?: () => void;
     /** Opens Sources & registries, where a source that keeps failing is fixed. */
     onOpenSources?: () => void;
@@ -1185,28 +1187,31 @@ export function DiscoverStatusSummary(props: Readonly<{
                             detail.message,
                             t('settingsPlugins.diagnosticsTechnicalCode', { code: detail.code }),
                         ]),
-                        onRetry: props.onRetry ?? (() => {}) };
+                        onRetry: props.resolveSourceRetry?.(issue.sourceId) ?? props.onRetry ?? (() => {}) };
                 })}
             />
-            {attentionIssues.map((issue) => (
-                <AttentionBanner
-                    key={issue.id}
-                    testID={`settings.plugins.marketplace.discover.issue.${issue.sourceId ?? 'index'}`}
-                    title={issue.summary ?? (issue.sourceId === null
-                        ? t('settingsPlugins.discover.diagnostic.indexTitle')
-                        : t('settingsPlugins.discover.diagnostic.behindTitle', { source: issue.sourceTitle ?? issue.sourceId }))}
-                    description={issue.sourceId === null || props.entryCount === 0
-                        ? undefined : t('settingsPlugins.discover.diagnostic.otherSourcesShown')}
-                    action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : null}
-                    secondaryAction={props.onOpenSources && issue.sourceId !== null
-                        ? { label: t('settingsPlugins.sourceAdministration.title'), onPress: props.onOpenSources }
-                        : null}
-                    details={issue.details.flatMap((detail) => [
-                        detail.message,
-                        t('settingsPlugins.diagnosticsTechnicalCode', { code: detail.code }),
-                    ])}
-                />
-            ))}
+            {attentionIssues.map((issue) => {
+                const retry = props.resolveSourceRetry?.(issue.sourceId) ?? props.onRetry;
+                return (
+                    <AttentionBanner
+                        key={issue.id}
+                        testID={`settings.plugins.marketplace.discover.issue.${issue.sourceId ?? 'index'}`}
+                        title={issue.summary ?? (issue.sourceId === null
+                            ? t('settingsPlugins.discover.diagnostic.indexTitle')
+                            : t('settingsPlugins.discover.diagnostic.behindTitle', { source: issue.sourceTitle ?? issue.sourceId }))}
+                        description={issue.sourceId === null || props.entryCount === 0
+                            ? undefined : t('settingsPlugins.discover.diagnostic.otherSourcesShown')}
+                        action={retry ? { label: t('common.retry'), onPress: retry } : null}
+                        secondaryAction={props.onOpenSources && issue.sourceId !== null
+                            ? { label: t('settingsPlugins.sourceAdministration.title'), onPress: props.onOpenSources }
+                            : null}
+                        details={issue.details.flatMap((detail) => [
+                            detail.message,
+                            t('settingsPlugins.diagnosticsTechnicalCode', { code: detail.code }),
+                        ])}
+                    />
+                );
+            })}
             {props.nonInstallable.length > 0 ? (
                 <ItemGroup title={t('settingsPlugins.surfaces.notShownTitle')}>
                     {props.nonInstallable.map((listing) => (
