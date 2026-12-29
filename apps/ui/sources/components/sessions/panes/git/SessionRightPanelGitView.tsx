@@ -355,6 +355,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         upstream: effectiveScmSnapshot?.branch.upstream ?? null,
         behind: effectiveScmSnapshot?.branch.behind ?? 0,
         head: effectiveScmSnapshot?.branch.head ?? null,
+        headOid: effectiveScmSnapshot?.branch.headOid ?? null,
+        upstreamOid: effectiveScmSnapshot?.branch.upstreamOid ?? null,
     });
 
     const onCommitFromMessage = React.useCallback(async (message: string) => {

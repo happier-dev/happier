@@ -26,6 +26,9 @@ installSessionDetailsPanelCommonModuleMocks({
     },
 });
 
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+
 vi.mock('@/modal', async () => (
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module
 ));
@@ -35,12 +38,26 @@ const pending = createSessionPendingHttpBoundary('s1');
 let rejectPending = false;
 const rejectedPending = vi.fn();
 let snapshot: ScmWorkingSnapshot;
+let fetchUpstreamOid: string | undefined;
 let actionsSettings: ReturnType<typeof normalizeActionsSettingsV1> | undefined;
 let answerUndoDescription: (() => unknown) | undefined;
 const rpc = vi.fn(async (method: string, _input: unknown) => {
     if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot };
     if (method === RPC_METHODS.SCM_BACKEND_DESCRIBE && answerUndoDescription) return answerUndoDescription();
-    if (method === RPC_METHODS.SCM_LOG_LIST) return { success: true, entries: [] };
+    if (method === RPC_METHODS.SCM_REMOTE_FETCH && fetchUpstreamOid) {
+        snapshot = { ...snapshot, fetchedAt: snapshot.fetchedAt + 1, branch: { ...snapshot.branch, upstreamOid: fetchUpstreamOid } };
+        return { success: true };
+    }
+    if (method === RPC_METHODS.SCM_LOG_LIST) {
+        const oid = snapshot.branch.upstreamOid;
+        if ((_input as { range?: string }).range === 'incoming' && oid && fetchUpstreamOid) {
+            return { success: true, rangeApplied: true, entries: [{
+                sha: oid, shortSha: oid.slice(0, 7), subject: 'Incoming change', body: '',
+                authorName: 'Test Author', authorEmail: '', timestamp: Date.now(),
+            }] };
+        }
+        return { success: true, entries: [] };
+    }
     if (method === RPC_METHODS.SCM_REMOTE_PUSH || method === RPC_METHODS.SCM_REMOTE_PUBLISH) return { success: true };
     return { success: false, errorCode: 'FEATURE_UNSUPPORTED' };
 });
@@ -111,6 +128,7 @@ async function render() {
 
 beforeEach(() => {
     answerUndoDescription = undefined;
+    fetchUpstreamOid = undefined;
     actionsSettings = undefined;
     snapshot = createSnapshot();
     snapshot = { ...snapshot,
@@ -279,6 +297,31 @@ describe('SessionRightPanelGitView (remote action visibility)', () => {
             expect(action?.menu.find((entry: SessionGitPaneAction) => entry.key === key)).toMatchObject({ disabled: true });
         } finally {
             vi.useRealTimers();
+            await screen.unmount();
+        }
+    });
+
+    it('replaces the incoming timeline commit after Fetch when the behind count stays the same', async () => {
+        const oldUpstreamOid = 'a'.repeat(40);
+        const newUpstreamOid = 'b'.repeat(40);
+        fetchUpstreamOid = newUpstreamOid;
+        snapshot = { ...snapshot, branch: {
+            ...snapshot.branch, ahead: 0, behind: 1, headOid: 'c'.repeat(40), upstreamOid: oldUpstreamOid,
+        } };
+        const screen = await renderHeader();
+        try {
+            await screen.pressByTestIdAsync('session-rightpanel-git-subtab:history');
+            await vi.waitFor(() => expect(screen.findHostByTestId(`scm-commit-entry-${oldUpstreamOid}`)).not.toBeNull());
+
+            await screen.pressByTestIdAsync('session-git-header-action-menu');
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-git-action-menu:fetch')).not.toBeNull());
+            await screen.pressByTestIdAsync('session-git-action-menu:fetch');
+            await vi.waitFor(() => expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_REMOTE_FETCH)).toBe(true));
+            await vi.waitFor(() => {
+                expect(screen.findHostByTestId(`scm-commit-entry-${newUpstreamOid}`)).not.toBeNull();
+                expect(screen.findHostByTestId(`scm-commit-entry-${oldUpstreamOid}`)).toBeNull();
+            });
+        } finally {
             await screen.unmount();
         }
     });
