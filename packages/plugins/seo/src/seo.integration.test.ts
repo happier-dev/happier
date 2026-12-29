@@ -2624,13 +2624,16 @@ describe('crawler network boundaries and sitemap limits', () => {
         },
     );
 
-    it('reports an unreadable child sitemap when the page visit limit separately truncates the crawl', async () => {
+    it.each([
+        { listing: 'fits the limit', listedPages: ['/', '/listed'] },
+        { listing: 'exceeds the limit', listedPages: ['/', '/listed', '/another-listed'] },
+    ])('reports an unreadable child sitemap when the first child $listing', async ({ listedPages }) => {
         vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
         const request: HttpService['request'] = async ({ url }) => {
             const { pathname } = new URL(url);
             if (pathname === '/robots.txt') return webResponse(url, '');
             if (pathname === '/sitemap.xml') return webResponse(url, sitemapIndex(['/listed.xml', '/unreadable.xml']));
-            if (pathname === '/listed.xml') return webResponse(url, urlset(['/', '/listed']));
+            if (pathname === '/listed.xml') return webResponse(url, urlset(listedPages));
             if (pathname === '/unreadable.xml') return webResponse(url, '<html>Error</html>', 500);
             if (pathname === '/llms.txt') return webResponse(url, '', 404);
             return webResponse(url, '<html><a href="/outside-sitemap">Extra page</a></html>');

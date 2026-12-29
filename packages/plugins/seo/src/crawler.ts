@@ -235,7 +235,7 @@ export async function crawlSite(
             const url = httpUrl(address, base.href);
             if (url) queueSitemap(url, 0);
         }
-        sitemapDiscovery: for (const [address, depth] of sitemapUrls) {
+        for (const [address, depth] of sitemapUrls) {
             const document = await readDocument(new URL(address), 'xml', mayFetch, { takeRequest: takeSitemapRequest });
             if (sitemapRequestsExhausted) break;
             if (document.status !== 'present') {
@@ -256,7 +256,7 @@ export async function crawlSite(
                     if (!mayFetch(target)) { truncated = true; continue; }
                     if (sitemapPages.size === sitemapPageLimit) {
                         stopAtLimit();
-                        break sitemapDiscovery;
+                        break;
                     }
                     sitemapPages.add(target.href);
                 }
