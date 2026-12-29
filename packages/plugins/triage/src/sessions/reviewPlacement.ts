@@ -27,7 +27,7 @@ export async function readTriageReviewPlacementsV1(
                 if (capture) return capture.input.cwd ? { key, target: capture.target, directory: capture.input.cwd } : null;
             }
             // A whole-repository Review compares nothing; its findings say where the reviewers worked.
-            const found = await host.executeAction('reviews.comments.list', { reviewId: entryRef.entryId }, { signal });
+            const found = await host.executeAction('reviews.comments.list', { reviewId: entryRef.entryId, allPages: true }, { signal });
             const places = new Map((isRecord(found) && Array.isArray(found.items) ? found.items as unknown[] : []).flatMap(item => {
                 const workspace = isRecord(item) ? item.workspace : undefined;
                 return isRecord(workspace) && typeof workspace.machineId === 'string' && typeof workspace.path === 'string'

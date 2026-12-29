@@ -35,6 +35,7 @@ function fixture(input: {
     reviewFailure?: 'refused' | 'failed';
     /** The folder each finding says its reviewer worked in; null for a comment a person wrote. */
     findingFolders?: readonly (string | null)[];
+    laterFindingFolders?: readonly (string | null)[];
     sessionStartEligible?: boolean;
     profilePlacement?: 'ask' | { fixed: Omit<typeof previous, 'directory'>; directory: string };
 }) {
@@ -52,7 +53,7 @@ function fixture(input: {
             agentTarget,
         } };
     });
-    const executeAction = vi.fn(async (ref: unknown, args: { reviewId?: string; artifactId?: string }) => {
+    const executeAction = vi.fn(async (ref: unknown, args: { reviewId?: string; artifactId?: string; allPages?: true }) => {
         switch (testkitTriageActionId(ref)) {
             case 'artifact.get': {
                 if (input.reviewFailure === 'refused') throw new PluginError({ code: 'permission_denied' });
@@ -75,9 +76,16 @@ function fixture(input: {
                     seq: 1, createdAt: 1, updatedAt: 2, revision: { headerVersion: 1, bodyVersion: 1 },
                 } });
             }
-            case 'reviews.comments.list':
-                return { items: (input.findingFolders ?? []).map((path, index) => ({ id: `finding-${index}`, reviewId: args.reviewId,
-                    ...(path === null ? {} : { workspace: { machineId: machine, path } }) })), cursor: null };
+            case 'reviews.comments.list': {
+                const firstPage = input.findingFolders ?? [];
+                const laterPage = input.laterFindingFolders ?? [];
+                const folders = args.allPages ? [...firstPage, ...laterPage] : firstPage;
+                return {
+                    items: folders.map((path, index) => ({ id: `finding-${index}`, reviewId: args.reviewId,
+                        ...(path === null ? {} : { workspace: { machineId: machine, path } }) })),
+                    cursor: !args.allPages && laterPage.length > 0 ? 'next-page' : null,
+                };
+            }
             case 'machines.list':
                 return { items: [{ serverId: home, machineId: machine, sessionStartEligible: input.sessionStartEligible ?? true }] };
             case 'projects.list':
@@ -168,6 +176,12 @@ describe('Review Fix placement', () => {
         const f = fixture({ directories: { 'review-b': undefined }, findingFolders: [null, '/repo-b'] });
         await startSingle(f);
         expect(f.openNewSession.mock.calls[0]?.[0].placement).toEqual(exactTarget('/repo-b'));
+    });
+
+    it('asks when a later page of findings names a different checkout', async () => {
+        const f = fixture({ directories: { 'review-b': undefined }, findingFolders: ['/repo-b'], laterFindingFolders: ['/repo-c'] });
+        await startSingle(f);
+        expect(f.openNewSession.mock.calls[0]?.[0].placement).toBeUndefined();
     });
 
     it('asks when the findings of one Review name different folders', async () => {
