@@ -10,7 +10,7 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/
 import { publishWorkflowActionIndexChangesBatchInTx } from '@/app/automations/automationActionIndex';
 import { markAccountProjectionChanges, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { mayAdmitReviewExternalGrantsInTx } from '@/app/reviews/reviewCreationPolicy';
-import { readRefusedTeamCredentialsInTx, type SessionAccessAuthentication, type TeamCredentialRefusal } from '@/app/session/access/sessionAccessAuthentication';
+import { readRefusedTeamCredentialsInTx, teamOperationAuthenticationFromSessionAccess, type SessionAccessAuthentication, type TeamCredentialRefusal } from '@/app/session/access/sessionAccessAuthentication';
 import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { isResourceAccessLevelIncrease, mayManageResourceGrants, projectResourceGrantRows, resourceGrantCallerTeams,
@@ -335,6 +335,7 @@ async function mayChangeFolderItemGrantsInTx(tx: Tx, input: FolderActor & Readon
         if (!await mayManageDeploymentTargetLinkGrantsForArtifactsInTx(tx, {
             actorAccountId: input.actorAccountId,
             artifactIds: deploymentLinkIds,
+            authentication: teamOperationAuthenticationFromSessionAccess(input.authentication),
         })) return false;
     }
     if (reviewItems.length > 0) {
