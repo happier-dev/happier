@@ -48,7 +48,7 @@ import { useManagedControllerScope } from './useManagedControllerScope';
 import { describeControllerPresence, managedFromField } from './managedFromField';
 import { buildManagedConfigurationReceipt, readDeclaredManagedBilling, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
 import { cloudComputerSizeText } from './managedSizePresentation';
-import { describeCloudComputerHours } from './cloudComputerPresentation';
+import { describeCloudComputerHours, describeCloudComputerSizeRefusal } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
 import { describePresetArchiveShareRecordFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -474,7 +474,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     if (!visibleCreation) return <MachinePresetDetail compact={layout?.mode !== 'split'} testID="machine-preset.detail" model={{
         name: visiblePreset.name, setup,
         mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.header} />,
-        description: cloudFunding ? archived ? undefined : t('machinePresets.purposePersonal', { what: t('common.machine') }) : t('machinePresets.setupOnlyPurpose'),
+        description: cloudFunding ? archived ? undefined : describeCloudComputerSizeRefusal(cloudComputerOffer.offer, cloudFunding)
+            ?? t('machinePresets.purposePersonal', { what: t('common.machine') }) : t('machinePresets.setupOnlyPurpose'),
         meta: [{ key: 'home', text: homeName }, { key: 'owner', text: visiblePreset.owner.kind === 'account' ? t('machinePresets.ownerPersonal') : ownerTitle }],
         audience,
         ...(cloudFunding ? { machines: madeMachines(<ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.row} />) } : {}),

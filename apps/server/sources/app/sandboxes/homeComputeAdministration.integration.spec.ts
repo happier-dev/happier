@@ -101,18 +101,24 @@ async function openHome() {
     return { web, owner, signIn, read, connect };
 }
 
-async function pressComputer({ owner }: Pick<Awaited<ReturnType<typeof openHome>>, 'owner'>, teamId?: string, size: HomeComputeSizeV1 = 'small') {
+async function saveComputerChoice({ owner }: Pick<Awaited<ReturnType<typeof openHome>>, 'owner'>, teamId?: string, size: HomeComputeSizeV1 = 'small') {
     const presetId = randomUUID();
     const saved = await owner.post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: owner.id },
         contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
         content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size, ...(teamId ? { teamId } : {}) } } }, recipients: [] });
     expect(saved.status, saved.text).toBe(200);
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
-    const requestId = randomUUID();
-    const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
-    const originalActionEnvelope = { v: 1 as const, requestId, input };
-    return await owner.post('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: false,
-        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
+    return async () => {
+        const requestId = randomUUID();
+        const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
+        const originalActionEnvelope = { v: 1 as const, requestId, input };
+        return await owner.post('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: false,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
+    };
+}
+
+async function pressComputer(...args: Parameters<typeof saveComputerChoice>) {
+    return await (await saveComputerChoice(...args))();
 }
 
 async function requestComputer(home: Parameters<typeof pressComputer>[0], teamId?: string, size?: HomeComputeSizeV1): Promise<string> {
@@ -1071,24 +1077,40 @@ it('uses a seated member Team provider through start, stop, wake and delete with
     const providerId = connected.body.providers[0].entry.id;
     for (const response of [connected, await call('get')]) expect(response.text.includes(teamKey)).toBe(false);
 
+    const pressSavedChoice = await saveComputerChoice({ owner: member }, team.id);
+    const policyOfferPath = `${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1}&sizePolicyRefusals=1`;
     const homePolicyPath = '/v1/home/compute/providers/set';
     const homeState = await home.read();
     const homeEntry = homeState.providers[0]!.entry;
-    expect(await home.owner.post(homePolicyPath, { expectedRevision: homeState.revision,
-        providers: [{ ...homeEntry, allowedSizes: ['standard'] }] })).toMatchObject({ status: 200 });
     const setTeamSizes = (expectedRevision: number, allowedSizes: string[]) => call('providers/set', {
         expectedRevision, includeProviderPolicy: true, providers: [{ ...connected.body.providers[0].entry, allowedSizes }],
     });
     const restrictedTeam = await setTeamSizes(connected.body.revision, ['large']);
     expect(restrictedTeam).toMatchObject({ status: 200, body: { providers: [{ entry: { allowedSizes: ['large'] } }] } });
+    const withFallback = await member.get(policyOfferPath);
+    expect(withFallback).toMatchObject({ status: 200, body: { sizes: expect.arrayContaining(['small']) } });
+    expect(withFallback.body.sizePolicyRefusals ?? []).not.toContainEqual(
+        expect.objectContaining({ teamId: team.id, size: 'small' }),
+    );
+    expect(await home.owner.post(homePolicyPath, { expectedRevision: homeState.revision,
+        providers: [{ ...homeEntry, allowedSizes: ['standard'] }] })).toMatchObject({ status: 200 });
     const restrictedOffer = await member.get(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1);
     expect(restrictedOffer.body.sizes).toEqual(['standard']);
     expect(restrictedOffer.body.sources).toContainEqual(expect.objectContaining({
         team: expect.objectContaining({ id: team.id }), directTeamProviderSizes: ['large'],
     }));
     const callsBeforeStart = home.web.calls.length;
-    expect(await pressComputer({ owner: member }, team.id)).toMatchObject({ status: 409, body: { code: 'team_compute_policy_excluded' } });
+    expect(await pressSavedChoice()).toMatchObject({ status: 409, body: { code: 'team_compute_policy_excluded' } });
     expect(home.web.calls).toHaveLength(callsBeforeStart);
+    expect(await db.hostedSandboxLease.count({ where: { accountId: member.id } })).toBe(0);
+    expect(restrictedOffer.body).not.toHaveProperty('sizePolicyRefusals');
+    expect(await member.get(policyOfferPath)).toMatchObject({ status: 200, body: { sizePolicyRefusals: expect.arrayContaining([
+        { size: 'small', teamId: team.id, code: 'team_compute_policy_excluded' },
+        { size: 'small', code: 'home_compute_policy_excluded' },
+    ]) } });
+    expect(((await guest.get(policyOfferPath)).body.sizePolicyRefusals ?? []).some(
+        (refusal: { teamId?: string }) => refusal.teamId === team.id,
+    )).toBe(false);
     expect(await setTeamSizes(restrictedTeam.body.revision, ['small'])).toMatchObject({ status: 200 });
     expect(await home.owner.post(homePolicyPath, { expectedRevision: (await home.read()).revision,
         providers: [{ ...homeEntry, allowedSizes: [] }] })).toMatchObject({ status: 200 });

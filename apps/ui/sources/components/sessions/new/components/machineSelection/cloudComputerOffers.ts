@@ -1,6 +1,6 @@
 import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
-import { cloudComputerFromTeamProvider, cloudComputerHoursUsedUp, cloudComputerPaidByTeamProviderOnly, formatCloudComputerHours, formatCloudComputerHoursReset, type CloudComputerFunding, type CloudComputerSource, type RunningCloudComputer } from '@/components/settings/machines/managed/cloudComputerPresentation';
+import { cloudComputerFromTeamProvider, cloudComputerHoursUsedUp, cloudComputerPaidByTeamProviderOnly, describeCloudComputerSizeRefusal, formatCloudComputerHours, formatCloudComputerHoursReset, type CloudComputerFunding, type CloudComputerSource, type RunningCloudComputer } from '@/components/settings/machines/managed/cloudComputerPresentation';
 import type { CloudComputerOffer } from '@/sync/api/machines/cloudComputerOfferApi';
 import { isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { t } from '@/text';
@@ -51,35 +51,40 @@ export function buildCloudComputerOffers(params: Readonly<{
 }>): readonly ManagedMachineSelectionOffer[] {
     const { homeId, homeName, offer } = params;
     if (!offer) return [];
+    const base = { homeId, kind: 'cloud' as const, provisionerKind: 'cloud' as const };
+    const mode = offer.encrypted ? 'e2ee' : 'plain';
+    const fundedPresets = params.presets.filter(isOpenedManagedMachinePresetV1).flatMap(preset => {
+        const { owner, archivedAt, funding } = preset;
+        return preset.homeId === homeId && owner.kind === 'account' && owner.accountId === params.accountId
+            && archivedAt === undefined && preset.contentEncryptionMode === mode && funding?.kind === 'home' && !preset.launch
+            && (params.poolPresetId === undefined || params.poolPresetId === preset.id)
+            ? [{ preset, funding, refusal: describeCloudComputerSizeRefusal(offer, funding) }] : [];
+    });
+    const refusedPresets: ManagedMachineSelectionOffer[] = fundedPresets.flatMap(({ preset, funding, refusal }) =>
+        refusal ? [{ ...base, ...params.partsFor?.(funding.size), title: preset.name,
+            id: managedMachineSelectionOptionId({ kind: 'preset', homeId, id: preset.id, revision: preset.revision }),
+            presetId: preset.id, disabled: true, unavailableText: refusal }] : []);
+    const poolPreset = params.poolPresetId === undefined ? undefined : fundedPresets[0];
+    if (params.poolPresetId !== undefined && (!poolPreset || poolPreset.refusal)) return refusedPresets;
     // The smallest offered size makes the hours last longest. A Team's own provider has sizes of its own.
     const sizeOf = (source: CloudComputerSource) => source.directTeamProviderSizes?.[0] ?? offer.sizes[0];
     const sources = offer.sources.filter(source => sizeOf(source) || source.directTeamProviderSizes?.length === 0);
-    if (sources.length === 0) return [];
-    const base = { homeId, kind: 'cloud' as const, provisionerKind: 'cloud' as const };
+    if (sources.length === 0) return refusedPresets;
     const countsHours = (source: CloudComputerSource) => source.availableMillicredits !== null && !cloudComputerPaidByTeamProviderOnly(source);
     const firstSize = sources.find(source => sizeOf(source));
     if (firstSize && offer.encrypted && offer.encryptedStartReady !== true) return [{ ...base, mark: params.partsFor?.(sizeOf(firstSize)!).mark, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
-        disabled: true, unavailableText: t('cloudComputers.encrypted', { home: homeName }) }];
+        disabled: true, unavailableText: t('cloudComputers.encrypted', { home: homeName }) }, ...refusedPresets];
     const only = sources.length === 1;
     const runningOn = (source: CloudComputerSource) => (params.running ?? []).filter(computer => computer.teamId === source.team?.id);
     // The operator and encrypted-start disclosure belong to the offer group.
     const note = [cloudComputerDisclosure({ home: homeName, encrypted: offer.encrypted, place: 'picker', several: !only }),
         ...(sources.some(countsHours) ? [t('cloudComputers.hoursNote')] : []),
         ...(sources.some(source => countsHours(source) && !cloudComputerHoursUsedUp(source) && runningOn(source).length > 0) ? [t('cloudComputers.heldWhileOn')] : [])].join(' ');
-    const mode = offer.encrypted ? 'e2ee' : 'plain';
-    const fundedPresets = params.presets.filter(isOpenedManagedMachinePresetV1).flatMap(preset => {
-        const { owner, archivedAt, funding } = preset;
-        return preset.homeId === homeId && owner.kind === 'account' && owner.accountId === params.accountId
-            && archivedAt === undefined && preset.contentEncryptionMode === mode && funding?.kind === 'home' && !preset.launch
-            ? [{ preset, funding }] : [];
-    });
-    const poolPreset = params.poolPresetId === undefined ? undefined
-        : fundedPresets.find(({ preset }) => preset.id === params.poolPresetId);
-    if (params.poolPresetId !== undefined && !poolPreset) return [];
     const offersSize = (source: CloudComputerSource, size: HomeComputeSizeV1) =>
         offer.sizes.includes(size) || source.directTeamProviderSizes?.includes(size);
     const ofProject = (source: CloudComputerSource) => source.team !== undefined && source.team.id === params.projectTeamId;
-    return [...sources.filter(ofProject), ...sources.filter(source => !ofProject(source))].flatMap((source): readonly ManagedMachineSelectionOffer[] => {
+    const availableSources = [...sources.filter(ofProject), ...sources.filter(source => !ofProject(source))];
+    const sourceRows = availableSources.flatMap((source): readonly ManagedMachineSelectionOffer[] => {
         const size = sizeOf(source);
         const title = source.team && (!only || !cloudComputerFromTeamProvider(source))
             ? cloudComputerName(source) : t('managedMachines.receipt.newCloudComputer');
@@ -92,7 +97,7 @@ export function buildCloudComputerOffers(params: Readonly<{
         };
         if (!size) return [{ ...base, id, title, sectionNote: note, disabled: true, unavailableText: hoursUnavailable() }, ...stop()];
         const funding: CloudComputerFunding = { kind: 'home', size, ...(source.team ? { teamId: source.team.id } : {}) };
-        const forSource = fundedPresets.filter(candidate => candidate.funding.teamId === funding.teamId);
+        const forSource = fundedPresets.filter(candidate => !candidate.refusal && candidate.funding.teamId === funding.teamId);
         const defaultPreset = forSource.find(candidate => candidate.funding.size === size
             && !candidate.preset.setup && !candidate.preset.preparation && !candidate.preset.projectFiles)?.preset ?? null;
         const row = (choice: CloudComputerFunding, preset: OpenedManagedMachinePresetV1 | null, title: string, named = false): ManagedMachineSelectionOffer => {
@@ -124,4 +129,5 @@ export function buildCloudComputerOffers(params: Readonly<{
             ? [row(choice, preset, preset.name, true)] : []) : [];
         return [standard, ...authored, ...(standard.disabled || authored.some(option => option.disabled) ? stop() : [])];
     });
+    return [...sourceRows, ...refusedPresets];
 }

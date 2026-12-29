@@ -1258,6 +1258,24 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('explains why a saved Team-funded cloud size cannot be started', async () => {
+    const serverId = await seed();
+    const teamId = 'team-funding';
+    const cloud = createPlainManagedMachinePresetFixture({ id: preset.id, homeId: preset.homeId, revision: 1, name: 'Saved small computer',
+      owner: { kind: 'account', accountId: 'owner' }, funding: { kind: 'home', size: 'small', teamId } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: cloud } });
+    harness.answer(serverId, 'GET /v1/machines/managed/cloud-computers', { body: {
+      sizes: [], sources: [],
+      sizePolicyRefusals: [{ size: 'small', teamId, code: 'team_compute_policy_excluded' }],
+    } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={cloud.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.tree.findByType(MachinePresetDetail).props.model.description)
+        .toBe(t('session.startFailure.cause.team_compute_policy_excluded')));
+      expect(screen.tree.findByType(MachinePresetDetail).props.model.onCreateOne).toBeUndefined();
+    } finally { await screen.unmount(); }
+  });
+
   it('edits an encrypted cloud computer Setup and preserves funding and saved machine policy', async () => {
     const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
     const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');

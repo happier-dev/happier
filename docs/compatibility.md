@@ -298,6 +298,13 @@ fields. A provider update that omits `allowedSizes` preserves the saved selectio
 An explicit list may retain a saved size that the provider no longer offers. An
 empty list clears the restriction. Older Homes reject the new request fields.
 
+For saved cloud presets, the App requests `sizePolicyRefusals=1` on the direct
+cloud offer. The Home projects the existing size-policy refusal codes by size
+and payer. A provider that can offer the size under its policy prevents a size
+refusal for that funding choice. The preset page and picker use the same
+refusal. Older Homes ignore the query flag, and requests without the flag keep
+the original strict response shape. Start admission still checks current policy.
+
 For `machines.pools.resolve`, current Apps ask for precise refusal codes with
 `Accept: application/json; happier-pool-refusals=1`. For other callers, the same
 unavailable reply uses `acquisition_disabled` for a Home or Team size refusal.

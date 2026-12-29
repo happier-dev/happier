@@ -117,6 +117,22 @@ describe('cloud computer offers', () => {
         expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small', teamId: 'north' }, north1, undefined);
     });
 
+    it.each([false, true])('shows a saved size refused by Team policy without allowing it to start (offers remain: %s)', otherSizes => {
+        const onChoose = vi.fn();
+        const team = { ...acme, directTeamProviderSizes: ['standard' as const] };
+        const saved = preset('Saved small computer', { kind: 'home', size: 'small', teamId: team.team.id });
+        const policy = { sizePolicyRefusals: [{ size: 'small' as const, teamId: team.team.id, code: 'team_compute_policy_excluded' as const }] };
+        const sources = otherSizes ? [team] : [];
+        const options = build(sources, { onChoose, presets: [saved],
+            offer: { sizes: [], sources, encrypted: false, ...policy } });
+        const unavailable = options.filter(option => option.presetId === saved.id);
+        expect(unavailable).toMatchObject([{ title: saved.name, disabled: true,
+            unavailableText: t('session.startFailure.cause.team_compute_policy_excluded') }]);
+        expect(unavailable[0]?.onSelect).toBeUndefined();
+        if (otherSizes) options.find(option => !option.disabled)?.onSelect?.();
+        expect(onChoose.mock.calls).toEqual(otherSizes ? [[{ kind: 'home', size: 'standard', teamId: team.team.id }, null, undefined]] : []);
+    });
+
     it('passes through the selected size and payer when the Home offers encrypted starts', () => {
         const onChoose = vi.fn();
         const [option] = build([own], { onChoose,

@@ -72,6 +72,12 @@ const millicredits = () => z.nullable(z.int().check(z.nonnegative()));
 /** The cloud computers this Home provides, and what a person has to pay for one; no sources when there are none. The start decides, also whether their Account can have one. */
 export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
   sizes: z.array(HomeComputeSizeV1Schema),
+  /** Size policy refusals for this Account's funding choices. Only sent when requested. */
+  sizePolicyRefusals: z.optional(z.array(z.strictObject({
+    size: HomeComputeSizeV1Schema,
+    teamId: z.optional(z.string()),
+    code: z.enum(['home_compute_policy_excluded', 'team_compute_policy_excluded']),
+  }))),
   /** Funding for the requester's selected existing computer, when it has a Team payer. */
   existingTeamFunding: z.optional(z.enum(['provider', 'usedUp', 'gone'])),
   /** A paused Home provider blocks this computer's Start. Only sent when requested. */

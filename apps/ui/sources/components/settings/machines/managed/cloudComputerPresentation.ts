@@ -3,6 +3,7 @@ import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machin
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { ManagedAsleepHours } from '@/sync/domains/pending/managedWakeProjection';
 import type { ManagedReceiptFact } from './managedMachineDisplay';
@@ -46,6 +47,12 @@ export function cloudComputerSizeFacts(size: HomeComputeSizeV1): Readonly<{ cpuC
 /** The source a computer's hours come from: its Team's, or the person's own. `null`: those hours are not theirs any more. */
 export function findCloudComputerSource(offer: CloudComputerOfferV1, funding: Readonly<{ teamId?: string }>): CloudComputerSource | null {
     return offer.sources.find(source => source.team?.id === funding.teamId) ?? null;
+}
+
+/** Explain the Home's decision for the saved size and its exact payer. */
+export function describeCloudComputerSizeRefusal(offer: CloudComputerOfferV1 | null, funding: CloudComputerFunding): string | null {
+    const refusal = offer?.sizePolicyRefusals?.find(({ size, teamId }) => size === funding.size && teamId === funding.teamId);
+    return refusal ? describeManagedAcquisitionRefusal(refusal.code) : null;
 }
 
 /** Why the hours that pay for this computer can't start it; `null` when they can, or until the Home has answered. */

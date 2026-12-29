@@ -14,12 +14,12 @@ const NO_OFFER: CloudComputerOffer = Object.freeze({ sizes: [], sources: [], enc
 export async function fetchCloudComputerOffer(scope: ServerAccountScope, signal?: AbortSignal, existingManagedId?: string): Promise<CloudComputerOffer> {
     return runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: serverFetch, ...(signal ? { signal } : {}) }, async authority => {
         const path = existingManagedId ? `${DIRECT_CLOUD_COMPUTER_START_OFFER_PATH_V1}&existingManagedId=${encodeURIComponent(existingManagedId)}&existingStartRefusal=1`
-            : DIRECT_CLOUD_COMPUTER_START_OFFER_PATH_V1;
+            : `${DIRECT_CLOUD_COMPUTER_START_OFFER_PATH_V1}&sizePolicyRefusals=1`;
         const response = await authority.request(path, { method: 'GET', signal });
         if (response.status === 404) return NO_OFFER;
         if (!response.ok) throw new Error(`${DIRECT_CLOUD_COMPUTER_START_OFFER_PATH_V1} answered ${response.status}`);
         const offer = CloudComputerOfferV1Schema.parse(await response.json());
-        if (offer.sources.length === 0) return { ...offer, encrypted: false };
+        if (offer.sources.length === 0 && !offer.sizePolicyRefusals?.length) return { ...offer, encrypted: false };
         const { mode } = await fetchAccountEncryptionMode(authority.context.credentials ?? { token: authority.context.token },
             { request: authority.request, ...(authority.readTransport ? { readTransport: authority.readTransport } : {}), ...(signal ? { signal } : {}) });
         return { ...offer, encrypted: mode !== 'plain' };
