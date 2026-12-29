@@ -58,6 +58,8 @@ import { GlyphSurface, type GlyphSurfaceProps } from '@/components/atmosphere/gl
 import { HomeCompletedBots } from './HomeCompletedBots';
 import { HomeBotFaces } from './HomeBotFaces';
 import { VoiceBriefButton } from '@/components/voice/brief/VoiceBriefButton';
+import { executeVoiceBriefOperation } from '@/components/voice/brief/voiceBriefActionRuntime';
+import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { HOME_HUB_COMPOSER_SECTION_ID } from './HomeHubSectionList';
 import { setHomeArrivalMotionPending } from './homeArrival';
 import { atmosphereStageStore } from '@/components/atmosphere/atmosphereStage';
@@ -1023,6 +1025,38 @@ describe('HomeHub', () => {
         // The composer leads Home by default, so it stands in the hero under the greeting, once.
         await vi.waitFor(() => expect(shownSections(leading.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']));
         expect(holdsText(hero!, 'section:start')).toBe(true);
+    });
+
+    it.each(['hero', 'brief'] as const)('keeps list moves aligned with the saved order with the %s open', async omitted => {
+        widgets.projection = widgetProjectionOf([{ pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app' }],
+            { 'acme.ci': widgetInstalledPackage('acme.ci', 'CI') });
+        const copy = (id: string): WidgetInstanceV1 => ({ v: 1, id, definition: { kind: 'installed', surface: { pluginId: 'acme.ci', localId: 'checks' } }, bindings: {} });
+        const first = copy('first-card'), last = copy('last-card');
+        const [leading, following] = omitted === 'hero' ? ['start', 'attention'] : ['attention', 'start'];
+        settings.layout = { order: [leading, first.id, following, 'setup', 'automations', 'reviews', last.id], hidden: [],
+            items: [first, last].map(instance => ({ kind: 'widget', instance, frameStyle: 'card' })) };
+        const screen = await renderHome(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                return Response.json(buildServerFeaturesResponse({ voiceEnabled: true }));
+            }
+            return artifact.request(url, init);
+        });
+        if (omitted === 'brief') {
+            await vi.waitFor(() => expect(screen.findByTestId('home-brief-me')).toBeTruthy());
+            await act(async () => { expect(executeVoiceBriefOperation('request').ok).toBe(true); });
+            await vi.waitFor(() => expect(shownSections(screen.getTextContent())).not.toContain('attention'));
+        } else {
+            expect(holdsText(screen.findByTestId('home-hero')!, 'section:start')).toBe(true);
+        }
+        await lay(screen, { [first.id]: 300, [last.id]: 550 });
+        const entriesFor = (id: string) => openEntries(screen.findAllByType(ItemRowActions)
+            .find(node => node.props.overflowTriggerTestID === `home-hub.${id}.menuTrigger`)!);
+        expect(entriesFor(last.id).some((entry: { id: string }) => entry.id === 'moveDown')).toBe(false);
+        const move = entriesFor(first.id).find((entry: { id: string }) => entry.id === 'moveUp');
+        expect(move).toBeDefined();
+        await act(async () => move.onPress());
+        await vi.waitFor(() => expect(artifact.layout().order.slice(0, 2)).toEqual([first.id, leading]));
     });
 
     it('keeps the Home look panel open after None, so Planet can be chosen again', async () => {

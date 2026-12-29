@@ -775,6 +775,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const composerSuggestions = heroActive || firstRun ? atmosphereSuggestions : 'tiles' as const;
     // A hero measurement only reaches the section list when it changes below-hero admission.
     const sectionList = React.useMemo(() => {
+        const savedIndices = new Map(layout.sections.map((section, index) => [section.id, index]));
         const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, machineStopped, noSessionsYet, tracker: widgetViewport, widgetDrag,
             customizing: customizeOpen, showGrips: customizeOpen, groupOperations, childTitle, groupNames, movementSourceItem: movement.sourceItem, homeSurface: surface };
         return (
@@ -785,14 +786,15 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
                 // With no machine yet, where agents will run is the one question: Machines leads the cards (58d AF1).
                 leadCardId={firstRunLeadId}
                 renderSection={(section, index, placement) => {
+                    const savedIndex = savedIndices.get(section.id) ?? index;
                     if (section.kind === 'builtin') {
                         if (!showBelowHeroSections && (section.id === HOME_HUB_SETUP_SECTION_ID || section.id === HOME_HUB_ATTENTION_SECTION_ID)) return null;
-                        return <HubSectionSlot key={section.id} section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
+                        return <HubSectionSlot key={section.id} section={section} index={savedIndex} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
                     }
                     return (
                         // Ungroup fans its widgets out to their own cards; Group with merges cards into one.
                         <WidgetGroupMembershipArrivalView key={section.id} arrival={arrivals.get(section.id)} style={styles.card}>
-                            <HubSectionSlot section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
+                            <HubSectionSlot section={section} index={savedIndex} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
                         </WidgetGroupMembershipArrivalView>
                     );
                 }}
