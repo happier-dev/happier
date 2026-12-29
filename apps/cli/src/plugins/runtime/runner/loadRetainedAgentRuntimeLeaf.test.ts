@@ -1091,6 +1091,18 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
           'src/agent/usage/nativeAccounting.ts',
         ];
         expect(historyReaders.filter(reader => cache[join(root, ...reader.split('/'))])).toEqual([]);
+
+        // The real retained runner must carry the activation's terminal codec. The
+        // host returns unsupported before writing a PNG if this policy is absent.
+        const policy = await leaf.catalogEntry?.getTerminalPromptSubmitVerificationPolicy?.();
+        const stagedPath = join(happyHomeDir, 'prompt.png');
+        expect(policy?.imageStaging?.formatPaths([stagedPath])).toBe(
+          `"${stagedPath}"`,
+        );
+        expect(policy?.shouldVerifyAfterSubmit('Describe this picture')).toBe(true);
+
+        await leaf.dispose();
+        await expect(leaf.catalogEntry?.getTerminalPromptSubmitVerificationPolicy?.()).resolves.toBeNull();
       } finally {
         await leaf.dispose();
       }

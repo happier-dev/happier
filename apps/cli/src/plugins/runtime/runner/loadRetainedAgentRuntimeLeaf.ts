@@ -29,7 +29,7 @@ import {
 import { loadVerifiedPluginModule, resolvePluginModuleLoadMode, type PluginModuleNamespace } from '../loadPluginModule';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { projectManifestAgentContribution } from '../../projection/registry/projectManifestAgentContribution';
-import { projectAgentConnectedAccountLaunchCatalogEntry, projectAgentExperimentalVendorResumeSupportCatalogEntry, projectAgentProviderCliAttachCatalogEntry, projectAgentRuntimeInputCapacityCatalogEntry } from '../../projection/registry/agentCatalogEntryHooks';
+import { projectAgentConnectedAccountLaunchCatalogEntry, projectAgentExperimentalVendorResumeSupportCatalogEntry, projectAgentProviderCliAttachCatalogEntry, projectAgentRuntimeInputCapacityCatalogEntry, projectAgentTerminalPromptSubmitVerificationCatalogEntry } from '../../projection/registry/agentCatalogEntryHooks';
 import { resolveAgentPluginSettingsFromService } from '../agentPluginSettings';
 import { activateContributionModule } from '../lifecycle/activation/activateContributionModule';
 import { resolvePluginAuthorStagingModule } from '../../authoring/sourceModule';
@@ -276,6 +276,13 @@ async function projectRetainedAgentCatalogEntry(input: Readonly<{
                     return spec;
                 },
             } : {}),
+            ...(attested.declaredAgent.capabilities.surfaces?.includes('terminal') ? {
+                getTerminalPromptSubmitVerificationPolicy: async () => {
+                    const catalog = await acquire();
+                    const policy = await catalog?.catalogEntry?.getTerminalPromptSubmitVerificationPolicy?.();
+                    return disposed ? null : policy ?? null;
+                },
+            } : {}),
             getConnectedServiceStateSharingDescriptor: async () => {
                 const catalog = await acquire();
                 const descriptor = await catalog?.catalogEntry?.getConnectedServiceStateSharingDescriptor?.();
@@ -394,6 +401,11 @@ async function acquireRetainedAgentCatalogEntry(input: Readonly<{
                 ...(registration.value.vendorResumeSupport
                     ? projectAgentExperimentalVendorResumeSupportCatalogEntry({
                         vendorResumeSupport: registration.value.vendorResumeSupport,
+                        isCurrent: input.isCurrent,
+                    }) : {}),
+                ...(registration.value.terminalPromptSubmitVerification
+                    ? projectAgentTerminalPromptSubmitVerificationCatalogEntry({
+                        terminalPromptSubmitVerification: registration.value.terminalPromptSubmitVerification,
                         isCurrent: input.isCurrent,
                     }) : {}),
                 ...(registration.value.preflightSessionControls

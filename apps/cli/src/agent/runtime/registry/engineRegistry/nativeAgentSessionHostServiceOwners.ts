@@ -475,9 +475,9 @@ export function createNativeAgentSessionHostServiceOwners(params: Readonly<{
             return catalog.kind === 'available' ? catalog.tools : Object.freeze([]);
         },
     });
-    const catalogEntry = params.runtimeRegistry?.contributes.catalogEntriesById[
-        params.agent.id
-    ];
+    const catalogEntry = params.runtimeRegistry
+        ? params.runtimeRegistry.contributes.catalogEntriesById[params.agent.id]
+        : params.agent.catalogEntry;
     const terminalHost = declaresTerminalSurface(params.agent)
         && authority.capabilities.has('terminalHost')
         ? createDefaultPluginTerminalHostService({

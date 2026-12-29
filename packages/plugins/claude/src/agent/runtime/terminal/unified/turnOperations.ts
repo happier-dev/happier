@@ -615,7 +615,7 @@ export type ClaudeUnifiedPromptDeliveryIdentity = Readonly<{
 
 export type ClaudeUnifiedPromptDeliveryOutcome = ClaudeUnifiedPromptDeliveryIdentity & Readonly<{
   type: 'custody_observed' | 'provider_accepted' | 'rejected_before_write' | 'possible_write';
-  code?: 'host_retired_before_dispatch' | 'invalid_prompt_text';
+  code?: 'host_retired_before_dispatch' | 'invalid_prompt_text' | 'unsupported_action';
   retryable?: boolean;
   reason?: string;
   error?: unknown;
@@ -1967,6 +1967,15 @@ export function createClaudeUnifiedTerminalTurnOperations(
     },
     onPromptTerminallyRejectedBeforeProvider: async (input, result, rejection) => {
       try {
+        if (result.reason === 'unsupported' && result.phase === 'before_write' && result.duplicateRisk === 'none') {
+          onPromptDeliveryOutcomeHandler?.({
+            type: 'rejected_before_write',
+            ...buildPromptDeliveryIdentity(input),
+            code: 'unsupported_action',
+            retryable: false,
+          });
+          return;
+        }
         if (result.reason === 'invalid_prompt_text' || result.reason === 'pane_dead') {
           onPromptDeliveryOutcomeHandler?.({
             type: 'rejected_before_write',

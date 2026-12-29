@@ -3921,6 +3921,58 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
 
   });
 
+  it('terminalizes unsupported PNG delivery with its seq before provider custody', async () => {
+    const terminalHost = createTerminalHostFixture();
+    vi.mocked(terminalHost.service.injectUserPrompt).mockImplementation(async () => ({
+      status: 'failed',
+      reason: 'unsupported',
+      phase: 'before_write',
+      recoverable: false,
+      duplicateRisk: 'none',
+      observedAt: 1_200,
+      hostKind: 'zellij',
+      hostSessionName: 'happier-claude-happy-session-invalid',
+    } as never));
+    const events = createEventsFixture();
+    const ctx = createPluginContextFixture(terminalHost.service, events.service);
+    const envelope = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+      ctx,
+      directory: '/tmp/claude-project',
+      happierSessionId: 'happy-session-invalid',
+      hostPreference: 'zellij',
+      launchEnv: {},
+      permissionMode: 'default',
+    }));
+    const runtime = envelope.operations;
+    const terminallyRejected: ClaudeUnifiedPromptDeliveryOutcome[] = [];
+    const nativeRuntime = envelope.nativeRuntime as unknown as Pick<ClaudeUnifiedTerminalNativeRuntime, 'setOnPromptDeliveryOutcome'>;
+    nativeRuntime.setOnPromptDeliveryOutcome((outcome) => terminallyRejected.push(outcome));
+
+    try {
+      runtime.beginTurnLifecycle();
+      await runtime.sendTurnPrompt('image prompt', {
+        localId: 'png-prompt',
+        userMessageSeq: 19,
+        terminalImages: [{
+          mimeType: 'image/png',
+          base64: 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAeklEQVR4nO3PUQkAIBTAwFfIkuY0jCH8OITBAtxm7fN1wwUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWPHYBJ3KxaT1WEjsAAAAASUVORK5CYII=',
+        }],
+      });
+
+      expect(terminallyRejected).toEqual([{
+        type: 'rejected_before_write', code: 'unsupported_action', retryable: false,
+        localIds: ['png-prompt'], userMessageSeq: 19, userMessageSeqs: [19],
+      }]);
+      await expect(runtime.waitForTurnCompletion()).rejects.toMatchObject({
+        code: 'claude_unified_terminal_injection_failed',
+        failureState: 'failed_terminal',
+      });
+    } finally {
+      await runtime.resetOrDisposeRuntime().catch(() => undefined);
+    }
+
+  });
+
   it.each([false, true])('settles terminal failure independently of held account-usage delivery (sidechain=%s)', async sidechain => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
