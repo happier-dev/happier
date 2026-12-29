@@ -2348,8 +2348,12 @@ Credentials so the connection can be updated. A Pages Git response that reports 
 missing GitHub installation opens the provider’s Git grant instead.
 Before Create, the existing Cloudflare inspect Actions accept a source-choice
 draft and return `preparedNative.reviewNotice` without discovering or creating a
-provider resource. Inspect, Create and Prepare use one plugin-owned notice
-builder for the chosen target and source method.
+provider resource. For a new Pages Git project, Inspect also returns
+`preparedNative.repositoryAccessUnobservable` with the Cloudflare grant URL.
+Setup shows it as a notice and allows Create to proceed. If the reviewed Create
+receives Cloudflare error `8000011`, it reports `needsGitAccess` with the grant
+URL and no project is created. Inspect, Create and Prepare use one plugin-owned
+notice builder for the chosen target and source method.
 Workers creation supports upload and Git integration with hosted GitHub and GitLab.
 Choose the repository, production branch, forge repository ID, forge account or
 group ID, and Cloudflare build-token UUID in the Create form. Review explains

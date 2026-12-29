@@ -275,7 +275,7 @@ export const deploymentPlatformLinkTranslations = {
     needsGit: ({ platform }) => `${platform} can’t see your repository yet`,
     needsGitBody: 'Give it access, then check again.',
     repositoryAccessUnobservable: ({ platform }) => `Can’t verify ${platform} repository access before Create`,
-    repositoryAccessUnobservableBody: ({ platform }) => `${platform} only exposes the Git connection after a Pages project exists. Give access and create the project there, then link it here. To create a project here, choose Upload.`,
+    repositoryAccessUnobservableBody: ({ platform }) => `${platform} shows Git access after the Pages project exists. You can give access now or continue with Create.`,
     repositoryRequired: 'This Source needs a repository',
     repositoryRequiredBody: 'Connect a repository to this Source, then check again.',
     grant: 'Give access',

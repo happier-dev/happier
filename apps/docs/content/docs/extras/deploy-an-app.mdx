@@ -156,17 +156,17 @@ Folder uploads go to Production. Branches, push triggers, pull request previews,
 and commit links require a repository. You can still roll back to an earlier
 deployment when the platform offers rollback.
 
+## Create a Cloudflare Pages project from a repository
+
+In unreleased 0.3 development, choose **Cloudflare Pages** and **Git integration**
+to create a project from a GitHub or GitLab repository. Cloudflare shows repository
+access after the project exists. Use **Give access** in Setup if you need to
+authorize Cloudflare, or continue to **Create**. If Cloudflare reports missing
+GitHub access, no project is created. Follow **Give access** and try **Create** again.
+
 ## Upload a site to Cloudflare Pages
 
-In unreleased 0.3 development, Setup can check the Git connection once a Pages
-project exists. For Git integration, choose **Give access** in Setup to open
-[Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages).
-In Cloudflare, choose **Create application**, **Continue to Pages**, then
-**Import an existing Git repository**. Authorize GitHub or GitLab and create
-the project. Return to Happier and link the existing Pages project.
-
-To create the project in Happier, choose **Cloudflare Pages** and **Upload**. When creating a Pages project in
-Setup, check **Output folder** before continuing. Happier can suggest a folder
+For **Upload**, check **Output folder** before continuing. Happier can suggest a folder
 when it finds a single folder containing an `index.html`. If Setup needs a
 folder, enter the path relative to the source root, such as `site`.
 

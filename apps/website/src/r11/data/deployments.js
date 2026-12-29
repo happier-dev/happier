@@ -497,7 +497,7 @@ export default {
         ],
         [
           'Can I switch a Cloudflare Pages project between direct upload and Git integration later?',
-          'No, Cloudflare Pages source choice is permanent at creation. Happier surfaces this upfront during setup so you pick the right mode once.',
+          'No. Cloudflare Pages keeps the source mode a project was created with. Happier shows the choice before you create it, and creates the project from a repository or an upload.',
         ],
       ],
     },

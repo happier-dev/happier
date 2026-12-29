@@ -1604,7 +1604,7 @@ const deploymentPlatformLinkTranslations = {
     needsGit: ({ platform }) => `${platform} ainda não vê o seu repositório`,
     needsGitBody: 'Dê-lhe acesso e verifique novamente.',
     repositoryAccessUnobservable: ({ platform }) => `Não é possível verificar o acesso de ${platform} ao repositório antes da criação`,
-    repositoryAccessUnobservableBody: ({ platform }) => `${platform} só mostra a conexão com o Git depois que o projeto do Pages é criado. Conceda acesso e crie o projeto na plataforma. Depois, vincule-o aqui. Para criar um projeto aqui, escolha Enviar.`,
+    repositoryAccessUnobservableBody: ({ platform }) => `${platform} só mostra a conexão com o Git depois que o projeto do Pages é criado. Você pode conceder acesso agora ou continuar com a criação.`,
     repositoryRequired: 'Esta origem precisa de um repositório',
     repositoryRequiredBody: 'Conecte um repositório a esta origem e verifique novamente.',
     grant: 'Dar acesso',

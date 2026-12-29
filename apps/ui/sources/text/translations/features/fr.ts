@@ -1623,7 +1623,7 @@ const deploymentPlatformLinkTranslations = {
     needsGit: ({ platform }) => `${platform} ne voit pas encore votre dépôt`,
     needsGitBody: 'Donnez-lui l’accès, puis vérifiez à nouveau.',
     repositoryAccessUnobservable: ({ platform }) => `L’accès de ${platform} au dépôt ne peut pas être vérifié avant la création`,
-    repositoryAccessUnobservableBody: ({ platform }) => `${platform} affiche la connexion Git une fois le projet Pages créé. Accordez l’accès et créez le projet sur la plateforme, puis associez-le ici. Pour créer un projet ici, choisissez Téléverser.`,
+    repositoryAccessUnobservableBody: ({ platform }) => `${platform} affiche la connexion Git une fois le projet Pages créé. Vous pouvez accorder l’accès maintenant ou poursuivre la création.`,
     repositoryRequired: 'Cette source nécessite un dépôt',
     repositoryRequiredBody: 'Connectez un dépôt à cette source, puis vérifiez à nouveau.',
     grant: 'Donner l’accès',

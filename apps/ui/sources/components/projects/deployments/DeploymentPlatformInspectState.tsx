@@ -10,12 +10,14 @@ import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import type { PlatformInspectOutcome } from './platformTargetLink';
 
 /** The sheet presents the plugin's settled inspection; it never decides prerequisites. */
-export function DeploymentPlatformInspectState({ platform, outcome, refusal, onOpenRecovery, saved, checkAgain }: Readonly<{
+export function DeploymentPlatformInspectState({ platform, outcome, refusal, repositoryAccessGrantUrl, onOpenRecovery, saved, checkAgain }: Readonly<{
   /** The platform's name: Git access is granted to its own Git app, so the line names it (R3 D5). */
   platform: string;
   outcome: PlatformInspectOutcome | null;
   /** Create can need Git access before any provider resource exists. */
   refusal?: Readonly<{ code: string; details?: unknown }>;
+  /** Optional grant link from draft Inspect when access cannot be observed yet. */
+  repositoryAccessGrantUrl?: string;
   /** Opens a refusal's next step through the page's one recovery router. */
   onOpenRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
   /** After Create saved the Environment: what exists, by its name ("Staging is saved."), said after the way on (R4 D4). */
@@ -23,21 +25,14 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, onO
   checkAgain?: SurfaceStateAction;
 }>) {
   const inspectRefusal = outcome?.kind === 'refused' ? { code: outcome.code, details: outcome.failure?.details } : null;
-  const unobservable = [refusal, inspectRefusal].find(failure => failure?.code === 'repository_access_unobservable');
   const gitRefusal = [inspectRefusal, refusal].find(failure => failure?.code === 'needsGitAccess');
-  const grantDetails = (unobservable ?? gitRefusal)?.details;
+  const grantDetails = gitRefusal?.details;
   const grantUrl = isRecord(grantDetails) && typeof grantDetails.grantUrl === 'string' ? grantDetails.grantUrl
-    : outcome?.kind === 'needsGitAccess' ? outcome.grantUrl : null;
+    : outcome?.kind === 'needsGitAccess' ? outcome.grantUrl : repositoryAccessGrantUrl;
   const grantAction = grantUrl ? {
     label: t('projects.deployments.platformLink.grant'),
     onPress: () => { void openExternalUrl(grantUrl); },
   } : undefined;
-  if (unobservable) return (
-    <SurfaceStateCard testID="project-deployments.platform.repositoryAccessUnobservable" size="line" kind="unavailable"
-      title={t('projects.deployments.platformLink.repositoryAccessUnobservable', { platform })}
-      reason={t('projects.deployments.platformLink.repositoryAccessUnobservableBody', { platform })}
-      diagnosticCode={unobservable.code} action={grantAction} />
-  );
   if (outcome?.kind === 'ready') return (
     <SurfaceStateCard testID="project-deployments.platform.ready" size="line" kind="success"
       title={t('projects.deployments.platformLink.ready')} />
@@ -48,6 +43,12 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, onO
       reason={[t('projects.deployments.platformLink.needsGitBody'), saved].filter(Boolean).join(' ')}
       secondaryAction={checkAgain}
       diagnosticCode={gitRefusal?.code} action={grantAction} />
+  );
+  if (repositoryAccessGrantUrl) return (
+    <SurfaceStateCard testID="project-deployments.platform.repositoryAccessUnobservable" size="line" kind="warning"
+      title={t('projects.deployments.platformLink.repositoryAccessUnobservable', { platform })}
+      reason={t('projects.deployments.platformLink.repositoryAccessUnobservableBody', { platform })}
+      action={grantAction} />
   );
   const refusedDetails = outcome?.kind === 'refused' ? outcome.failure?.details : undefined;
   if (outcome?.kind === 'refused' && isRecord(refusedDetails)

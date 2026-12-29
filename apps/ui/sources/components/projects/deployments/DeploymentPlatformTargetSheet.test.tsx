@@ -1725,7 +1725,8 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
     }
     const { View } = await import('react-native');
     const screen = await renderScreen(<DeploymentPlatformTargetEditor name="Site"
-      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main' }}
+      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main',
+        ...(pagesGit ? { id: 'existing-environment', revision: 1 } : {}) }}
       ownerAccountId={accountId} lifetime={context.accountLifetime} initialTargetKey={qualified(target.id)}
       actions={{ ...createDeploymentActions(context.accountLifetime, projectSourceId), inspectPlatformTarget }}
       {...(card ? { sourceMethod: settings ? 'gitIntegration' as const : 'upload' as const, presentation: 'card' as const,
@@ -1733,15 +1734,15 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
           <View testID="regular-setup">{content}</View><View testID="more-settings">{moreSettings}</View>
         </>,
       } : {})}
-      onPrepared={prepared} onClose={() => {}} onApproval={() => {}} />);
+      {...(pagesGit ? {} : { onPrepared: prepared })} onClose={() => {}} onApproval={() => {}} />);
     await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
     await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account }, null));
     if (card) {
       // The account has no Worker to pick, so Setup's card opens on New by itself (R3 D8); nothing to press.
     } else {
-      const mode = screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
-      if (!mode) throw new Error('Expected the provider creation mode');
-      await act(async () => mode.props.onChange('create'));
+      const mode = () => screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
+      await waitForHomeGovernance(() => expect(mode()).toBeDefined());
+      await act(async () => mode()!.props.onChange('create'));
     }
     if (card) {
       // Setup's card draws the new name as one field holding the mark, the name and its New badge.
@@ -1782,13 +1783,21 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
       await waitForHomeGovernance(() => expect(choice()).toBeDefined());
       await act(async () => choice()!.props.onPatch({ ...choice()!.props.input, sourceMethod: 'gitIntegration' }));
       await waitForHomeGovernance(() => {
-        const card = screen.root.findAllByType(SurfaceStateCard)
-          .find(node => node.props.diagnosticCode === 'repository_access_unobservable');
-        expect(card?.props.action?.label).toBe('Give access');
-        expect(card?.props.secondaryAction).toBeUndefined();
+        expect(screen.findByTestId('project-deployments.platform.create')?.props.disabled).toBe(false);
+        const notice = screen.root.findAllByType(SurfaceStateCard)
+          .find(node => node.props.testID === 'project-deployments.platform.repositoryAccessUnobservable');
+        expect(notice?.props.kind).toBe('warning');
+        expect(notice?.props.action?.label).toBe('Give access');
       });
-      expect(prepared).toHaveBeenLastCalledWith(null);
-      await act(async () => choice()!.props.onPatch({ ...choice()!.props.input, sourceMethod: 'upload' }));
+      const notice = screen.root.findAllByType(SurfaceStateCard)
+        .find(node => node.props.testID === 'project-deployments.platform.repositoryAccessUnobservable');
+      const browserOpen = vi.fn();
+      vi.stubGlobal('open', browserOpen);
+      await act(async () => { await surfaceAction(notice).onPress(); });
+      await waitForHomeGovernance(() => expect(browserOpen.mock.calls.map(call => call[0]))
+        .toEqual(['https://dash.cloudflare.com/?to=/:account/workers-and-pages']));
+      await screen.unmount();
+      return;
     }
     if (provider === 'pages') {
       const outputFolder = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'outputDirectory');
@@ -1838,7 +1847,7 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
       await waitForHomeGovernance(() => expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({
         reviewNotice: cloudflareReviewNotice(provider, 'upload'),
       })));
-      if (!pagesGit) expect(inspectPlatformTarget).toHaveBeenCalledTimes(1);
+      expect(inspectPlatformTarget).toHaveBeenCalledTimes(1);
       expect(inspectPlatformTarget).toHaveBeenLastCalledWith(
         formatQualifiedPluginActionId({ pluginId: plugin.manifest.id, localId: target.actions.inspect }),
         expect.not.objectContaining({ providerAccountId: expect.anything() }),

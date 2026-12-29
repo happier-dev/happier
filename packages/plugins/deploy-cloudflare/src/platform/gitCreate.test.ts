@@ -60,8 +60,9 @@ it.each(['targets-inspect-v1', 'pages-inspect'])('reports unobservable Pages Git
       providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
       sourceMethod: 'gitIntegration',
       ...(localId === 'targets-inspect-v1' ? { product: 'pages' } : {}),
-    })).rejects.toMatchObject({ code: 'repository_access_unobservable', data: {
-      retryable: false, details: { grantUrl: 'https://dash.cloudflare.com/?to=/:account/workers-and-pages' },
+    })).resolves.toMatchObject({ preparedNative: {
+      reviewNotice: expect.stringContaining('Deploys the latest commit on the configured branch.'),
+      repositoryAccessUnobservable: { grantUrl: 'https://dash.cloudflare.com/?to=/:account/workers-and-pages' },
     } });
     expect(request).not.toHaveBeenCalled();
   } finally { await kit.dispose(); }

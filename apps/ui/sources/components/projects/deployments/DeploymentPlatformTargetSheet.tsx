@@ -27,6 +27,7 @@ import {
 } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -1080,6 +1081,7 @@ export function DeploymentPlatformTargetEditor(
     key: string;
     notice: string | null;
     runtime: ReturnType<typeof readPlatformReviewRuntime>;
+    repositoryAccessGrantUrl?: string;
     refusal?: Extract<DeploymentUiInspectPlatformTargetResult, { ok: false }>;
   }> | null>(null);
   const selectSoleConnection = useEventCallback((
@@ -1116,7 +1118,9 @@ export function DeploymentPlatformTargetEditor(
       .then(result => {
         if (!isCurrent()) return;
         const value = result.ok ? result.value : null;
+        const grantUrl = readInputPath(value, 'preparedNative.repositoryAccessUnobservable.grantUrl');
         setCreateNotice({ key, notice: readPlatformReviewNotice(value), runtime: readPlatformReviewRuntime(value),
+          ...(typeof grantUrl === 'string' ? { repositoryAccessGrantUrl: grantUrl } : {}),
           ...(!result.ok && needsGitInspection ? { refusal: result } : {}) });
       });
   });
@@ -1569,6 +1573,7 @@ export function DeploymentPlatformTargetEditor(
           : null}
         {drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
           refusal={createRefusal}
+          repositoryAccessGrantUrl={linkRefused ? undefined : currentNotice?.repositoryAccessGrantUrl}
           {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
             onClose();
             props.onOpenRecoveryDestination?.(destination);

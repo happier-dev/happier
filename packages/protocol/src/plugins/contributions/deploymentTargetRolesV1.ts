@@ -102,6 +102,9 @@ export const DeploymentTargetPreparedNativeV1ProtocolSchema = projectZodProtocol
 export const DeploymentTargetDraftInspectResultV1ProtocolSchema = defineProtocolObject({
     preparedNative: defineProtocolObject({
         reviewNotice: defineProtocolString(),
+        repositoryAccessUnobservable: defineProtocolObject({
+            grantUrl: defineProtocolString(),
+        }, { policy: 'closed' }).optional(),
         buildRuntime: defineProtocolObject({
             name: defineProtocolString(),
             version: defineProtocolString(),

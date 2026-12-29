@@ -48,7 +48,7 @@ async function authoredFixtureFiles(
     };
 }
 
-it('settles Pages Git access on the requester Account before preparing a Create review', async () => {
+it.each(['granted', 'missing'] as const)('reviews and creates a Pages project when Git access is %s', async access => {
     const target = cloudflare.manifest.contributes.deploymentTargets?.find(item => item.id === 'pages');
     if (target?.role !== 'runtime') throw new Error('Expected the Pages runtime target');
     const source = { kind: 'plugin' as const, contribution: { pluginId: cloudflare.manifest.id, localId: target.id } };
@@ -63,7 +63,18 @@ it('settles Pages Git access on the requester Account before preparing a Create 
             repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' },
             providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
         } });
-    const requests = vi.fn(() => { throw new Error('Inspect must settle before a provider write'); });
+    const nativeSource = { type: 'github', config: { owner: 'owner', repo_name: 'repo', production_branch: 'release/stable' } };
+    const requests = vi.fn(async (http: import('@happier-dev/plugin-sdk/http').HttpRequest) => {
+        expect(http.method).toBe('POST');
+        expect(new URL(http.url).pathname).toBe('/client/v4/accounts/workspace/pages/projects');
+        expect(JSON.parse(new TextDecoder().decode(http.body))).toMatchObject({
+            name: 'new-pages', production_branch: 'release/stable', source: nativeSource,
+        });
+        return { status: access === 'granted' ? 200 : 400, headers: {},
+            body: new TextEncoder().encode(JSON.stringify(access === 'granted'
+                ? { success: true, result: { id: 'new-pages-id', name: 'new-pages', production_branch: 'release/stable', source: nativeSource } }
+                : { success: false, errors: [{ code: 8000011 }] })) };
+    });
     const kit = await createPluginTestkit({ manifest: cloudflare.manifest, module: cloudflare,
         services: { http: createPluginHttpFixture({ request: requests }) } });
     const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
@@ -91,11 +102,50 @@ it('settles Pages Git access on the requester Account before preparing a Create 
                 }
             },
         });
-        await expect(prepare(request)).rejects.toMatchObject({ code: 'repository_access_unobservable' });
         const upload = { ...request, providerCreate: { ...request.providerCreate, sourceMethod: 'upload' as const } };
         expect(prepareRuntimeTargetCreateForHost(await prepare(upload), declaration).children)
             .toContainEqual(expect.objectContaining({ role: 'create', input: expect.objectContaining({ sourceMethod: 'upload' }) }));
+        const reviewedInput = await prepare(request);
+        const plan = prepareRuntimeTargetCreateForHost(reviewedInput, declaration);
+        expect(plan.approvalPreview.deploymentReview).toMatchObject({ platformCreate: {
+            resourceName: 'new-pages', repository: 'owner/repo', productionBranch: 'release/stable', followsBranch: true,
+        } });
         expect(requests).not.toHaveBeenCalled();
+
+        const port = createHostReviewedChildPortV1({ actionId: 'deployments.targets.link', input: reviewedInput,
+            context: {}, plan, reviewAdmitted: true, async execute(envelope) {
+                const invocation = getActionSpec('action.invoke').inputSchema.parse(envelope);
+                try {
+                    return { ok: true, result: await kit.invokeAction(invocation.action.localId, StrictJsonValueSchema.parse(invocation.input)) };
+                } catch (error) {
+                    const failure = readPluginActionError(error);
+                    if (!failure) throw error;
+                    return projectContributedActionFailure({ errorCode: failure.code, error: failure.message,
+                        retryable: failure.retryable, data: failure.data });
+                }
+            } });
+        const operations = createHostActionOperationRuntime({ machineId: 'machine-a', serverId: 'home',
+            resolveAccountId: async () => 'requester' });
+        const result = await operations.runActionOperation({ actionId: 'deployments.targets.link', input: reviewedInput,
+            context: { actionRequestId: request.requestKey, hostReviewedChild: port },
+            async execute(context) {
+                const created = await createRuntimeTargetForHost(reviewedInput, context);
+                return created.ok ? { ok: true, result: created.recovery } : created;
+            },
+        });
+        expect(requests).toHaveBeenCalledOnce();
+        if (access === 'granted') {
+            expect(result).toMatchObject({ ok: true, result: { provisioned: true, provider: {
+                sourceMethod: 'gitIntegration', providerResourceOrigin: 'created',
+                providerIdentity: { providerResourceId: 'new-pages-id' },
+                repositoryAccess: { status: 'ready', repository: request.providerCreate.repository },
+            } } });
+        } else {
+            expect(result).toMatchObject({ ok: false, errorCode: 'needsGitAccess',
+                details: { grantUrl: 'https://dash.cloudflare.com/?to=/workspace/workers-and-pages/create/pages' },
+                failureCause: { httpStatus: 400, nativeErrorCode: '8000011' },
+            });
+        }
     } finally { await mounted.dispose(); await kit.dispose(); }
 });
 
