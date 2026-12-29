@@ -10282,6 +10282,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           inputStopped: "Nicht gesendet: Der Durchgang wurde gestoppt",
         },
         startFailure: {
+          codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+            `Codex konnte keine Verbindung zu ${server === "happier" ? "den Werkzeugen von Happier" : server ? `dem Werkzeugserver ${server}` : "einem erforderlichen Werkzeugserver"} herstellen und wurde deshalb nicht gestartet. Versuche es erneut.`,
           editAndResend: 'Bearbeiten und erneut senden',
           continueWithHistory: "Mit Verlauf fortsetzen",
           sendAgain: 'Erneut senden',

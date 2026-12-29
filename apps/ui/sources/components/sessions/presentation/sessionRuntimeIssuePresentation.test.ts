@@ -306,6 +306,28 @@ it.each([
     expect(presentExecutionRunFailureSummary(runError).summary).toBe(sessionText);
 });
 
+it('keeps the Codex startup diagnostic behind Details in saved Session history', async () => {
+    await useLanguage('en');
+    const diagnostic = 'Failed to initialize session: [REDACTED] MCP servers failed to initialize: reports: Internal server error';
+    const runtimeIssue = issue({
+        agentId: 'codex', code: 'agent_startup_rpc_rejected', source: 'agent_session_error',
+        failureCause: {
+            phase: 'thread_open', failureReason: 'unknown', providerErrorCode: -32603,
+            actionCause: {
+                phase: 'codex.required_mcp_server_startup', errorClass: 'JsonRpcApplicationError',
+                errorCode: null, httpStatus: null, nativeErrorReason: 'reports',
+            },
+        },
+    });
+    const presented = resolveTranscriptMessageDisplayText({
+        kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text: diagnostic,
+        meta: { source: 'runtime', runtimeIssueV1: runtimeIssue, runtimeIssueHasNativeReason: true },
+    });
+    expect(presented.text).toBe("Codex couldn't connect to the reports tool server, so it didn't start. Try again.");
+    expect(presentSessionRuntimeIssue(runtimeIssue, { failureText: diagnostic }).technicalLines)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ key: 'output', value: diagnostic })]));
+});
+
 it('says that the organization blocks the Agent of a refused start', () => {
     expect(presentSessionStartupFailureCause('organization_policy_plugin_blocked')).toBe(t('organizationPolicy.pluginBlocked'));
 });

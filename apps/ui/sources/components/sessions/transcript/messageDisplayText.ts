@@ -102,6 +102,7 @@ export function prepareTranscriptMessageBody(
     const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;
     const showNativeReason = message.meta?.runtimeIssueHasNativeReason
         && !presentedIssue?.providerKeyError
+        && !presentedIssue?.transcriptNativeReasonInDetails
         && !(runtimeIssue?.source === 'auth_error' && presentedIssue?.transcriptSummary);
     // Every failure row reads as one line through the line owner: what failed · its cause, ending as a sentence.
     const runtimeFailure = isSessionNativeConversationUnreachable(runtimeIssue?.code)

@@ -8649,6 +8649,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             inputStopped: "未傳送：目前輪次已停止",
           },
           startFailure: {
+            codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+              `Codex 無法連線到${server === "happier" ? " Happier 的工具" : server ? `工具伺服器「${server}」` : "必要的工具伺服器"}，因此未能啟動。請再試一次。`,
             editAndResend: '編輯並重新傳送',
             continueWithHistory: "帶著歷史記錄繼續",
             sendAgain: '重新傳送',

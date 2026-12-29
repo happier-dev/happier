@@ -10075,6 +10075,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       inputStopped: "Nie wysłano: tura została zatrzymana",
     },
     startFailure: {
+      codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+        `Codex nie mógł połączyć się z ${server === "happier" ? "narzędziami Happier" : server ? `serwerem narzędzi ${server}` : "wymaganym serwerem narzędzi"} i nie został uruchomiony. Spróbuj ponownie.`,
       editAndResend: 'Edytuj i wyślij ponownie',
       continueWithHistory: "Kontynuuj z historią",
       sendAgain: 'Wyślij ponownie',

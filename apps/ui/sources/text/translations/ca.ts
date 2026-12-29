@@ -9556,6 +9556,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           inputStopped: "No s’ha enviat: s’ha aturat el torn",
         },
         startFailure: {
+          codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+            `Codex no s’ha pogut connectar ${server === "happier" ? "a les eines de Happier" : server ? `al servidor d’eines ${server}` : "a un servidor d’eines obligatori"} i no s’ha iniciat. Torna-ho a provar.`,
           editAndResend: 'Edita i torna a enviar',
           continueWithHistory: "Continua amb l’historial",
           sendAgain: 'Torna a enviar',

@@ -1,7 +1,8 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { createSessionFixture, createTestSessionTranscriptSource, pressTestInstanceAsync, renderScreen, renderWithSessionTranscriptSource } from '@/dev/testkit';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -21,6 +22,7 @@ import { WarningActionBanner } from '@/components/sessions/shell/view/WarningAct
 import { resolveSessionStartFailureNotice } from './sessionStartFailureNotice';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { storage } from '@/sync/domains/state/storageStore';
 
 const notice = {
     code: 'native_agent_privileged_effect_authority_unavailable',
@@ -80,6 +82,46 @@ describe('SessionStartFailureBanner', () => {
         expect(screen.getTextContent()).toContain('agent_startup_model_reconciliation_failed');
         expect(screen.getTextContent()).toContain(t('approvals.failureTechnicalLabels.requestId'));
         expect(screen.getTextContent()).toContain('req-7');
+    });
+
+    it('reveals only the native diagnostic for this failed start when its transcript row arrives', async () => {
+        const sessionId = 'failed-start';
+        const serverId = 'banner-home';
+        const session = createSessionFixture({ id: sessionId, serverId });
+        const source = createTestSessionTranscriptSource({ sessionId, serverId });
+        const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
+            occurredAt: 2, code: 'agent_startup_rpc_rejected', source: 'agent_session_error', agentId: 'codex',
+            failureCause: { phase: 'thread_open', providerErrorCode: -32603, failureReason: 'unknown',
+                actionCause: { phase: 'codex.required_mcp_server_startup', errorClass: 'JsonRpcApplicationError',
+                    errorCode: null, httpStatus: null, nativeErrorReason: 'happier' } } });
+        const output = 'Codex turn failed: error creating thread: Fatal error: Failed to initialize session: '
+            + '[REDACTED] MCP servers failed to initialize: happier: Mcp error: -32603: Internal server error';
+        const older = 'Earlier startup failure';
+        const publish = (occurredAt: number, text: string) => storage.getState().applyMessages(sessionId, [{
+            id: `refusal-${occurredAt}`, localId: `startup-${occurredAt}:runtime_issue`, createdAt: occurredAt,
+            seq: occurredAt, role: 'agent', isSidechain: false,
+            content: [{ type: 'text', text, uuid: `refusal-${occurredAt}`, parentUUID: null }],
+            meta: { source: 'runtime', runtimeIssueHasNativeReason: true, runtimeIssueV1: { ...issue, occurredAt } },
+        }]);
+        const { sessionMessages, sessions } = storage.getState();
+        try {
+            storage.setState({ sessions: { ...sessions, [sessionId]: session } });
+            publish(1, older);
+            const screen = await renderWithSessionTranscriptSource(<SessionStartFailureBanner
+                notice={resolveSessionStartFailureNotice({ issue, sessionActive: false })!} retry={null} />,
+                { ...source, kind: 'app' });
+            try {
+                await pressTestInstanceAsync(screen.findByTestId('transcript-event-runtime-issue-details-toggle'));
+                expect(screen.getTextContent()).not.toContain(older);
+                await act(async () => { publish(2, output); });
+                expect(screen.getTextContent()).toContain(output);
+                expect(screen.getTextContent()).not.toContain(older);
+                await act(async () => {
+                    storage.setState({ sessions: { ...sessions, [sessionId]: { ...session, serverId: 'another-home' } } });
+                });
+                expect(screen.getTextContent()).not.toContain(output);
+            } finally { await screen.unmount(); }
+        } finally { storage.setState({ sessionMessages, sessions }); }
     });
 
     it('opens the existing model picker for a model-required refusal, offering no action without a writable composer', async () => {

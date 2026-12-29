@@ -1,6 +1,7 @@
 import { projectPluginFailureText, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { readAgentStartupFailureCode, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
   classifyJsonRpcSubmissionFailure,
   readJsonRpcApplicationRejection,
@@ -38,6 +39,7 @@ import {
   isCodexWorkspaceRoutingUnauthorizedFailure,
   type CodexConnectedServiceRuntimeFailureClassification,
 } from '../../../auth/services/runtime/auth/failure.js';
+import { isFirstPartyHappierMcpBridgeServerName, normalizeCodexMcpServerName } from '../../../mcp/serverKeys.js';
 import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../connectedAccountKeys.js';
 import { readRecord, trimStringValue } from '../wire/fields.js';
 import { readCodexSpendLimitCode } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -871,6 +873,25 @@ export function createCodexAppServerTurnFailure(
   const configurationRefusal = phase === 'thread_open' && applicationRejection?.method === 'thread/start'
     && applicationRejection.providerErrorCode === -32600 && params.value instanceof Error
     && params.value.message.startsWith('failed to load configuration:');
+  // Codex 0.180.0 reports required MCP startup failures as INTERNAL_ERROR without error data.
+  // Exec preserves the correlated reply as the cause. The public message is already redacted.
+  const nativeRpcMessage = params.value instanceof Error
+    ? trimStringValue(readRecord(params.value.cause)?.message) ?? params.value.message
+    : undefined;
+  const failedMcpServer = phase === 'thread_open' && applicationRejection?.method === 'thread/start'
+    && applicationRejection.providerErrorCode === -32603 && nativeRpcMessage !== undefined
+    ? /^error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: ([A-Za-z0-9_-]+): /u
+      .exec(nativeRpcMessage)?.[1]
+    : undefined;
+  // Use the raw reply only for classification. Publish the name only if it survived exec redaction.
+  const mcpServerName = failedMcpServer && params.value instanceof Error
+    && params.value.message.includes(`MCP servers failed to initialize: ${failedMcpServer}: `)
+    ? normalizeCodexMcpServerName(failedMcpServer)
+    : undefined;
+  const requiredMcpFailure = failedMcpServer ? {
+    ...projectActionFailureCauseV1(params.value, 'codex.required_mcp_server_startup'),
+    ...(mcpServerName ? { nativeErrorReason: isFirstPartyHappierMcpBridgeServerName(mcpServerName) ? 'happier' : mcpServerName } : {}),
+  } : undefined;
   const providerFailureReason = configurationRefusal ? 'session_configuration_invalid' : phase === 'turn'
     ? exhaustedNativeCapacity
       ? 'capacity'
@@ -965,6 +986,7 @@ export function createCodexAppServerTurnFailure(
       failureCause: { ...projectCodexAppServerFailureCause({
         ...readCodexAppServerFailureCause(failure),
         ...retainedCause,
+        ...(requiredMcpFailure ? { actionCause: requiredMcpFailure } : {}),
         ...(payload?.requestId ? { requestId: payload.requestId } : {}),
         ...(preparationCause ? { preparationCause } : {}),
       }, applicationRejection, startupDetails, vendorMessage, structuredTurnResponse, payload?.providerResponseMessage),

@@ -10786,6 +10786,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       inputStopped: "Не отправлено: ход был остановлен",
     },
     startFailure: {
+      codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+        `Codex не смог подключиться к ${server === "happier" ? "инструментам Happier" : server ? `серверу инструментов ${server}` : "обязательному серверу инструментов"} и не запустился. Попробуйте ещё раз.`,
       editAndResend: 'Изменить и отправить снова',
       continueWithHistory: "Продолжить с историей",
       sendAgain: 'Отправить снова',

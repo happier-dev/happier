@@ -10238,6 +10238,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       inputStopped: "No enviado: se detuvo el turno",
     },
     startFailure: {
+      codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+        `Codex no pudo conectarse ${server === "happier" ? "a las herramientas de Happier" : server ? `al servidor de herramientas ${server}` : "a un servidor de herramientas obligatorio"} y no pudo iniciarse. Inténtalo de nuevo.`,
       editAndResend: 'Editar y reenviar',
       continueWithHistory: "Continuar con el historial",
       sendAgain: 'Enviar de nuevo',

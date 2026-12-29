@@ -10081,6 +10081,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       inputStopped: "Non envoyé : le tour a été arrêté",
     },
     startFailure: {
+      codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+        `Codex n’a pas pu se connecter ${server === "happier" ? "aux outils de Happier" : server ? `au serveur d’outils ${server}` : "à un serveur d’outils requis"} et n’a pas démarré. Réessaie.`,
       editAndResend: 'Modifier et renvoyer',
       continueWithHistory: "Continuer avec l’historique",
       sendAgain: 'Renvoyer',

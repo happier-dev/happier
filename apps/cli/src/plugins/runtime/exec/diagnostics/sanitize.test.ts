@@ -75,6 +75,11 @@ describe('sanitizeRpcDiagnosticValue', () => {
     expect(Buffer.byteLength(sanitized.stdout.value, 'utf8')).toBeLessThanOrEqual(maximumBytes);
   });
 
+  it('preserves a short RPC refusal after a redaction marker expands the message', () => {
+    expect(sanitizeExecDiagnosticText('Failed to start session: required tools failed', 500))
+      .toBe('Failed to start session: [REDACTED] tools failed');
+  });
+
   it('redacts and bounds plain exec diagnostic text on a UTF-8 character boundary', () => {
     const maximumBytes = 2_000;
     const credential = 'exec-diagnostic-credential';

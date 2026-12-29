@@ -10920,6 +10920,8 @@ const enSession = {
     inputStopped: "Not sent: the turn was stopped",
   },
   startFailure: {
+    codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+      `Codex couldn't connect to ${server === "happier" ? "Happier's tools" : server ? `the ${server} tool server` : "a required tool server"}, so it didn't start. Try again.`,
     editAndResend: 'Edit and resend',
     continueWithHistory: "Continue with history",
     sendAgain: 'Send again',

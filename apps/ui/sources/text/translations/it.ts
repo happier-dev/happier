@@ -10470,6 +10470,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       inputStopped: "Non inviato: il turno è stato interrotto",
     },
     startFailure: {
+      codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+        `Codex non è riuscito a connettersi ${server === "happier" ? "agli strumenti di Happier" : server ? `al server di strumenti ${server}` : "a un server di strumenti obbligatorio"} e non si è avviato. Riprova.`,
       editAndResend: 'Modifica e invia di nuovo',
       continueWithHistory: "Continua con la cronologia",
       sendAgain: 'Invia di nuovo',

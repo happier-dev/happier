@@ -10336,6 +10336,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       inputStopped: "Não enviada: o turno foi interrompido",
     },
     startFailure: {
+      codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+        `O Codex não conseguiu se conectar ${server === "happier" ? "às ferramentas do Happier" : server ? `ao servidor de ferramentas ${server}` : "a um servidor de ferramentas obrigatório"} e não foi iniciado. Tente novamente.`,
       editAndResend: 'Editar e reenviar',
       continueWithHistory: "Continuar com o histórico",
       sendAgain: 'Enviar novamente',

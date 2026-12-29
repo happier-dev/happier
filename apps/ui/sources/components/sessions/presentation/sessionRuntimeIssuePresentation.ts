@@ -367,6 +367,13 @@ function presentMachineTargetNotCurrentReason(reason: string | undefined): strin
     }
 }
 
+function presentRequiredCodexMcpStartupFailure(failureCause: SessionRuntimeIssueV1['failureCause']): string | null {
+    const cause = failureCause?.actionCause;
+    if (cause?.phase !== 'codex.required_mcp_server_startup') return null;
+    const server = 'nativeErrorReason' in cause ? cause.nativeErrorReason ?? null : null;
+    return t('session.startFailure.codexRequiredMcpUnavailable', { server });
+}
+
 export function presentSessionStartupFailureCauseFromRedactedText(
     code: unknown,
     issue?: SessionRuntimeIssueV1,
@@ -377,6 +384,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     if (code === 'project_account_rows_unavailable') return t('workflows.readState.storageBody');
     const setupFailure = presentSetupProcessFailure(failureCause?.finiteCommandFailure);
     if (setupFailure) return setupFailure;
+    const requiredMcpFailure = presentRequiredCodexMcpStartupFailure(failureCause);
+    if (requiredMcpFailure) return requiredMcpFailure;
     const configurationRefusal = readSessionStartupConfigurationRefusalPreview(code, failureCause);
     if (configurationRefusal) return configurationRefusal;
     // A refused start carries the typed cause and the launcher already knows the selected Agent.
@@ -905,6 +914,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     summary: string | null;
     /** When present, replaces the stored diagnostic preview in Session history. */
     transcriptSummary: string | null;
+    /** A localized history line whose native reason belongs in Technical details. */
+    transcriptNativeReasonInDetails?: true;
     /** A next step for a failed Session turn that keeps the original diagnosis visible. */
     transcriptRecovery: string | null;
     /** A named-model diagnostic left inline by the original provider refusal. */
@@ -985,7 +996,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         describeAgentReadinessCause({ title: agentName, state: 'notInstalled' }),
         agentName ? t('settingsAgents.detailPage.installTitle', { agent: agentName }) : null,
     ]) : null;
-    const localized = keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const requiredMcpFailure = presentRequiredCodexMcpStartupFailure(issue?.failureCause);
+    const localized = requiredMcpFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })
@@ -1020,7 +1032,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ?? transitionTitle ?? localized ?? inputRefusal ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
         ?? t('errors.agentStoppedWithError') : null;
     const rawText = context?.failureText
-        ?? (rejectedTurnModel ? issue?.failureCause?.providerErrorMessage : undefined)
+        ?? (rejectedTurnModel || requiredMcpFailure ? issue?.failureCause?.providerErrorMessage : undefined)
         ?? issue?.sanitizedPreview;
     const raw = rawText == null ? null : redactBugReportSensitiveText(rawText);
     const binding = context?.appliedProviderBinding;
@@ -1037,7 +1049,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ...(providerFailure ? { providerFailure } : {}),
         ...(keyRefusal ? { providerKeyError: keyRefusal.error } : {}),
         summary,
-        transcriptSummary: teamAccountNotRestored ? null : keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        ...(requiredMcpFailure ? { transcriptNativeReasonInDetails: true } : {}),
+        transcriptSummary: teamAccountNotRestored ? null : requiredMcpFailure ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
         transcriptRecovery: context?.sessionRestart === 'unavailable' ? null : presentAttachmentRefusalRecovery(issue),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
             ? issue.failureCause?.providerErrorMessage ?? null : null,

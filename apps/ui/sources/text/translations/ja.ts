@@ -10548,6 +10548,8 @@ localTailscale: {
       inputStopped: "未送信：ターンが停止されました",
     },
     startFailure: {
+      codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+        `Codex は${server === "happier" ? " Happier のツール" : server ? `ツールサーバー「${server}」` : "必要なツールサーバー"}に接続できず、起動しませんでした。もう一度お試しください。`,
       editAndResend: '編集して再送信',
       continueWithHistory: "履歴を引き継いで続ける",
       sendAgain: '再送信',

@@ -9928,6 +9928,8 @@ export const zhHans: TranslationStructure = {
       inputStopped: "未发送：当前轮次已停止",
     },
     startFailure: {
+      codexRequiredMcpUnavailable: ({ server }: { server: string | null }) =>
+        `Codex 无法连接到${server === "happier" ? " Happier 的工具" : server ? `工具服务器“${server}”` : "必需的工具服务器"}，因此未能启动。请重试。`,
       editAndResend: '编辑并重新发送',
       continueWithHistory: "带着历史记录继续",
       sendAgain: '重新发送',

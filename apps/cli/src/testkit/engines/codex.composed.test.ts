@@ -59,7 +59,7 @@ vi.mock('react-native-typography', async () => (
 ).createReactNativeTypographyMock());
 
 installVitestRnShim();
-const { presentExecutionRunFailureSummary } = await import('../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation');
+const { presentExecutionRunFailure, presentExecutionRunFailureSummary, presentSessionRuntimeIssue } = await import('../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation');
 const { resolveSessionStartFailureNotice } = await import('../../../../ui/sources/components/sessions/startFailure/sessionStartFailureNotice');
 const { prepareTranscriptMessageBody } = await import('../../../../ui/sources/components/sessions/transcript/messageDisplayText');
 const { buildChatListItems } = await import('../../../../ui/sources/components/sessions/chatListItems');
@@ -1270,6 +1270,59 @@ it.each([
   nativeVersion: '0.180.0',
   threadStartFailure: { code: -32600, message: `failed to load configuration: /home/fixture-private/config.toml:${diagnostic}` },
 }));
+
+// Codex rust-v0.180.0's thread/start wraps the fatal Session startup error in JSON-RPC -32603.
+it.each([
+  ['Session', 'happier', "Happier's tools"],
+  ['Run', 'happier', "Happier's tools"],
+  ['Session', 'reports', 'the reports tool server'],
+  ['Run', 'reports', 'the reports tool server'],
+  ['Run', 'sk-fixture-private', 'a required tool server'],
+] as const)('explains why a %s could not start when required MCP server %s failed', (surface, server, tools) => {
+  const vendorMessage = 'error creating thread: Fatal error: Failed to initialize session: '
+    + `required MCP servers failed to initialize: ${server}: Mcp error: -32603: Internal server error`;
+  const headline = `Codex couldn't connect to ${tools}, so it didn't start. Try again.`;
+  const diagnostic = vendorMessage.replace('session: required', 'session: [REDACTED]')
+    .replace('sk-fixture-private', '[REDACTED]');
+  return withCodexEngine(async engine => {
+    if (surface === 'Session') {
+      const error = await openSession(engine, 'First message').then(async session => {
+        await session.dispose();
+        throw new Error('Codex unexpectedly opened the Session');
+      }, (refusal: unknown) => refusal);
+      const issue = classifyPrimarySessionRuntimeIssue({
+        cause: 'session_error', error, provider: 'codex', startupPhase: 'client_start',
+      });
+      const published = projectRuntimeIssueForServer(issue);
+      expect(published.failureCause).toMatchObject({ phase: 'thread_open', providerErrorCode: -32603 });
+      expect(published.failureCause).not.toHaveProperty('providerErrorMessage');
+      const detail = readNativeFailureReason(issue, published)?.line;
+      expect.soft(detail).toBe(diagnostic);
+      expect.soft(resolveSessionStartFailureNotice({ issue: published, sessionActive: false })?.message).toBe(headline);
+      expect(presentSessionRuntimeIssue(published, { failureText: detail }).technicalLines)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ value: detail })]));
+    } else {
+      const run = await startRun(engine, 'First message');
+      try {
+        expect((await run.outcome()).status).toBe('failed');
+        const error = run.readRun()?.error;
+        expect(error?.runtimeIssueV1?.failureCause).toMatchObject({
+          phase: 'thread_open', providerErrorCode: -32603,
+          providerErrorMessage: diagnostic,
+        });
+        expect.soft(presentExecutionRunFailureSummary(error)?.summary).toBe(headline);
+        expect.soft(presentExecutionRunFailure(error)?.message).toBe(headline);
+        expect(run.shown()).not.toContain('sk-fixture-private');
+        expect(presentSessionRuntimeIssue(error?.runtimeIssueV1).technicalLines)
+          .toEqual(expect.arrayContaining([expect.objectContaining({ value: diagnostic })]));
+      } finally { await run.dispose(); }
+    }
+    expect(engine.vendor.prompts).toHaveLength(0);
+  }, undefined, undefined, false, {
+    nativeVersion: '0.180.0',
+    threadStartFailure: { code: -32603, message: vendorMessage },
+  });
+});
 
 it('keeps the typed start refusal on the failed background Run, which the App reads instead of the text', async () => {
   await withCodexEngine(async engine => {
