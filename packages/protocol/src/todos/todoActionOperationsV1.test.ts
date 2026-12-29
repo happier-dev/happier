@@ -200,6 +200,35 @@ describe('Internal Task Action revisions', () => {
       .toMatchObject({ status: 'applied', todo: { id: 'task', readiness } });
   });
 
+  it.each([2, 20])('opens one blocked Task without reading %i unrelated Tasks', async unrelatedCount => {
+    const rows = new Map([
+      ['todo.task', { value: createTodoItemV1({ id: 'task', title: 'Waits', blockedBy: ['blocker'] }, 1), version: 1 }],
+      ['todo.blocker', { value: createTodoItemV1({ id: 'blocker', title: 'Open' }, 1), version: 1 }],
+    ]);
+    const unrelated = Array.from({ length: unrelatedCount }, (_, index) => {
+      const id = `unrelated-${index}`;
+      return { key: `todo.${id}`, value: index === 0 ? 'unreadable' : createTodoItemV1({ id, title: id }, 1), version: 1 };
+    });
+    let unrelatedRowsRead = 0;
+    const readMany = vi.fn(async (keys: readonly string[]) =>
+      new Map(Array.from(rows).filter(([key]) => keys.includes(key))));
+    const port: AccountJsonKvCollectionPort = {
+      read: async key => rows.get(key) ?? { value: null, version: 0 },
+      readMany,
+      list: async () => {
+        unrelatedRowsRead += unrelated.length;
+        return [...Array.from(rows, ([key, row]) => ({ key, ...row })), ...unrelated];
+      },
+      mutate: async () => { throw new Error('A read must not write'); },
+    };
+
+    await expect(executeInternalTaskAction({ actionId: 'tasks.internal.read', input: { taskId: 'task' },
+      scope: { serverId: 'home', accountId: 'account' }, requireCurrent() {}, createId: () => 'unused', port,
+    })).resolves.toMatchObject({ status: 'applied', todo: { readiness: { ready: false, reason: 'blocker_not_terminal' } } });
+    expect(unrelatedRowsRead).toBe(0);
+    expect(readMany.mock.calls).toEqual([[['todo.blocker']]]);
+  });
+
   it('excludes unreadable blockers and keeps result-back bound to the exact attempt', async () => {
     let todo = { ...createTodoItemV1({ id: 'task', title: 'Dependency', blockedBy: ['hidden'] }, 1),
       report: 'Prior check passed', branch: 'worker/prior-task' };

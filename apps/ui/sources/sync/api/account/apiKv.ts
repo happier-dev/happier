@@ -148,6 +148,8 @@ export async function kvList(
     return await backoff(run);
 }
 
+export const ACCOUNT_KV_BULK_READ_MAX = 100;
+
 const bulkReads = createScopedResolutionSingleFlight<KvBulkGetResponse>();
 
 /** A committed KV observation separates new demand from any pre-change response. */
@@ -167,8 +169,8 @@ export async function kvBulkGet(
         return { values: [] };
     }
 
-    if (keys.length > 100) {
-        throw new Error('Cannot bulk get more than 100 keys at once');
+    if (keys.length > ACCOUNT_KV_BULK_READ_MAX) {
+        throw new Error(`Cannot bulk get more than ${ACCOUNT_KV_BULK_READ_MAX} keys at once`);
     }
 
     const active = getActiveServerSnapshot();

@@ -1,6 +1,6 @@
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { kvBulkGet, kvGet, kvList, kvMutate, type KvItem } from '@/sync/api/account/apiKv';
+import { ACCOUNT_KV_BULK_READ_MAX, kvBulkGet, kvGet, kvList, kvMutate, type KvItem } from '@/sync/api/account/apiKv';
 import type { ServerFetch } from '@/sync/http/client';
 import { resolveTodoAccountStorageContext } from './todoOps';
 import { openUiAccountKvJsonRow, sealUiAccountKvJsonValue } from '@/sync/ops/account/accountKvJsonTransport';
@@ -40,11 +40,14 @@ export function createTodoAccountKvTransport(args: Readonly<{
       const result = new Map<string, Readonly<{ value: unknown; version: number }>>();
       if (unique.length === 0) return result;
       const admitted = await context('identity');
-      const { values } = await kvBulkGet(args.credentials, unique, { request: args.request, retry: 'none' });
-      args.requireCurrent();
-      const byKey = new Map(values.map(row => [row.key, row]));
-      for (const key of unique) {
-        result.set(key, await openRow(key, byKey.get(key), admitted));
+      for (let offset = 0; offset < unique.length; offset += ACCOUNT_KV_BULK_READ_MAX) {
+        const batch = unique.slice(offset, offset + ACCOUNT_KV_BULK_READ_MAX);
+        const { values } = await kvBulkGet(args.credentials, batch, { request: args.request, retry: 'none' });
+        args.requireCurrent();
+        const byKey = new Map(values.map(row => [row.key, row]));
+        for (const key of batch) {
+          result.set(key, await openRow(key, byKey.get(key), admitted));
+        }
       }
       return result;
     },

@@ -286,11 +286,18 @@ export async function executeInternalTaskAction(args: Readonly<{
       if (addresses.length && resources && useResources) {
         const { tasks } = await resources.list({ selection: { kind: 'ids', tasks: addresses } });
         for (const task of tasks) states.set(buildTaskAddressKeyV1(task.resource), resolveTodoStateV1(task.todo));
-      } else if (addresses.some(address => address.ownerAccountId === args.scope.accountId)) {
-        const keys = new Set(addresses.filter(address => address.ownerAccountId === args.scope.accountId).map(address => `todo.${address.taskId}`));
-        for (const row of await args.port.list('todo.')) if (keys.has(row.key)) {
-          const taskId = row.key.slice(5);
-          states.set(buildTaskAddressKeyV1({ ownerAccountId: args.scope.accountId, taskId }), resolveTodoStateV1(parseTodo(taskId, row.value)));
+      } else {
+        const keys = [...new Set(addresses
+          .filter(address => address.ownerAccountId === args.scope.accountId)
+          .map(address => `todo.${address.taskId}`))];
+        if (keys.length > 0) {
+          const rows = await args.port.readMany?.(keys);
+          for (const key of keys) {
+            const row = rows ? rows.get(key) : await args.port.read(key);
+            if (!row || row.value === null) continue;
+            const taskId = key.slice(5);
+            states.set(buildTaskAddressKeyV1({ ownerAccountId: args.scope.accountId, taskId }), resolveTodoStateV1(parseTodo(taskId, row.value)));
+          }
         }
       }
       return resolveTodoReadinessV1(todo, blocker => blockerState(states, blocker, ownerAccountId));
