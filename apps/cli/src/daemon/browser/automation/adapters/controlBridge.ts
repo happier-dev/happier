@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserActiveTargetV1Schema, normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
 import { browserViewContextId, browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, resolveBrowserPointerTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, resolveBrowserPointerTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { readBrowserCheckUrl, synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 import type { BrowserAutomationSecretFillRequestV1, BrowserAutomationActionRequestV1, BrowserAutomationJavaScriptDialogSummaryV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
@@ -159,12 +159,12 @@ function elementCenterExpression(selector: string | ParsedLocator, prepareInput:
     if ('errorCode' in target) return target;
     const el = target.element;
     ${prepareInput ? "el.scrollIntoView({ block: 'center', inline: 'center' });" : ''}
+    ${prepareInput ? "if (typeof el.focus === 'function') { try { el.focus(); } catch {} }" : ''}
     const r = el.getBoundingClientRect();
     // An inline element can wrap: its union rectangle's center may hit empty
     // space between lines. Pointer input belongs inside an actual fragment.
     const pointRect = ${visible ? 'el.getClientRects()[target.fragmentIndex]' : 'el.getClientRects()[0] ?? r'};
-    if (!pointRect) return null;
-    ${prepareInput ? "if (typeof el.focus === 'function') { try { el.focus(); } catch {} }" : ''}
+    if (!pointRect ${visible ? "|| pointRect.width <= 0 || pointRect.height <= 0" : ""}) return null;
     ${requireFocus ? 'if (document.activeElement !== el) return null;' : ''}
     ${activeTargetExpression(locator)}
     ${observeOperand ? protectedOperandExpression : ''}
@@ -184,6 +184,7 @@ function fieldEditExpression(selector: string | ParsedLocator, value: string, ac
     ${activeTargetExpression(locator)}
     ${protectedOperandExpression}
     const value = ${JSON.stringify(value)};
+    const isDisabled = ${isBrowserElementDisabled.toString()};
     const result = (() => {
       ${action === 'setValue' ? setValueBody : selectOptionBody}
     })();
@@ -193,7 +194,7 @@ function fieldEditExpression(selector: string | ParsedLocator, value: string, ac
 
 const setValueBody = `
     const isField = el => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
-    if (!isField(el) || el.readOnly || el.matches(':disabled')) return 'field_value_rejected';
+    if (!isField(el) || el.readOnly || isDisabled(el)) return 'field_value_rejected';
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const prepared = (${prepareBrowserFieldValue.toString()})(el, value, proto);
     if (!prepared) return 'field_value_rejected';
@@ -207,7 +208,7 @@ const setValueBody = `
 `;
 
 const selectOptionBody = `
-    if (!(el instanceof HTMLSelectElement) || el.matches(':disabled')) return 'field_value_rejected';
+    if (!(el instanceof HTMLSelectElement) || isDisabled(el)) return 'field_value_rejected';
     const matches = option => option.value === value && !option.disabled && !option.closest('optgroup[disabled]');
     // Several options can share a value; one of them that is chosen already stays.
     if (el.selectedOptions.length === 1 && matches(el.selectedOptions[0])) return true;
@@ -762,7 +763,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             return { ok: false, errorCode: 'selector_not_found' };
           }
           let elements = Array.isArray(r?.elements) ? r.elements : [];
-          if (selector.strategy === 'read-only' && elements.length > 0) {
+          if (elements.length > 0) {
             const masking = await captureSnapshotMasking((method, params) => dispatchPageCommand(handle, method, params, query));
             const mask = snapshotTextMasker(masking);
             elements = elements.map(element => {

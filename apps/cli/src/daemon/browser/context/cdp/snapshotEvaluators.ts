@@ -2,7 +2,7 @@ import type {
     BrowserContextSnapshotAxNodeV1,
     BrowserContextSnapshotInteractiveElementV1,
 } from '@happier-dev/protocol';
-import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, safeBrowserElementReference } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, isBrowserElementDisabled, safeBrowserElementReference } from '@happier-dev/protocol/browser/automation/locators';
 import type { SnapshotMasking } from './snapshotMasking';
 
 /**
@@ -46,7 +46,7 @@ export function interactiveElementsExpression(): string {
         const r = el.getBoundingClientRect();
         rect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
       } catch {}
-      const disabled = el.matches(':disabled') || !!el.closest('[aria-disabled="true"]');
+      const disabled = (${isBrowserElementDisabled.toString()})(el);
       return { role, name, selector, position, anchorValue, rect,
         ...(context ? { context } : {}), ...(repeated || disabled ? { disabled } : {}) };
     });

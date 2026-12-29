@@ -91,6 +91,27 @@ describe('CDP interactive element extraction', () => {
     expect(evaluate(synthesizeLocatorElementsExpression(parseLocator(link.selector)))).toEqual([page.querySelector('li:last-child a')]);
   });
 
+  it.each(['id', 'data-testid'])('keeps the original named row when a renderer reuses slot %s', anchor => {
+    const page = document.implementation.createHTMLDocument();
+    const render = (rows: readonly string[]) => {
+      page.body.innerHTML = '<table>' + rows.map((row, index) =>
+        `<tr><th scope="row">${row}</th><td><label>Replicas<input ${anchor}="replicas-${index}"></label></td></tr>`).join('')
+        + '</table><input id="stable" aria-label="Region">';
+    };
+    const evaluate = (expression: string) => Function('document', 'window', 'CSS', `return ${expression}`)(page, { CSS: { escape: String } }, null);
+    render(['Staging', 'Production']);
+    const elements = parseInteractiveElements(evaluate(interactiveElementsExpression()), unmasked).elements;
+    const staging = elements.find(element => element.context === 'Staging')!;
+    const stable = elements.find(element => element.name === 'Region')!;
+    expect(stable.selector).toBe('#stable');
+    render(['Production', 'Staging']);
+    const find = (selector: string) => evaluate(synthesizeLocatorElementsExpression(parseLocator(selector)));
+    const [production, reorderedStaging] = page.querySelectorAll('tr input');
+    expect(find(anchor === 'id' ? '#replicas-0' : '[data-testid="replicas-0"]')).toEqual([production]);
+    expect(find(staging.selector)).toEqual([reorderedStaging]);
+    expect(find(stable.selector)).toEqual([page.querySelector('#stable')]);
+  });
+
   it('resolves a repeated control in its original row after the rows swap', () => {
     const page = document.implementation.createHTMLDocument();
     page.body.innerHTML = '<table><tr><th scope="row">Production</th><td><label>Replicas<input value="1"></label></td></tr>'

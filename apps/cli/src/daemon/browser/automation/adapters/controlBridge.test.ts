@@ -1916,6 +1916,39 @@ describe('control adapter automation transport bridge', () => {
     expect(result.errorCode).toBe('view_closed');
   });
 
+  it('masks query names in the Action result and timeline regardless of the locator', async () => {
+    const protectedValue = 'fixture-private-name';
+    const rect = { left: 0, top: 0, width: 20, height: 20 };
+    const protectedButton = bridgeElement({ tagName: 'button', textContent: protectedValue, rect });
+    const ordinary = bridgeElement({ tagName: 'button', textContent: 'Ordinary choice', rect });
+    const documentValue = { querySelectorAll: (selector: string) => selector === '#private-label'
+      ? [protectedButton] : [protectedButton, ordinary] };
+    const { surface, calls } = fakeContextCapture((method, params) => method === 'DOMSnapshot.captureSnapshot'
+      ? createSnapshotMaskingFixture([{ type: 'password', value: protectedValue }])
+      : method === 'Runtime.evaluate'
+        ? cdpEvaluateValue(evaluateBridgeExpression(String(params?.expression), documentValue)) : {});
+    const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport }) });
+    const routes = createBrowserAutomationRoutes({ service });
+    try {
+      for (const [locator, names] of [
+        ['read-only=#private-label', ['[MASKED]']],
+        ['button', ['[MASKED]', 'Ordinary choice']],
+        ['role=button', ['[MASKED]', 'Ordinary choice']],
+      ] as const) {
+        const result = await routes.dispatch('browser.automation.queryElements', {
+          v: 1, ...view, automationRequestId: locator, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
+          navigationGeneration: 0, actionKind: 'queryElements', payload: { selector: locator }, timeoutMs: 10_000,
+        }, { authority: 'account_automation' });
+        const elements = names.map(name => ({ tag: 'button', name }));
+        expect.soft(result, locator).toMatchObject({ status: 'succeeded', resultSummary: { elements } });
+        expect.soft(service.getTimeline(view).entries.find(entry => entry.automationRequestId === locator), locator)
+          .toMatchObject({ resultSummary: { elements } });
+      }
+      expect(calls.filter(call => call.method === 'DOMSnapshot.captureSnapshot')).toHaveLength(3);
+    } finally { service.dispose(); }
+  });
+
   it('resolves semantic and CSS locators through the production query and wait paths', async () => {
     const documentValue = createLocatorBridgeDocument();
     const { surface } = fakeContextCapture((method, params) => {

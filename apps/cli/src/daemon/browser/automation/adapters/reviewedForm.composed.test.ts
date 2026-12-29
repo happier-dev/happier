@@ -446,6 +446,39 @@ describe('reviewed submit on a managed page', () => {
       return JSON.parse(error.slice(error.indexOf('{')));
     };
 
+    it('refuses swapped submission names on approval and sends the reviewed recipient after correction', async () => {
+      const { records, send, approve, dispose } = await agentPage(always);
+      try {
+        const form = document.querySelector('form')!;
+        const to = document.querySelector<HTMLInputElement>('#to')!;
+        const reply = document.querySelector<HTMLInputElement>('#subject')!;
+        document.querySelector('label[for="subject"]')!.textContent = 'Reply to';
+        reply.name = 'reply';
+        reply.value = 'reply@example.test';
+        const received: Array<{ to: FormDataEntryValue | null; reply: FormDataEntryValue | null; token: FormDataEntryValue | null }> = [];
+        form.addEventListener('submit', () => {
+          const data = new FormData(form);
+          received.push({ to: data.get('to'), reply: data.get('reply'), token: data.get('token') });
+          form.outerHTML = '<p role="status">Message sent</p>';
+        });
+
+        expect(await send('#send')).toMatchObject(requested);
+        to.name = 'reply';
+        reply.name = 'to';
+        await approve();
+        expect(records.get('approval-1')).toMatchObject({ status: 'failed', execution: { errorCode: 'reviewed_form_changed' } });
+        expect(received).toEqual([]);
+
+        to.name = 'to';
+        reply.name = 'reply';
+        expect(await send('#send')).toMatchObject(requested);
+        form.querySelector<HTMLInputElement>('input[type="hidden"]')!.value = 'rotated';
+        await approve();
+        expect(records.get('approval-2')).toMatchObject({ status: 'executed' });
+        expect(received).toEqual([{ to: 'nora@example.test', reply: 'reply@example.test', token: 'rotated' }]);
+      } finally { dispose(); }
+    });
+
     it('stops an approved double click before the form its first click uncovered, and the form gets its own question', async () => {
       const { sent, records, act, send, approve, dispose } = await agentPage(always);
       const clicks = hideSendBehindNext();

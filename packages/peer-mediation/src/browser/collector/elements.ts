@@ -6,7 +6,7 @@ import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '
 import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
 import { browserCaptureElements } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
 import { addBrowserSensitiveTextForms, collectBrowserSensitiveFieldValues } from '@happier-dev/protocol/browser/context/textMasking';
-import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, safeBrowserElementReference, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, safeBrowserElementReference, isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
@@ -337,6 +337,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   var parseLocator = ${parseLocator.toString()};
   var prepareBrowserFieldValue = ${prepareBrowserFieldValue.toString()};
   var normalizeBrowserAutomationLocator = ${normalizeBrowserAutomationLocator.toString()};
+  var isBrowserElementDisabled = ${isBrowserElementDisabled.toString()};
   var readBrowserElementContext = ${readBrowserElementContext.toString()};
   var readBrowserElementName = ${readBrowserElementName.toString()};
   var readBrowserElementRole = ${readBrowserElementRole.toString()};
@@ -395,7 +396,8 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     };
     var nextText = prepared ? prepared.value : (append ? readValue(node) : '') + value;
     try {
-      if ('value' in node) node.value = nextText;
+      if (prepared) prepared.set.call(node, nextText);
+      else if ('value' in node) node.value = nextText;
       else node.textContent = nextText;
       // The DOM may normalize the value. Verify what it accepted after the page handles the events.
       var expected = prepared ? prepared.value : readValue(node);
@@ -403,7 +405,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
       notified = dispatchAutomationEvent(node, 'change') && notified;
       if (!notified) return 'runtime_unavailable';
       var current = node.isConnected ? node : locateReplacement();
-      return current && readValue(current) === expected ? null : 'field_value_rejected';
+      return current && (!prepared || isNativeTextField(current)) && readValue(current) === expected ? null : 'field_value_rejected';
     } catch (_error) {
       return 'runtime_unavailable';
     }
@@ -448,18 +450,22 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
+  function isNativeTextField(node) {
+    return node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement;
+  }
+
   function handleAutomationType(command, startedAt, node) {
     var payload = command.payload || {};
     var text = typeof payload.text === 'string' ? payload.text : String(payload.value || '');
     var directEdit = command.commandName === 'setValue';
     var append = !directEdit && payload.append !== false;
     try {
-      if (node.matches(':disabled') || node.readOnly) {
+      if (isBrowserElementDisabled(node) || node.readOnly || (directEdit && !isNativeTextField(node))) {
         postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
         return;
       }
       var prepared = null;
-      if (directEdit && (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement)) {
+      if (directEdit) {
         var prototype = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         prepared = prepareBrowserFieldValue(node, text, prototype);
         if (!prepared) {
@@ -467,10 +473,13 @@ export const INJECTED_ELEMENTS_RUNTIME = `
           return;
         }
       }
-      if (typeof node.focus === 'function') node.focus();
-      var errorCode = setAutomationValue(node, text, append, prepared, function () {
-        return automationEditTarget(payload, directEdit).element;
-      });
+      var errorCode = null;
+      if (!prepared || node.value !== prepared.value) {
+        if (typeof node.focus === 'function') node.focus();
+        errorCode = setAutomationValue(node, text, append, prepared, function () {
+          return automationEditTarget(payload, directEdit).element;
+        });
+      }
       if (errorCode) {
         postAutomationResult(command, startedAt, false, {}, errorCode);
         return;

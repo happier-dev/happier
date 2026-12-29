@@ -193,7 +193,7 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                 const anchoredElements = anchored.elements as Element[];
                 expect.soft(anchoredElements.find(element => element.name === 'Private selector')?.selector).toMatch(/^read-only=/u);
                 const anchoredReplicas = anchoredElements.filter(element => element.name === 'Replicas');
-                expect.soft(anchoredReplicas[0]?.selector).toBe('#prod-count');
+                expect.soft(anchoredReplicas[0]?.selector).toBe('role=textbox[name="Replicas"][context="Production"]');
                 const stagingSelector = anchoredReplicas[1]?.selector;
                 expect(stagingSelector).toBeTruthy();
                 await evaluate(`document.querySelector('#prod-count').disabled = false;
@@ -299,6 +299,34 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                         effects
                     ]`);
                     const resetFocus = () => evaluatePage('anchor.focus(); effects.length = 0');
+                    for (const kind of ['id', 'data-testid']) {
+                        await evaluatePage(`(() => {
+                            production.after(staging);
+                            production.querySelector('input').value = '1';
+                            staging.querySelector('input').value = '3';
+                            const markSlots = () => [...document.querySelectorAll('tr input')].forEach((input, slot) => {
+                                input.removeAttribute('id');
+                                input.removeAttribute('data-testid');
+                                input.setAttribute(${JSON.stringify(kind)}, 'replicas-' + slot);
+                            });
+                            markSlots();
+                            window.sortDeployments = () => { staging.after(production); markSlots(); };
+                        })()`);
+                        const observed = (await readElements()).find(element => element.name === 'Replicas' && element.context === 'Staging')!;
+                        await evaluatePage('sortDeployments()');
+                        await resetFocus();
+                        expect.soft(await run('setValue', observed.selector, '2'), `${target.viewId} ${kind}`).toMatchObject({ ok: true });
+                        expect.soft(await observations(), `${target.viewId} ${kind}`).toEqual(['1', '2', installed ? 'staging' : 'fixture-focus',
+                            [...(installed ? [['focusin', 'staging']] : []), ['input', 'staging'], ['change', 'staging']]]);
+                    }
+                    await evaluatePage(`production.after(staging);
+                        for (const [row, value] of [[production, '1'], [staging, '3']]) {
+                            const input = row.querySelector('input');
+                            input.removeAttribute('id');
+                            input.removeAttribute('data-testid');
+                            input.value = value;
+                        }
+                        effects.length = 0;`);
                     const rows = await readElements();
                     const stagingInput = rows.find(element => element.name === 'Replicas' && element.context === 'Staging')!.selector;
                     const stagingButton = rows.find(element => element.name === 'Edit' && element.context === 'Staging')!.selector;

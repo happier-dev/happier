@@ -59,6 +59,7 @@ const PAGE = `
     }).filter(Boolean).join(' ');
     return labels || text(attribute(field, 'aria-label')) || text(attribute(field, 'placeholder')) || text(attribute(field, 'name'));
   };
+  const reviewedFields = form => controlsOf(form).filter(field => field.type !== 'radio' || field.checked);
   const valueOf = field => {
     if (isSensitive(field)) return null;
     if (field instanceof HTMLSelectElement) return Array.from(field.selectedOptions).map(option => text(option.textContent)).join(', ');
@@ -76,13 +77,15 @@ const PAGE = `
     const method = chosen('formmethod', 'method');
     const values = field => field instanceof HTMLSelectElement
       ? Array.from(field.selectedOptions).filter(option => !option.matches(':disabled')).map(option => option.value) : [field.value];
-    const choices = controlsOf(control.form).filter(field => field instanceof HTMLSelectElement
+    const fields = reviewedFields(control.form);
+    const choices = fields.filter(field => field instanceof HTMLSelectElement
       || ['checkbox', 'radio'].includes(field.type) && field.checked);
     // A control without a name isn't sent.
     return JSON.stringify([
       submitAction(control, button).href, !!button,
       // Whether a picked file's content goes along depends on the encoding of a posted form.
       ...(method === 'post' ? [method, chosen('formenctype', 'enctype')] : [method === 'dialog' ? method : 'get']),
+      fields.map(field => attribute(field, 'name') || null),
       ...[...choices, ...(button ? [button] : [])].filter(field => attribute(field, 'name')).map(field => [attribute(field, 'name'), values(field)]),
     ]);
   };
@@ -91,8 +94,7 @@ const PAGE = `
       destination: /^https?:$/.test(action.protocol) ? action.origin + action.pathname : action.protocol,
       control: !button ? labelOf(control) : text(attribute(button, 'aria-label'))
         || text(button instanceof HTMLInputElement ? button.value || button.alt : button.textContent),
-      fields: controlsOf(control.form).filter(field => field.type !== 'radio' || field.checked)
-        .map(field => ({ label: labelOf(field), value: valueOf(field) })),
+      fields: reviewedFields(control.form).map(field => ({ label: labelOf(field), value: valueOf(field) })),
     };
   };
   const rememberProposal = (control, id, button = waysToSend(control)[0]) => {

@@ -162,6 +162,14 @@ export function readBrowserElementRole(element: BrowserLocatorElement): string {
   return implicit[tag] || tag;
 }
 
+/** The disabled state reported to the requester and used by page effects. */
+export function isBrowserElementDisabled(element: Readonly<{
+  matches(selector: string): boolean;
+  closest(selector: string): unknown;
+}>): boolean {
+  return element.matches(':disabled') || !!element.closest('[aria-disabled="true"]');
+}
+
 /** Determine a native field's accepted value without touching the live control. Serialized by both page runtimes. */
 export function prepareBrowserFieldValue(
   field: Readonly<{ cloneNode(deep: boolean): unknown }>, value: string, valuePrototype: object,
@@ -363,11 +371,12 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
       return out.map(entry => {
         const { el, role, name, repeated } = entry;
         const context = distinguished.get(entry);
-        const own = stableAnchor(el);
+        // A unique anchor can name a row's position. Prefer its distinguishing label for generated references.
+        const own = context ? null : stableAnchor(el);
         const semantic = !own && el.matches(projectedSelector) && /^[a-z][\\w-]*$/u.test(role) && (repeated === false || context)
           ? 'role=' + role + '[name=' + JSON.stringify(name) + '][context=' + JSON.stringify(context || '') + ']'
           : '';
-        const anchor = own || (!semantic && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector) : null);
+        const anchor = own || (!semantic && !context && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector) : null);
         const selector = semantic || anchor?.selector;
         const position = selectorPathFor(el, { uniquelyNames });
         return { el, role, name, context, selector, position, anchorValue: anchor?.value, repeated };
