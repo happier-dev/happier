@@ -4,7 +4,8 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
-import { createConnectedAccountCredentialSettlement, parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
+import { parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts/configurationOwner';
+import { createConnectedAccountCredentialSettlement } from '@happier-dev/cli-common/connectedAccounts/credentialSettlement';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
     QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialWriteV4Schema,
     type QualifiedConnectedAccountCredentialHealthPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';

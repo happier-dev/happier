@@ -18,7 +18,6 @@ import { ManagedBrokerRentalJobV1Schema } from '@happier-dev/protocol/machines/m
 import { hasActiveTerminalRecoveryKey } from '@/auth/terminal/resolveProvisioningMaterial';
 import { prepareUiBrokerRentalStart } from '@/sync/api/machines/brokerRentalAccountStart';
 import { waitForUiBrokerRentalEnrollment } from '@/sync/api/machines/brokerRentalAccountEnrollment';
-import { executeUiManagedAccountAcquire } from '@/sync/api/machines/managedMachineAccountAcquire';
 import type { ActionExecutorDeps, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { ensureHostedTermsOptIn, hostedTermsDeclined } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { isPresentUserHostInvocation, resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -828,6 +827,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 workflow: { automationId, templateVersion, triggerId },
                 retention: { kind: 'run', endsAt: Date.now() + input.durationMs } });
             if (!job) return targetUnavailable();
+            const { executeUiManagedAccountAcquire } = await import('@/sync/api/machines/managedMachineAccountAcquire');
             const { managedId } = await executeUiManagedAccountAcquire({ account, context: {
                     ...caller, signal, originalActionEnvelope: undefined,
                 }, signal, requestId: operationId, presetSnapshot: result.preset,

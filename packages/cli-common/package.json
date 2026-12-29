@@ -84,6 +84,24 @@
       "import": "./dist/connectedAccounts/establishedRuntimeTypes.js",
       "default": "./dist/connectedAccounts/establishedRuntimeTypes.js"
     },
+    "./connectedAccounts/configurationOwner": {
+      "happier-source": "./src/connectedAccounts/configurationOwner.ts",
+      "types": "./dist/connectedAccounts/configurationOwner.d.ts",
+      "import": "./dist/connectedAccounts/configurationOwner.js",
+      "default": "./dist/connectedAccounts/configurationOwner.js"
+    },
+    "./connectedAccounts/credentialSettlement": {
+      "happier-source": "./src/connectedAccounts/credentialSettlement.ts",
+      "types": "./dist/connectedAccounts/credentialSettlement.d.ts",
+      "import": "./dist/connectedAccounts/credentialSettlement.js",
+      "default": "./dist/connectedAccounts/credentialSettlement.js"
+    },
+    "./connectedAccounts/hostAccessScopes": {
+      "happier-source": "./src/connectedAccounts/hostAccessScopes.ts",
+      "types": "./dist/connectedAccounts/hostAccessScopes.d.ts",
+      "import": "./dist/connectedAccounts/hostAccessScopes.js",
+      "default": "./dist/connectedAccounts/hostAccessScopes.js"
+    },
     "./connectedAccounts/materialError": {
       "happier-source": "./src/connectedAccounts/materialError.ts",
       "types": "./dist/connectedAccounts/materialError.d.ts",
