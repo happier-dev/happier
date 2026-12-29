@@ -497,13 +497,14 @@ describe('Preset capabilities at new Session admission', () => {
       ...(crew ? { startsAs: { kind: 'crew', crewId } } : {}) };
     const row = { revision: 1, record: ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile },
       enabled: true, secretBindings: secretRef ? { TOKEN: secretRef } : {} }) };
+    let profilePresent = true;
     let catalogReads = 0;
     const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
       // Account catalog persistence is the boundary; Profile read/admission stays real.
       readCatalog: () => {
         catalogReads += 1;
         return { status: 'ready', source: 'destination', authority: 'inactive', control: null,
-          controlRevision: 'absent', records: [{ ...row }], diagnostics: [], referenceGuardRevision: 1 };
+          controlRevision: 'absent', records: profilePresent ? [{ ...row }] : [], diagnostics: [], referenceGuardRevision: 1 };
       },
       writeRecord: async () => { throw new Error('Admission must not change the Profile'); },
       deleteRecord: async () => { throw new Error('Admission must not delete the Profile'); },
@@ -614,7 +615,8 @@ describe('Preset capabilities at new Session admission', () => {
         profile: { ...profile, toolCalls: 'shown', capabilitySelection: { skills: { forceIncludeSkillIds: ['review', 'deploy'] } },
           extraEnvironmentVariables: [{ name: 'DEPLOY_TARGET', value: 'production' }] } } });
     };
-    return { approval, starts, ask, approve, editProfile, observe, replaceCrew, crewReads: () => crewReads,
+    const removeProfileFromAccount = () => { profilePresent = false; };
+    return { approval, starts, ask, approve, editProfile, removeProfileFromAccount, observe, replaceCrew, crewReads: () => crewReads,
       readCount: () => catalogReads, reservationCount: () => homeReservations };
   }
 
@@ -637,6 +639,24 @@ describe('Preset capabilities at new Session admission', () => {
     });
     expect(f.readCount()).toBe(1);
     expect(f.reservationCount()).toBe(actionId === 'discussion.invite' ? 1 : 0);
+  });
+
+  it('executes a waiting Session start Ask when its Preset has been removed from the Account', async () => {
+    const f = pendingStartFixture('session.spawn_new');
+    const proposed = await f.ask(true);
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { artifactId: 'profile-approval' } });
+    expect(f.starts).toHaveLength(0);
+    f.removeProfileFromAccount();
+
+    const decision = await f.approve();
+
+    expect(f.approval.stored, JSON.stringify(decision)).toMatchObject({ status: 'executed', execution: { ok: true } });
+    expect(f.starts).toHaveLength(1);
+    expect(f.starts[0]?.admittedInput).toMatchObject({
+      profileId: 'seed-profile', profileRevision: { record: 1 }, initialToolCalls: 'hidden',
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['review'] } },
+    });
+    expect(f.readCount()).toBe(1);
   });
 
   it.each([
