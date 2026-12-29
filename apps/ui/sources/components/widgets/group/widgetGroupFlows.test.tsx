@@ -304,9 +304,9 @@ describe('a saved group in Add', () => {
 describe('where a group is saved from', () => {
   it('records Home and the kind of any other surface, never an id as a name', async () => {
     const { describeWidgetGroupOrigin } = await import('./widgetGroupCopy');
-    expect(describeWidgetGroupOrigin({ ...account, owner: { kind: 'home' } }, [])).toEqual({ kind: 'home' });
-    expect(describeWidgetGroupOrigin({ ...account, owner: { kind: 'project', projectId: 'gone' } }, [])).toEqual({ kind: 'project' });
-    expect(describeWidgetGroupOrigin({ ...account, owner: { kind: 'corePage', pageId: 'usage', area: 'main' } }, [])).toEqual({ kind: 'corePage' });
-    expect(describeWidgetGroupOrigin({ ...account, owner: { kind: 'workBoard', boardId: 'b' } }, [])).toBeUndefined();
+    expect(describeWidgetGroupOrigin({ ...account, owner: { kind: 'home' } }, null)).toEqual({ kind: 'home' });
+    expect(describeWidgetGroupOrigin({ ...account, owner: { kind: 'project', projectId: 'gone' } }, null)).toEqual({ kind: 'project' });
+    expect(describeWidgetGroupOrigin({ ...account, owner: { kind: 'corePage', pageId: 'usage', area: 'main' } }, null)).toEqual({ kind: 'corePage' });
+    expect(describeWidgetGroupOrigin({ ...account, owner: { kind: 'workBoard', boardId: 'b' } }, null)).toBeUndefined();
   });
 });

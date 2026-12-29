@@ -6,7 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { WidgetLayoutFragmentOriginV1, WidgetLayoutGroupV1, WidgetProjectAreaV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { buildProjectGroupDisplayIndex } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { buildProjectGroupDisplayIndex, readProjectTitle } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { ProjectOrganizationRow } from '@/sync/domains/workspaces/projectAccountRows';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -63,11 +63,11 @@ function useCopyProjects(serverId: string): readonly Readonly<{ projectId: strin
  * Where a group is being saved from, as the person sees it now (the saved group keeps it as a fact:
  * "saved from Home on Oct 8"). Home needs no name; a Project is named as the copy chooser names it.
  */
-export function describeWidgetGroupOrigin(surface: WidgetSurfaceRefV1, refs: ReturnType<typeof useWorkspaceRefs>): WidgetLayoutFragmentOriginV1 | undefined {
+export function describeWidgetGroupOrigin(surface: WidgetSurfaceRefV1, rows: Parameters<typeof readProjectTitle>[0]): WidgetLayoutFragmentOriginV1 | undefined {
     const owner = surface.owner;
     if (owner.kind === 'home') return { kind: 'home' };
     if (owner.kind === 'project') {
-        const name = listWidgetGroupProjects(refs, surface.serverId).find(project => project.projectId === owner.projectId)?.label;
+        const name = readProjectTitle(rows, { serverId: surface.serverId, projectKey: owner.projectId });
         return { kind: 'project', ...(name ? { name } : {}) };
     }
     return owner.kind === 'pluginArea' || owner.kind === 'corePage' ? { kind: owner.kind } : undefined;
