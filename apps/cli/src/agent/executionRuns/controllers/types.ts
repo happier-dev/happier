@@ -145,6 +145,7 @@ export type ExecutionRunBackendController = {
   /** Follow-up preparation for this bounded profile and its live Session input attachment. */
   boundedInput?: {
     prepareNextTurn: import('@/agent/runtime/bridges/executionRun/executionRunTypes').PrepareBoundedExecutionRunInput;
+    keepFinishedAnswer(): void;
     attachment?: import('@/agent/runtime/bridges/executionRun/executionRunTypes').RetainedRunSessionInputAttachment;
   };
   lastMarkerWriteAtMs: number;

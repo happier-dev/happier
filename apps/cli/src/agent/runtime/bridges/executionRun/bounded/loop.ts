@@ -662,7 +662,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       args.onPublicStateUpdated?.(runId);
     }
     if (allowsFollowUp) {
-      backendCtrl.boundedInput = { prepareNextTurn };
+      backendCtrl.boundedInput = { prepareNextTurn, keepFinishedAnswer };
       backendCtrl.turnInFlight = true;
       args.attachFollowUpInput?.();
       // The start was told before the Run took messages; a page opened meanwhile gets its message box from this.

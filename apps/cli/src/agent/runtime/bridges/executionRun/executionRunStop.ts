@@ -64,17 +64,16 @@ export async function stopExecutionRun(args: Readonly<{
     : undefined;
   if (ctrl?.kind === 'backend') {
     endExecutionRunHomeDeliveryWait(ctrl);
-    if (ctrl.finishedAnswer) {
-      // The Agent is done: the Run ends with its answer, not as cancelled.
-      ctrl.heldChildJobs?.close();
-      await ctrl.finishedAnswer.settled.promise;
-    }
   }
   const waitingForHost = args.runs.get(args.runId)?.status === 'running'
     && ctrl?.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn !== undefined;
-  if (waitingForHost) {
+  if (waitingForHost && !ctrl.finishedAnswer) {
     // Publication of an ended turn, its answer or the reason it failed, still owns the transcript until its host barrier drains.
     await joinFinishedTurnPublication(ctrl).catch(() => undefined);
+  }
+  if (ctrl?.kind === 'backend' && ctrl.finishedAnswer) {
+    ctrl.heldChildJobs?.close();
+    await ctrl.finishedAnswer.settled.promise;
   }
   // Finalization can start while the completed input's host work drains.
   const finalization = args.terminalMarkerWritePromises?.get(args.runId);
@@ -165,6 +164,12 @@ export async function stopExecutionRun(args: Readonly<{
       if (pendingWorkflowFacts) await pendingWorkflowFacts.catch(() => undefined);
       if (stoppingTurn && ctrl.lastInputTurn?.turnId === stoppingTurn.turnId) {
         ctrl.lastInputTurn = { ...ctrl.lastInputTurn, ...readUnfinishedExecutionRunTurnResult(report?.output.read() ?? ctrl.buffer) };
+        const stopped = args.runs.get(args.runId);
+        if (stopped?.inputTurns) {
+          args.runs.set(args.runId, { ...stopped, inputTurns: {
+            ...stopped.inputTurns, last: projectExecutionRunInputTurn(ctrl.lastInputTurn),
+          } });
+        }
       }
       try {
         await ctrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'cancel' });

@@ -632,7 +632,7 @@ it.each([
     } });
 });
 
-it.each(['daemon end', 'Stop', 'Stop after an answered message'] as const)('keeps the finished answer of a one-task Run when Home went silent just before it ($0)', { timeout: 75_000 }, async end => {
+it.each(['daemon end', 'Stop', 'Stop after an answered message', 'Stop during the next answer'] as const)('keeps the answer of a one-task Run when Home went silent just before it ($0)', { timeout: 75_000 }, async end => {
     const transcript: unknown[] = [];
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, observeLiveTranscript: () => {},
         verifiedRunPendingSender: 'authenticatedAccount',
@@ -653,31 +653,42 @@ it.each(['daemon end', 'Stop', 'Stop after an answered message'] as const)('keep
             retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming' });
         try {
             await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
-            if (end === 'Stop after an answered message') {
+            const incomplete = end === 'Stop during the next answer';
+            if (end === 'Stop after an answered message' || incomplete) {
                 // This answer also belongs to a sender, so its own row and the end of the turn are stored too.
                 await enqueuePersonMessage(fixture, runId, 'one more thing');
                 native.complete(JSON.stringify({ summary: 'First answer.', deliverables: [] }));
                 await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 30_000 });
+                await vi.waitFor(() => expect(bridge.getPublic(runId)?.inputTurns?.current?.state).toBe('active'));
             }
             homeIsSilent = true;
-            native.complete(JSON.stringify({ summary: 'Finished while Home was silent.', deliverables: [] }));
-            await vi.waitFor(() => expect(unanswered).not.toEqual([]), { timeout: 15_000 });
-            await new Promise(resolve => { setTimeout(resolve, 1_000); });
+            const answer = incomplete ? 'Half of the next answer.' : 'Finished while Home was silent.';
+            if (incomplete) native.emit({ kind: 'message-delta', text: answer });
+            else native.complete(JSON.stringify({ summary: answer, deliverables: [] }));
+            if (!incomplete) {
+                await vi.waitFor(() => expect(unanswered).not.toEqual([]), { timeout: 15_000 });
+                await new Promise(resolve => { setTimeout(resolve, 1_000); });
+            }
             expect(bridge.getPublic(runId)?.status).toBe('running');
 
             const ended = end === 'daemon end' ? bridge.dispose() : bridge.stop(runId);
             const outcome = await Promise.race([ended.then(() => 'ended'),
                 new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
             expect({ outcome, unanswered }).toMatchObject({ outcome: 'ended' });
-            expect(bridge.getPublic(runId)?.status).toBe('succeeded');
+            const status = incomplete ? 'cancelled' : 'succeeded';
+            expect(bridge.getPublic(runId)?.status).toBe(status);
             expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
-                status: 'succeeded', summary: 'Finished while Home was silent.' });
+                status, summary: incomplete ? 'Cancelled' : answer,
+                ...(incomplete ? { inputTurns: { last: { state: 'cancelled', result: { kind: 'text', value: answer } } } } : {}),
+            });
 
             homeIsSilent = false;
             homeAnswers.resolve();
             await vi.waitFor(() => expect(transcript.filter(row => JSON.stringify(row).includes('tool-result'))).toHaveLength(1), { timeout: 15_000 });
-            expect(JSON.stringify(transcript)).toContain('Finished while Home was silent.');
-            expect(JSON.stringify(transcript)).not.toContain('Cancelled');
+            if (!incomplete) {
+                await vi.waitFor(() => expect(JSON.stringify(transcript)).toContain(answer), { timeout: 15_000 });
+                expect(JSON.stringify(transcript)).not.toContain('Cancelled');
+            }
         } finally { homeIsSilent = false; homeAnswers.resolve(); wire.mockRestore(); }
     } });
 });

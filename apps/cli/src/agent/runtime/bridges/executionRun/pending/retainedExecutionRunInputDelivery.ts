@@ -296,6 +296,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
             if (activeTurnId === event.turnId) {
                 activeTurnId = null;
                 controller.turnInFlight = false;
+                if (event.kind === 'turn-complete' && acceptedInput) controller.boundedInput?.keepFinishedAnswer();
             }
             options.onInputTurnUpdated?.();
         }
