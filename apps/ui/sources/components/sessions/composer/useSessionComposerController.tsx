@@ -901,6 +901,11 @@ export function useSessionComposerController({
         return composerTextStore.subscribe(() => setModelAskFailure(null));
     }, [composerTextStore, modelAskFailure]);
     const sessionComposerAdmissionReservationsRef = React.useRef(new Set<string>());
+    const lastHeldAgentSend = React.useRef<Readonly<{
+        scopeKey: string;
+        sessionId: string;
+        settled: Promise<void>;
+    }> | null>(null);
     const runWithSessionComposerAdmissionReservation = React.useCallback(<T,>(
         submit: (release: () => void) => Promise<T>,
     ): Promise<T | undefined> => {
@@ -8929,6 +8934,11 @@ export function useSessionComposerController({
                             return;
                         }
 
+                        const lastSend = lastHeldAgentSend.current;
+                        const priorAgentSend = outboundDestination.kind === 'sessionAgent'
+                            && lastSend?.scopeKey === sessionAccountScopeKey && lastSend.sessionId === sessionId
+                            ? lastSend : null;
+
                         // A model choice that this page's copy of the Session doesn't show yet. A message that named the
                         // copy's model would switch the Session back to it.
                         const newerModelChoice = visibleLocalModelTransitionActionRequired?.status === 'armed'
@@ -9128,6 +9138,14 @@ export function useSessionComposerController({
                             });
                         };
 
+                        let releasedAtDraftHandoff = false;
+                        const ensureReadyInSendOrder = async () => {
+                            // The view checks readiness. The Account owns a send once its draft is held for delivery.
+                            if (!resetStart && !await ensureReadyForComposerSend()) return false;
+                            if (priorAgentSend) await priorAgentSend.settled;
+                            return (releasedAtDraftHandoff ? acceptedOutboundAccountLifetime : outboundAccountLifetime).isCurrent();
+                        };
+
                         const submittedComposerText = composerTextBeforeSend;
                         const sendSnapshot = { sessionId, text: submittedComposerText };
                         let semanticDraftSnapshotAfterHandoffClear: ComposerSemanticDraftCurrentnessSnapshot | null = null;
@@ -9169,12 +9187,13 @@ export function useSessionComposerController({
                             ...(executionRunRecipient ? { recipient: executionRunRecipient } : {}),
                         };
                         let submissionStarted = false;
+                        let finishHeldSend: (() => void) | undefined;
                         const clearAfterOutboundHandoff = () => {
                             if (!acceptedOutboundAccountLifetime.isCurrent()) return false;
                             // Composer admission ends at the durable outbound handoff. Runtime
                             // wake and provider delivery continue through their canonical session/Pending
                             // projections and must not keep the submit button in a local sending state.
-                            if (composerPresentationMountedRef.current) setIsComposerSending(false);
+                            if (!releasedAtDraftHandoff && composerPresentationMountedRef.current) setIsComposerSending(false);
                             settleSentMessageRow(sentMessage, true);
                             const clearResult = clearSubmittedDraft();
                             semanticDraftFieldsClearedAtHandoff = clearResult.clearedFieldIds;
@@ -9188,6 +9207,7 @@ export function useSessionComposerController({
                                 semanticDraftSnapshotAfterHandoffClear = captureComposerSemanticDraftCurrentnessSnapshot();
                             }
                             didClearAtOutboundHandoff = didClearAtOutboundHandoff || didClear;
+                            finishHeldSend?.();
                             return didClear;
                         };
                         const admitResetStart = async (
@@ -9275,6 +9295,29 @@ export function useSessionComposerController({
                                 submitted: {
                                     hold: () => {
                                         if (!existingSessionComposerOwner.holdSubmitted(semanticDraftSnapshot.composerCurrentness, sentMessage.localId)) return;
+                                        if (outboundDestination.kind === 'sessionAgent' && (isRuntimeFreshActiveTurn || priorAgentSend)
+                                            && !hasAttachments && !hasComposerAttachments && !shouldSendReviewComments
+                                            && !redirectTargets && !resetStart && !awaitedModelChoice
+                                            && !hasBrowserContextComposerAttachments(submittedBrowserContext)) {
+                                            if (priorAgentSend) showSentMessage(sentMessage, { text: trimmedText });
+                                            const requestSettled = new Promise<void>(resolve => { finishHeldSend = resolve; });
+                                            // Preserve the order even when this message's preflight ends before the prior send.
+                                            const heldSend = {
+                                                scopeKey: sessionAccountScopeKey,
+                                                sessionId,
+                                                settled: priorAgentSend ? priorAgentSend.settled.then(() => requestSettled) : requestSettled,
+                                            };
+                                            lastHeldAgentSend.current = heldSend;
+                                            void heldSend.settled.then(() => {
+                                                if (lastHeldAgentSend.current === heldSend) lastHeldAgentSend.current = null;
+                                            });
+                                            releasedAtDraftHandoff = true;
+                                            if (pendingModeWrite) {
+                                                pendingModeWrite = undefined;
+                                                setIsComposerSending(false);
+                                            }
+                                            releaseAdmissionReservation();
+                                        }
                                         if (sessionAccountScope) {
                                             // Send doesn't wait for this device's storage; a failed save shows in the draft's status.
                                             flushSessionDraftLocally({ scope: sessionAccountScope, address: sessionComposerRef }).catch(() => {});
@@ -9301,7 +9344,7 @@ export function useSessionComposerController({
                                     }
                                     return clearAfterOutboundHandoff();
                                 },
-                            });
+                            }).finally(() => finishHeldSend?.());
                         };
                         const presentBlockedSessionComposerSubmission = (
                             result: ComposerSubmissionAdmissionOutcome | ComposerSubmissionResult,
@@ -9568,8 +9611,7 @@ export function useSessionComposerController({
                                     if (recovered !== current) attachmentDraftManager.replaceDrafts(recovered);
                                 };
                                 try {
-                                    const readyForSend = resetStart ? true : await ensureReadyForComposerSend();
-                                    if (!readyForSend || !outboundAccountLifetime.isCurrent()) {
+                                    if (!await ensureReadyInSendOrder()) {
                                         return { status: 'rejected' };
                                     }
                                     setIsUploadingAttachments(true);
@@ -9866,8 +9908,7 @@ export function useSessionComposerController({
                             admissionHandoff: ComposerSubmissionAdmissionHandoff,
                         ): Promise<ComposerSubmissionAdmissionOutcome> => {
                             if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
-                            // The admission reservation is already held. Painting the sending state can yield to dispatch.
-                            React.startTransition(() => setIsComposerSending(true));
+                            if (!releasedAtDraftHandoff) React.startTransition(() => setIsComposerSending(true));
                             const admissionStructuredInputMetaOverrides = shouldUseComposerSubmissionCoordinator
                                 ? buildDetachedComposerSubmissionMetaOverrides(submittedSnapshot)
                                 : structuredInputMetaOverrides;
@@ -9903,8 +9944,7 @@ export function useSessionComposerController({
 
                                 if (!outbound) return { status: 'rejected' };
 
-                                const readyForSend = resetStart ? true : await ensureReadyForComposerSend();
-                                if (!readyForSend || !outboundAccountLifetime.isCurrent()) {
+                                if (!await ensureReadyInSendOrder()) {
                                     return { status: 'rejected' };
                                 }
 
@@ -10039,7 +10079,8 @@ export function useSessionComposerController({
                                 }
                                 submissionStarted = true;
                                 const result = await submitAppSessionComposerMessage(sessionSubmitPort, {
-                                    ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
+                                    // The Account's Action owns held text through dispatch, even if the person has left.
+                                    actionContext: { surface: 'ui', ...redirectActionContext, signal: releasedAtDraftHandoff ? undefined : callerSignal },
                                     sessionId,
                                     session: sessionForSubmit,
                                     ...(homeKeepsMessage ? { homeKeepsMessage: true as const } : {}),
@@ -10135,7 +10176,7 @@ export function useSessionComposerController({
                                 return { status: 'accepted' };
                             } finally {
                                 stopObservingHomeHandoff?.();
-                                if (!didAcceptHandoff) setIsComposerSending(false);
+                                if (!didAcceptHandoff && !releasedAtDraftHandoff) setIsComposerSending(false);
                             }
                         };
                         const sessionAdmissionResult = await startSessionComposerAdmission(admit);

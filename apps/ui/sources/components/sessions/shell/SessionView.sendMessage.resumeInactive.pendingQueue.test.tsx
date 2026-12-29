@@ -259,8 +259,11 @@ vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({
     SessionHeaderActionMenu: () => null,
 }));
 
+let mountedAgentInput: typeof import('@/components/sessions/agentInput/AgentInput').AgentInput | undefined;
 vi.mock('@/components/sessions/agentInput', () => ({
-    AgentInput: (props: any) => React.createElement('AgentInput', props),
+    AgentInput: (props: React.ComponentProps<typeof import('@/components/sessions/agentInput/AgentInput').AgentInput>) => (
+        React.createElement('AgentInput', props, mountedAgentInput ? React.createElement(mountedAgentInput, props) : null)
+    ),
 }));
 
 // Remaining presentation-only stubs are P2-deferred. No queue, custody,
@@ -1990,6 +1993,56 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(storage.getState().sessionPending.s1.messages.map(message => message.localId)).toEqual(['queue-head', 'second-row']);
         } finally { await screen.unmount(); }
+    });
+
+    it.each(['show the outgoing row', 'leave the Session'] as const)('takes a second Send while the first steer is outstanding (%s)', async scenario => {
+        storage.setState({ settings: { ...storage.getState().settings,
+            sessionMessageSendMode: 'agent_queue', sessionBusySteerSendPolicy: 'steer_immediately',
+        } });
+        const now = Date.now();
+        updateSession({ active: true, activeAt: now, presence: 'online', thinking: true, thinkingAt: now,
+            latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+            agentStateVersion: 1, agentState: { controlledByUser: false,
+                capabilities: { inFlightSteerSupported: true, inFlightSteerAvailable: true },
+            },
+        });
+        const firstReply = deferred<void>();
+        homeSendResult = async localId => {
+            if (homeSends[0]?.localId === localId) await firstReply.promise;
+            return { status: 'accepted', localId };
+        };
+        mountedAgentInput = (await import('@/components/sessions/agentInput/AgentInput')).AgentInput;
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        const leavesSession = scenario === 'leave the Session';
+        try {
+            await changeText(screen, 'First steer');
+            await screen.pressByTestIdAsync('session-composer-send');
+            const first = await expectHomeSend({ message: 'First steer', requestedAction: { v: 1, kind: 'steer_if_active' } });
+
+            await changeText(screen, 'Second message');
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(homeSends).toHaveLength(1);
+            if (leavesSession) {
+                await screen.update(<></>);
+                expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(0);
+            } else {
+                expect(storage.getState().sessionPending.s1?.messages).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ text: 'Second message', source: 'local_outbound' }),
+                ]));
+            }
+
+            await act(async () => { firstReply.resolve(); });
+            const second = await expectHomeSend({ message: 'Second message', requestedAction: { v: 1, kind: 'steer_if_active' } });
+            if (!leavesSession) await waitForSubmittedDraft(screen);
+            expect(homeSends.map(send => send.localId)).toEqual([first, second]);
+            expect(second).not.toBe(first);
+            if (!leavesSession) expect(readComposerText(findAgentInput(screen))).toBe('');
+        } finally {
+            firstReply.resolve();
+            mountedAgentInput = undefined;
+            await screen.unmount();
+        }
     });
 
     it('lets the person send again once Home shows the queued text even while the Send reply is outstanding', async () => {
