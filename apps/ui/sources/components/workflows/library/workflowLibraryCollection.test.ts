@@ -191,7 +191,7 @@ describe('retained triggers whose Workflow is gone', () => {
             target: { kind: 'workflow', ref: 'repo:.happier/workflows/nightly.yaml' },
             triggers: [schedule('nightly', 9)] });
         expect(projectWorkflowLibraryRecords({ definitions: { library: [], sharedWithYou: [] },
-            accountTriggers: [repository], summaries: null, savedLibraryIncomplete: true })).toMatchObject([{
+            accountTriggers: [repository], summaries: null, automationSummaries: null, savedLibraryIncomplete: true })).toMatchObject([{
             name: 'Checkout nightly', state: 'unavailable',
             openTarget: { kind: 'accountTrigger', automationId: 'checkout-nightly', triggerId: 'nightly' },
         }]);

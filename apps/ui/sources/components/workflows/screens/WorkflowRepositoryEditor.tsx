@@ -496,7 +496,8 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const restore = useEventCallback((snapshot: RepositoryDraftSnapshot) => {
         draftStore.set(snapshot.draft);
         setAuthored(snapshot.authored);
-        props.setDirty(!workflowEditorSnapshotsEqual({ draft: snapshot.draft, authored: snapshot.authored }, savedSnapshot.current));
+        const fileSnapshot: RepositoryDraftSnapshot = { draft: snapshot.draft, authored: snapshot.authored };
+        props.setDirty(!workflowEditorSnapshotsEqual(fileSnapshot, savedSnapshot.current));
         if (snapshot.triggers) {
             const { rows, incomplete } = snapshot.triggers;
             triggers.restoreSnapshot(rows, 'edit');

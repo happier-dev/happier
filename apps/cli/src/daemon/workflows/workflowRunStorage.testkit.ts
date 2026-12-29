@@ -8,6 +8,7 @@ import { isTerminalWorkflowInvocationLifecycleV1, WORKFLOW_ATTENTION_INVOCATION_
 import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowRunOriginV1, WorkflowRunStateV1, WorkflowRunSummaryV1, WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
+import { WorkflowRunAddressedSummariesRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
 import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowRunRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
@@ -287,8 +288,9 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           rootProgressByRunId: root ? { [params.runId]: root } : {} };
       }
       case 'summaries': {
-        if (!('runIds' in operation.request)) throw storageError('invalid_input');
-        if (!operation.request.runIds.includes(params.runId)) return { runs: [] };
+        const request = WorkflowRunAddressedSummariesRequestV1Schema.safeParse(operation.request);
+        if (!request.success) throw storageError('invalid_input');
+        if (!request.data.runIds.some(runId => runId === params.runId)) return { runs: [] };
         return { runs: [summary()],
           acceptedEnvelopesByRunId: acceptedEnvelope === null ? {} : { [params.runId]: acceptedEnvelope },
           keyCensusByRunId: { [params.runId]: keyCensus },

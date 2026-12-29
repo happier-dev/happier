@@ -19,6 +19,7 @@ import {
     describeWorkflowInvocationLifecycle,
     NOT_SET_UP_MARKER,
     type WorkflowRecordedStatus,
+    type WorkflowRunStatePresentation,
 } from '../presentation/workflowLifecyclePresentation';
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 
@@ -201,7 +202,7 @@ export function describeWorkflowTestOutcome(params: Readonly<{
         sentence: params.stoppedStep === null ? '' : t('workflowSuites.headline.failedAt', { step: params.stoppedStep }) } : null;
 }
 
-export type WorkflowSuiteTestPresentation = WorkflowRecordedStatus & Readonly<{
+export type WorkflowSuiteTestPresentation = WorkflowRecordedStatus & Pick<WorkflowRunStatePresentation, 'variant'> & Readonly<{
     /** It didn't run, so it stands back beside the ones that did. */
     quiet: boolean;
 }>;
