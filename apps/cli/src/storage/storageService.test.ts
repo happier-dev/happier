@@ -225,13 +225,16 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
     it('trashes a whole idle file Session and restores the paths and mtimes, with protected Sessions held', async () => {
         const root = join(scratch, 'agent-sessions');
         const home = join(root, 'home');
-        const project = join(root, 'agent', 'project');
+        const agent = join(root, 'agent');
+        const project = join(agent, 'project');
         const log = join(project, 'external-session.jsonl');
         const attachments = join(project, 'external-session');
         const subagent = join(attachments, 'subagents', 'one.jsonl');
         await mkdir(home, { recursive: true });
         await mkdir(join(attachments, 'subagents'), { recursive: true });
         await writeFile(log, 'transcript');
+        const ordinary = join(agent, 'ordinary.bin');
+        await writeFile(ordinary, Buffer.alloc(65536, 1));
         await writeFile(subagent, 'subagent');
         const modified = new Date('2026-10-01T00:00:00Z');
         await utimes(log, modified, modified);
@@ -266,7 +269,10 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             readTrackedSessions: () => [{ sessionId: 'happier-session', cwd: root, running,
                 agentId: 'claude', nativeSessionId: 'external-session' }],
         } satisfies TestCatalog;
-        const service = createStorageService({ resourcesPolicy: await createStoragePolicyFixture(), homeDir: root,
+        const resourcesPolicy = await createStoragePolicyFixture({
+            wholeDiskEnabled: true, protectedFolders: [{ path: log, addedAt: 1 }],
+        });
+        const service = createStorageService({ resourcesPolicy, homeDir: root,
             machineId: 'machine', activityLog, scmRegistry: createScmBackendRegistry([]), catalog,
             readVolumes: () => [{ id: 'main', label: 'Main', mount: root, totalBytes: 1_000_000, availableBytes: 500_000 }] });
         const ref = { itemId: createHash('sha256').update(`agentSessions\0${log}`).digest('hex'), path: log };
@@ -287,6 +293,24 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             annotation = 'clear';
             keptAtMs = modified.getTime();
             expect((await service.itemsCheck([ref], { actor })).staying).toHaveLength(1);
+            cwdPaths = [];
+            const scan = await service.scanStart({ machineId: 'machine', target: { folderPath: agent } }, { actor });
+            await waitForStorageScan(service, scan.scanId, actor);
+            const { nodes } = await service.scanGet({ machineId: 'machine', scanId: scan.scanId,
+                view: { tab: 'large', depth: 2, minBytes: 0 } }, { actor });
+            expect(nodes.find(node => node.nodeId === log)).toMatchObject({
+                verdict: 'forbidden', collectable: false, reason: { code: 'always_kept' },
+            });
+            expect(nodes.find(node => node.nodeId === ordinary)).toMatchObject({ verdict: 'caution', collectable: true });
+            await expect(service.pileSet({ machineId: 'machine', add: [{ itemId: log, path: log }] }, { actor }))
+                .rejects.toMatchObject({ code: 'storage_item_not_collectable' });
+            const review = await service.itemsCheck([log, ordinary].map(path => ({ itemId: path, path })), { actor });
+            expect(review.items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ ref: expect.objectContaining({ path: log }), verdict: 'forbidden', reason: { code: 'always_kept' } }),
+                expect.objectContaining({ ref: expect.objectContaining({ path: ordinary }), verdict: 'caution' }),
+            ]));
+            await resourcesPolicy.setStorage({ wholeDiskEnabled: true, protectedFolders: [] });
+            cwdPaths = [parse(root).root, root];
             keptAtMs = null;
             agentId = 'codex';
             expect((await service.itemsCheck([ref], { actor })).staying).toHaveLength(1);

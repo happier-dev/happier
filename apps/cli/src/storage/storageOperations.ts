@@ -527,11 +527,16 @@ export function createStorageOperations(input: Readonly<{
                 const { node, path, owner, enclosing } = item;
                 const classification = classifications[index];
                 const grouped = catalog.groupedCleanupLimitation(path, groups);
-                const losses = [...(owner?.loses ?? []), ...enclosing.flatMap(item => item.loses ?? []), ...(classification.loses ?? [])];
+                const ownVerdict: StorageCategoryVerdict = owner ? classifiedItemVerdict(owner, classification) : {
+                    verdict: classification.tier ?? (enclosing.some(item => item.verdict === 'keep') ? 'keep' : 'caution'),
+                    reason: classification.reason ?? { code: 'not_rebuildable' },
+                    collectable: true,
+                    loses: classification.loses,
+                };
                 const children = item.children.map(child => byDescendant.get(child)!);
-                const projected = foldStorageDescendantVerdicts({ verdict: classification.tier ?? owner?.verdict
-                    ?? (enclosing.some(item => item.verdict === 'keep') ? 'keep' : 'caution'),
-                    reason: classification.reason ?? owner?.reason ?? { code: 'not_rebuildable' }, collectable: true, loses: losses }, children);
+                const projected = foldStorageDescendantVerdicts({
+                    ...ownVerdict, loses: [...(ownVerdict.loses ?? []), ...enclosing.flatMap(item => item.loses ?? [])],
+                }, children);
                 const forbidden = node.flags.protection === 'forbidden' || projected.verdict === 'forbidden' || grouped !== null;
                 const keep = projected.verdict === 'keep';
                 projectedNodes.set(node, { ...node, verdict: forbidden ? 'forbidden' : projected.verdict,
