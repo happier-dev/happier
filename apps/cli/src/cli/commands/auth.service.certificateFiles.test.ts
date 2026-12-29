@@ -312,6 +312,42 @@ it('uses files for the exact port without using the Home grant or forwarding a c
   });
 }, 60_000);
 
+it('uses the separate service files with a different Home locked at startup', async () => {
+  await withCertificateGateway({}, async ({ origin, otherOrigin, otherRequests, homeDir, calls }) => {
+    const originalPolicy = configuration.organizationPolicy;
+    const lockedPolicy = resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
+      schemaVersion: 4, organization: 'Example',
+      home: { url: otherOrigin, locked: true },
+      accountService: { url: origin, locked: true },
+    }) } });
+    expect(lockedPolicy.status).toBe('loaded');
+    Object.defineProperty(configuration, 'organizationPolicy', { value: lockedPolicy });
+    try {
+      reloadConfiguration();
+      expect(configuration.apiServerUrl).toBe(otherOrigin);
+      expect(configuration.readHomeClientCertificateForUrl(origin)).toBeUndefined();
+      const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+      await handleAuthServiceCommand(['use', origin], undefined, { isInteractiveTerminal: () => true, promptInput: async () => 'yes' });
+      await expect(session.readSelection()).resolves.toMatchObject({ endpoint: origin, serverIdentityId });
+      const selected = await session.readSelection();
+      if (!selected) throw new Error('Expected the service to be selected');
+
+      reloadConfiguration();
+      await handleAuthServiceCommand(['use', origin], undefined, { isInteractiveTerminal: () => false });
+      expect(process.exitCode).toBeUndefined();
+      await expect(session.readCredential(selected)).resolves.toMatchObject({ refreshCredential: expect.any(String) });
+      expect(calls.filter(call => call.path === '/v1/auth/mtls')).toHaveLength(1);
+      expect(calls.some(call => call.path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1)).toBe(true);
+      expect(configuration.apiServerUrl).toBe(otherOrigin);
+      expect(configuration.readHomeClientCertificateForUrl(origin)).toBeUndefined();
+      expect((await createAccountServiceTransportFetch()(otherOrigin)).status).toBe(204);
+      expect(otherRequests).toEqual([false]);
+    } finally {
+      Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
+    }
+  });
+}, 60_000);
+
 it.each(['/v1/features', '/v1/auth/entry'] as const)('shows a missing certificate after %s succeeded', async removeAfter => {
   await withCertificateGateway({ removeAfter }, async ({ origin, homeDir, calls, tlsFailures }) => {
     const output = vi.spyOn(console, 'log').mockImplementation(() => {});

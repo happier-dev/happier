@@ -8,6 +8,7 @@ import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/home
 import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import {
   assertOrganizationPolicyEndpointAllowed,
+  getOrganizationPolicyLock,
   type OrganizationPolicyLoadResult,
 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
@@ -93,14 +94,21 @@ export function createServerSelectionCertificateReader(
   persisted: PersistedServerSettings | null,
   activeServerId: string,
   apiServerUrl: string,
-  useOtherSavedOrigins: boolean,
-): (targetUrl: string) => unknown {
+  options: Readonly<{ unboundHomeAddress: boolean; organizationPolicy: OrganizationPolicyLoadResult }>,
+): (targetUrl: string, scope?: 'home' | 'accountService') => unknown {
+  const { organizationPolicy, unboundHomeAddress } = options;
+  const homeLocked = getOrganizationPolicyLock(organizationPolicy, 'home') !== null;
+  const useOtherSavedOrigins = !unboundHomeAddress && !homeLocked;
+  // A locked Home can coexist with a separately configured service at another TLS origin.
+  const serviceEndpoint = homeLocked && organizationPolicy.status === 'loaded' ? organizationPolicy.policy.accountService?.url : undefined;
+  const serviceOrigin = serviceEndpoint ? readHomeHttpsOrigin(serviceEndpoint) : null;
+  const separateServiceOrigin = serviceOrigin !== readHomeHttpsOrigin(apiServerUrl) ? serviceOrigin : null;
   const active = persisted?.servers[activeServerId];
   const association = active?.clientCertificate;
   const activeOrigin = association === undefined ? undefined
     : readDeclaredHomeCertificateOrigin(association) ?? readHomeHttpsOrigin(apiServerUrl);
   const savedByOrigin = new Map<string, unknown>();
-  if (persisted && useOtherSavedOrigins) {
+  if (persisted && (useOtherSavedOrigins || separateServiceOrigin)) {
     // Resolve the original sign-in address without applying the announced route.
     // Removing that address's certificate must leave it without a personal binding.
     const signInOrigin = active && readHomeHttpsOrigin(resolveServerProfileApiUrl({
@@ -111,13 +119,16 @@ export function createServerSelectionCertificateReader(
       if (profile === active) continue;
       const origin = readDeclaredHomeCertificateOrigin(profile.clientCertificate);
       if (!origin || origin === activeOrigin || origin === signInOrigin) continue;
+      if (!useOtherSavedOrigins && origin !== separateServiceOrigin) continue;
       savedByOrigin.set(origin, savedByOrigin.has(origin) ? undefined : profile.clientCertificate);
     }
   }
-  return targetUrl => {
+  return (targetUrl, scope = 'home') => {
     const origin = readHomeHttpsOrigin(targetUrl);
     if (!origin) return undefined;
-    return origin === activeOrigin ? association : savedByOrigin.get(origin);
+    if (origin === activeOrigin) return association;
+    if (useOtherSavedOrigins || (scope === 'accountService' && origin === separateServiceOrigin)) return savedByOrigin.get(origin);
+    return undefined;
   };
 }
 

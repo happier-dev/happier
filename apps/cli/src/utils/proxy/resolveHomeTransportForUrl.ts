@@ -180,16 +180,19 @@ async function resolveConfiguredCertificateFilesTransportForUrl(
   targetUrl: string,
   signal?: AbortSignal,
   env = process.env,
+  scope: CertificateScope = 'home',
 ) {
   const readCertificate = configuration.readHomeClientCertificateForUrl;
   if (readCertificate !== readLastCertificate) {
     readLastCertificate = readCertificate;
     for (const [origin, entry] of activeCertificates) {
-      if (entry.association !== readCertificate(origin)) retireCertificate(origin, entry);
+      if (entry.association !== readCertificate(origin) && entry.association !== readCertificate(origin, 'accountService')) {
+        retireCertificate(origin, entry);
+      }
     }
   }
 
-  const association = readCertificate(targetUrl);
+  const association = readCertificate(targetUrl, scope);
   const files = parseHomeClientCertificateFiles(association);
   if (!files) return undefined;
   const { origin } = files;
@@ -200,7 +203,7 @@ async function resolveConfiguredCertificateFilesTransportForUrl(
     revisions = readHomeClientCertificateFileRevisions(files);
     const [previous, current] = await Promise.all([held.revisions, revisions]);
     signal?.throwIfAborted();
-    if (activeCertificates.get(origin) !== held) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env);
+    if (activeCertificates.get(origin) !== held) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env, scope);
     if (previous.some((value, index) => {
       const observed = current[index];
       return !value || !observed || !sameFileRevision(value, observed);
@@ -222,7 +225,7 @@ async function resolveConfiguredCertificateFilesTransportForUrl(
   try {
     const identity = await entry.identity;
     signal?.throwIfAborted();
-    if (activeCertificates.get(origin) !== entry) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env);
+    if (activeCertificates.get(origin) !== entry) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env, scope);
     assertHomeClientCertificateValidity(identity);
     const target = new URL(targetUrl);
     if (target.protocol === 'wss:') target.protocol = 'https:';
@@ -340,7 +343,7 @@ export async function resolveConfiguredAccountServiceTransportForUrl(
   options: Readonly<{ signal?: AbortSignal; recheck?: boolean }> = {},
 ) {
   const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'accountService', options);
-  return managed ?? resolveConfiguredCertificateFilesTransportForUrl(targetUrl, options.signal);
+  return managed ?? resolveConfiguredCertificateFilesTransportForUrl(targetUrl, options.signal, process.env, 'accountService');
 }
 
 export function createAccountServiceTransportFetch(options: Readonly<{ useHomeTransport?: boolean; recheck?: boolean }> = {}): typeof fetch {
