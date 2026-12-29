@@ -14,7 +14,7 @@ import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopS
 import * as enrolledHomeOpening from '@/auth/pairing/openEnrolledHome';
 import { AuthProvider } from '@/auth/context/AuthContext';
 import { useAuth } from '@/auth/context/AuthContext';
-import { initializeTerminalRouteRuntimeForTests } from '@/__tests__/routes/(app)/terminal/terminalRouteTestHelpers';
+import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
@@ -63,18 +63,8 @@ vi.mock('@/modal', async (importOriginal) => ({
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 
-await initializeTerminalRouteRuntimeForTests();
+await initializeAuthRouteRuntimeForTests();
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
-// The terminal route helper also hoists its router boundary. Install this
-// screen's observer after that initialization, before importing the screen.
-vi.doMock('expo-router', async () => {
-    const router = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
-    routerHarness.replace = router.spies.replace;
-    return router.module;
-});
-// The terminal helper hoists a key-only route mock. Withdraw that boundary
-// before importing this copy-bearing continuation and use the real text owner.
-vi.doUnmock('@/text');
 await (await import('@/text')).preloadTranslations('en');
 const { t } = await import('@/text');
 const { AccountServiceContinuation } = await import('./AccountServiceContinuation');

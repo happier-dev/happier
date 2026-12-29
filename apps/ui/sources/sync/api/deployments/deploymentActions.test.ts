@@ -887,7 +887,7 @@ it.each([true, false])('routes current health through the selected native Machin
     });
     expect(await createUiDeploymentActionDeps(requireAccount()).deploymentAction!('deployments.health.current', input,
         { ...uiHost, actionRequestId: 'current-health' })).toEqual(admitted ? result
-            : { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' });
+            : { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied', effectAttempted: false });
     expect(homes.requestsFor('/v1/actions/deployments.health.current')).toHaveLength(admitted ? 1 : 0);
     expect(homes.requestsFor('/v1/machines/different-controller')).toHaveLength(0);
 });
@@ -1167,7 +1167,7 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         const actual = await createUiDeploymentActionDeps(requireAccount()).deploymentAction!(actionId, input,
             { ...uiHost, actionRequestId: `native-${kind}` });
         expect(actual).toEqual(admitted ? result
-            : { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' });
+            : { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied', effectAttempted: false });
         expect(environmentReads).toBe(1);
         expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(admitted ? 1 : 0);
         expect(homes.requestsFor('/v1/machines/different-controller')).toHaveLength(0);

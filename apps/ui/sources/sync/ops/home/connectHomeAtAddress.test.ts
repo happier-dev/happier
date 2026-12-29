@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { RELEASED_SERVER_V0_2_1_FEATURES_JSON } from '@/dev/testkit/fixtures/releasedServerV021Compatibility';
@@ -76,6 +77,7 @@ describe('connectHomeAtAddress', () => {
     const previousScope = process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
     let storage: ReturnType<typeof installLocalStorageMock>;
     let locks: ReturnType<typeof installWebLockManagerMock>;
+    let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | undefined;
     let advertisedFeatures: unknown = featurePayload();
     let healthStatus = 200;
     let featuresStatus = 200;
@@ -104,6 +106,8 @@ describe('connectHomeAtAddress', () => {
     });
 
     afterEach(() => {
+        browser?.restore();
+        browser = undefined;
         vi.useRealTimers();
         locks.restore();
         storage.restore();
@@ -298,10 +302,7 @@ describe('connectHomeAtAddress', () => {
         ['different origins', 'https://other.example.test/b'],
     ])('adds an independent Home on %s and keeps Home A signed in after reload', async (_placement, addressB) => {
         vi.resetModules();
-        const location = new URL('https://client.example.test/');
-        vi.stubGlobal('window', { ...windowEvents, location });
-        vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
-        vi.stubGlobal('location', location);
+        browser = await installBrowserRuntimeForTests({ url: 'https://client.example.test/' });
         const { operation, profiles } = await owner();
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const addressA = 'https://gateway.example.test/a';
