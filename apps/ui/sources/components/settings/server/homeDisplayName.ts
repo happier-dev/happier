@@ -226,10 +226,12 @@ export function useHomeDisplayNamesForRelayUrls(relayUrls: readonly string[]): R
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+const subscribeCachedHomeFeatures = (listener: () => void) => subscribeServerFeaturesSnapshot(listener, []);
+
 /** `resolveHomeDisplayName` for a mounted surface; null while the Home has no name. */
 export function useHomeDisplayName(profile: HomeDisplayProfile | null | undefined): string | null {
     const getName = React.useCallback(() => resolveHomeDisplayName(profile), [profile]);
-    return React.useSyncExternalStore(subscribeServerFeaturesSnapshot, getName, getName);
+    return React.useSyncExternalStore(subscribeCachedHomeFeatures, getName, getName);
 }
 
 /** Mounted Home labels observe only their resolved text, so unrelated feature changes stay local. */
@@ -245,7 +247,7 @@ export function useHomeSentenceLabel(profile: HomeDisplayProfile | null | undefi
 }
 
 function subscribeHomeDisplayLabel(listener: () => void): () => void {
-    const unsubscribeFeatures = subscribeServerFeaturesSnapshot(listener);
+    const unsubscribeFeatures = subscribeCachedHomeFeatures(listener);
     const unsubscribeActive = subscribeActiveServer(listener);
     return () => {
         unsubscribeFeatures();

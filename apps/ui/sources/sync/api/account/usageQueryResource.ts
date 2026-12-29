@@ -4740,7 +4740,10 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         observedFeatures = features;
         if (changed) { syncQualifiedSubscriptions(); owner.invalidate('quota-inputs'); }
     };
-    const unwatchFeatures = whileDemanded(() => { reconcileFeatures(); return subscribeServerFeaturesSnapshot(reconcileFeatures); }, true);
+    const unwatchFeatures = whileDemanded(() => {
+        reconcileFeatures();
+        return subscribeServerFeaturesSnapshot(reconcileFeatures, [lifetime.scope.serverId]);
+    }, true);
     const unwatchState = subscribeUsageQueryStateInvalidation((input, changedKeys) => {
         syncQualifiedSubscriptions();
         owner.invalidate(input, undefined, changedKeys);

@@ -159,7 +159,7 @@ export function useServerFeaturesSnapshotForServerId(
             if (invalidated && !cached) {
                 fireAndForget(load(serverId), { tag: 'useServerFeaturesSnapshotForServerId.credentialsInvalidated' });
             }
-        });
+        }, serverId ? [serverId] : []);
 
         const load = async (serverId: string) => {
             const token = requestToken + 1;
@@ -294,7 +294,7 @@ export function useServerFeaturesMainSelectionSnapshot(
             if (invalidated && !ready) {
                 fireAndForget(load(serverIds), { tag: 'useServerFeaturesMainSelectionSnapshot.credentialsInvalidated' });
             }
-        });
+        }, serverIds);
 
         const cleanup = () => {
             cancelled = true;

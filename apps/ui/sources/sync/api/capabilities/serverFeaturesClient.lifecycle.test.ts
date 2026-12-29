@@ -525,6 +525,46 @@ it.each(['runtime', 'explicit'] as const)('releases the %s observer retry when i
     expect(vi.getTimerCount()).toBe(0);
 });
 
+it('stops feature retries for the previous Home after switching and recovers the current Home', async () => {
+    const previous = await upsertAndActivateServer({ serverUrl: 'https://feature-retry-previous.example.test' });
+    const next = await upsertServerProfile({ serverUrl: 'https://feature-retry-current.example.test' });
+    const reads: string[] = [];
+    let currentReady = false;
+    boundary.fetch.mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname !== '/v1/features') return Response.json({ ok: true });
+        reads.push(url.origin);
+        return url.origin === next.serverUrl && currentReady
+            ? Response.json(createRootLayoutFeaturesResponse({ features: { automations: { enabled: true } } }))
+            : new Response(null, { status: 503 });
+    });
+    vi.useFakeTimers();
+    const hook = await renderHook(useServerFeaturesRuntimeSnapshot, { flushOptions: { cycles: 1, turns: 0 } });
+    try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', httpStatus: 503 });
+        await act(async () => {
+            await upsertAndActivateServer({ serverUrl: next.serverUrl });
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', httpStatus: 503 });
+        expect(reads).toEqual([previous.serverUrl, next.serverUrl]);
+
+        currentReady = true;
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_001); });
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready', features: { features: { automations: { enabled: true } } } });
+        expect(reads).toEqual([previous.serverUrl, next.serverUrl, next.serverUrl]);
+
+        await act(async () => {
+            expireServerFeaturesSnapshotForReconnect({ serverId: previous.id });
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(reads).toHaveLength(3);
+    } finally {
+        await hook.unmount();
+    }
+});
+
 it('keeps the main-selection snapshot and render count stable across an identical retry', async () => {
     const home = await upsertAndActivateServer({ serverUrl: 'https://feature-retry-stability.example.test' });
     boundary.fetch.mockImplementation(async (url) => String(url).endsWith('/v1/features')
