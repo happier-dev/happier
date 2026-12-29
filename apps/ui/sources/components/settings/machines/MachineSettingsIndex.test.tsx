@@ -68,9 +68,12 @@ installHomeGovernanceBoundaries(home);
 installMachinesSettingsCommonModuleMocks({
   text: async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key, params) =>
-      key === 'settingsOverview.machinesOnlineCount' || key === 'settingsOverview.machinesOfflineCount'
-        ? `${key} ${params?.count}` : key });
+    return createTextModuleMock({ translate: (key, params) => {
+      if (key === 'settingsOverview.asOf') return `${key} ${params?.time}`;
+      if (key === 'allMachines.machinesCount') return `${params?.count} Machines`;
+      return key === 'settingsOverview.machinesOnlineCount' || key === 'settingsOverview.machinesOfflineCount'
+        ? `${key} ${params?.count}` : key;
+    } });
   },
   reactNative: async () => {
     const { createReactNativeWebMock } =
@@ -1164,6 +1167,72 @@ describe('All machines (the Settings door index)', () => {
       });
       translate.mockRestore(); rank.mockRestore(); look.mockRestore(); title.mockRestore(); description.mockRestore();
     }
+  });
+
+  it('keeps only the sampled disk reading and its time when a Grid machine goes offline', async () => {
+    const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
+    const { resolveMachineResourceKey } = await import('@/sync/domains/machines/resources/machineRpc');
+    const { formatAppDataBytes } = await import('@/utils/datetime/formatAppDataBytes');
+    const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
+    const { uiMachineSummaryMetrics, machinesIndexViewV1 } = storage.getState().localSettings;
+    const sampledAt = Date.now() - 60_000;
+    const read = machine('disk-read', 'Disk read', 'read.local');
+    const unread = { ...machine('disk-unread', 'Disk unread', 'unread.local'), active: false, activeAt: 1 };
+    vitalsRpc.mockImplementation(async ({ method, signal }: { method: string; signal?: AbortSignal }) => {
+      if (method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+        return { protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } };
+      }
+      if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
+        const answer = createDeferred<unknown>();
+        signal?.addEventListener('abort', () => answer.resolve({ changed: false }), { once: true });
+        return answer.promise;
+      }
+      return { state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
+        cpu: { reported: true, busyPct: 20 },
+        memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
+        disk: { reported: true, homeVolumeId: 'data', volumes: [
+          { id: 'data', label: 'Data', mount: '/data', totalBytes: 1000, availableBytes: 400 },
+        ] }, network: { reported: false, reason: 'unavailable' } },
+        series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+    });
+    onTestFinished(async () => {
+      vitalsRpc.mockReset();
+      await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics, machinesIndexViewV1 }));
+    });
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [read, unread] }], { currentAccount: true });
+    await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu', 'memory', 'disk'], machinesIndexViewV1: 'grid' }));
+    const key = await resolveMachineResourceKey({ serverId: 'srv_a', machineId: read.id });
+    expect(key?.expectedAccountId).toBe('account-a');
+    await act(async () => { await machineResourceStore.read({ ...key!, view: 'summary' }); });
+
+    const tree = await renderPage();
+    await act(async () => tree.findAll(node => node.props?.testID === 'machines.index.collection:stage'
+      && typeof node.props?.onLayout === 'function')[0]!.props.onLayout({
+      nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } },
+    }));
+    const card = (id: string) => tree.findHostByTestId(`machines.index.card.machine:srv_a:${id}`);
+    const words = (id: string) => card(id)?.findAll(node => typeof node.type === 'string'
+      && typeof node.props.children === 'string').map(node => node.props.children);
+    const disk = formatAppDataBytes(400, { kind: 'storage' });
+    const asOf = `settingsOverview.asOf ${formatAsOfTime(sampledAt)}`;
+    await waitForHomeGovernance(() => expect(words(read.id)).toEqual(expect.arrayContaining(['20%', disk])));
+    await act(async () => storage.getState().applyMachineActivityUpdates([
+      { id: read.id, active: false, activeAt: 2 },
+    ], { sourceServerId: 'srv_a' }));
+
+    await waitForHomeGovernance(() => {
+      const row = tree.findAll(node => node.props.testID === `machines.index.row.machine:srv_a:${read.id}`
+        && typeof (node.props.accessibilityLabel ?? node.props['aria-label']) === 'string')[0];
+      expect(row?.props.accessibilityLabel ?? row?.props['aria-label']).toContain('settingsOverview.machineOffline');
+    });
+    await waitForHomeGovernance(() => {
+      expect(words(read.id), 'retained disk figure on the offline card').toContain(disk);
+    });
+    expect(words(read.id)).toContain(asOf);
+    expect(words(read.id)?.filter(word => word === '—')).toHaveLength(2);
+    expect(words(read.id)).not.toContain('20%');
+    expect(words(read.id)).not.toContain(formatAppDataBytes(80, { kind: 'memory' }));
+    expect(words(unread.id)).toEqual([]);
   });
 
   it('keeps 400-card Grid packing and grouping held during detail and rank-only receipts', async () => {

@@ -41,6 +41,7 @@ import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -67,7 +68,7 @@ import { useMachineSummaryFreshnessFacts } from '@/components/machines/summary/M
 import { formatMachineBytes, resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
 import type { MachineSummaryMetric, MachineSummaryStyle } from '@/components/machines/summary/machineSummaryStripModel';
-import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
+import { hasMachineSummaryColumnReading, resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { readMachineUpdateFacts, readMachineUpdateWord } from '@/components/machines/updates/machineFleetUpdates';
 import { useMachineField, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
@@ -404,7 +405,7 @@ function AllMachinesIndexBody() {
     const demandKeys = React.useMemo(() => items.flatMap(item => item.online && item.kind === 'machine'
         ? [{ serverId: item.serverId, machineId: item.machineId }] : []), [items]);
     const anyOnline = demandKeys.length > 0;
-    const shownMetrics = anyOnline ? summarySetting.metrics : NO_METRICS;
+    const shownMetrics = view === 'grid' || anyOnline ? summarySetting.metrics : NO_METRICS;
     const anatomy = useMachineIndexAnatomy(view, summarySetting.style, shownMetrics, anyOnline);
     // The header says how current those summaries are; a page that shows none has nothing live to speak for.
     const freshnessKeys = holding || summarySetting.metrics.length === 0 ? NO_MACHINE_KEYS : demandKeys;
@@ -950,8 +951,25 @@ const MachineIndexCard = React.memo(function MachineIndexCard(props: Readonly<{
     const availability = useSharedMachineResourceSummary(item.key, machineKeyOf(item));
     // A machine that does not report says why where its tiles stand: update your own, ask the owner of a shared one.
     const notReported = item.online && availability?.kind === 'not_reported';
-    // A machine that is not online has no readings: its line says why, and its band stays empty (not three bare labels).
-    const tiles = props.metrics.length === 0 ? undefined : !item.online ? <View /> : notReported ? (
+    const diskMetrics = singleMetricList('disk');
+    const heldSummary = !item.online && props.metrics.includes('disk') && availability?.kind === 'reporting'
+        ? availability.summary : null;
+    const heldDisk = heldSummary && hasMachineSummaryColumnReading(heldSummary, diskMetrics) ? (
+        <>
+            <View style={stylesheet.heldCardMetrics}>
+                {props.metrics.map(metric => (
+                    <View key={metric} style={stylesheet.heldCardMetric}>
+                        <Text numberOfLines={1} style={stylesheet.quiet}>{machineSummaryMetricTitle(metric)}</Text>
+                        {metric === 'disk'
+                            ? <MachineSummaryStrip availability={availability} style="numbers" metrics={diskMetrics} layout="cells" />
+                            : <Text style={stylesheet.quiet}>—</Text>}
+                    </View>
+                ))}
+            </View>
+            <SurfaceAsOfLabel at={heldSummary.sampledAt} />
+        </>
+    ) : <View />;
+    const tiles = props.metrics.length === 0 ? undefined : !item.online ? heldDisk : notReported ? (
         <Text numberOfLines={2} style={stylesheet.cardQuiet}>
             {item.ownerName ? t('machineSummary.askOwnerToUpdate', { owner: item.ownerName }) : t('machineSummary.updateToSee', { machine: item.title })}
         </Text>
@@ -1016,6 +1034,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     cardStatusLead: {
         ...Typography.variant('meta', 'semiBold'),
+    },
+    heldCardMetrics: {
+        flexDirection: 'row',
+        gap: theme.space.s12,
+    },
+    heldCardMetric: {
+        flexShrink: 1,
+        minWidth: 0,
     },
     cardQuiet: {
         ...Typography.variant('meta'),
