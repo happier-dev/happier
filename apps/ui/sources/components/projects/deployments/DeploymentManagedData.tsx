@@ -178,7 +178,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
       if (!shouldContinue()) return;
       if (!response.ok) {
         if (response.approvalArtifactId) approval(response.approvalArtifactId);
-        else setError({ ...response, errorCode: response.code, error: response.code, readOnly: runOperation.declaration.readOnly });
+        else setError({ ...response, errorCode: response.code, error: response.code, readOnly: runOperation.declaration.readOnly === true });
         return;
       }
       setCursors(page);
@@ -198,7 +198,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
       if (outcome.kind === 'approval') approval(outcome.artifactId);
       else if (outcome.kind === 'refused') setError({
         ...(outcome.failure ?? { ok: false, errorCode: outcome.code, error: outcome.code }),
-        readOnly: runOperation.declaration.readOnly,
+        readOnly: runOperation.declaration.readOnly === true,
       });
     } finally { if (shouldContinue()) setBusy(false); }
   };

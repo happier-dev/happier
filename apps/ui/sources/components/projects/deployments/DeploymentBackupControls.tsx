@@ -897,6 +897,9 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     && (intent !== null || !(props.detail.content?.bindings ?? []).some(binding => binding.purpose === 'backupDestination' && binding.role === role)));
   const complete = configuration !== null && missingRole === undefined && (!intent || (prepared?.ok && prepared.bindingState === 'bound'));
   const receiverMissing = receiverInputState.rows.find(row => !row.valid)?.missing;
+  const configFields = resolveEffectiveInputFields({ inputHints }, fields);
+  // An empty place asks to be filled in; a filled one that can't be used says so below.
+  const placeUnfilled = configFields.some(field => field.required && (fields[field.path] ?? '') === '');
   // Why Save waits, in the order the sheet asks: where, what, then the credential.
   const incompleteReason = complete ? null
     : !sources.length && sourceChoices.length ? t('projects.deployments.settingsSections.setupNeedsSource')
@@ -904,7 +907,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       ? t('projects.deployments.settingsSections.setupNeedsReceiverEndpoint')
     : anotherMachine && destinationSetup && receiverProjection.interactionEnabled && !receiverInputState.valid
       ? receiverMissing ? t('session.actionsDraft.validation.requiredField', { field: receiverMissing }) : t('machinePresets.setup.recipeInputsInvalid')
-    : configuration === null && !anotherMachine && (!config || (prepared?.ok === false && prepared.code === 'invalid_destination_config')) ? t('projects.deployments.settingsSections.setupNeedsDestination')
+    : configuration === null && !anotherMachine && (!config || (placeUnfilled && prepared?.ok === false && prepared.code === 'invalid_destination_config')) ? t('projects.deployments.settingsSections.setupNeedsDestination')
     : prepared?.ok === false ? readDeploymentRefusalRecovery(prepared.code)?.remedy
     : missingRole ? t('projects.deployments.settingsSections.setupNeedsCredential', { credential: credentialLabel(missingRole.role) })
     : null;
@@ -1021,7 +1024,6 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
   useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
-  const configFields = resolveEffectiveInputFields({ inputHints }, fields);
   const refused = change.outcome?.kind === 'refused' ? change.outcome : null;
   const failureDetails = refused?.failure?.details;
   const registryRecovery = refused ? readDeploymentRefusalRecovery(refused.code, failureDetails, undefined, undefined,
