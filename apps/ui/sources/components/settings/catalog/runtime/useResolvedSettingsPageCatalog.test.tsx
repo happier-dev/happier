@@ -652,6 +652,26 @@ describe('useResolvedSettingsPageCatalog', () => {
         await hook.unmount();
     });
 
+    it('indexes Pool settings only when their catalog subpage is available', async () => {
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const { MULTI_PROVIDER_POOL_SETTINGS } = await import('@/components/settings/connectedServices/multiProviderPoolSettings');
+        for (const available of [false, true]) {
+            featureGateState.enabled = (id) => id !== 'connectedServices.accountGroups' || available;
+            const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+            try {
+                await vi.waitFor(() => expect(hook.getCurrent().presentationStatus).toBe('ready'));
+                for (const setting of Object.values(MULTI_PROVIDER_POOL_SETTINGS.settings)) {
+                    const result = hook.getCurrent().search(setting.titleKey)
+                        .find(result => result.setting?.anchor === setting.anchor);
+                    expect(result?.route).toBe(available ? `/settings/connected-services/pools?setting=${setting.anchor}` : undefined);
+                }
+                expect(hook.getCurrent().search('profiles.tmuxSession')).toContainEqual(expect.objectContaining({
+                    route: '/settings/session/runtime?setting=session.runtime.sessionName',
+                }));
+            } finally { await hook.unmount(); }
+        }
+    });
+
     it('uses the canonical providers feature decision for navigation and search', async () => {
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
 

@@ -19,6 +19,7 @@ import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { useReportIssueAction } from '@/components/settings/useReportIssueAction';
 import { SETTINGS_ROUTES, settingsRoutePathname } from '@/components/settings/catalog/routes';
 import { useResolvedSettingsPageCatalog } from '@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog';
 import type { ResolvedSettingsPageNode, SettingsPageIconFactory, SettingsPageSearchResult } from '@/components/settings/catalog/types';
@@ -46,7 +47,7 @@ export function useSettingsSearch(options: Readonly<{
     const [query, setQuery] = queryState;
     const normalizedQuery = query.trim();
     const { clearOnOpen, tag } = options;
-    const openRoute = React.useCallback((route: string) => {
+    const navigateToRoute = React.useCallback((route: string) => {
         const clearQuery = clearOnOpen || settingsRoutePathname(route) === SETTINGS_ROUTES.general;
         const destination = clearQuery ? route
             : `${route}${route.includes('?') ? '&' : '?'}${SETTINGS_SEARCH_RETURN_QUERY_PARAM}=1`;
@@ -61,6 +62,12 @@ export function useSettingsSearch(options: Readonly<{
             fireAndForget(outcome, { tag });
         }
     }, [clearOnOpen, router, setQuery, tag, workspace]);
+    const openComposer = React.useCallback(() => navigateToRoute(SETTINGS_ROUTES.reportIssue), [navigateToRoute]);
+    const [, reportIssue] = useReportIssueAction(openComposer);
+    const openRoute = React.useCallback((route: string) => {
+        if (route === SETTINGS_ROUTES.reportIssue) reportIssue();
+        else navigateToRoute(route);
+    }, [navigateToRoute, reportIssue]);
     return { query, setQuery, normalizedQuery, active: normalizedQuery.length > 0, openRoute };
 }
 
@@ -107,6 +114,7 @@ export const SettingsSearchResults = React.memo(function SettingsSearchResults(p
     /** Rows are `<prefix>.<pageId>` and `<prefix>.setting.<anchor>`. */
     testIDPrefix: string;
     emptyTestID: string;
+    indexUnavailable?: boolean;
     onOpen: (route: string) => void;
 }>) {
     const pages = React.useMemo(() => indexSettingsSearchPages(props.tree), [props.tree]);
@@ -144,7 +152,7 @@ export const SettingsSearchResults = React.memo(function SettingsSearchResults(p
         const empty = (
             <Item
                 testID={props.emptyTestID}
-                title={t('common.noMatches')}
+                title={t(props.indexUnavailable ? 'common.unavailable' : 'common.noMatches')}
                 mode="info"
                 density={props.presentation === 'rail' ? 'compact' : undefined}
                 showChevron={false}
@@ -219,5 +227,6 @@ export const SettingsQueryResults = React.memo(function SettingsQueryResults(pro
     const results = React.useMemo(() => search(props.query), [props.query, search]);
     if (catalog.presentationStatus === 'loading') return <ActivityIndicator accessibilityLabel={t('common.loading')} />;
     return <SettingsSearchResults presentation={props.presentation} results={results} tree={catalog.tree}
-        testIDPrefix={props.testIDPrefix} emptyTestID={props.emptyTestID} onOpen={props.onOpen} />;
+        testIDPrefix={props.testIDPrefix} emptyTestID={props.emptyTestID} onOpen={props.onOpen}
+        indexUnavailable={catalog.presentationStatus === 'error'} />;
 });
