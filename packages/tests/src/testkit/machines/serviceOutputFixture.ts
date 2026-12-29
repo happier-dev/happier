@@ -405,7 +405,14 @@ export const serviceOutputCases = new Map<ActionId, ServiceCase>([
     return { ...f.target, expectedMetadataVersion: current.metadataVersion, expectedAdminAccess: none, adminAccess: none, comparison: 'field' };
   } }],
   // Real operation admission reaches the lifecycle owner's draining terminal branch.
-  ['machines.reboot', { input: f => ({ ...f.target, expectedInstallationId: f.installationId }) }],
+  ['machines.reboot', {
+    input: f => ({ ...f.target, expectedInstallationId: f.installationId }),
+    execute: async (f, input) => {
+      const refusal = ActionExecuteFailureSchema.parse(await f.invoke('machines.reboot', input));
+      if (refusal.errorCode !== 'daemon_draining') throw new Error(`Unexpected reboot refusal: ${refusal.errorCode}`);
+      return refusal.details;
+    },
+  }],
   ['machines.reachability.inspect', { input: f => ({ ...f.target, change: { kind: 'posture', posture } }) }],
   ['machines.reachability.configure', { input: async f => {
     const review = await f.reviewReachability();
