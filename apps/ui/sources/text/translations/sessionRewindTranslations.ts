@@ -8,9 +8,9 @@ const en = {
   subtitleLatestTurn: 'To how things were before the latest turn.',
   filesOnlyTitle: 'Put the files back?',
   filesOnlySubtitleBeforeMessage:
-    'Files the agent changed after this message go back. The conversation stays as it is.',
+    'Files changed after this message go back. The conversation stays as it is.',
   filesOnlySubtitleLatestTurn:
-    'Files the agent changed in the latest turn go back. The conversation stays as it is.',
+    'Files changed during this turn go back. The conversation stays as it is.',
   primary: 'Rewind',
   filesOnlyPrimary: 'Put files back',
   refusedAttachmentRecovery: "Use Rewind → Conversation only on the message with the attachment if available, or start a new Session, then send your message again without the attachment.",
@@ -53,9 +53,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: 'Fins a com estava tot abans de l’últim torn.',
     filesOnlyTitle: 'Vols restaurar els fitxers?',
     filesOnlySubtitleBeforeMessage:
-      'Els fitxers que l’agent ha canviat després d’aquest missatge tornen enrere. La conversa es manté igual.',
+      'Els fitxers canviats després d’aquest missatge tornen enrere. La conversa es manté igual.',
     filesOnlySubtitleLatestTurn:
-      'Els fitxers que l’agent ha canviat a l’últim torn tornen enrere. La conversa es manté igual.',
+      'Els fitxers canviats durant aquest torn tornen enrere. La conversa es manté igual.',
     primary: 'Rebobina',
     filesOnlyPrimary: 'Restaura els fitxers',
     refusedAttachmentRecovery: "Si està disponible, tria Rebobina → Només la conversa al missatge amb l’adjunt, o inicia una sessió nova, i torna a enviar el missatge sense l’adjunt.",
@@ -94,9 +94,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: 'Auf den Stand vor dem letzten Durchgang.',
     filesOnlyTitle: 'Dateien zurücksetzen?',
     filesOnlySubtitleBeforeMessage:
-      'Dateien, die der Agent nach dieser Nachricht geändert hat, werden zurückgesetzt. Die Unterhaltung bleibt, wie sie ist.',
+      'Dateien, die nach dieser Nachricht geändert wurden, werden zurückgesetzt. Die Unterhaltung bleibt, wie sie ist.',
     filesOnlySubtitleLatestTurn:
-      'Dateien, die der Agent im letzten Durchgang geändert hat, werden zurückgesetzt. Die Unterhaltung bleibt, wie sie ist.',
+      'Dateien, die in diesem Durchgang geändert wurden, werden zurückgesetzt. Die Unterhaltung bleibt, wie sie ist.',
     primary: 'Zurückspulen',
     filesOnlyPrimary: 'Dateien zurücksetzen',
     refusedAttachmentRecovery: "Wähle bei der Nachricht mit dem Anhang, falls verfügbar, Zurückspulen → Nur Unterhaltung oder starte eine neue Sitzung und sende die Nachricht erneut ohne Anhang.",
@@ -135,9 +135,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: 'A como estaba todo antes del último turno.',
     filesOnlyTitle: '¿Restaurar los archivos?',
     filesOnlySubtitleBeforeMessage:
-      'Los archivos que el agente cambió después de este mensaje vuelven atrás. La conversación se queda como está.',
+      'Los archivos modificados después de este mensaje vuelven atrás. La conversación se queda como está.',
     filesOnlySubtitleLatestTurn:
-      'Los archivos que el agente cambió en el último turno vuelven atrás. La conversación se queda como está.',
+      'Los archivos modificados durante este turno vuelven atrás. La conversación se queda como está.',
     primary: 'Rebobinar',
     filesOnlyPrimary: 'Restaurar archivos',
     refusedAttachmentRecovery: "Si está disponible, usa Rebobinar → Solo la conversación en el mensaje con el adjunto, o inicia una sesión nueva y envía el mensaje de nuevo sin el adjunto.",
@@ -176,9 +176,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: 'Tel que tout était avant le dernier tour.',
     filesOnlyTitle: 'Restaurer les fichiers ?',
     filesOnlySubtitleBeforeMessage:
-      'Les fichiers modifiés par l’agent après ce message reviennent en arrière. La conversation reste telle quelle.',
+      'Les fichiers modifiés après ce message reviennent en arrière. La conversation reste telle quelle.',
     filesOnlySubtitleLatestTurn:
-      'Les fichiers modifiés par l’agent au dernier tour reviennent en arrière. La conversation reste telle quelle.',
+      'Les fichiers modifiés pendant ce tour reviennent en arrière. La conversation reste telle quelle.',
     primary: 'Rembobiner',
     filesOnlyPrimary: 'Restaurer les fichiers',
     refusedAttachmentRecovery: "Si l’option est disponible, choisis Rembobiner → Conversation seulement sur le message avec la pièce jointe, ou démarre une nouvelle session, puis renvoie ton message sans la pièce jointe.",
@@ -218,9 +218,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: 'A com’era tutto prima dell’ultimo turno.',
     filesOnlyTitle: 'Ripristinare i file?',
     filesOnlySubtitleBeforeMessage:
-      'I file modificati dall’agente dopo questo messaggio tornano indietro. La conversazione resta com’è.',
+      'I file modificati dopo questo messaggio tornano indietro. La conversazione resta com’è.',
     filesOnlySubtitleLatestTurn:
-      'I file modificati dall’agente nell’ultimo turno tornano indietro. La conversazione resta com’è.',
+      'I file modificati durante questo turno tornano indietro. La conversazione resta com’è.',
     primary: 'Riavvolgi',
     filesOnlyPrimary: 'Ripristina i file',
     refusedAttachmentRecovery: "Se disponibile, scegli Riavvolgi → Solo conversazione sul messaggio con l’allegato, oppure avvia una nuova sessione, poi invia di nuovo il messaggio senza allegato.",
@@ -260,9 +260,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: '直前のターンの前の状態に戻します。',
     filesOnlyTitle: 'ファイルを元に戻しますか？',
     filesOnlySubtitleBeforeMessage:
-      'このメッセージ以降にエージェントが変更したファイルを元に戻します。会話はそのままです。',
+      'このメッセージ以降に変更されたファイルを元に戻します。会話はそのままです。',
     filesOnlySubtitleLatestTurn:
-      '直前のターンでエージェントが変更したファイルを元に戻します。会話はそのままです。',
+      'このターンで変更されたファイルを元に戻します。会話はそのままです。',
     primary: '巻き戻す',
     filesOnlyPrimary: 'ファイルを戻す',
     refusedAttachmentRecovery: "添付ファイル付きのメッセージで「巻き戻す → 会話のみ」を選べる場合はそれを使い、選べない場合は新しいセッションを開始して、添付ファイルを外してメッセージを送り直してください。",
@@ -298,9 +298,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: 'Do stanu sprzed ostatniej tury.',
     filesOnlyTitle: 'Przywrócić pliki?',
     filesOnlySubtitleBeforeMessage:
-      'Pliki zmienione przez agenta po tej wiadomości wrócą do poprzedniego stanu. Rozmowa pozostanie bez zmian.',
+      'Pliki zmienione po tej wiadomości wrócą do poprzedniego stanu. Rozmowa pozostanie bez zmian.',
     filesOnlySubtitleLatestTurn:
-      'Pliki zmienione przez agenta w ostatniej turze wrócą do poprzedniego stanu. Rozmowa pozostanie bez zmian.',
+      'Pliki zmienione w tej turze wrócą do poprzedniego stanu. Rozmowa pozostanie bez zmian.',
     primary: 'Cofnij',
     filesOnlyPrimary: 'Przywróć pliki',
     refusedAttachmentRecovery: "Jeśli ta opcja jest dostępna, przy wiadomości z załącznikiem wybierz Cofnij → Tylko rozmowa lub rozpocznij nową sesję, a potem wyślij wiadomość ponownie bez załącznika.",
@@ -338,9 +338,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: 'Para como tudo estava antes do último turno.',
     filesOnlyTitle: 'Restaurar os arquivos?',
     filesOnlySubtitleBeforeMessage:
-      'Os arquivos que o agente alterou depois desta mensagem voltam atrás. A conversa fica como está.',
+      'Os arquivos alterados depois desta mensagem voltam atrás. A conversa fica como está.',
     filesOnlySubtitleLatestTurn:
-      'Os arquivos que o agente alterou no último turno voltam atrás. A conversa fica como está.',
+      'Os arquivos alterados durante este turno voltam atrás. A conversa fica como está.',
     primary: 'Retroceder',
     filesOnlyPrimary: 'Restaurar arquivos',
     refusedAttachmentRecovery: "Se disponível, use Retroceder → Só a conversa na mensagem com o anexo ou inicie uma nova sessão e reenvie a mensagem sem o anexo.",
@@ -379,9 +379,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: 'К состоянию до последнего хода.',
     filesOnlyTitle: 'Вернуть файлы?',
     filesOnlySubtitleBeforeMessage:
-      'Файлы, которые агент изменил после этого сообщения, вернутся назад. Разговор останется как есть.',
+      'Файлы, изменённые после этого сообщения, вернутся назад. Разговор останется как есть.',
     filesOnlySubtitleLatestTurn:
-      'Файлы, которые агент изменил в последнем ходе, вернутся назад. Разговор останется как есть.',
+      'Файлы, изменённые в этом ходе, вернутся назад. Разговор останется как есть.',
     primary: 'Отмотать',
     filesOnlyPrimary: 'Вернуть файлы',
     refusedAttachmentRecovery: "Если для сообщения с вложением доступно «Отмотать → Только разговор», выберите этот вариант или начните новый сеанс, а затем отправьте сообщение повторно без вложения.",
@@ -419,9 +419,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: '恢复到最近一轮之前的状态。',
     filesOnlyTitle: '恢复文件？',
     filesOnlySubtitleBeforeMessage:
-      '智能体在这条消息之后更改的文件会被恢复。对话保持不变。',
+      '这条消息之后更改的文件会被恢复。对话保持不变。',
     filesOnlySubtitleLatestTurn:
-      '智能体在最近一轮中更改的文件会被恢复。对话保持不变。',
+      '本轮更改的文件会被恢复。对话保持不变。',
     primary: '回退',
     filesOnlyPrimary: '恢复文件',
     refusedAttachmentRecovery: "如果带附件的消息提供“回退 → 仅对话”，请使用该选项，否则请开始新会话，然后重新发送不带附件的消息。",
@@ -455,9 +455,9 @@ export const sessionRewindTranslations = {
     subtitleLatestTurn: '回到最近一輪之前的狀態。',
     filesOnlyTitle: '還原檔案？',
     filesOnlySubtitleBeforeMessage:
-      '代理在這則訊息之後變更的檔案會被還原。對話保持不變。',
+      '這則訊息之後變更的檔案會被還原。對話保持不變。',
     filesOnlySubtitleLatestTurn:
-      '代理在最近一輪中變更的檔案會被還原。對話保持不變。',
+      '這一輪中變更的檔案會被還原。對話保持不變。',
     primary: '回退',
     filesOnlyPrimary: '還原檔案',
     refusedAttachmentRecovery: "如果含附件的訊息提供「回退 → 僅對話」，請使用該選項，否則請開啟新工作階段，再重新傳送不含附件的訊息。",
