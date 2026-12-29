@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process';
 
 import * as ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { PLUGIN_MANIFEST as inspectorManifest } from '../../../plugins/inspector/src/manifest.js';
 import {
     compilePluginJsonSchema,
     isValidPluginJsonSchemaValue,
@@ -1284,15 +1285,6 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
 
     it('keeps the production Inspector RN and hosted references distinct, lifecycle-bearing packages', () => {
         const inspectorRoot = join(repoRoot, 'packages', 'plugins', 'inspector');
-        const inspectorManifest = JSON.parse(readFileSync(
-            join(inspectorRoot, '.happier-plugin', 'plugin.json'),
-            'utf8',
-        )) as {
-            contributes?: {
-                resources?: readonly { id?: string; kind?: string; path?: string }[];
-                ui?: { renderers?: readonly { artifact?: string; id?: string; kind?: string }[] };
-            };
-        };
         const publicAuthoringCompanionReadme = readFileSync(
             join(examplesRoot, 'public-authoring', 'README.md'),
             'utf8',
@@ -3817,9 +3809,6 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
             join(repoRoot, 'apps', 'docs', 'content', 'docs', 'plugins', 'testing', 'index.mdx'),
             'utf8',
         );
-        // Availability is stated per host, derived from the frame-adapter owner each host
-        // runs. A single global sentence cannot be true: it is wrong for Linux/Wayland (no
-        // adapter) and wrong for Windows and Linux/X11 (direct-Wry child, same as macOS).
         const hostedRuntimePerHost = 'each host then reports the one physical frame adapter it can construct, so packaged runtime availability is per host rather than a single global claim';
         const retiredGlobalClaim = 'packaged runtime support remains unavailable until the platform-specific frame adapter is present and verified';
 
@@ -3831,9 +3820,8 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
         // including the one it refuses, so no reader infers generic packaged-desktop support.
         for (const perHostRow of [
             '| Browser | DOM iframe |',
-            '| Packaged desktop — macOS |',
-            '| Packaged desktop — Windows |',
-            '| Packaged desktop — Linux/X11 |',
+            '| Packaged desktop — macOS, Windows, Linux/X11 | DOM iframe when available |',
+            '| Same desktops without iframe support | Direct Wry child (macOS `WKWebView`, Windows WebView2 or X11 container window) |',
             '| Packaged desktop — Linux/Wayland |',
             'desktop_hosted_artifact_wayland_gtk_container_unimplemented',
             'desktop_hosted_artifact_linux_display_unavailable',
