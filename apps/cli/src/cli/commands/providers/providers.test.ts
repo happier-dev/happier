@@ -1002,7 +1002,7 @@ describe('happier providers command domain', () => {
     const h = harness();
     await executeProvidersCommand(['add', contributionKey], h.deps);
     expect(await executeProvidersCommand(['enable', 'pc_1'], h.deps)).toMatchObject({
-      ok: true, data: { connectionId: 'pc_1', scope: 'account', message: expect.stringMatching(/pc_1.* on for all computers/) },
+      ok: true, data: { connectionId: 'pc_1', scope: 'account', message: expect.stringMatching(/pc_1.* enabled for your Account/) },
     });
     expect(settings(h.getRaw()).accountGrants).toHaveLength(1);
     await h.deps.connections.setEndpointOverride({
@@ -1066,7 +1066,7 @@ describe('happier providers command domain', () => {
     await executeProvidersCommand(['enable', 'pc_1'], h.deps);
     const on = settings(h.getRaw());
     expect(await run('enable')).toMatchObject({ ok: true,
-      data: { scope: 'account', message: expect.stringMatching(/already on for all computers/) } });
+      data: { scope: 'account', message: expect.stringMatching(/already enabled for your Account/) } });
     await expect(run('disable')).rejects.toMatchObject({ code: 'provider_account_scope_required' });
     // An Agent asks the same owner through the Action and reads the same sentence.
     const asked = await createInMemoryAccountProviderActions(h.persistence)(parseProviderActionRequestV1('providers.connections.enabled.set', {

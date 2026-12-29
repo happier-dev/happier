@@ -318,13 +318,13 @@ export async function executeProvidersCommand(
       ...(at === 'machine' ? { machineId } : {}), scope: at, message,
     } });
     if (enable && selectedMachineId && connection.scope === 'account' && connection.authorized && !connection.authorizationError) {
-      return answer(`${name} is already on for all computers, so also on the computer ${JSON.stringify(machineId)}. Nothing was changed.`, 'account');
+      return answer(`${name} is already enabled for your Account. Nothing was changed.`, 'account');
     }
     const result = await deps.connections.setEnabled({
       action: 'setEnabled', machineId, connectionId: connection.connectionId, enabled: enable, scope,
     });
     if (result.status === 'error') throwServiceError(result);
-    if (scope !== 'machine') return answer(`${name} is now ${enable ? 'on' : 'off'} for all computers.`);
+    if (scope !== 'machine') return answer(enable ? `${name} is now enabled for your Account.` : `${name} is now off for all computers.`);
     if (!enable && result.grants.accountEnabled && connection.grants.enabledMachineIds.includes(machineId)) {
       // The Account cannot see where the address leads or whose computer this is, so the answer names both conditions.
       return answer(`The separate access of the computer ${JSON.stringify(machineId)} to ${name.replace(/^The/u, 'the')} was removed. `

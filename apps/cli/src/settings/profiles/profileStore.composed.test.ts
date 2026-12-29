@@ -307,6 +307,36 @@ it('saves a retained 0.2-shaped Profile and deletes it through the real Action b
   }
 }, 120_000);
 
+it('explains how to create a Preset without storing a literal secret', async () => {
+  const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-preset-secret-', initAuth: true, initEncrypt: true });
+  const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
+  try {
+    const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7 } });
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user',
+      signIn: { none: 'readiness' } }), encryption: null };
+    accountRoutes(server);
+    artifactsRoutes(server);
+    const origin = await server.listen({ port: 0, host: '127.0.0.1' });
+    await runWithServerHttpBaseUrl(origin, async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+        settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        profileActionExecute: createCliProfileActionExecuteV1({ credentials, serverId: 'profile-home', serverHttpBaseUrl: origin,
+          callMachineAction: async () => { throw new Error('Unexpected Machine boundary'); } }),
+      });
+      const result = await executor.execute('launch_profiles.create', { expectedRevision: 'absent',
+        profile: { v: SESSION_PRESET_BODY_VERSION, id: 'secret-preset', name: 'Release setup', createdAt: 1, updatedAt: 1,
+          extraEnvironmentVariables: [{ name: 'DEPLOY_TOKEN', value: 'sample-only', isSecret: true }] },
+      }, { surface: 'ui', authority: 'present_user', serverId: 'profile-home' });
+      expect(result).toMatchObject({ ok: false, errorCode: 'profile-secret-promotion-required',
+        error: expect.stringMatching(/Saved Secret.*secret requirement/i) });
+    });
+  } finally {
+    resetActiveAccountSettingsSnapshotForTests();
+    await server.close(); await database.close();
+  }
+}, 120_000);
+
 it('saves and deletes a Team Preset through the CLI-hosted Actions and Home artifact routes', async () => {
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-team-preset-', initAuth: true, initEncrypt: true });
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;

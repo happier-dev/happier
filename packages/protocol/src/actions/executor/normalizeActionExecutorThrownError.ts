@@ -8,6 +8,7 @@ import { readRegistrySourceUrlErrorCodeV1 } from '../../registries/registryRpcV1
 import { MemoryDocFailureV1 } from '../../prompts/library/memoryDocFailureV1.js';
 import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFailureDetailsV1Schema } from '../../prompts/library/promptFolderActionSchemasV1.js';
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
+import { PROFILE_SECRET_PROMOTION_REQUIRED_V1 } from '../../profiles/profileRequirements.js';
 import { SessionOrganizationContentUnavailableError } from '../../sessions/organization/content.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '../../account/encryptionMode.js';
@@ -120,6 +121,9 @@ function classifyActionExecutorThrownError(
         retryable: pluginFailure.retryable, ...authorPayload } };
   }
   const errorRecord = readRecord(error);
+  if (errorRecord.code === PROFILE_SECRET_PROMOTION_REQUIRED_V1.code) {
+    return withClassifiedCause({ errorCode: PROFILE_SECRET_PROMOTION_REQUIRED_V1.code, error: PROFILE_SECRET_PROMOTION_REQUIRED_V1.message });
+  }
   if (errorRecord.code === 'action_account_scope_changed') {
     return { errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
   }

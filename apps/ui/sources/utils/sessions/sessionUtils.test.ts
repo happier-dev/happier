@@ -619,7 +619,7 @@ describe('getSessionStatus', () => {
         for (const reason of ['connection_failed', 'server_error']) {
             const unreached = waitingForDevin(reason);
             expect(unreached.statusText).toBe('status.cantReachAgent');
-            expect(unreached.awareness.unreachedAgentId).toBe('devin');
+            expect(unreached.awareness.turnRetryServiceLabel).toBe('Devin');
             // Nobody counted attempts, so none is claimed.
             expect(unreached.detailText).toBeUndefined();
             expect(presentSessionAwarenessV1(unreached.awareness).statusText).toBe(unreached.statusText);

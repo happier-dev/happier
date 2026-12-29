@@ -6,11 +6,14 @@ import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessi
 import { readSessionRuntimeWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { readSessionTerminalControlServiceabilityStateV1 } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { resolveAwarenessCurrentnessV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import type { ProjectSessionAwarenessV1Input, SessionContentAvailabilityInputV1 } from '@happier-dev/protocol/sessions/awareness/inputV1';
 import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
+import { presentProviderConnectionSnapshotSourceLabel } from '@/providers/connection/presentation';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { readSessionListRenderableSourceMetadata, type SessionListRenderableSession } from '../listing/sessionListRenderable';
 import { derivePendingRequestFlagsFromSession } from '../pending/listPendingSessionRequests';
@@ -162,8 +165,8 @@ export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSess
         othersMessageWaiting?: true;
         /** A request waits that only the Session's owner (or an approver) may answer, not this person. */
         waitsForOwner?: true;
-        /** The working turn gets no answer from this Agent because the read failed. */
-        unreachedAgentId?: string }>;
+        /** Display identity of the service involved in the turn retry. */
+        turnRetryServiceLabel?: string }>;
 
 function projectSessionAwarenessWithInput(
     session: Session | SessionListRenderableSession,
@@ -209,16 +212,27 @@ export function projectUiSessionAwareness(
     const waitsForOwner = (row ?? session).access?.capabilities.approveRuntimePermissions === false
         && (row ?? session).openApprovalObservedAt == null
         && awareness.operational.reasons.some(reason => reason === 'permission_required' || reason === 'action_required');
-    const unreachedAgentId = awareness.turnRetry?.reason === 'connection_failed' || awareness.turnRetry?.reason === 'server_error'
-        || awareness.turnRetry?.reason === 'authentication_required'
-        ? readSessionRowPresentationAgentId(row ?? session) : null;
-    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !waitsForOwner && !unreachedAgentId && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
+    const retryReason = awareness.turnRetry?.reason;
+    let turnRetryServiceLabel: string | undefined;
+    if (retryReason === 'connection_failed' || retryReason === 'server_error' || retryReason === 'authentication_required') {
+        const source = options?.presentationSource;
+        const ownerMetadata = source ? readSessionListPresentationOwnerMetadata(source)
+            : row ? readSessionListRenderableOwnerMetadataView(row) : readSessionOwnerMetadataView(session);
+        const binding = retryReason === 'authentication_required' ? null : readSessionProviderBindingMetadataV1(ownerMetadata);
+        if (binding) {
+            turnRetryServiceLabel = presentProviderConnectionSnapshotSourceLabel(binding.displaySnapshot);
+        } else {
+            const agentId = readSessionRowPresentationAgentId(row ?? session);
+            if (agentId) turnRetryServiceLabel = resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title;
+        }
+    }
+    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !waitsForOwner && !turnRetryServiceLabel && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
     return { ...awareness,
         ...(input.contentReadFailure ? { contentReadFailure: input.contentReadFailure } : {}),
         ...(asksTopic ? { asksTopic } : {}),
         ...(othersMessageWaiting ? { othersMessageWaiting } : {}),
         ...(waitsForOwner ? { waitsForOwner } : {}),
-        ...(unreachedAgentId ? { unreachedAgentId } : {}),
+        ...(turnRetryServiceLabel ? { turnRetryServiceLabel } : {}),
         ...(options?.managedWakeProjection || options?.managedWakeMachine ? {
             managedWakeProjection: options.managedWakeProjection, managedWakeMachine: options.managedWakeMachine,
         } : {}),

@@ -1,5 +1,10 @@
 import type { AIBackendProfile } from './backendProfileSchema.js';
 
+export const PROFILE_SECRET_PROMOTION_REQUIRED_V1 = Object.freeze({
+  code: 'profile-secret-promotion-required',
+  message: 'Save the value as a Saved Secret. Replace the literal in the Preset with a secret requirement for that environment variable. Then select the Saved Secret for the requirement.',
+});
+
 /** Source choice after Profile admission. A chosen reference still requires its own availability check. */
 export function resolveProfileSecretRequirementSourceV1<T>(input: Readonly<{
   savedReference: T | undefined;

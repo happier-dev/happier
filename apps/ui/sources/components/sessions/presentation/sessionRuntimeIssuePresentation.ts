@@ -52,7 +52,7 @@ import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happ
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { readTeamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
-import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
+import { presentProviderConnectionSnapshotSourceLabel } from '@/providers/connection/presentation';
 import type { ProviderConnectionReviewRecovery } from '@/providers/connection/recovery';
 
 /** Closed spawn refusals retain the same availability vocabulary as the Machine inventory. */
@@ -1039,9 +1039,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const providerFailure = binding && issue && (PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection'
         || issue.failureCause?.failureReason === 'authentication_required' && !presentSessionAgentAuthRequired(issue))
         ? {
-            sourceLabel: presentProviderConnectionIdentity({ providerName: binding.displaySnapshot.providerName,
-                displayName: binding.displaySnapshot.connectionName, role: binding.displaySnapshot.connectionRole,
-                displayNameMode: binding.displaySnapshot.connectionDisplayNameMode }).sourceLabel,
+            sourceLabel: presentProviderConnectionSnapshotSourceLabel(binding.displaySnapshot),
             recovery: { action: 'review_connection', connectionId: binding.connectionId } satisfies ProviderConnectionReviewRecovery,
         } : null;
     return {

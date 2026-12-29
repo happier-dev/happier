@@ -80,7 +80,7 @@ export type SessionAwarenessPresentationV1 = Readonly<{
 }>;
 
 type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts & UiSessionAwarenessContentFacts
-    & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting' | 'waitsForOwner' | 'unreachedAgentId'>
+    & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting' | 'waitsForOwner' | 'turnRetryServiceLabel'>
     & Readonly<{ viewer?: Readonly<{ attention: Pick<SessionPersonalAttentionProjectionV1, 'primary'> }> }>;
 
 export function presentSessionGoalLabelV1(title: string): string {
@@ -370,7 +370,7 @@ export function presentSessionAwarenessV1(
         /** Observation uncertainty changes the wording without settling reported work. */
         freshness?: UiSessionAwareness['freshness'];
         turnRetry?: UiSessionAwareness['turnRetry'];
-        unreachedAgentId?: UiSessionAwareness['unreachedAgentId'];
+        turnRetryServiceLabel?: UiSessionAwareness['turnRetryServiceLabel'];
         quietManualStanding?: true;
         staleSinceObservationAtMs?: UiSessionAwareness['staleSinceObservationAtMs'];
         othersMessageWaiting?: boolean;
@@ -381,7 +381,7 @@ export function presentSessionAwarenessV1(
 ): SessionAwarenessPresentationV1 {
     const status = readUiSessionAwarenessWorkStatus({ awareness });
     const presented = presentSessionAwarenessStateV1(status.state, {
-        ...options, freshness: awareness.freshness, turnRetry: awareness.turnRetry, unreachedAgentId: awareness.unreachedAgentId,
+        ...options, freshness: awareness.freshness, turnRetry: awareness.turnRetry, turnRetryServiceLabel: awareness.turnRetryServiceLabel,
         contentReadFailure: awareness.contentReadFailure,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
@@ -456,13 +456,13 @@ export function presentSessionAwarenessStateV1(
             return presentSessionStatusLabel(state, labels[state]);
         case 'thinking':
             if (options?.turnRetry?.reason === 'authentication_required') {
-                const agent = options.unreachedAgentId;
+                const agent = options.turnRetryServiceLabel;
                 return { state, statusText: agent
-                    ? t('session.agentAuthRequired.title', { agent: resolveAgentCatalogProjection(agent, { enabledAgentIds: [] }).title })
+                    ? t('session.agentAuthRequired.title', { agent })
                     : t('connectionStatus.summary.signInAgain'), quiet: false };
             }
-            if (options?.turnRetry) return { state, statusText: options.unreachedAgentId
-                ? t('status.cantReachAgent', { agent: resolveAgentCatalogProjection(options.unreachedAgentId, { enabledAgentIds: [] }).title })
+            if (options?.turnRetry) return { state, statusText: options.turnRetryServiceLabel
+                ? t('status.cantReachAgent', { agent: options.turnRetryServiceLabel })
                 : t('status.tryingAgain'),
                 ...(options.turnRetry.attempt === undefined ? {} : { detailText: t('status.retryingAttempt', { attempt: options.turnRetry.attempt }) }),
                 quiet: false };
@@ -514,7 +514,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     const presented = presentSessionAwarenessStateV1(status.state, {
         waitsForOwner,
         freshness: awareness.freshness,
-        turnRetry: awareness.turnRetry, unreachedAgentId: awareness.unreachedAgentId,
+        turnRetry: awareness.turnRetry, turnRetryServiceLabel: awareness.turnRetryServiceLabel,
         contentReadFailure: awareness.contentReadFailure,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,

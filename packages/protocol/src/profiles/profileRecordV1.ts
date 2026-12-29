@@ -3,6 +3,7 @@ import tweetnacl from 'tweetnacl';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1 } from '../providers/migrations/legacyProfilesV1.js';
 import type { ProviderContributionV1 } from '../providers/contributions/v1.js';
+import { PROFILE_SECRET_PROMOTION_REQUIRED_V1 } from './profileRequirements.js';
 import {
   ProfileRecordV1Schema, StoredProfileRecordV1Schema,
   parseStoredProfileRecordContentV1, assertProfileRecordContentForModeV1,
@@ -15,8 +16,8 @@ import {
 export * from './profileRecordSchemaV1.js';
 
 export class ProfileSecretPromotionRequiredError extends Error {
-  readonly code = 'profile-secret-promotion-required' as const;
-  constructor() { super('profile-secret-promotion-required'); this.name = 'ProfileSecretPromotionRequiredError'; }
+  readonly code = PROFILE_SECRET_PROMOTION_REQUIRED_V1.code;
+  constructor() { super(PROFILE_SECRET_PROMOTION_REQUIRED_V1.message); this.name = 'ProfileSecretPromotionRequiredError'; }
 }
 
 /** Credential-role classification stays with the incumbent Provider migration owner. */
