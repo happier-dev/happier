@@ -8,6 +8,8 @@ import type { ActionExecutorContext, ActionId, ActionsSettingsV1, ApprovalReques
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { describeMachineReachabilityActionWarning, describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
@@ -95,6 +97,14 @@ function resolveMcpToolAnnotations(tool: HappierBuiltInToolDefinition): ToolAnno
 function stringifyMcpToolTextPayload(value: unknown): string {
     const text = JSON.stringify(value);
     return typeof text === 'string' ? text : 'null';
+}
+
+function projectAgentBrowserSnapshot(result: unknown): unknown {
+    if (!isRecord(result) || !isRecord(result.resultSummary)) return result;
+    const { interactiveElements, ...summary } = result.resultSummary;
+    if (!Array.isArray(summary.elements) || !Array.isArray(interactiveElements)
+        || !isDeepStrictEqual(summary.elements, interactiveElements)) return result;
+    return { ...result, resultSummary: summary };
 }
 
 function augmentProjectExecutionOutputReadResult(requestedActionId: unknown, result: unknown): unknown {
@@ -348,7 +358,9 @@ export function registerHappierMcpBuiltInTools(
                         const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
                             ? describeWorkflowApprovalReadText(result.result) : null;
                         const warning = describeMachineReachabilityActionWarning(requestedActionId, result.result);
-                        const presentedResult = augmentProjectExecutionOutputReadResult(requestedActionId, result.result);
+                        const modelResult = params.surface === 'agent' && requestedActionId === BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1
+                            ? projectAgentBrowserSnapshot(result.result) : result.result;
+                        const presentedResult = augmentProjectExecutionOutputReadResult(requestedActionId, modelResult);
                         return {
                             content: [{ type: 'text' as const, text: reviewText ?? stringifyMcpToolTextPayload(presentedResult) },
                                 ...(warning ? [{ type: 'text' as const, text: warning }] : []),
@@ -358,7 +370,7 @@ export function registerHappierMcpBuiltInTools(
                             ...(tool.outputSchema === undefined && reviewText === null ? {} : {
                                 // Happier advertises object output schemas even though
                                 // Action dispatch can return arbitrary JSON values.
-                                structuredContent: HappierMcpStructuredContentSchema.parse(result.result),
+                                structuredContent: HappierMcpStructuredContentSchema.parse(modelResult),
                             }),
                             isError: false as const,
                         };

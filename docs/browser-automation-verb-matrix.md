@@ -608,6 +608,15 @@ pixels are persisted only after the late census succeeds. Both daemon `snapshot`
 than an unmasked text fallback. Confidential-input holds, owner authorization, sensitive-origin
 and private-mode admission still apply. This is an unreleased 0.3 development contract.
 
+Controls with the same accessible name can include a distinguishing row or section label and
+the control's disabled state. A row without an explicit label uses the first cell outside the
+control's own cell. The capture owner omits context containing a masked value and marks the list
+incomplete if it was cut or masking made a selector unusable. The returned selector prefers an
+element ID or test ID, then a stable row or section. A positional selector applies to the page
+as just read. Read again after the page changes.
+Public semantic snapshot Action results retain `elements` and `interactiveElements`. The Agent
+tool response presents one list when both carry the same elements.
+
 Context capture checks Account ownership once at admission. The admitted finite capture
 does not replay feature or permission decisions; late page probes still exclude secrets.
 Eligible selections, summaries and full snapshots preserve their complete safe text through

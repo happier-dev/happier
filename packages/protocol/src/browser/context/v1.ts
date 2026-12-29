@@ -218,6 +218,8 @@ export type BrowserContextSnapshotAxNodeV1 = z.infer<typeof BrowserContextSnapsh
 export const BrowserContextSnapshotInteractiveElementV1Schema = lazyZodSchema(() => z.strictObject({
     role: z.string().check(z.trim(), z.minLength(1)),
     name: z.optional(z.string()),
+    context: z.optional(z.string()),
+    disabled: z.optional(z.boolean()),
     selector: z.string().check(z.trim(), z.minLength(1)),
     rect: BrowserContextSnapshotRectV1Schema,
   }));

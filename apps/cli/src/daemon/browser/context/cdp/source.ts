@@ -468,7 +468,10 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                 // A selector containing a secret cannot be redacted into different executable
                 // code. Omit that control and report incompleteness instead.
                 const elements = interactive.elements.filter(element => mask(element.selector) === element.selector)
-                    .map(element => ({ ...element, ...(element.name ? { name: mask(element.name) } : {}) }));
+                    .map(({ context, ...element }) => ({ ...element,
+                        ...(element.name ? { name: mask(element.name) } : {}),
+                        ...(context && mask(context) === context ? { context } : {}),
+                    }));
 
                 return {
                     ok: true,
