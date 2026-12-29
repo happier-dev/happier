@@ -11,6 +11,7 @@ import * as React from 'react';
 import {
   Button,
   CompositionStrip,
+  ContentInset,
   EmptyState,
   Action,
   HappierPressable,
@@ -115,7 +116,7 @@ function FilterBar(props: SeoOverviewProps) {
   const text = usePluginTranslation();
   const offline = props.history.kind === 'offline';
   return (
-    <Row gap="small" align="center" wrap>
+    <ContentInset><Row gap="small" align="center" wrap>
       <Select
         label={text('plugins.seo.ui.period', 'Period')}
         presentation="segmented"
@@ -164,7 +165,7 @@ function FilterBar(props: SeoOverviewProps) {
           value={text('plugins.seo.ui.comparedWith2', 'Compared with {period}', { period: props.comparedWith })}
         />
       ) : null}
-    </Row>
+    </Row></ContentInset>
   );
 }
 

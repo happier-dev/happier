@@ -7,7 +7,8 @@ import {
 } from '@happier-dev/seo-protocol/v1';
 import type { Site } from '../sites.js';
 import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
-import { useDataForSeoResearch } from './useDataForSeoResearch.js';
+import { missingNote } from './MarketFields.js';
+import { useDataForSeoAccount, useDataForSeoResearch } from './useDataForSeoResearch.js';
 import type { SeoFailure } from './useSeoRead.js';
 
 function decodeBacklinks(value: unknown) {
@@ -22,7 +23,7 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
   const text = usePluginTranslation();
   const translate = usePluginTranslation();
   const research = useExecutePluginAction(dataForSeoBrokenBacklinksRef);
-  const [accountId, setAccountId] = useState<string | null>(null);
+  const [accountId, setAccountId] = useDataForSeoAccount();
   const [accountFailure, setAccountFailure] = useState<SeoFailure | null>(null);
   const { result, run: runResearch } = useDataForSeoResearch(
     [accountId, site.id, site.baseUrl],
@@ -47,7 +48,8 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
     <FlowSheet open onOpenChange={open => { if (!open && !pending) onClose(); }}
       title={text('plugins.seo.ui.brokenBacklinks', 'Broken backlinks')} subtitle={site.baseUrl}
       footer={
-        <ModalCardFooterActions cancel={{ onPress: onClose, disabled: pending }}>
+        <ModalCardFooterActions cancel={{ onPress: onClose, disabled: pending }}
+          note={accountId ? null : missingNote(text, [text('plugins.seo.ui.dataforseoAccount', 'DataForSEO account')])}>
           <Button title={text('plugins.seo.ui.findBrokenBacklinks', 'Find broken backlinks')} disabled={!accountId || pending} busy={pending} onPress={run} />
         </ModalCardFooterActions>
       }>

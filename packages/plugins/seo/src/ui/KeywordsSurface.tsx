@@ -39,7 +39,7 @@ import {
 } from './keywordModel.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoReadFailure } from './SeoReadFailure.js';
-import type { SeoAgentIntent } from './model.js';
+import { formatDay, type SeoAgentIntent } from './model.js';
 import { SOURCE_NAMES } from './sources.js';
 import { useSeoWords } from './useSeoWords.js';
 import type { SeoWords } from './words.js';
@@ -201,34 +201,30 @@ const formatChange = (value: number | null | undefined, locale: string) => value
 
 function keywordDetails(term: KeywordTracking['terms'][number], { text, locale }: SeoWords) {
   const { current, delta } = term;
-  if (!current) return term.coverage === 'pending' ? text('plugins.seo.ui.awaitingSearchData', 'Awaiting search data') : text('plugins.seo.ui.notObserved', 'Not observed');
+  if (!current) return term.coverage === 'pending' ? text('plugins.seo.ui.awaitingSearchData', 'waiting for search data') : text('plugins.seo.ui.notObserved', 'not seen in search yet');
   const metrics = [
     current.position === null ? null
       : `${text('plugins.seo.ui.position3', 'position {value}', { value: formatSeoNumber(Number(current.position.toFixed(1)), locale) })}${formatChange(delta?.position, locale)}`,
     `${text('plugins.seo.ui.clicks2', '{count} clicks', { count: formatSeoNumber(current.clicks, locale) })}${formatChange(delta?.clicks, locale)}`,
     `${text('plugins.seo.ui.impressions2', '{count} impressions', { count: formatSeoNumber(current.impressions, locale) })}${formatChange(delta?.impressions, locale)}`,
   ].filter(Boolean).join(', ');
-  return term.coverage === 'omitted' ? `${metrics} · ${text('plugins.seo.ui.priorPeriodNotObserved', 'Prior period not observed')}` : metrics;
+  return term.coverage === 'omitted' ? `${metrics} · ${text('plugins.seo.ui.priorPeriodNotObserved', 'not seen in the 28 days before')}` : metrics;
 }
 
 function KeywordTrackingPeriods({ source, result }: Readonly<{ source: keyof Tracking; result: Tracking[keyof Tracking] }>) {
-  const text = usePluginTranslation();
+  const { text, locale } = useSeoWords();
   if (!result) return null;
   const name = SOURCE_NAMES[source];
   if (result.status === 'unavailable') return <ErrorState title={text('plugins.seo.ui.keywordTrackingUnavailable', '{name} keyword tracking unavailable', { name })} details={result.code} />;
-  const { periods, cannibalization } = result.evidence;
-  return (
-    <>
-      {periods.current ? <Text tone="secondary" value={
-        `${name}: ${periods.prior
-          ? text('plugins.seo.ui.toVsTo', '{start} to {end} vs {priorStart} to {priorEnd}', { start: periods.current.startDate, end: periods.current.endDate,
-              priorStart: periods.prior.startDate, priorEnd: periods.prior.endDate })
-          : `${text('plugins.seo.ui.to', '{start} to {end}', { start: periods.current.startDate, end: periods.current.endDate })} · ${text('plugins.seo.ui.comparable28DayPeriodsUnavailable', 'Comparable 28-day periods unavailable')}`}`
-      } /> : <Text tone="secondary" value={`${name}: ${text('plugins.seo.ui.awaitingSearchData', 'Awaiting search data')}`} />}
-      {source === 'gsc' && cannibalization.status === 'unavailable'
-        ? <Text tone="secondary" value={text('plugins.seo.ui.competingPagesUnavailableUntilAn', 'Competing pages appear after the next Search Console sync.')} /> : null}
-    </>
-  );
+  const { periods: { current, prior }, cannibalization } = result.evidence;
+  const period = ({ startDate, endDate }: NonNullable<typeof current>) => `${formatDay(startDate, locale)} – ${formatDay(endDate, locale)}`;
+  const covered = !current ? text('plugins.seo.ui.awaitingSearchData', 'waiting for search data')
+    : prior ? text('plugins.seo.ui.comparedWith3', '{before} compared with {after}', { before: period(current), after: period(prior) })
+    : `${period(current)} · ${text('plugins.seo.ui.comparable28DayPeriodsUnavailable', 'no earlier 28 days to compare with yet')}`;
+  return <Text variant="meta" tone="secondary" value={[`${name}: ${covered}`,
+    source === 'gsc' && cannibalization.status === 'unavailable'
+      ? text('plugins.seo.ui.competingPagesUnavailableUntilAn', 'Competing pages appear after the next Search Console sync.') : null,
+  ].filter(Boolean).join(' · ')} />;
 }
 
 export function SeoSiteKeywordsSurface(
@@ -292,10 +288,12 @@ export function SeoSiteKeywordsSurface(
         onClose={() => setResearch(null)} /> : null}
       {research === 'mentions' ? <AiMentionsSheet key={site.id} domain={site.baseUrl}
         onClose={() => setResearch(null)} /> : null}
-      {tracking ? <>
-        <KeywordTrackingPeriods source="gsc" result={tracking.gsc} />
-        <KeywordTrackingPeriods source="bing" result={tracking.bing} />
-      </> : null}
+      {tracking?.gsc || tracking?.bing ? <ContentInset>
+        <Stack gap="small">
+          <KeywordTrackingPeriods source="gsc" result={tracking.gsc} />
+          <KeywordTrackingPeriods source="bing" result={tracking.bing} />
+        </Stack>
+      </ContentInset> : null}
       <SeoSiteKeywords
         rows={siteKeywordRows(lists, site.baseUrl)}
         lists={lists.map((list) => list.name)}

@@ -149,7 +149,7 @@ export async function executeCloudGrowthLearning(input: Readonly<{
         } });
     const review = { accepted, blockId, deployReviewSiteId: target.siteId };
     return document ? { ...review, document, result: { status: 'written', changedPages: document.changedPages,
-        insufficientSample: document.insufficientSample } } : { ...review, result: { status: 'no_eligible_deploys' } };
+        insufficientSample: document.insufficientSample, deploys: document.deploys } } : { ...review, result: { status: 'no_eligible_deploys' } };
 }
 
 // Only Home's deployed imports can enter this registry. Cloud scheduling of

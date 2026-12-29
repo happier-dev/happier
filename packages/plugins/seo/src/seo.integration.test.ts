@@ -1838,8 +1838,12 @@ it('writes editable deploy takeaways and preserves missing evidence as insuffici
         status: 'written', insufficientSample: true,
     });
     expect(artifacts).toEqual([{ header: { kind: 'markdown', title: 'Deploy impact · Site' },
-        body: expect.stringContaining('Insufficient sample') }]);
-    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('eligible') });
+        body: expect.stringContaining('There is not enough data yet') }]);
+    const { body } = artifacts[0] as { body: string };
+    expect(body).toContain('eligible');
+    // Pages without numbers are one sentence, not two refusals under each address.
+    expect(body.match(/too little data to compare yet/g)).toHaveLength(1);
+    expect(body).not.toMatch(/\d{4}-\d{2}-\d{2}|UTC|insufficient/i);
 });
 
 it('uses retained body, title, and CrUX evidence in Machine and scheduled Cloud deploy learning', async ({ onTestFinished }) => {
@@ -1877,7 +1881,7 @@ it('uses retained body, title, and CrUX evidence in Machine and scheduled Cloud 
     vendorRequest.mockClear();
     await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({ changedPages: 2 });
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining(fixtureOrigin + '/body-edit') });
-    const retainedPeriod = '28-day rolling period), 2026-10-04 through 2026-10-31: LCP 2400 ms.';
+    const retainedPeriod = '\n- Chrome users’ speed (CrUX), Oct 4 – Oct 31, all devices: LCP 2,400 ms.';
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining(retainedPeriod) });
     const publicDiff = await action('crawls/diff', { siteId: site.id, crawlId: crawl.crawlId }) as {
         changes: Array<{ url: string; code: string }>;
@@ -1949,15 +1953,17 @@ it.each(['hosted', 'local collector', 'remote collector'] as const)('compares th
     expect(artifacts[0]).not.toMatchObject({ body: expect.stringContaining('evidence is unavailable') });
     expect(query).toHaveBeenCalledTimes(2);
     expect(field).toHaveBeenCalledTimes(2);
-    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('LCP p75: 3000 ms (12 samples) → 2000 ms (12 samples)') });
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('LCP p75: 3,000 ms (12 samples) → 2,000 ms (12 samples)') });
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('CLS p75: 0 (9 samples) → 0 (9 samples)') });
-    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('INP p75: Too few samples (0) → Too few samples (0)') });
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('INP p75: not enough visits yet') });
     if (source === 'remote collector') {
         collectorOnline = false;
+        // The Agent keeps the exact cause; the document says it in words.
         await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({
             status: 'written', insufficientSample: true,
+            deploys: [{ deploymentId: 'eligible', conversions: { status: 'unavailable', code: 'machine_offline' } }],
         });
-        expect(artifacts[1]).toMatchObject({ body: expect.stringContaining('Analytics conversions unavailable (machine\\_offline).') });
+        expect(artifacts[1]).toMatchObject({ body: expect.stringContaining('Conversions could not be read this time.') });
         expect(artifacts[1]).not.toMatchObject({ body: expect.stringContaining('signup 0') });
     }
 });
@@ -1998,8 +2004,14 @@ it('writes measured Search Console changes for an eligible deployment and expose
         });
         await expect(action(SEO_ACTION_IDS.deployLearning, { siteId: site.id, connectedAccount })).resolves.toMatchObject({
             status: 'written', artifactId: 'learning-artifact', insufficientSample: false,
+            deploys: [{ deploymentId: 'eligible', observedAt: now - 21 * 86_400_000,
+                search: { status: 'comparable', before: { startDate: '2026-10-28', endDate: '2026-11-03' },
+                    after: { startDate: '2026-11-04', endDate: '2026-11-10' } },
+                pages: expect.arrayContaining([expect.objectContaining({ url: web.baseUrl + '/',
+                    search: { pre: expect.objectContaining({ clicks: 0, position: 11 }), post: expect.objectContaining({ clicks: 4, position: 4 }) } })]) }],
         });
-        expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('Clicks 0 → 4, average position 11 → 4') });
+        expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('Oct 28 – Nov 3 compared with Nov 4 – Nov 10') });
+        expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('clicks 0 → 4, average position 11 → 4') });
         expect(pageWindows.slice(1)).toEqual([
             { startDate: '2026-10-28', endDate: '2026-11-03' },
             { startDate: '2026-11-04', endDate: '2026-11-10' },

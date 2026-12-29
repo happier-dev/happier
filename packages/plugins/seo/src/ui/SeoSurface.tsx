@@ -20,11 +20,13 @@ import {
   Action,
   ErrorState,
   Button,
+  ContentInset,
   Row,
   ScrollArea,
   Stack,
   Text,
   usePluginTranslation,
+  type PluginActionExecution,
 } from '@happier-dev/plugin-ui';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { SeoCountryChoices, SeoDeployComparisonReport } from '../gsc.js';
@@ -106,6 +108,11 @@ function MoreSeoRows({ title, paging }: Readonly<{
   return paging.hasMore ? <Button title={title} size="small" variant="plain" busy={paging.busy} onPress={paging.loadMore} /> : null;
 }
 
+/** Refusals of a search source that another account can answer. */
+const ACCOUNT_REFUSALS: ReadonlySet<string> = new Set([
+  'gsc_access_denied', 'gsc_connection_required', 'bing_access_denied', 'bing_connection_required', 'reconnect_required',
+]);
+
 /** What `indexnow/submit` answered when it sent nothing, in words. */
 const indexNowNotes = (text: PluginTranslate): Readonly<Record<string, string>> => ({
   disabled: text('plugins.seo.ui.indexnowIsOffForThis', 'IndexNow is off for this site. Add its key in Edit site.'),
@@ -114,12 +121,14 @@ const indexNowNotes = (text: PluginTranslate): Readonly<Record<string, string>> 
   no_changes: text('plugins.seo.ui.noPublicPagesChangedIn', 'No public pages changed in that deploy, so nothing was sent.'),
 });
 
-function DeploySearchImpact({ crawlId, read, syncedAt, hasGoogle, hasBing }: Readonly<{
+function DeploySearchImpact({ crawlId, read, syncedAt, hasGoogle, hasBing, bingSync }: Readonly<{
   crawlId: string;
   syncedAt: number | null;
   read: (crawlId: string, signal: AbortSignal) => Promise<SeoDeployComparisonReport>;
   hasGoogle: boolean;
   hasBing: boolean;
+  /** Reads Bing's missing days; absent while the site has no Bing account to read them with. */
+  bingSync?: Readonly<{ busy: boolean; run: () => void }>;
 }>) {
   const words = useSeoWords();
   const { text } = words;
@@ -160,12 +169,16 @@ function DeploySearchImpact({ crawlId, read, syncedAt, hasGoogle, hasBing }: Rea
           <Text variant="meta" value={periods(bing.before, bing.after)} />
           <Text value={totals(text('plugins.seo.ui.clicks', 'Clicks'), bing.before.clicks, bing.after.clicks)} />
           <Text value={totals(text('plugins.seo.ui.impressions', 'Impressions'), bing.before.impressions, bing.after.impressions)} />
+          <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.bingImpactPageCoverage', 'Only whole-site numbers can be compared here. Bing Webmaster Tools shows single pages, updated once a week.')} />
         </> : bing?.status === 'unavailable'
           ? <Action.Failure execution={seoFailure({ code: bing.code }, text)} onRetry={retry} />
-          : <Text value={bing
-            ? text('plugins.seo.ui.bingImpactNeedsDays', 'Bing daily totals are needed for every day in both periods.')
-            : text('plugins.seo.ui.bingImpactUnavailable', 'Bing Search impact is unavailable.')} />}
-        <Text variant="meta" value={text('plugins.seo.ui.bingImpactPageCoverage', 'Bing top-page statistics lack comparable deploy windows. Microsoft: “The data will be updated every week.”')} />
+          : <Row gap="small" align="center" wrap>
+            <Text value={bing
+              ? text('plugins.seo.ui.bingImpactNeedsDays', 'Some days have no Bing numbers yet.')
+              : text('plugins.seo.ui.bingImpactUnavailable', 'Bing Search impact is unavailable.')} />
+            {bing && bingSync ? <Button title={text('plugins.seo.ui.syncBingWebmasterNow', 'Sync Bing Webmaster now')}
+              variant="secondary" size="small" busy={bingSync.busy} onPress={bingSync.run} /> : null}
+          </Row>}
       </Stack> : null}
     </Stack>
   );
@@ -538,10 +551,11 @@ export function SeoSiteSurface(
   const diff = diffRead.kind === 'ready' && diffRead.value.crawlId === activeDiffCrawlId ? diffRead.value : null;
   const diffCrawl = diff ? crawls?.items.find((item) => item.crawlId === diff.crawlId) : undefined;
   const auditViewCrawl = auditMode === 'diff' ? diffCrawl : audit !== null ? audit.crawl : latest;
-  const sourceError = pickerFailure ?? [saveAccount.execution, sync.execution, syncBing.execution].find(
-    outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown');
-  const actionError = [crawl.execution, remove.execution, enrichAudit.execution].find(
-    outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown') ?? sourceError;
+  const refused = ({ execution }: { execution: PluginActionExecution }) =>
+    execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : undefined;
+  const syncFailure = refused(sync) ?? refused(syncBing);
+  const sourceError = pickerFailure ?? refused(saveAccount) ?? syncFailure;
+  const actionError = refused(crawl) ?? refused(remove) ?? refused(enrichAudit) ?? sourceError;
   async function onSiteAction(id: string) {
     if (id === 'edit' || id === 'add') setSiteForm(id);
     if (id === 'sources') setShowSources(true);
@@ -598,7 +612,7 @@ export function SeoSiteSurface(
         <Button title={text('plugins.seo.ui.backToTheSite', 'Back to the site')} variant="plain" size="small" onPress={() => setShowSources(false)} />
         {receiptsRead.kind === 'failed' && site.indexNowKey ? <Action.Failure layout="centered" execution={receiptsRead.failure} title={text('plugins.seo.ui.indexnowReceiptsCouldNotBe', 'IndexNow receipts could not be read')} onRetry={retryReceipts} /> : null}
         {checkLatestDeploy && latestReceipts.kind === 'failed' ? <Action.Failure layout="centered" execution={latestReceipts.failure} title={text('plugins.seo.ui.theLatestDeploysIndexnowReceipt', 'The latest deploy’s IndexNow receipt could not be read')} onRetry={retryLatestReceipts} /> : null}
-        {sourceError?.status === 'error' || sourceError?.status === 'outcomeUnknown' ? <Action.Failure layout="centered" execution={sourceError} /> : null}
+        {sourceError ? <ContentInset><Action.Failure execution={sourceError} /></ContentInset> : null}
         {indexNowError ? <Action.Failure layout="centered" execution={indexNowError} /> : null}
         {indexNowNote ? <ErrorState kind="unavailable" layout="line" title={indexNowNote} /> : null}
         <SeoSearchSources
@@ -659,11 +673,14 @@ export function SeoSiteSurface(
 
   return (
     <Stack gap="medium">
-    {actionError?.status === 'error' || actionError?.status === 'outcomeUnknown'
-      ? <Action.Failure layout="centered" execution={actionError} /> : null}
     <SeoSitePage
       header={header}
       dailySyncFailed={dailySyncFailed}
+      notice={actionError ? <Row gap="small" align="center" wrap>
+        <Action.Failure execution={actionError} />
+        {actionError === syncFailure && ACCOUNT_REFUSALS.has(actionError.code) ? <Button title={text('plugins.seo.ui.changeAccount', 'Change account')} variant="secondary" size="small"
+          onPress={() => void connectSource(refused(sync) ? 'gsc' : 'bing')} /> : null}
+      </Row> : null}
       tab={tab}
       onTabChange={setTab}
       menu={[
@@ -734,6 +751,9 @@ export function SeoSiteSurface(
                 syncedAt={cloud ? homeRevision : syncedAt}
                 hasGoogle={hasGoogleImpact}
                 hasBing={hasBingImpact}
+                {...(site.bingConnectedAccountId && !offline ? { bingSync: {
+                  busy: syncBing.execution.status === 'pending', run: () => void readSource('bing', site),
+                } } : {})}
               />
             ),
           } : {})}

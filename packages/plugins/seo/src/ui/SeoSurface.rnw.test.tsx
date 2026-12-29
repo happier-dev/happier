@@ -500,6 +500,8 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('Google Search Console');
     expect(mounted.text()).toContain('Bing Webmaster Tools');
     expect(mounted.text()).toContain('Clicks 0 → 14');
+    expect(mounted.text()).toContain('Bing Webmaster Tools shows single pages');
+    expect(mounted.text()).not.toContain('Microsoft:');
 
     await settle(mounted, 'All countries');
     await mounted.pressByName('Country: All countries');
@@ -542,7 +544,10 @@ describe('the site surface', () => {
     await settle(mounted, 'Search impact · 4f2a91c');
     expect(readComparison).not.toHaveBeenCalled();
     await mounted.pressByName('Search impact · 4f2a91c');
-    await settle(mounted, 'Bing daily totals are needed');
+    await settle(mounted, 'Some days have no Bing numbers yet.');
+    expect(mounted.text()).toContain('Some days have no Bing numbers yet.');
+    // The page note belongs to a comparison; without one it says nothing the person can use.
+    expect(mounted.text()).not.toContain('Bing Webmaster Tools shows single pages');
     expect(readComparison.mock.calls).toEqual([[{
       compareDeployCrawlId: 'crawl-142', comparisonOnly: true, siteId: 'site-fathom',
     }]]);
@@ -886,7 +891,9 @@ describe('the site surface', () => {
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
     await settle(mounted, 'No list attached to this site yet.');
     await pressPaidResearchControl(mounted, 'AI mentions');
+    expect(mounted.text()).toContain('Still missing: DataForSEO account, Questions, Location code, Language code');
     await pressPaidResearchControl(mounted, 'Choose DataForSEO account');
+    expect(mounted.text()).toContain('Still missing: Questions, Location code, Language code');
     await act(async () => {
       changeResearchField('Questions', 'best analytics tool\n\n cookie-free analytics \nprivacy analytics\nbest analytics tool');
       changeResearchField('Location code', '2826');
@@ -982,8 +989,12 @@ describe('the site surface', () => {
       changeResearchField('Language code', 'en');
     });
     await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Google AI Overviews' })));
-    expect(mounted.text()).toContain('$0.006');
+    expect(mounted.text()).toMatch(/Queries: 3 · up to \S*\$0\.018 in total/);
+    expect(mounted.text()).toContain('United Kingdom · English');
+    expect(mounted.text()).not.toContain('Still missing');
     await settle(mounted, 'Saved runs shown');
+    expect(mounted.text()).toContain('United States · English');
+    expect(mounted.text()).not.toContain('2840 · en');
     expect(paidSearch).not.toHaveBeenCalled();
     expect(historyReads).toHaveBeenCalledExactlyOnceWith({
       kind: 'seo.ai-overview.v1', sort: 'created_desc',
@@ -994,6 +1005,7 @@ describe('the site surface', () => {
     expect(paidSearch).not.toHaveBeenCalled();
     await pressPaidResearchControl(mounted, 'Check Google AI Overviews');
     await settle(mounted, 'https://fathom.dev/docs');
+    expect(await mounted.kit.findByRole('link', { name: 'https://fathom.dev/docs' })).toBeDefined();
     expect(mounted.text()).toContain('No Overview shown');
     expect(mounted.text()).toContain('Not measured');
     expect(mounted.text()).toContain('1 cited / 2 successful');
@@ -1015,6 +1027,38 @@ describe('the site surface', () => {
       resource: { kind: 'artifact', artifactId: 'old-overview' },
     }));
     expect(paidSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the last DataForSEO account and market chosen when paid research is opened again', async () => {
+    const site = SITES[0]!;
+    const boundary = handlers(false, []);
+    const scope = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('machine');
+    const openConnectedAccounts = vi.fn(async () => ({ kind: 'selected' as const,
+      account: { service: dataForSeoAccountRef, accountId: 'research' } }));
+    const open = async () => {
+      mounted = await mountSeoSurface(defineUiSurface(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />), {
+        ...boundary, openConnectedAccounts,
+        executeAction: async call => (call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordsList
+          ? json({ items: [], nextCursor: null }) : boundary.executeAction(call),
+      }, undefined, undefined, undefined, undefined, scope);
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
+      await settle(mounted, 'No list attached to this site yet.');
+    };
+    await open();
+    await pressPaidResearchControl(mounted!, 'AI mentions');
+    await pressPaidResearchControl(mounted!, 'Choose DataForSEO account');
+    await act(async () => {
+      changeResearchField('Location code', '2826');
+      changeResearchField('Language code', 'en');
+    });
+    await pressPaidResearchControl(mounted!, 'Cancel');
+    await mounted!.dispose();
+    await open();
+    await pressPaidResearchControl(mounted!, 'Competitor keyword gap');
+    expect(mounted!.text()).toContain('Account selected');
+    expect(mounted!.text()).toContain('United Kingdom · English');
+    expect(mounted!.text()).toContain('Still missing: Competitor domain');
+    expect(openConnectedAccounts).toHaveBeenCalledOnce();
   });
 
   it('opens the latest Deploy Diff directly and follows an explicit historical selection into the agent', async () => {
@@ -2996,7 +3040,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl, bingConnectedAccountId: 'bing-account' };
     const syncs: unknown[] = [];
-    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, { ...boundary,
+    const openConnectedAccounts = vi.fn(async (_input: unknown) => ({ kind: 'dismissed' as const }));
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, { ...boundary, openConnectedAccounts,
       executeAction: async (call) => {
         if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.searchSync) return boundary.executeAction(call);
         syncs.push(call.input);
@@ -3007,7 +3052,15 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await selectSiteAction(mounted, 'Sync Bing Webmaster now');
     await vi.waitFor(() => expect(syncs).toEqual([{ siteId: site.id, source: 'bing',
       bingAccount: { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' } }]));
-    if (outcome === 'refused') await settle(mounted, 'bing_access_denied');
+    if (outcome === 'read') return;
+    const refusal = 'Bing refused this API key, or the key may not read this site.';
+    await settle(mounted, refusal);
+    // The refusal belongs to this site: below its title, with the account that was refused one press away.
+    expect(mounted.byTestId('seo-site-page')?.textContent).toContain(refusal);
+    await mounted.pressByName('Change account');
+    expect(openConnectedAccounts).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      request: { service: { pluginId: 'happier.seo', localId: 'bing' } },
+    }));
   });
 
   it.each(['machine', 'cloud'] as const)('updates open Referrals when a Bing sync settles on %s', async (placement) => {
@@ -3602,11 +3655,14 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       await act(async () => mounted!.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', locale: 'fr-FR' })));
       await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
       await vi.waitFor(() => {
-        expect(mounted!.text()).toContain('2026-11-08 to 2026-12-05 vs 2026-10-11 to 2026-11-07');
-        expect(mounted!.text()).toContain('position 8,5 (-2,5)');
+        expect(mounted!.text()).toContain('Search Console: 8 nov. – 5 déc. compared with 11 oct. – 7 nov.');
+        expect(mounted!.text()).toContain('Google: position 8,5 (-2,5)');
         expect(mounted!.text()).toContain('1\u202f234 clicks (+1\u202f000), 9\u202f600 impressions (+7\u202f280)');
         expect(mounted!.text()).toContain('Competing pages appear after the next Search Console sync.');
       });
+      expect(mounted.text()).not.toContain('2026-1');
+      // Bing isn't connected to this site, so no row speaks of it.
+      expect(mounted.text()).not.toContain('Bing');
       expect(mounted.text()).not.toContain('pages compete');
       expect(providerFetch).not.toHaveBeenCalled();
     } finally { await owner.dispose(); }

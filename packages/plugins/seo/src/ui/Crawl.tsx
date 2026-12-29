@@ -14,6 +14,7 @@ import {
   DetailsPaneFooter,
   Item,
   ItemGroup,
+  Metadata,
   Row,
   Stack,
   Text,
@@ -229,12 +230,7 @@ export function SeoUrlInspection(
               </Row>
             </ItemGroup>
             <ItemGroup title={text('plugins.seo.ui.crawl', 'Crawl')} surface="none">
-              {inspection.facts.map((fact) => (
-                <Stack key={fact.label} gap="none">
-                  <Text variant="meta" tone="secondary" value={fact.label} />
-                  <Text variant="label" value={fact.value} />
-                </Stack>
-              ))}
+              <Metadata entries={inspection.facts} />
             </ItemGroup>
           </>
         ) : (

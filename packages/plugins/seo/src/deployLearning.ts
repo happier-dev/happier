@@ -1,10 +1,10 @@
-import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
 import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { seoCollectorAnalyticsReadRef } from '@happier-dev/seo-protocol/v1';
 import { collectPages, openSeoDatabase, readJsonPage } from './database.js';
-import { bingPageStatsNote, compareBingDeploy, readCloudDeploySearchEvidence, readDeploySearchEvidence } from './gsc.js';
+import { compareBingDeploy, readCloudDeploySearchEvidence, readDeploySearchEvidence } from './gsc.js';
 import { gscAccountRef } from './gscContract.js';
 import { countCloudCrawlPages, readCloudDeployChanges, readDeployChanges } from './history.js';
 import { readCloudCruxPeriods, readCloudLabHistory, readMachineCruxPeriods, type CwvPeriod } from './cwvHistory.js';
@@ -12,6 +12,7 @@ import { readCloudSearchHistory, readMachineBingDays } from './searchPerformance
 import { cloudCrawlHeaders, previousSuccessfulCloudCrawl } from './crawlRepository.js';
 import { readSite, saveSiteLearningArtifact, text, type Site } from './sites.js';
 import { DEPLOY_REVIEW_MAX_AGE_MS } from './workflow.js';
+import { formatSeoDate, formatSeoDay, formatSeoNumber } from './ui/seoIntlCache.js';
 
 export const deployLearningInput = defineProtocolObject({
     siteId: text, connectedAccount: gscAccountRef.nullable().optional(),
@@ -25,6 +26,21 @@ const deployReviewWindows = (at: number) => [
 ] as const;
 const date = (timestamp: number) => new Date(timestamp).toISOString().slice(0, 10);
 const markdown = (text: string) => text.replace(/[\r\n]/g, ' ').replace(/[\\*_[\]()#<>&|]/g, '\\$&');
+
+/**
+ * The document is written once, by the computer or Home that runs the review, for everybody who opens it. Its language is
+ * English; days read as days, and the exact windows, codes and values stay in the Action's result.
+ */
+const documentPeriod = ({ startDate, endDate }: { startDate: string; endDate: string }) => `${formatSeoDay(startDate)} – ${formatSeoDay(endDate)}`;
+const documentPeriods = (before: Parameters<typeof documentPeriod>[0], after: Parameters<typeof documentPeriod>[0]) =>
+    `${documentPeriod(before)} compared with ${documentPeriod(after)}`;
+const oneDecimal = (value: number) => formatSeoNumber(value, 'en-US', { max: 1 });
+const vital = (metric: string, value: number) => metric === 'CLS' ? formatSeoNumber(value, 'en-US', { max: 3 })
+    : `${formatSeoNumber(Math.round(value))} ms`;
+function pageLink(url: string) {
+    const { pathname, search } = new URL(url);
+    return `[${markdown(pathname + search)}](<${url}>)`;
+}
 
 type Deploy = { id: string; deploymentId: string; observedAt: number };
 type Lab = { id: string; url: string; source: string; strategy: string; deployId: string; observedAt: number;
@@ -40,11 +56,11 @@ function compareLab(runs: readonly Lab[], beforeId: string, afterId: string) {
         if (after.deployId !== afterId) continue;
         const before = beforeByKey.get(`${after.source}\0${after.strategy}`);
         if (!before) continue;
-        const differences = (['lcp', 'tbt', 'cls'] as const).flatMap(metric => {
+        const metrics = (['lcp', 'tbt', 'cls'] as const).flatMap(metric => {
             const pre = before.metrics[metric], post = after.metrics[metric];
-            return pre === null || post === null ? [] : [metric.toUpperCase() + ' ' + pre + ' → ' + post];
+            return pre === null || post === null ? [] : [{ metric, pre, post }];
         });
-        if (differences.length) return differences.join(', ') + ' (' + after.source + ', ' + after.strategy + ')';
+        if (metrics.length) return { source: after.source, strategy: after.strategy, metrics };
     }
     return null;
 }
@@ -81,10 +97,8 @@ async function readDeployWebVitals(deployedAt: number, read: WebVitalsReader, si
     return { windows, results };
 }
 
-function fieldSample(row: WebVitalRow | undefined, unit: '' | ' ms') {
-    if (!row?.samples) return `Too few samples (${row?.samples ?? 0})`;
-    const value = Number(row.p75.toPrecision(4));
-    return `${value}${unit} (${row.samples} samples)`;
+function fieldSample(metric: string, row: WebVitalRow | undefined) {
+    return row?.samples ? `${vital(metric, row.p75)} (${formatSeoNumber(row.samples)} samples)` : 'not enough visits yet';
 }
 
 /** Compares how often the site's goal happened in the 14 days before and after each deploy. */
@@ -123,7 +137,8 @@ function siteReviewAnalytics(site: Site, { chosenMachine, services, signal }: Pl
 }
 
 type LearningResult = { status: 'no_eligible_deploys' }
-    | { status: 'written'; artifactId: string; insufficientSample: boolean; changedPages: number }
+    | { status: 'written'; artifactId: string; insufficientSample: boolean; changedPages: number;
+        deploys: readonly JsonValue[] }
     | ActionApprovalRequestCreatedResult;
 
 export async function learnDeployImpact(
@@ -167,7 +182,8 @@ export async function learnDeployImpact(
     }, { signal });
     if (isPluginActionApprovalRequestCreated(result)) return result;
     await saveSiteLearningArtifact(siteId, result.artifactId, context);
-    return { status: 'written' as const, artifactId: result.artifactId, insufficientSample: report.insufficientSample, changedPages: report.changedPages };
+    return { status: 'written' as const, artifactId: result.artifactId, insufficientSample: report.insufficientSample,
+        changedPages: report.changedPages, deploys: report.deploys };
 }
 
 type DeployEvidence = Readonly<{
@@ -175,6 +191,7 @@ type DeployEvidence = Readonly<{
     changed: Readonly<{ urls: readonly string[]; previousId: string | null }>;
     previous?: Readonly<{ deployment_id: string | null }>;
 }>;
+type ChromeUsers = { origin: string } & ({ status: 'read'; period: CwvPeriod | null } | { status: 'unavailable'; code: string });
 type SearchReader = Awaited<ReturnType<typeof readDeploySearchEvidence>>;
 
 async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, conversions, readWebVitals, readBing, readCrux,
@@ -206,22 +223,17 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
     ));
 
     const readConversions = conversions && deployConversionReader(conversions.event, conversions.readTrend, signal);
-    const cruxByOrigin = new Map<string, Promise<string>>();
-    const speedWindows = (window: AnalyticsWindow) => `[${new Date(window.since).toISOString()}, ${new Date(window.until).toISOString()})`;
-    const readCruxSnapshot = async (origin: string) => {
-        const label = `CrUX (${markdown(origin)}, all devices, 28-day rolling period)`;
+    const readCruxSnapshot = async (origin: string): Promise<ChromeUsers> => {
         try {
-            const period = (await readCrux(origin)).find(period => period.end <= date(invokedAtMs));
-            if (!period) return `${label}: unavailable.`;
-            const values = [period.lcp === null ? null : `LCP ${period.lcp} ms`, period.inp === null ? null : `INP ${period.inp} ms`,
-                period.cls === null ? null : `CLS ${period.cls}`].filter(value => value !== null);
-            return `${label}, ${period.start} through ${period.end}: ${values.length ? values.join(', ') : 'unavailable'}.`;
+            const period = (await readCrux(origin)).find(period => period.end <= date(invokedAtMs)) ?? null;
+            return { origin, status: 'read', period };
         } catch (error) {
             signal.throwIfAborted();
             if (!isPluginError(error)) throw error;
-            return `${label}: unavailable (${markdown(error.code)}).`;
+            return { origin, status: 'unavailable', code: error.code };
         }
     };
+    const cruxByOrigin = new Map<string, ReturnType<typeof readCruxSnapshot>>();
     const evidence = await Promise.all(deployEvidence.map(async ({ deploy, changed }) => {
         const firstUrl = changed.urls[0];
         if (!changed.previousId || !firstUrl) return null;
@@ -231,85 +243,117 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, c
             crux = readCruxSnapshot(origin);
             cruxByOrigin.set(origin, crux);
         }
-        const [conversions, webVitals, bing, cruxSnapshot] = await Promise.all([
+        const [conversions, webVitals, bing, chromeUsers] = await Promise.all([
             readConversions?.(deploy.observedAt),
             readWebVitals ? readDeployWebVitals(deploy.observedAt, readWebVitals, signal) : undefined,
             readBing?.(deploy.observedAt),
             crux,
         ]);
-        return { conversions, webVitals, bing, cruxSnapshot };
+        return { conversions, webVitals, bing, chromeUsers };
     }));
 
-    const lines = ['# Deploy impact', '', 'The comparisons below show observed differences.'
+    const lines = ['# Deploy impact', '', 'What was measured before and after each deploy.'
         + (readConversions ? '' : ' Site conversions are not part of this report, because no Analytics goal was set for it.')];
     let changedPages = 0;
     let searchComparisons = 0;
     let labComparisons = 0;
     let fieldComparisons = 0;
-    for (let index = 0; index < deployEvidence.length; index += 1) {
-        const { deploy, changed, previous } = deployEvidence[index]!;
-        const deployDay = date(deploy.observedAt);
-        lines.push('', '## ' + markdown(deploy.deploymentId) + ' · ' + deployDay);
-        if (!changed.previousId || !changed.urls.length) {
-            lines.push('No changed canonical pages with retained comparison evidence.');
-            continue;
-        }
-        const search = searchResults[index];
-        if (search?.status === 'comparable') {
-            lines.push(`Search Console ${search.before.startDate} through ${search.before.endDate} versus ${search.after.startDate} through ${search.after.endDate}.`);
-            if (search.incomplete) lines.push('Search Console returned only its top pages for at least one period.');
-        } else if (search?.status === 'awaiting_final_data') {
-            lines.push('Search Console is awaiting final data for the comparison.');
-        } else if (search?.status === 'unavailable') {
-            lines.push('Search Console unavailable (' + markdown(search.code) + ').');
-        } else lines.push('Select a Search Console connection to compare search performance.');
+    // Exact windows, codes and values for the Agent; the document beside them is for reading.
+    const deploys = deployEvidence.map(({ deploy, changed, previous }, index): JsonValue => {
+        lines.push('', `## ${markdown(deploy.deploymentId)} · ${formatSeoDate(deploy.observedAt)}`, '');
+        const exact = { deploymentId: deploy.deploymentId, observedAt: deploy.observedAt };
         const report = evidence[index];
-        const bing = report?.bing;
+        if (!report) {
+            lines.push('No page changed that an earlier crawl can be compared with.');
+            return { ...exact, pages: [] };
+        }
+        const { bing, webVitals: field, chromeUsers, conversions } = report;
+        lines.push('### Whole site', '');
         if (bing?.status === 'comparable') {
-            lines.push(`Bing Webmaster Tools (site-wide), ${bing.before.startDate} through ${bing.before.endDate} versus ${bing.after.startDate} through ${bing.after.endDate}: `
-                + `clicks ${bing.before.clicks} → ${bing.after.clicks}, impressions ${bing.before.impressions} → ${bing.after.impressions}.`);
-        } else if (bing?.status === 'unavailable') lines.push(`Bing Webmaster Tools unavailable (${markdown(bing.code)}).`);
-        else if (bing) lines.push('Bing Webmaster Tools needs retained site-wide totals for every day in both periods.');
-        if (bing) lines.push('Bing page statistics do not give comparable deploy windows. Microsoft: “' + bingPageStatsNote + '”');
-        const field = report?.webVitals;
-        if (field) {
-            lines.push(`Analytics field vitals (site environment), ${speedWindows(field.windows[0])} versus ${speedWindows(field.windows[1])} (UTC, end excluded).`);
+            const change = (metric: 'clicks' | 'impressions') =>
+                `${metric} ${formatSeoNumber(bing.before[metric])} → ${formatSeoNumber(bing.after[metric])}`;
+            lines.push(`- Bing, ${documentPeriods(bing.before, bing.after)}: ${change('clicks')}, ${change('impressions')}.`);
+        } else if (bing?.status === 'unavailable') lines.push('- Bing could not be read this time.');
+        else if (bing) lines.push('- Bing has no numbers yet for some of the days before and after this deploy.');
+        if (!field) lines.push('- Visitors’ speed is not measured. Connect the site to an Analytics environment to see it here.');
+        else if (field.results.every(result => result.status === 'unavailable')) lines.push('- Visitors’ speed could not be read this time.');
+        else {
+            lines.push('- Visitors’ speed, 14 days before the deploy → 14 days after it:');
             for (const metric of reviewMetrics) {
-                const unit = metric === 'CLS' ? '' : ' ms';
                 const samples = field.results.map(result => result.status === 'measured' ? result.rows.get(metric) : undefined);
                 if (samples.every(row => row && row.samples > 0)) fieldComparisons++;
-                const values = field.results.map((result, index) => result.status === 'measured'
-                    ? fieldSample(samples[index], unit) : `unavailable (${markdown(result.code)})`);
-                lines.push(`- ${metric} p75: ${values.join(' → ')}`);
+                const values = field.results.map((result, side) => result.status === 'measured'
+                    ? fieldSample(metric, samples[side]) : 'could not be read');
+                lines.push(`  - ${metric} p75: ${values[0] === values[1] && !samples.some(row => row?.samples)
+                    ? values[0] : values.join(' → ')}`);
             }
-        } else lines.push('Analytics field vitals unavailable. Connect the site to an Analytics environment.');
-        if (report) lines.push(report.cruxSnapshot);
-        const conversions = report?.conversions;
-        if (conversions?.status === 'measured') lines.push('Site conversions, 14 days before and after: '
-            + `${markdown(conversions.event)} ${conversions.before} → ${conversions.after}.`);
-        else if (conversions) lines.push('Analytics conversions unavailable (' + markdown(conversions.code) + ').');
+        }
+        if (chromeUsers.status === 'unavailable') lines.push('- Chrome users’ speed (CrUX) could not be read this time.');
+        else if (!chromeUsers.period) lines.push('- Chrome users’ speed (CrUX): no data yet.');
+        else {
+            const { period } = chromeUsers;
+            const values = (['lcp', 'inp', 'cls'] as const).flatMap(metric => period[metric] === null ? []
+                : [`${metric.toUpperCase()} ${vital(metric.toUpperCase(), period[metric])}`]);
+            lines.push(`- Chrome users’ speed (CrUX), ${documentPeriod({ startDate: period.start, endDate: period.end })}, all devices: `
+                + `${values.length ? values.join(', ') : 'no data yet'}.`);
+        }
+        if (conversions?.status === 'measured') lines.push(`- Conversions, 14 days before the deploy → 14 days after it: `
+            + `${markdown(conversions.event)} ${formatSeoNumber(conversions.before)} → ${formatSeoNumber(conversions.after)}.`);
+        else if (conversions) lines.push('- Conversions could not be read this time.');
+
+        const search = searchResults[index];
+        lines.push('', '### Changed pages', '');
+        if (search?.status === 'comparable') {
+            lines.push(`Google Search compares ${documentPeriods(search.before, search.after)}.`
+                + (search.incomplete ? ' It listed only its top pages for at least one of these periods.' : ''));
+        } else if (search?.status === 'awaiting_final_data') lines.push('Google Search has no final numbers yet for the days after this deploy.');
+        else if (search?.status === 'unavailable') lines.push('Google Search could not be read this time.');
+        else lines.push('Connect Search Console to compare how these pages do in Google Search.');
+        lines.push('');
         changedPages += changed.urls.length;
-        for (const url of changed.urls) {
-            const pair = search?.status === 'comparable' ? search.pages.get(url) : undefined;
-            const cwv = previous?.deployment_id && compareLab(labByUrl.get(url) ?? [], previous.deployment_id, deploy.deploymentId);
-            lines.push('', '- ' + markdown(url));
+        const pages = changed.urls.map(url => {
+            const pair = search?.status === 'comparable' ? search.pages.get(url) ?? null : null;
+            const lab = previous?.deployment_id
+                ? compareLab(labByUrl.get(url) ?? [], previous.deployment_id, deploy.deploymentId) : null;
+            if (pair || lab) lines.push(`- ${pageLink(url)}`);
             if (pair) {
                 searchComparisons++;
                 const { pre, post } = pair;
-                lines.push(`  - Clicks ${pre.clicks} → ${post.clicks}, average position ${pre.position} → ${post.position}.`);
-            } else lines.push('  - Search Console has insufficient comparable observations.');
-            if (cwv) labComparisons++;
-            lines.push(cwv ? '  - Lab vitals ' + cwv + '.' : '  - Lab vitals have no comparable deploy pair.');
-        }
-    }
+                lines.push(`  - Google Search: clicks ${formatSeoNumber(pre.clicks)} → ${formatSeoNumber(post.clicks)}, `
+                    + `average position ${oneDecimal(pre.position)} → ${oneDecimal(post.position)}.`);
+            }
+            if (lab) {
+                labComparisons++;
+                lines.push(`  - Lab test (${lab.source}, ${lab.strategy}): ${lab.metrics.map(({ metric, pre, post }) =>
+                    `${metric.toUpperCase()} ${vital(metric.toUpperCase(), pre)} → ${vital(metric.toUpperCase(), post)}`).join(', ')}.`);
+            }
+            return { url, search: pair, lab };
+        });
+        const withoutData = pages.filter(page => !page.search && !page.lab);
+        if (withoutData.length) lines.push('', `${withoutData.length} changed ${withoutData.length === 1 ? 'page has' : 'pages have'} `
+            + `too little data to compare yet: ${withoutData.map(page => pageLink(page.url)).join(', ')}.`);
+        return {
+            ...exact, pages, chromeUsers,
+            search: search?.status === 'comparable'
+                ? { status: search.status, before: search.before, after: search.after, incomplete: search.incomplete }
+                : search?.status === 'unavailable' ? { status: search.status, code: search.code } : search ? { status: search.status } : null,
+            bing: bing ?? null,
+            conversions: conversions ?? null,
+            webVitals: field ? field.windows.map(({ since, until }, side) => {
+                const result = field.results[side]!;
+                return { since, until, ...(result.status === 'measured'
+                    ? { status: result.status, metrics: [...result.rows.values()].map(({ metric, p75, samples }) => ({ metric, p75, samples })) }
+                    : { status: result.status, code: result.code }) };
+            }) : null,
+        };
+    });
 
     const anySiteComparison = evidence.some(result => result?.bing?.status === 'comparable'
         || (result?.conversions?.status === 'measured' && result.conversions.before + result.conversions.after > 0));
     const insufficientSample = searchComparisons === 0 && labComparisons === 0 && fieldComparisons === 0 && !anySiteComparison;
-    lines.push('', '## Takeaways', '',
-        `Across ${changedPages} changed page observations, ${searchComparisons} had comparable search windows and ${labComparisons} had comparable lab runs.`);
-    if (insufficientSample) lines.push('Insufficient sample for a comparison.');
-    return { title, markdown: lines.join('\n'), changedPages, insufficientSample };
+    lines.push('', '## Takeaways', '', insufficientSample ? 'There is not enough data yet to say whether these deploys helped.'
+        : `Changed pages: ${changedPages}. With Google Search numbers to compare: ${searchComparisons}. With lab tests to compare: ${labComparisons}.`);
+    return { title, markdown: lines.join('\n'), changedPages, insufficientSample, deploys };
 }
 
 /** A scheduled Home review uses only the site's admitted retained Cloud evidence. */

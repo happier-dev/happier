@@ -134,6 +134,9 @@ describe('Settings → Account (username)', () => {
         );
         expect(usernameOnHome()).toBe('alice');
         expect(storage.getState().profile.username).toBe('alice');
+        // Opened here, so the person stays here.
+        expect(routerMockRef.current.spies.back).not.toHaveBeenCalled();
+        expect(routerMockRef.current.spies.replace).not.toHaveBeenCalled();
     }, 40_000);
 
     it('opens on the username when another page asks for one', async () => {
@@ -149,5 +152,20 @@ describe('Settings → Account (username)', () => {
         // The request is used once: Cancel closes the editor and it stays closed.
         await screen.pressByTestIdAsync('settings-account-profile-cancel');
         expect(screen.findByTestId('settings-account-username-field')).toBeNull();
+        expect(routerMockRef.current.spies.back).not.toHaveBeenCalled();
+    }, 40_000);
+
+    it('returns to the page that asked for the username once it is saved', async () => {
+        const { usernameOnHome } = await restoreAccountWithoutUsername();
+        await import('expo-router');
+        routerMockRef.current.module.useRouter().setParams({ edit: 'username' });
+
+        const screen = await renderAccount();
+        await vi.waitFor(() => expect(screen.findByTestId('settings-account-username-field')).not.toBeNull());
+        await act(async () => { screen.findByTestId('settings-account-username-field')!.props.onChangeText('alice'); });
+        await screen.pressByTestIdAsync('settings-account-profile-save');
+
+        expect(usernameOnHome()).toBe('alice');
+        expect(routerMockRef.current.spies.back).toHaveBeenCalledOnce();
     }, 40_000);
 });

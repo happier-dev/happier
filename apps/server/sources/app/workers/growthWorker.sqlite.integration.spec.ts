@@ -932,9 +932,9 @@ describe('Growth worker SQLite execution', () => {
             }
             if (site) {
                 const saved = await openBody(body);
-                expect(saved).toMatchObject({ body: expect.stringContaining('Lab vitals LCP 2000 → 1600') });
+                expect(saved).toMatchObject({ body: expect.stringContaining('LCP 2,000 ms → 1,600 ms') });
                 expect(saved).toMatchObject({ body: expect.stringContaining(conversionGoal
-                    ? 'Site conversions, 14 days before and after: signup 3 → 11.' : 'no Analytics goal was set') });
+                    ? '- Conversions, 14 days before the deploy → 14 days after it: signup 3 → 11.' : 'no Analytics goal was set') });
                 expect(trendReads).toHaveLength(conversionGoal ? 2 : 0);
                 expect(saved).toMatchObject({ body: expect.stringContaining('clicks 0 → 14, impressions 70 → 140') });
                 if (conversionGoal) {
@@ -942,15 +942,15 @@ describe('Growth worker SQLite execution', () => {
                         { since: deployedAt - 14 * dayMs, until: deployedAt },
                         { since: deployedAt, until: deployedAt + 14 * dayMs },
                     ]);
-                    expect(saved).toMatchObject({ body: expect.stringContaining('LCP p75: 3000 ms (12 samples) → 2000 ms (12 samples)') });
+                    expect(saved).toMatchObject({ body: expect.stringContaining('LCP p75: 3,000 ms (12 samples) → 2,000 ms (12 samples)') });
                     expect(saved).toMatchObject({ body: expect.stringContaining('CLS p75: 0 (9 samples) → 0 (9 samples)') });
                 }
                 expect(saved).toMatchObject({ body: expect.stringContaining('https://synthetic.example/sparse') });
                 expect(saved).not.toMatchObject({ body: expect.stringContaining('https://synthetic.example/unchanged') });
-                expect(result).toMatchObject({ changedPages: 2, insufficientSample: false });
+                expect(result).toMatchObject({ changedPages: 2, insufficientSample: false, deploys: [{ observedAt: deployedAt }] });
                 if (gscProperty) {
-                    expect(saved).toMatchObject({ body: expect.stringContaining('Clicks 7 → 17, average position 11 → 4') });
-                    expect(saved).toMatchObject({ body: expect.stringContaining('Search Console has insufficient comparable observations') });
+                    expect(saved).toMatchObject({ body: expect.stringContaining('clicks 7 → 17, average position 11 → 4') });
+                    expect(saved).toMatchObject({ body: expect.stringContaining('1 changed page has too little data to compare yet') });
                     expect(searchReads.filter(read => read.dimension === 'page')).toEqual(expect.arrayContaining([
                         { dimension: 'page', startDate: dateAt(-7), endDate: dateAt(-1) },
                         { dimension: 'page', startDate: dateAt(0), endDate: dateAt(6) },

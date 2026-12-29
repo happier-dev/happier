@@ -61,6 +61,7 @@ import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplay
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { isAbortError } from '@/sync/http/abortError';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
 export const WorkspaceRouteBody = React.memo(() => {
     const { theme } = useUnistyles();
@@ -169,6 +170,8 @@ export const WorkspaceRouteBody = React.memo(() => {
             }
         }
         setProfileDraft(null);
+        // Another page asked for this username: the person goes back to where it now shows.
+        if (startAtUsername) safeRouterBack({ router, fallbackHref: SETTINGS_ROUTES.accountPublicProfile });
     });
     const cancelProfileEditor = () => { if (!savingProfile && !releasingUsername) setProfileDraft(null); };
     const [releasingUsername, releaseUsername] = useHappyAction(async () => {

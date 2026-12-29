@@ -1,4 +1,4 @@
-import { dataForSeoDomain, redirectSuggestionResult, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
+import { dataForSeoDomain, dataForSeoMarketNames, redirectSuggestionResult, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { createPlainValidator, isFiniteNumber, isObjectRecord, parseSafeIntegerInRange } from '@happier-dev/plugin-sdk/validation';
@@ -80,6 +80,24 @@ const mentionTotal: RowParser<{ total_count: number }> = createPlainValidator((v
     const total = parseSafeIntegerInRange(value.total_count, 0, Number.MAX_SAFE_INTEGER);
     return total === null ? null : { total_count: total };
 }, 'invalid_provider_response');
+/** Why a query was not measured, for the people who read the saved document. The result keeps the exact code. */
+const FAILURE_WORDS: Readonly<Record<string, string>> = {
+    provider_unavailable: 'DataForSEO could not be reached',
+    rate_limited: 'DataForSEO had too many requests at that moment',
+    invalid_provider_response: 'DataForSEO sent an answer that could not be read',
+    insufficient_balance: 'the DataForSEO account had no credits left',
+};
+export const notMeasured = (code: string) => 'not measured: ' + (FAILURE_WORDS[code] ?? 'DataForSEO refused the request');
+
+/** "Dec 29, 2026, 2:01 AM UTC" and the market in words, as a saved document says them. Its language is English. */
+export const documentTime = (at: number) => new Intl.DateTimeFormat('en-US', {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+}).format(at);
+export function documentMarket(locationCode: number, languageCode: string) {
+    const { country, language } = dataForSeoMarketNames(locationCode, languageCode, 'en-US');
+    return researchMarkdown(`${country ?? `Location code ${locationCode}`} · ${language ?? languageCode}`);
+}
+
 type FailedObservation = { query: string; status: 'failed'; code: string };
 
 export async function measureQueries<T extends { query: string; status: 'measured' | 'shown' | 'not_shown' }>(
@@ -160,12 +178,12 @@ export async function saveMentions(result: Awaited<ReturnType<typeof measureMent
     const { domain, platform, locationCode, languageCode, runs, successfulRuns, mentionRate } = result;
     const body = `# AI mentions · ${researchMarkdown(domain)}
 
-Measured ${new Date(invokedAtMs).toISOString().slice(0, 10)} on ${platform === 'google' ? 'Google' : 'ChatGPT'} (location ${locationCode}, language ${researchMarkdown(languageCode)}).
+Measured ${documentTime(invokedAtMs)} on ${platform === 'google' ? 'Google' : 'ChatGPT'} · ${documentMarket(locationCode, languageCode)}
 
 ${mentionRate === null ? 'No question could be measured.'
         : `${researchMarkdown(domain)} was mentioned for ${Math.round(mentionRate * successfulRuns)} of ${successfulRuns} measured questions (${Math.round(mentionRate * 100)}%).`}
 
-${runs.map(run => `- ${researchMarkdown(run.query)}: ${run.status === 'measured' ? `${run.mentions} mentions` : `not measured (${run.code})`}`).join('\n')}
+${runs.map(run => `- ${researchMarkdown(run.query)}: ${run.status === 'measured' ? `${run.mentions} mentions` : notMeasured(run.code)}`).join('\n')}
 `;
     return saveResearchArtifact({ kind: 'markdown', title: `AI mentions · ${domain}` }, body, { services, signal });
 }

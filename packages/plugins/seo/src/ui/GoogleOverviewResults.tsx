@@ -1,11 +1,13 @@
 import {
-  Action, Button, ContentInset, Item, ItemGroup, LoadingState, Stack, Text, usePluginHostApi, usePluginTranslation,
+  Action, Button, ContentInset, Item, ItemGroup, Link, LoadingState, Stack, usePluginHostApi, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import { isObjectRecord } from '@happier-dev/plugin-sdk/validation';
 import {
   DATAFORSEO_GOOGLE_OVERVIEW_ARTIFACT_KIND, dataForSeoDomain, dataForSeoGoogleOverviewSummary,
   type dataForSeoGoogleOverviewsResult,
 } from '@happier-dev/seo-protocol/v1';
+import { marketText } from './MarketFields.js';
+import { formatSeoDate, formatSeoTime } from './seoIntlCache.js';
 import { seoFailure, useSeoPagedRead } from './useSeoRead.js';
 import { useSeoWords } from './useSeoWords.js';
 
@@ -45,7 +47,7 @@ export function GoogleOverviewResults({ measured }: {
             {row.citedPages.length ? (
               <ContentInset>
                 <Stack gap="small">
-                  {row.citedPages.map(url => <Text key={url} value={url} />)}
+                  {row.citedPages.map(url => <Link key={url} title={url} url={url} />)}
                 </Stack>
               </ContentInset>
             ) : null}
@@ -62,7 +64,8 @@ export function GoogleOverviewHistory({ site, latestArtifactId, onOpen }: {
   onOpen: (artifactId: string) => void;
 }) {
   const host = usePluginHostApi();
-  const { text, locale } = useSeoWords();
+  const words = useSeoWords();
+  const { text, locale } = words;
   const domain = dataForSeoDomain(site);
   const historyTitle = text('plugins.seo.ui.savedOverviewRuns', 'Saved runs shown');
   const history = useSeoPagedRead<HistoryPage, string>(
@@ -91,7 +94,7 @@ export function GoogleOverviewHistory({ site, latestArtifactId, onOpen }: {
   }
   const markets = new Map<string, HistoryPage['items']>();
   for (const item of history.result.value.items) {
-    const market = `${item.run.locationCode} · ${item.run.languageCode}`;
+    const market = marketText(item.run.locationCode, item.run.languageCode, words);
     const group = markets.get(market);
     if (group) group.push(item);
     else markets.set(market, [item]);
@@ -117,14 +120,14 @@ export function GoogleOverviewHistory({ site, latestArtifactId, onOpen }: {
         const description = counts(text, totals);
         return (
           <Stack key={market} gap="small">
-            <Item title={text('plugins.seo.ui.overviewMarket', 'Market {market}', { market })}
+            <Item title={market}
               subtitle={totals.successful
                 ? text('plugins.seo.ui.overviewRange', '{counts} · Range {min}–{max}', {
                   counts: description, min: percentage.format(min), max: percentage.format(max),
                 })
                 : description} />
             {items.map(({ artifactId, run }) => (
-              <Item key={artifactId} title={new Date(run.observedAtMs).toLocaleString(locale)}
+              <Item key={artifactId} title={`${formatSeoDate(run.observedAtMs, locale)} · ${formatSeoTime(run.observedAtMs, locale)}`}
                 subtitle={counts(text, run)}
                 accessory={<Button title={text('plugins.seo.ui.open2', 'Open')} variant="secondary" size="small"
                   onPress={() => onOpen(artifactId)} />} />

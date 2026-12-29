@@ -13,6 +13,8 @@ export const dataForSeoBrokenBacklinksRef = { pluginId: dataForSeoAccountRef.plu
 export const dataForSeoAiVisibilityRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'ai/visibility' } as const;
 export const dataForSeoGoogleOverviewsRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'ai/google-overviews' } as const;
 export const DATAFORSEO_GOOGLE_OVERVIEW_ARTIFACT_KIND = 'seo.ai-overview.v1';
+/** The most one query costs in US dollars at standard pricing, as the confirmation below says it. */
+export const DATAFORSEO_GOOGLE_OVERVIEW_QUERY_USD = 0.006;
 export const dataForSeoGoogleOverviewsConfirmation = {
     title: { key: 'bundledPlugins.seoDataforseo.text.runPaidGoogleOverviews', fallback: 'Check Google AI Overviews' },
     body: {
@@ -27,6 +29,24 @@ export function dataForSeoDomain(value: string): string | null {
         if (url.username || url.password || !['https:', 'http:'].includes(url.protocol)) return null;
         return url.hostname.replace(/^www\./, '');
     } catch { return null; }
+}
+
+/**
+ * A market in words. DataForSEO numbers a country 2000 + its ISO 3166-1 number; a city or region has no name here. A
+ * part is null when this runtime or the code has no name for it, so the caller shows the code.
+ */
+export function dataForSeoMarketNames(locationCode: number, languageCode: string, locale: string) {
+    const name = (type: 'region' | 'language', read: () => string | undefined) => {
+        try {
+            const code = read();
+            return code && code !== 'ZZ' ? new Intl.DisplayNames(locale, { type, fallback: 'none' }).of(code) ?? null : null;
+        } catch { return null; }
+    };
+    return {
+        country: locationCode > 2000 && locationCode < 3000
+            ? name('region', () => new Intl.Locale('und-' + String(locationCode - 2000).padStart(3, '0')).region) : null,
+        language: name('language', () => languageCode.replace('_', '-')),
+    };
 }
 export const dataForSeoKeywordGapConfirmation = {
     title: { key: 'bundledPlugins.shared.runPaidKeywordGapResearch', fallback: 'Run paid keyword gap research' }, body: { key: 'bundledPlugins.shared.runOneBillableDomainComparisonOnThe', fallback: 'Run one billable domain comparison on the selected account.' },

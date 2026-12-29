@@ -12,6 +12,7 @@ import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import * as React from 'react';
 import {
   Button,
+  ContentInset,
   DetailsPane,
   DetailsPaneFooter,
   FactStrip,
@@ -528,7 +529,7 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
   const openRun = props.runs.find((run) => run.id === props.openRunId) ?? null;
   return (
     <Stack gap="large" testID="seo-speed">
-      <Row gap="medium" align="center" wrap>
+      <ContentInset><Row gap="medium" align="center" wrap>
         <Select
           label={text('plugins.seo.ui.device', 'Device')}
           presentation="segmented"
@@ -571,7 +572,7 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
             />
           </Popover>
         )}
-      </Row>
+      </Row></ContentInset>
       <ItemGroup
         title={text('plugins.seo.ui.coreWebVitals', 'Core Web Vitals')}
         description={text('plugins.seo.ui.realUsersChromeUsersAnd', 'Real users, Chrome users and lab runs stay apart; each lane keeps its source.')}

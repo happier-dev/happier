@@ -164,7 +164,7 @@ it.each(['saved', 'refused'] as const)('keeps paid AI mentions as an Artifact an
         expect(body).toContain('1 of 2 measured questions (50%)');
         expect(body).toContain('- best tool: 0 mentions');
         expect(body).toContain('- which tool: 2 mentions');
-        expect(body).toContain('- any tool: not measured (invalid_provider_response)');
+        expect(body).toContain('- any tool: not measured: DataForSEO sent an answer that could not be read');
     } finally { await host.dispose(); }
 });
 
@@ -243,7 +243,12 @@ it('records live Google Overview citations, absence and failure through the paid
             header: expect.objectContaining({ kind: 'seo.ai-overview.v1', aiOverview: expect.objectContaining({
                 ...locale, domain: 'lindasbakery.com', cited: 1, successful: 3, total: 4,
             }) }),
-            body: expect.stringContaining(reference.url),
+            body: expect.stringContaining(`(<${reference.url}>)`),
         }, { signal: expect.any(AbortSignal) });
+        const { body } = save.mock.calls[0]![1] as { body: string };
+        expect(body).toContain('United States · English');
+        expect(body).toContain('Cited for 1 of 3 measured queries. 1 query could not be measured.');
+        expect(body).toContain('- pastry: not measured: DataForSEO sent an answer that could not be read');
+        expect(body).not.toMatch(/invalid_provider_response|2840|T\d{2}:\d{2}:/);
     } finally { await host.dispose(); }
 });

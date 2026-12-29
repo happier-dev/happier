@@ -14,6 +14,7 @@ import {
   Collection,
   Columns,
   Column,
+  ContentInset,
   DataTable,
   DetailsPaneFooter,
   Icon,
@@ -598,7 +599,7 @@ export function SeoAudit(props: SeoAuditProps) {
   const text = usePluginTranslation();
   return (
     <Stack gap="medium" grow testID="seo-audit-tab">
-      <Row gap="small" align="center" wrap>
+      <ContentInset><Row gap="small" align="center" wrap>
         <Select
           label={text('plugins.seo.ui.auditView', 'Audit view')}
           presentation="segmented"
@@ -611,7 +612,7 @@ export function SeoAudit(props: SeoAuditProps) {
         />
         <Stack grow />
         {props.crawledLine !== null ? <Text variant="meta" tone="secondary" value={props.crawledLine} /> : null}
-      </Row>
+      </Row></ContentInset>
       {props.mode === 'audit' ? (
         <SiteAudit {...props} />
       ) : (

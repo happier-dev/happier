@@ -87,7 +87,7 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
           />
           <Row gap="small" align="center">
             {research.kind === 'missing' ? (
-              <DataForSeoAccountPicker accountId={null} disabled={false} onSelect={props.onResearchConnected} onFailure={setFailure} />
+              <DataForSeoAccountPicker accountId="" disabled={false} onSelect={props.onResearchConnected} onFailure={setFailure} />
             ) : null}
             <Stack grow />
             <Button
@@ -307,10 +307,12 @@ export function SeoSiteKeywords(props: SeoSiteKeywordsProps) {
             <Item
               key={`${row.list}:${row.term.id}`}
               title={row.term.keyword}
-              subtitle={
-                row.target.kind === 'page' ? row.target.path : text('plugins.seo.ui.unassigned2', 'Unassigned')
-              }
-              detail={text('plugins.seo.ui.googleBing', 'Google {google} · Bing {bing}', { google: position?.google ?? '—', bing: position?.bing ?? '—' })}
+              subtitle={[
+                row.target.kind === 'page' ? row.target.path : text('plugins.seo.ui.unassigned2', 'Unassigned'),
+                position?.google ? `Google: ${position.google}` : null,
+                position?.bing ? `Bing: ${position.bing}` : null,
+              ].filter(Boolean).join('\n')}
+              subtitleNumberOfLines={0}
               {...(props.cannibalized.get(row.term.keyword)
                 ? {
                     accessory: (

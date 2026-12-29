@@ -414,7 +414,6 @@ type BingTotals = Window & Pick<BingDay, 'clicks' | 'impressions'>;
 type BingDeployComparison = { status: 'awaiting_final_data' | 'insufficient_data' }
     | { status: 'unavailable'; code: string }
     | { status: 'comparable'; before: BingTotals; after: BingTotals };
-export const bingPageStatsNote = 'The data will be updated every week.';
 type BingComparisonReader = (startDate: string) => Promise<readonly BingDay[]>;
 
 export type SeoDeployComparisonReport = {

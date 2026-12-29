@@ -6,7 +6,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isObjectRecord } from '@happier-dev/plugin-sdk/validation';
 import { createDataForSeoClient, locale } from './reads.js';
-import { measureQueries, researchMarkdown, saveResearchArtifact } from './research.js';
+import { documentTime, documentMarket, measureQueries, notMeasured, researchMarkdown, saveResearchArtifact } from './research.js';
 
 function invalidResponse(): never {
     throw new PluginError({ code: 'invalid_provider_response' });
@@ -73,16 +73,21 @@ export async function measureGoogleOverviews(
         total: observations.length,
     };
     const title = `Google AI Overviews · ${domain}`;
+    const failed = summary.total - summary.successful;
+    const counts = [
+        summary.successful ? `Cited for ${summary.cited} of ${summary.successful} measured ${summary.successful === 1 ? 'query' : 'queries'}.` : 'No query could be measured.',
+        ...(summary.successful && failed ? [`${failed} ${failed === 1 ? 'query' : 'queries'} could not be measured.`] : []),
+    ].join(' ');
     const body = `# ${researchMarkdown(title)}
 
-DataForSEO · Google Organic Live · ${new Date(summary.observedAtMs).toISOString()} · Location ${summary.locationCode} · Language ${researchMarkdown(summary.languageCode)}
+Measured ${documentTime(summary.observedAtMs)} with DataForSEO on Google · ${documentMarket(summary.locationCode, summary.languageCode)}
 
-${summary.cited} cited / ${summary.successful} successful observations · ${summary.successful} / ${summary.total} queries measured.
+${counts}
 
 ${observations.map(row => {
-        const result = row.status === 'failed' ? `lookup failed (${researchMarkdown(row.code)})`
+        const result = row.status === 'failed' ? notMeasured(row.code)
             : row.status === 'not_shown' ? 'no overview shown'
-            : row.citedPages.length ? `cited: ${row.citedPages.map(researchMarkdown).join(', ')}` : 'overview shown, site not cited';
+            : row.citedPages.length ? `cited: ${row.citedPages.map(url => `[${researchMarkdown(url)}](<${url}>)`).join(', ')}` : 'overview shown, site not cited';
         return `- ${researchMarkdown(row.query)}: ${result}`;
     }).join('\n')}
 `;
