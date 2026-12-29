@@ -1,6 +1,7 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -10,8 +11,27 @@ import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/da
 import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
 import { acknowledgeTerminalConnectSuccessIfPresent } from '../../src/testkit/uiE2e/acknowledgeTerminalConnectSuccessIfPresent';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
-import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
-import { startForwardedHeaderProxy } from '../../src/testkit/uiE2e/forwardedHeaderProxy';
+import { gotoDomContentLoadedWithRetries } from '../../src/testkit/uiE2e/pageNavigation';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
+import { legacyCertificateGatewayHomeEnv, startLegacyCertificateGateway } from '../../src/testkit/uiE2e/legacyCertificateGateway';
+
+let gateway: Awaited<ReturnType<typeof startLegacyCertificateGateway>> | null = null;
+const test = base.extend<{ certificatePage: Page }>({
+  certificatePage: async ({ browser, viewport }, use) => {
+    if (!gateway) throw new Error('missing certificate gateway');
+    const context = await browser.newContext({
+      clientCertificates: gateway.clientCertificates,
+      ignoreHTTPSErrors: true,
+      viewport,
+    });
+    try {
+      await use(await context.newPage());
+    } finally {
+      await context.close();
+    }
+  },
+});
+test.use(secretBearingBrowserCapturePolicy);
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
@@ -23,25 +43,23 @@ test.describe('ui e2e: mTLS login + terminal connect', () => {
 
   let server: StartedServer | null = null;
   let ui: StartedUiWeb | null = null;
-  let uiBaseUrl: string | null = null;
-  let proxyBaseUrl: string | null = null;
-  let proxyStop: (() => Promise<void>) | null = null;
   let daemon: StartedDaemon | null = null;
 
   async function waitForWelcomeAuthenticated(page: Page, baseUrl: string, authResponse: Promise<unknown>): Promise<void> {
-    await gotoDomContentLoadedWithRetries(page, baseUrl);
+    await gotoDomContentLoadedWithRetries(page, baseUrl, undefined, { exactOrigin: true });
     await waitForInitialAppUi({ page, timeoutMs: 120_000 });
     await authResponse;
     await expect.poll(() => new URL(page.url()).pathname, { timeout: 120_000 }).toBe('/');
     await expect(page.getByTestId('welcome-create-account')).toHaveCount(0, { timeout: 120_000 });
-    await expect.poll(async () => await page.getByTestId('session-getting-started-kind-connect_machine').count(), { timeout: 120_000 }).toBeGreaterThan(0);
+    const home = page.getByTestId('home-hub').or(page.getByTestId('session-getting-started-kind-connect_machine'));
+    await expect(home.filter({ visible: true }).first()).toBeVisible({ timeout: 120_000 });
   }
 
   test.beforeAll(async () => {
     const uiWebEnv = {
       ...process.env,
       EXPO_PUBLIC_DEBUG: '1',
-      EXPO_PUBLIC_HAPPY_SERVER_URL: proxyBaseUrl ?? '',
+      EXPO_PUBLIC_HAPPY_SERVER_URL: '',
       EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
       HAPPIER_E2E_UI_WEB_MODE: 'export',
       HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS ?? '900000',
@@ -53,10 +71,17 @@ test.describe('ui e2e: mTLS login + terminal connect', () => {
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiWebEnv));
     await mkdir(cliHomeDir, { recursive: true });
 
+    const [homePort, uiPort] = await Promise.all([reserveAvailablePort(), reserveAvailablePort()]);
+    gateway = await startLegacyCertificateGateway(`http://127.0.0.1:${homePort}`, uiPort);
+    const origin = gateway.origin;
     server = await startServerLight({
       testDir: suiteDir,
       dbProvider: 'sqlite',
+      port: homePort,
       extraEnv: {
+        HAPPIER_PUBLIC_SERVER_URL: origin,
+        HAPPIER_CANONICAL_SERVER_URL: origin,
+        HAPPIER_WEBAPP_URL: origin,
         HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
 
         HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
@@ -68,15 +93,10 @@ test.describe('ui e2e: mTLS login + terminal connect', () => {
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
 
         HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '1',
+        ...legacyCertificateGatewayHomeEnv,
         HAPPIER_FEATURE_AUTH_MTLS__MODE: 'forwarded',
         HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
         HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: 'san_email',
-        HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: 'example.com',
-        HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: 'CN=Example Root CA',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER: 'x-happier-client-cert-email',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_ISSUER_HEADER: 'x-happier-client-cert-issuer',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER: 'x-happier-client-cert-sha256',
 
         HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: '1',
         HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID: 'mtls',
@@ -84,43 +104,34 @@ test.describe('ui e2e: mTLS login + terminal connect', () => {
       },
     });
 
-    const proxy = await startForwardedHeaderProxy({
-      targetBaseUrl: server.baseUrl,
-      identityHeaders: {
-        'x-happier-client-cert-email': 'alice@example.com',
-        'x-happier-client-cert-issuer': 'CN=Example Root CA',
-        'x-happier-client-cert-sha256': 'sha256:abc123',
-      },
-    });
-    proxyBaseUrl = proxy.baseUrl;
-    proxyStop = proxy.stop;
+    expect(await gateway.enrollAccount(), 'the gateway can enroll the fixture certificate before the browser journey').toBe(200);
 
     ui = await startUiWeb({
       testDir: suiteDir,
+      port: uiPort,
       env: {
         ...uiWebEnv,
-        EXPO_PUBLIC_HAPPY_SERVER_URL: proxy.baseUrl,
+        EXPO_PUBLIC_HAPPY_SERVER_URL: origin,
       },
     });
-    uiBaseUrl = normalizeLoopbackBaseUrl(ui.baseUrl);
   });
 
   test.afterAll(async () => {
     test.setTimeout(120_000);
     await daemon?.stop().catch(() => {});
     await ui?.stop().catch(() => {});
-    await proxyStop?.().catch(() => {});
+    await gateway?.stop().catch(() => {});
     await server?.stop().catch(() => {});
   });
 
-  test('logs in via mTLS, approves terminal connect, and daemon becomes online', async ({ page }) => {
+  test('logs in via mTLS, approves terminal connect, and daemon becomes online', async ({ certificatePage: page }) => {
     test.setTimeout(600_000);
     if (!server) throw new Error('missing server fixture');
-    if (!uiBaseUrl) throw new Error('missing ui base url');
-    if (!proxyBaseUrl) throw new Error('missing proxy base url');
+    if (!gateway) throw new Error('missing certificate gateway');
+    const uiBaseUrl = gateway.origin;
 
     const mtlsOk = page.waitForResponse(
-      (resp) => resp.url().startsWith(`${proxyBaseUrl}/v1/auth/mtls`) && resp.request().method() === 'POST' && resp.status() === 200,
+      (resp) => resp.url().startsWith(`${uiBaseUrl}/v1/auth/mtls`) && resp.request().method() === 'POST' && resp.status() === 200,
       { timeout: 120_000 },
     );
 
@@ -134,13 +145,14 @@ test.describe('ui e2e: mTLS login + terminal connect', () => {
       cliLogin = await startCliAuthLoginForTerminalConnect({
         testDir,
         cliHomeDir,
-        // Keep the CLI terminal-connect "server" param aligned with the UI's active server URL
-        // (which is the forwarded-header proxy) so the web app doesn't switch servers mid-flow.
-        serverUrl: proxyBaseUrl,
+        serverUrl: gateway.origin,
         webappUrl: uiBaseUrl,
+        // The signed-in browser already reached this gateway with its fixture CA.
+        waitForConnectUrlReady: false,
         env: {
           ...process.env,
           CI: '1',
+          NODE_EXTRA_CA_CERTS: gateway.serverCaPath,
           HAPPIER_DISABLE_CAFFEINATE: '1',
           HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
           HAPPIER_VARIANT: 'dev',
@@ -162,10 +174,9 @@ test.describe('ui e2e: mTLS login + terminal connect', () => {
         env: {
           ...process.env,
           CI: '1',
+          NODE_EXTRA_CA_CERTS: gateway.serverCaPath,
           HAPPIER_HOME_DIR: cliHomeDir,
-          // Use the same server URL the CLI authenticated against so the daemon can find credentials.
-          // This is the forwarded-header proxy; it forwards to the real server.
-          HAPPIER_SERVER_URL: proxyBaseUrl,
+          HAPPIER_SERVER_URL: gateway.origin,
           HAPPIER_WEBAPP_URL: uiBaseUrl,
           HAPPIER_DISABLE_CAFFEINATE: '1',
           HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
@@ -177,7 +188,7 @@ test.describe('ui e2e: mTLS login + terminal connect', () => {
         },
       });
 
-      await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/`);
+      await gotoDomContentLoadedWithRetries(page, uiBaseUrl, undefined, { exactOrigin: true });
       await expect
         .poll(
           async () => {

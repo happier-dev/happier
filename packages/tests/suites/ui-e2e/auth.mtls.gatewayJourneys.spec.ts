@@ -674,17 +674,24 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
         }
       });
       await operatorCheckpoint('add a viable password on the linked Account', async () => {
-        await open(certificateOnly, '/settings/account/security');
+        await openAccountSettingsFromHome(certificateOnly);
+        await certificateOnly.getByTestId('settings-account-email-password-manage').click();
         await certificateOnly.getByTestId('settings-account-sign-in-email').click();
         await certificateOnly.getByTestId('settings-account-password-enroll-email').fill(credential.email);
         await certificateOnly.getByTestId('settings-account-change-password-submit').click();
         const verification = await passwordFixture.receiveVerificationLink(credential.email);
+        const continueEnrollment = certificateOnly.getByTestId('native-auth-verify-password-enrollment');
         try {
-          await open(certificateOnly, `${verification.pathname}${verification.search}`);
+          await gotoCommittedWithRetries(certificateOnly, verification.href, undefined, { exactOrigin: true });
+          await expect(continueEnrollment).toBeVisible({ timeout: navigationTimeout });
         } catch {
           throw new Error('The issued password enrollment link did not open on the protected Home');
         }
-        await certificateOnly.getByTestId('native-auth-verify-password-enrollment').click();
+        await continueEnrollment.click({ noWaitAfter: true });
+        await expect(certificateOnly).toHaveURL(
+          url => url.origin === origin && url.pathname === '/settings/account/security',
+          { timeout: navigationTimeout },
+        );
         // The link opens a new page, which knows only the masked address, so the person types it once more.
         await certificateOnly.getByTestId('settings-account-password-enroll-email').fill(credential.email);
         await certificateOnly.getByTestId('settings-account-new-password').fill(credential.password);
@@ -709,12 +716,14 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
     const afterDisable = await gatewayBrowser(browser);
     try {
       const signedOut = await afterDisable.newPage();
-      const discovery = signedOut.waitForResponse(response =>
-        isHomeRequest(response.request(), '/v1/features', 'GET') && response.status() === 200);
+      let discoveredHome = false;
+      signedOut.on('response', response => {
+        if (isHomeRequest(response.request(), '/v1/features', 'GET') && response.status() === 200) discoveredHome = true;
+      });
       await open(signedOut);
-      await discovery;
       await waitForInitialAppUi({ page: signedOut, reloadOnFailure: false });
       await showExistingAccountWay(signedOut, signedOut.getByTestId('welcome-email-password-login'));
+      expect(discoveredHome, 'the signed-out App discovered this Home').toBe(true);
       await expect(certificateChoice(signedOut)).toHaveCount(0);
       await passwordFixture.signIn(signedOut, { ...credential, accountId: fallbackAccountId });
     } finally {
