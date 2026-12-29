@@ -2533,7 +2533,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         getPermissionRequestStore: () => {
           const store = readPermissionStore();
           if (!store || !opts.runId || (store === this.permissionResponseTargetStore && store.subscribeToRunRequestChanges)) return store;
-          return observeExecutionRunPermissionStore(store, () => this.emitPublicStateUpdated(opts.runId!));
+          return observeExecutionRunPermissionStore(
+            store, () => this.emitPublicStateUpdated(opts.runId!), opts.start?.publishDetachedRunTranscript,
+          );
         },
       } : {}),
       backendId: opts.backendId,

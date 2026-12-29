@@ -1,4 +1,5 @@
-import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { readWorkspaceWriteRefusalReasonV1, type WorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import { z } from 'zod/mini';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -2003,13 +2004,42 @@ export class AgentStateRequestStore {
         }
     }
 
+    async publishSettledWorkspaceWriteRefusal(refusal: Readonly<{
+        requestId: string;
+        toolName: string;
+        decision: 'denied' | 'abort';
+        reason: WorkspaceWriteRefusalReasonV1;
+        toolCallId?: string;
+        turnId?: string;
+        sidechainId?: string;
+    }>, publishDetached?: ExecutionRunTranscriptPublisher): Promise<void> {
+        if (!publishDetached) return;
+        const now = Date.now();
+        await this.publishPermissionTranscript(refusal.requestId, {
+            tool: refusal.toolName,
+            arguments: {},
+            createdAt: now,
+            completedAt: now,
+            status: 'denied',
+            decision: refusal.decision,
+            reason: refusal.reason,
+            toolCallId: refusal.toolCallId,
+            turnId: refusal.turnId,
+            sidechainId: refusal.sidechainId,
+        }, publishDetached);
+    }
+
     /**
      * People who may answer but do not own the Session cannot read the Agent's private state, so the
      * request and its outcome are also written to the transcript they do read, for every Agent.
      */
-    private publishPermissionTranscript(requestId: string, request: AgentStateRequestEntry | AgentStateCompletedEntry): void {
+    private publishPermissionTranscript(
+        requestId: string,
+        request: AgentStateRequestEntry | AgentStateCompletedEntry,
+        publishDetached?: ExecutionRunTranscriptPublisher,
+    ): void | Promise<void> {
         const session = this.session;
-        if (!session?.enqueueAgentMessageCommitted) return;
+        if (!publishDetached && !session?.enqueueAgentMessageCommitted) return;
         const { source, nativeChoices, turnId, sidechainId, toolCallId, createdAt, tool } = request;
         const completed = 'status' in request ? request : undefined;
         const reason = completed?.status === 'denied' ? readWorkspaceWriteRefusalReasonV1(completed.reason) : undefined;
@@ -2017,7 +2047,7 @@ export class AgentStateRequestStore {
         // A shared Run transcript can show why its visible call did not execute.
         const scopedRefusal = sidechainId && completed?.status === 'denied'
             && (reason || (toolCallId && completed.decision === 'denied'));
-        if (!scopedRefusal && (sidechainId || readRunScopedExecutionPermissionRequestIdentity(requestId))) return;
+        if (!publishDetached && !scopedRefusal && (sidechainId || readRunScopedExecutionPermissionRequestIdentity(requestId))) return;
         const link = toolCallId && (turnId || scopedRefusal) ? { toolCallId, ...(turnId ? { turnId } : {}) } : {};
         const localId = `permission-request:${requestId}:${createdAt}:${completed ? 'settled' : 'pending'}`;
         const permission = completed ? {
@@ -2036,7 +2066,8 @@ export class AgentStateRequestStore {
             permission,
         };
         // Transcript readers get the offered operands, never a copy of the private request entry.
-        void session.enqueueAgentMessageCommitted('happier', body, {
+        if (publishDetached) return publishDetached('happier', body, { localId });
+        void session?.enqueueAgentMessageCommitted?.('happier', body, {
             localId, createdAt: completed?.completedAt ?? createdAt, provenance: { kind: 'non_dependent', source: 'background' },
         }).then(result => {
             if (!result.persisted) logger.debug(`${this.logPrefix} Permission transcript row was not persisted`);

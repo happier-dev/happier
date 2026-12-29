@@ -9,6 +9,7 @@ import { resolveClaudeProjectId } from '../../../../../packages/plugins/claude/s
 import { CLAUDE_UI_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/ui/descriptor';
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createRunParentSession, openSession, startRun, withRuntimeObserver } from './host';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import recording from './recordings/claude.json';
@@ -558,13 +559,13 @@ it('keeps the Session permission mode when the person stops from a Claude permis
   } finally { await conversation.dispose(); }
 }));
 
-it.each(['kept', 'one-time'] as const)(
-  'publishes a read-only refusal in the $0 Session-backed Claude Run transcript',
+it.each(['kept', 'one-time', 'background'] as const)(
+  'publishes a read-only refusal in the %s Claude Run transcript',
   scope => withClaudeEngine(async engine => {
     const { vendor } = engine;
     const run = await startRun(engine, 'Revise the draft', {
       permissionMode: 'read_only',
-      attached: createRunParentSession(engine),
+      ...(scope === 'background' ? { provedStarter: true } : { attached: createRunParentSession(engine) }),
       ...(scope === 'one-time' ? { bounded: true } : {}),
     });
     try {
@@ -572,20 +573,29 @@ it.each(['kept', 'one-time'] as const)(
       expect(await vendor.readToolApproval('Edit', {
         file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised',
       })).toMatchObject({ behavior: 'deny' });
-      const expectStoredRefusal = () => {
-        const { rows, sidechainId } = run.readRunTranscriptSources();
+      const expectStoredRefusal = async () => {
         const state = createReducer();
-        reducer(state, rows, null, []);
-        expect(projectSidechainMessages(state, sidechainId!)).toContainEqual(expect.objectContaining({
+        const messages = scope === 'background'
+          ? reducer(state, normalizeRawMessages((await run.readAppTranscript()).transcript?.messages.flatMap(row =>
+            row.content.t === 'plain' ? [{
+              id: row.id, localId: row.localId, seq: row.seq, createdAt: row.createdAt,
+              messageRole: row.messageRole, sidechainId: row.sidechainId, raw: row.content.v,
+            }] : []) ?? [])).messages
+          : (() => {
+            const { rows, sidechainId } = run.readRunTranscriptSources();
+            reducer(state, rows, null, []);
+            return projectSidechainMessages(state, sidechainId!);
+          })();
+        expect(messages.filter(message => message.kind === 'tool-call')).toEqual([expect.objectContaining({
           kind: 'tool-call',
           tool: expect.objectContaining({ name: 'Edit', permission: expect.objectContaining({ reason: 'read_only_write_refused' }) }),
-        }));
+        })]);
       };
       await vi.waitFor(expectStoredRefusal);
       await vendor.say('The draft is unchanged.');
       await vendor.finishTurn();
       expect((await run.outcome()).status).toBe('completed');
-      expectStoredRefusal();
+      await expectStoredRefusal();
     } finally { await run.dispose(); }
   }),
 );

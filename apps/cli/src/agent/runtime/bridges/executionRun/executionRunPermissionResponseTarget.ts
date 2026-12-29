@@ -14,6 +14,7 @@ import { markPermissionRefusalByPerson } from '@/agent/permissions/markPermissio
 import { SessionPermissionDecisionActorV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { resolveNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
 import { StructuredQuestionAnswersV1Schema, StructuredQuestionAnswerDetailsV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 
 export type { ExecutionRunParentSessionPermissionResponseTarget };
 
@@ -23,7 +24,7 @@ export type ExecutionRunPermissionRequestStore = Readonly<
     'rebindPersistenceTargetFrom' | 'listOutstandingRequests' | 'readOutstandingRequest'
     | 'publishRequestAndWait' | 'completeRequest' | 'retireCompletedRequestsForTurn' | 'cancelRunRequests'
     | 'captureRequestApplication' | 'withRequestApplication' | 'readAppliedCompletion' | 'recoverAppliedCompletions' | 'subscribeToRunRequestChanges'
-    | 'hasPermissionResponseClaim'>>
+    | 'hasPermissionResponseClaim' | 'publishSettledWorkspaceWriteRefusal'>>
 >;
 
 /** Standalone detached requests belong to the live Run, with an exact response binding for each turn. */
@@ -43,8 +44,12 @@ export function createStandaloneExecutionRunPermissionStore(runId: string): Exec
 export function observeExecutionRunPermissionStore(
   store: ExecutionRunPermissionRequestStore,
   changed: () => void,
+  publishDetached?: ExecutionRunTranscriptPublisher,
 ): ExecutionRunPermissionRequestStore {
   return {
+    ...(publishDetached && store.publishSettledWorkspaceWriteRefusal ? {
+      publishSettledWorkspaceWriteRefusal: refusal => store.publishSettledWorkspaceWriteRefusal!(refusal, publishDetached),
+    } : {}),
     ...(store.hasPermissionResponseClaim ? { hasPermissionResponseClaim: (id) => store.hasPermissionResponseClaim!(id) } : {}),
     ...(store.captureRequestApplication ? { captureRequestApplication: (id) => store.captureRequestApplication!(id) } : {}),
     ...(store.withRequestApplication ? {

@@ -3,6 +3,8 @@ import { join } from 'node:path';
 
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { EXECUTION_RUN_TOOL_REFUSED } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { PLAN_WRITE_REFUSED_REASON_V1, READ_ONLY_WRITE_REFUSED_REASON_V1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { expect, it, vi } from 'vitest';
 
@@ -157,6 +159,78 @@ it.each(scopes.flatMap(scope => modes.flatMap(mode =>
     } finally {
       await conversation.dispose();
     }
+  })),
+);
+
+it.each([
+  { scope: 'Session', hasEditRow: true, mode: 'read_only' },
+  { scope: 'attached Run', hasEditRow: true, mode: 'read_only' },
+  { scope: 'background Run', hasEditRow: true, mode: 'read_only' },
+  { scope: 'background Run', hasEditRow: false, mode: 'read_only' },
+  { scope: 'Session', hasEditRow: true, mode: 'plan' },
+] as const)('shows a settled Kimi host write refusal in $scope in $mode (vendor edit row: $hasEditRow)', { timeout: 25_000 },
+  ({ scope, hasEditRow, mode }) => withKimiEngine(engine => withAcpTestTargetWorkspace(engine.cwd, async () => {
+    const run = scope === 'Session' ? null : await startRun(engine, 'Write a short note', {
+      permissionMode: mode,
+      ...(scope === 'attached Run' ? { attached: createRunParentSession(engine) } : { provedStarter: true }),
+    });
+    const conversation = run ?? await openSession(engine, 'Write a short note', undefined, undefined, undefined,
+      executionRunPermissionIntentV1(mode));
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      const path = join(engine.cwd, 'notes.txt');
+      const content = 'Workspace note.\n';
+      const toolCallId = '1:toolu_ok2uac9wfv';
+      const notify = engine.vendor.acp!.notify;
+      // Kimi's recorded edit update and host write are separate frames. The write has no toolCallId.
+      if (hasEditRow) {
+        notify('session/update', { sessionUpdate: 'tool_call', toolCallId, title: 'Write', kind: 'edit', status: 'pending' });
+        notify('session/update', {
+          sessionUpdate: 'tool_call_update', toolCallId, title: `Writing ${path}`, kind: 'edit',
+          status: 'in_progress', rawInput: { path, content },
+        });
+      }
+      const write = engine.vendor.requestAcpExtension!('fs/write_text_file', { path, content });
+      await expect(write).rejects.toMatchObject({
+        code: 403, data: { path, toolCallId: expect.stringMatching(/^acp-fs-write:/) },
+      });
+      if (hasEditRow) {
+        notify('session/update', {
+          sessionUpdate: 'tool_call_update', toolCallId, status: 'failed',
+          rawOutput: 'Permission denied for writeTextFile',
+        });
+      }
+      await expect(readFile(path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      await engine.vendor.say('The note was not written.');
+      await engine.vendor.finishTurn();
+      await conversation.outcome();
+
+      await vi.waitFor(async () => {
+        const state = createReducer();
+        const messages = scope === 'background Run'
+          ? reducer(state, normalizeRawMessages((await run!.readAppTranscript()).transcript?.messages.flatMap(row =>
+            row.content.t === 'plain' ? [{
+              id: row.id, localId: row.localId, seq: row.seq, createdAt: row.createdAt,
+              messageRole: row.messageRole, sidechainId: row.sidechainId, raw: row.content.v,
+            }] : []) ?? [])).messages
+          : (() => {
+            const { rows, sidechainId } = conversation.readAppTranscriptSources();
+            const projection = reducer(state, rows, null, []);
+            return sidechainId ? projectSidechainMessages(state, sidechainId) : projection.messages;
+          })();
+        const calls = messages.flatMap(message => message.kind === 'tool-call' ? [message.tool] : []);
+        const reason = mode === 'plan' ? PLAN_WRITE_REFUSED_REASON_V1 : READ_ONLY_WRITE_REFUSED_REASON_V1;
+        expect(calls.filter(tool => tool.permission?.reason === reason)).toEqual([
+          expect.objectContaining({ state: 'error' }),
+        ]);
+        if (hasEditRow) {
+          expect(calls).toHaveLength(2);
+          expect(calls).toContainEqual(expect.objectContaining({ input: expect.objectContaining({ path }) }));
+        } else {
+          expect(calls).toHaveLength(1);
+        }
+      });
+    } finally { await conversation.dispose(); }
   })),
 );
 
