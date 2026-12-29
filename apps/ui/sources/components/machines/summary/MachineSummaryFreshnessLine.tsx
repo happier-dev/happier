@@ -2,7 +2,10 @@ import * as React from 'react';
 
 import type { PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { machineResourceStore } from '@/sync/domains/machines/resources/machineResourceStore';
+import { readMachineMonitoringMode } from '@/sync/domains/machines/resources/useMachineMonitoringMode';
+import { storage } from '@/sync/domains/state/storageStore';
 import type { MachineResourceKey } from '@/sync/domains/machines/resources/machineRpc';
 import { retryMachineResourceSummaries } from '@/sync/domains/machines/resources/retryMachineResourceSummaries';
 import { readMachineResourceReadStatus, readMachineResourceStaleAt } from '@/sync/domains/machines/resources/machineResourceAvailability';
@@ -38,7 +41,11 @@ type SummaryInput = Parameters<typeof machineResourceStore.getState>[0];
 type FreshnessFacts = Readonly<{ staleSince: number | null; unread: MachineResourceKey | null; slow: boolean; held: boolean }>;
 const EMPTY_FRESHNESS: FreshnessFacts = { staleSince: null, unread: null, slow: false, held: false };
 
+const OFF_SUMMARY_FRESHNESS = { sampledAt: null, staleAt: Infinity, status: undefined, unread: false } as const;
+
 function readSummaryFreshness(input: SummaryInput) {
+    const machine = resolveServerScopedMachine(storage.getState(), input.serverId, input.machineId);
+    if (readMachineMonitoringMode(machine?.metadata ?? null) === 'off') return OFF_SUMMARY_FRESHNESS;
     const state = machineResourceStore.getState(input);
     // Account recovery belongs to the Machine's sign-in action.
     const status = state.failure?.recovery ? undefined : readMachineResourceReadStatus(state);
@@ -123,12 +130,15 @@ function createSummaryFreshnessSource(inputs: readonly SummaryInput[]) {
     return {
         getSnapshot() { return expire(Date.now()); },
         subscribe(listener: () => void) {
-            const stops = inputs.map((input, index) => machineResourceStore.observe(input, () => {
-                const before = value;
-                const now = Date.now();
-                replace(index, readSummaryFreshness(input), now);
-                if (expire(now) !== before) listener();
-            }));
+            const stops = inputs.flatMap((input, index) => {
+                const update = () => {
+                    const before = value;
+                    const now = Date.now();
+                    replace(index, readSummaryFreshness(input), now);
+                    if (expire(now) !== before) listener();
+                };
+                return [machineResourceStore.observe(input, update), subscribeServerScopedMachineTargets(storage.getState, [input], update)];
+            });
             // Catch publications between render and attachment.
             const before = value;
             if (attach() !== before) listener();
