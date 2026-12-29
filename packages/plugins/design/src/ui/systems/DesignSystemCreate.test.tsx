@@ -7,6 +7,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { SessionsService } from '@happier-dev/plugin-sdk/sessions';
 import { activate, activateAccount, manifest } from '../../manifest.js';
 
+import { REGISTRY_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries/registryActionsV1';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -419,6 +420,31 @@ describe('Design system sources and the run', () => {
             expect(outcome.evidence).toEqual([registryEvidence]);
             expect(outcome.result.system.tokenModes[0]?.tokens).toMatchObject({ '--sc-primary': '#112233' });
         } finally { await view.unmount(); }
+    });
+
+    it.each([
+        { version: 'a'.repeat(40), sessionId: undefined }, { version: 'a'.repeat(40), sessionId: 'reviewer' },
+        { version: '2.0.0', sessionId: undefined }, { version: '2.0.0', sessionId: 'reviewer' },
+    ])('extracts pinned Registry evidence through the Action ($version, $sessionId)', async ({ version, sessionId }) => {
+        const pointer = { sourceId: 'catalog', itemId: 'design', version };
+        const published = version === '2.0.0';
+        const response = published ? { item: { ...registryItem.item,
+            summary: { ...registryItem.item.summary, ...pointer },
+            payload: { kind: 'designSystem', state: 'published', version,
+                contentBase64: Buffer.from(freezePublishedDesignSystemV1(blendDesignSystem({ evidence: [repoEvidence] }).system, undefined)).toString('base64') },
+        } } : registryItem;
+        const execute = vi.fn(async (id, value) => {
+            expect(id).toBe(REGISTRY_ITEMS_READ_ACTION_ID_V1);
+            expect(REGISTRY_ACTION_INPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].parse(value)).toEqual({ kind: 'designSystem', ...pointer });
+            return response;
+        });
+        const context = { signal: new AbortController().signal, services: { actions: { execute } } } as unknown as
+            Parameters<typeof designSourceActions[typeof DESIGN_ACTION_IDS.extract]['run']>[1];
+        const extracted = await designSourceActions[DESIGN_ACTION_IDS.extract].run(
+            { kind: 'registry', ...pointer, ...(sessionId ? { sessionId } : {}) }, context);
+        expect(execute).toHaveBeenCalledOnce();
+        expect(extracted).toMatchObject({ evidence: { source: 'registry', revision: version,
+            locator: published ? 'catalog#design' : 'example/catalog#design' } });
     });
 
     it('adds a published System as blend evidence at the selected version', async () => {
