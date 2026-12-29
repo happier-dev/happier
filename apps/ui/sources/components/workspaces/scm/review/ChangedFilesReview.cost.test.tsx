@@ -9,7 +9,6 @@ import {
     prepareSessionFilesViewTestkit,
 } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { scmFileStatusFromChange } from '@/scm/scmStatusFiles';
-import { buildScmDiffSnapshotSignature } from '@/scm/diffCache/scmDiffCacheKey';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { buildScmFileReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { createScmReviewedMarksRecordPort, ScmReviewedMarksRecordSchema,
@@ -24,6 +23,8 @@ installSessionFilesViewBoundaries({
     onRenderItem: () => { cellRenders += 1; },
 });
 
+// The diff signature imports storage, which can load the recycler through the UI catalog.
+const { buildScmDiffSnapshotSignature } = await import('@/scm/diffCache/scmDiffCacheKey');
 const { act } = await import('react-test-renderer');
 const { ChangedFilesReview: ViewedVisibilityReview } = await import('./ChangedFilesReview');
 const { createScmFileViewedOperations } = await import('@/sync/ops/scmDiffSummary/fileViewed');
