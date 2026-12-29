@@ -934,6 +934,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                         }) : undefined;
                                         const sessionServices = Object.freeze({ ...createNativeAgentSessionHostServices({
                                             owners: sessionOwners,
+                                            ...(options.start?.intent === 'voice_agent' ? { acceptInlineVoiceImages: true } : {}),
                                             ...(runScope?.actionInvocation ? { actionInvocation: runScope.actionInvocation } : {}),
                                             get agentEnvironment() { return runToolBinding?.agentEnvironment; },
                                             agentId: nativeIdentity.agentId,

@@ -13,11 +13,14 @@ import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-hos
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution/runs/streaming';
 
 /** The incumbent host admission context; routing never crosses the Agent SDK input boundary. */
 export type ExecutionRunInputContext = Omit<RuntimeTurnPromptMeta, 'structuredInput'>;
 
 export type ExecutionRunNativeInputContext = ExecutionRunInputContext & Readonly<{
+    /** Turn-local pictures, projected onto the retained Agent's normal attachment input. */
+    voiceTurnImages?: readonly ExecutionRunVoiceTurnImage[];
     resultContract?: ExecutionRunResultContractV1;
     /** Current input's private caller mode; never part of an Agent SDK send. */
     effectiveCallerPermissionMode?: string;
@@ -90,6 +93,8 @@ export function toRuntimePermissionResponseOutcome(
 export type ExecutionRunHostRuntime = Readonly<{
     /** Available after Provider admission, without starting an Agent. */
     streamDirectVoiceTurn?: import('@/agent/voice/agent/directVoiceTurn').DirectVoiceTurn;
+    /** Picture destination declared by the opened retained Voice Agent Session. */
+    voiceImageDestination?: string;
     /** Host-bound Session Action transport; the provider call id is the Action request identity. */
     executeAction?: (actionId: string, input: unknown, actionRequestId: string) => Promise<ActionExecuteResult>;
     /** Actual opened Agent transport, reported by the admitted host composition. */

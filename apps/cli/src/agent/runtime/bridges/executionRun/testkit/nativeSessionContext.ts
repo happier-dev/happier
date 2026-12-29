@@ -157,6 +157,7 @@ export function createVoiceSessionRuntimeThroughNativeFactory(params: Readonly<{
     runtime: AgentRuntime;
     catalogEntry?: ResolvedAgentContribution['catalogEntry'];
     capabilities: AgentSessionCapabilities;
+    backendId?: string;
     modelId: string;
     functionTools?: AgentSessionOpenRequest['functionTools'];
     configuration?: CreateCliExecutionRunBackendParams['configuration'];
@@ -169,7 +170,7 @@ export function createVoiceSessionRuntimeThroughNativeFactory(params: Readonly<{
     runtimeOptions?: CreateCliExecutionRunBackendParams;
 }>) {
     return createLazyExecutionRunHostRuntime({ resolveRuntime: async () => {
-        const agentId = params.runtimeOptions?.backendId ?? 'acme.voice/agents/default';
+        const agentId = params.runtimeOptions?.backendId ?? params.backendId ?? 'acme.voice/agents/default';
         const occurrenceId = params.runtimeOptions?.controllerOccurrenceId ?? `voice-${params.modelId}`;
         const agent: ResolvedAgentContribution = {
             id: agentId, pluginId: 'acme.voice', provenance: 'external', source: { kind: 'path' },

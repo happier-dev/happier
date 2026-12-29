@@ -678,6 +678,7 @@ function combineSessionOperationSignal(
 }
 
 export function createNativeAgentSessionHostServices(params: Readonly<{
+    acceptInlineVoiceImages?: true;
     actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1;
     owners: NativeAgentSessionHostServiceOwners;
     agentId: string;
@@ -973,6 +974,7 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
         signal: params.signal,
         directory: params.directory,
         sessionId: params.sessionId,
+        ...(params.acceptInlineVoiceImages ? { acceptInlineVoiceImages: true } : {}),
         assertAvailable: () => assertSessionScopeAvailable('input-files'),
     });
     const happierTools: NonNullable<AgentSessionHostServices['happierTools']> = Object.freeze({

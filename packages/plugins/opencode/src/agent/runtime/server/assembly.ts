@@ -454,6 +454,7 @@ export async function createOpenCodeServerRuntimeAssembly(
               sessionRollback: { conversation: client.conversationRollback ? 'supported' : 'unsupported' },
             },
             tools: { delivery: 'native_mcp', support: 'supported' },
+            backend: { session: { media: { acceptsImageInput: { supported: !!params.inputFiles } } } },
           },
           prepareTerminalPresentation: async () => {
             const providerSessionId = operations.readSessionIdentity().sessionId;

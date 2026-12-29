@@ -1,7 +1,10 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { AccountSettingsV2UpdateRequestSchema, type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { createNativeVoiceActionHarness } from '../../../../../ui/sources/dev/testkit/harness/nativeVoiceActionHarness';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { FILE_VIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scopeActionIdsV1';
@@ -51,6 +54,79 @@ const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import
 afterEach(async () => { resetVoiceSessionStoreForTests(); await home.reset(); });
 
 describe('native Voice Actions through the canonical client owner', () => {
+  it.each([
+    { agentId: 'codex', modelId: '', supported: true, destination: 'Codex' },
+    { agentId: 'claude', modelId: '', supported: true, destination: 'Claude' },
+    { agentId: 'opencode', modelId: '', supported: true, destination: 'OpenCode' },
+    { agentId: 'codex', modelId: 'fixture', supported: true, destination: 'fixture · Codex' },
+    { agentId: 'claude', modelId: 'fixture', supported: true, destination: 'fixture · Claude' },
+    { agentId: 'codex', modelId: 'fixture', supported: false, destination: undefined },
+  ])('sends shared pixels once for $agentId (model "$modelId", image support $supported)', async ({ agentId, modelId, supported, destination }) => {
+    const native = createNativeSessionBoundary();
+    const pictures: string[][] = [];
+    const manager = new VoiceAgentManager({ createRuntime: options => createVoiceSessionRuntimeThroughNativeFactory({
+      backendId: options.backendId, modelId: options.modelId,
+      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+      runtime: { sessions: { async open(request, context) {
+        const session = await native.open(request);
+        return { ...session, runtimeCapabilities: { backend: { session: { media: { acceptsImageInput: { supported } } } } },
+          async send(input) {
+            const images = await resolveVerifiedAgentInputImages(readAgentInputImageReferences(input.input.structuredInput),
+              context.session.services.inputFiles);
+            pictures.push(images.map(image => image.base64));
+            return await session.send(input);
+          } };
+      } } },
+    }) });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId },
+        chatModelId: modelId, commitModelId: modelId, permissionIntent: 'read-only', idleTtlSeconds: 60, initialContext: '' });
+      expect(manager.getImageDestination(voiceAgentId)).toBe(destination);
+      const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jCxoAAAAASUVORK5CYII=';
+      const guidance = 'Look at the top corner.';
+      const images = [{ kind: 'image' as const, mimeType: 'image/png' as const, base64, annotation: { captureId: 'capture', guidance } }];
+      const firstText = 'What is in this picture?';
+      const toolResult = formatVoiceToolResultsFollowUp({ toolResults: [] });
+      const followUp = 'Summarize your answer';
+      for (const [index, userText] of [firstText, toolResult, followUp].entries()) {
+        const { streamId } = await manager.startTurnStream({ voiceAgentId, userText, ...(index < 2 ? { images } : {}) });
+        const rejectsImage = index === 0 && !supported;
+        if (!rejectsImage) {
+          await native.waitForInputs(supported ? index + 1 : index);
+          native.complete('A reply.');
+        }
+        let cursor = 0;
+        const events: unknown[] = [];
+        for (;;) {
+          const result = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+          events.push(...result.events);
+          if (result.done) break;
+          cursor = result.nextCursor;
+        }
+        if (rejectsImage) {
+          expect(events).toContainEqual(expect.objectContaining({
+            t: 'error',
+            errorCode: 'browser_media_unavailable',
+            runtimeIssueV1: expect.objectContaining({
+              failureCause: expect.objectContaining({ code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE, retryable: false }),
+            }),
+          }));
+          expect(native.inputs).toHaveLength(0);
+        }
+      }
+      expect(pictures).toEqual(supported ? [[base64], [], []] : [[], []]);
+      const [last, tool, first] = native.inputs.map(input => input.input.text).reverse();
+      expect(last).toContain(followUp);
+      expect(tool).toContain(toolResult);
+      expect(last).not.toContain(guidance);
+      expect(tool).not.toContain(guidance);
+      if (supported) {
+        expect(first).toContain(firstText);
+        expect(first).toContain(guidance);
+      }
+    } finally { await manager.dispose(); }
+  });
+
   it('records one ordered latency stamp per native streamed turn phase with a tool round', async () => {
     const { logger } = await import('@/ui/logger');
     const debug = vi.spyOn(logger, 'debugLocalFile');

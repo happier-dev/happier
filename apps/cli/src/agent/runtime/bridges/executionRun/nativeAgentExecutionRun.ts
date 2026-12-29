@@ -47,6 +47,7 @@ import { createExecutionRunProviderRefusal, ExecutionRunTurnCancelledError, Exec
 import { buildExecutionRunConfiguration } from './runtime/openInputs';
 import { resolveExecutionRunRuntimeBackendId } from './backendTargets';
 
+import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type { CreateCliExecutionRunBackendParams, EngineResolutionAgent } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { AgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
@@ -2791,6 +2792,17 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     };
 
     const readInteraction = createReadRetainedRunInteraction(params.sessionCapabilities);
+    const readVoiceImageDestination = () => {
+        const model = params.options.providerBinding?.model;
+        if (params.options.start?.intent !== 'voice_agent' || disposed || signal.aborted
+            || sourceSession?.runtimeCapabilities?.backend?.session?.media?.acceptsImageInput?.supported !== true
+            || model?.capabilities?.imageInput === 'unsupported') return undefined;
+        const agentId = params.lease.agentId;
+        const title = resolveAgentDisplayTitle(agentId) ?? agentId;
+        const agent = title.toLowerCase() === agentId ? title : `${title} (${agentId})`;
+        const modelId = model?.id || params.options.modelId;
+        return modelId ? `${modelId} · ${agent}` : agent;
+    };
 
     const steerInput: NonNullable<ExecutionRunHostRuntime['steerInput']> = async (runtimeId, input, meta) => {
         assertUsable();
@@ -2879,6 +2891,9 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         get interaction() {
             return readInteraction(sourceSession);
         },
+        get voiceImageDestination() {
+            return readVoiceImageDestination();
+        },
         async readResumeSupport(options) {
             if (options?.required) requireResume();
             return supportsResume;
@@ -2949,15 +2964,31 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             })();
             return await provisionPromise;
         },
-        async deliverInput(runtimeId, input, meta) {
+        async deliverInput(runtimeId, input, { voiceTurnImages, ...meta } = {}) {
             assertUsable();
             if (!provisionPromise || runtimeId !== runId) {
                 throw new Error(`Native Agent Session interaction '${runId}' is not provisioned for runtime '${runtimeId}'`);
             }
             await provisionPromise;
             await open();
+            if (voiceTurnImages?.length && !readVoiceImageDestination()) {
+                return new AgentInputImageUnavailableError('model').toSendResult();
+            }
             const inputOrdinal = ++turnOrdinal;
             const localId = meta?.localId ?? `${runId}-input-${inputOrdinal}`;
+            if (voiceTurnImages?.length) {
+                const guidance = voiceTurnImages.flatMap(image => image.annotation?.guidance ?? []).join('\n');
+                input = {
+                    ...input,
+                    text: guidance ? `${input.text}\n\n${guidance}` : input.text,
+                    structuredInput: { v: 1, imageInputs: voiceTurnImages.map((image, index) => ({
+                        id: image.annotation?.captureId ?? `${localId}-image-${index}`,
+                        kind: 'image',
+                        url: `data:${image.mimeType};base64,${image.base64}`,
+                        mimeType: image.mimeType,
+                    })) },
+                };
+            }
             const userMessageSeq = meta?.userMessageSeq !== undefined
                 ? meta.userMessageSeq
                 : params.options.scope === 'session_owned'

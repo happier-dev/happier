@@ -187,6 +187,7 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
         ? await runtime.executeAction(actionId, input, actionRequestId)
         : { ok: false, errorCode: 'execution_run_not_allowed', error: 'This runtime has no Session Action transport.' };
     },
+    readVoiceImageDestination: () => resolvedRuntime?.voiceImageDestination,
     readToolNormalizationSource: () => resolvedRuntime?.toolNormalizationSource,
     readStopOwnedProcesses: () => params.ownsDetachedAgentProcesses ? stopOwnedProcesses : resolvedRuntime?.stopOwnedProcesses?.bind(resolvedRuntime),
     async readResumeSupport(opts) {

@@ -38,6 +38,7 @@ export function withExecutionRunRuntimeIdentityPublication(params: Readonly<{
     readInteraction: () => params.runtime.interaction,
     readCancelActiveTurn: () => params.runtime.cancelActiveTurn?.bind(params.runtime),
     readExecuteAction: () => params.runtime.executeAction?.bind(params.runtime),
+    readVoiceImageDestination: () => params.runtime.voiceImageDestination,
     readToolNormalizationSource: () => params.runtime.toolNormalizationSource,
     readStopOwnedProcesses: () => params.runtime.stopOwnedProcesses?.bind(params.runtime),
     readResumeSupport: (opts) => params.runtime.readResumeSupport(opts),

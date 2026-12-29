@@ -18,6 +18,7 @@ import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invo
 import { decodeVoiceActionRequest, decodeVoiceAssistantActions, getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { VoiceLocalConversationSchema } from '@happier-dev/protocol/voice/settings/localConversation';
+import { VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { ExecutionRunTurnStreamEventErrorSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { createVoiceAgentOutputTurnV1, fitVoiceAgentOutputTextV1, ingestVoiceAgentOutputEventV1, VOICE_HISTORY_CONTEXT_FIT_STATUS_TEXT, VOICE_OUTPUT_INCOMPLETE_TEXT } from '@happier-dev/protocol/voice/outputEvents';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -576,6 +577,8 @@ export class VoiceAgentManager {
       result.status === 'unsupported' ? 'VOICE_AGENT_UNSUPPORTED'
         : result.status === 'rejected' ? result.diagnostic.code : 'VOICE_AGENT_START_FAILED',
       result.diagnostic.message ?? `Voice prompt was not admitted (${result.diagnostic.code})`,
+      undefined,
+      result.diagnostic.details,
     );
   }
 
@@ -1266,7 +1269,8 @@ export class VoiceAgentManager {
   }
 
   getImageDestination(voiceAgentId: string): string | undefined {
-    return this.voiceAgents.get(voiceAgentId)?.chatBackend.streamDirectVoiceTurn?.imageDestination;
+    const backend = this.voiceAgents.get(voiceAgentId)?.chatBackend;
+    return backend?.streamDirectVoiceTurn?.imageDestination ?? backend?.voiceImageDestination;
   }
 
   async startTurnStream(params: Readonly<{
@@ -1398,6 +1402,8 @@ export class VoiceAgentManager {
               {
                 ...(params.causalPermissionAuthority ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
                 ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
+                ...(params.images?.length && !params.userText.trimStart().startsWith(VOICE_TOOL_RESULTS_JSON_PREFIX)
+                  ? { voiceTurnImages: params.images } : {}),
               },
               followContext,
               params.durableUserTranscriptLocalId,
