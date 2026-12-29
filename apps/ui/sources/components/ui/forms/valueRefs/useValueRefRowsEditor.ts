@@ -148,7 +148,10 @@ export function useValueRefRowsEditor(options: Readonly<{
         if (!validateKey(current.kind, key)) return { ok: false, error: 'invalid_key' };
         if (!ValueRefV1Schema.safeParse(valueRef).success) return { ok: false, error: 'invalid_value' };
         if (originalKey !== null && !Object.prototype.hasOwnProperty.call(current.entries, originalKey)) return { ok: false, error: 'missing_entry' };
-        if (key !== originalKey && Object.prototype.hasOwnProperty.call(current.entries, key)) return { ok: false, error: 'duplicate_key' };
+        const duplicate = current.kind === 'header'
+            ? Object.keys(current.entries).some(existing => existing !== originalKey && existing.toLowerCase() === key.toLowerCase())
+            : key !== originalKey && Object.prototype.hasOwnProperty.call(current.entries, key);
+        if (duplicate) return { ok: false, error: 'duplicate_key' };
         if (key === originalKey && current.entries[key] === valueRef) return { ok: true };
         const next = { ...current.entries };
         if (originalKey !== null) delete next[originalKey];
