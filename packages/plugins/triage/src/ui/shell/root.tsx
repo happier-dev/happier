@@ -2151,7 +2151,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * the agent's commands apply the same mounted operation, so a view chosen either way settles the same location.
    */
   const pageViewOperations = React.useMemo<Record<'tasks' | 'prs', Extract<TriageMountedUiOperationV1, { kind: 'setLens' }>>>(() => {
-    const { tasks: _tasks, ...prsFilters } = surface.filters;
+    // Ready asks about Tasks only; no entry of the other view answers it.
+    const { tasks: _tasks, ready: _ready, ...prsFilters } = surface.filters;
     return {
       tasks: { kind: 'setLens', query: surface.search.query, filters: { ...surface.filters, tasks: taskAudience ?? 'mine' },
         order: surface.order, ...(surface.sort === undefined ? {} : { sort: surface.sort }),

@@ -1242,7 +1242,8 @@ describe('the mounted PRs & Issues surface', () => {
         const entryRef = { source: SOURCE_A, kindId: 'issue', collisionScope: 'example/repository', entryId: '1' };
         const savedViewId = '00000001-0000-4000-8000-000000000000';
         const lens = { ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query: 'normalizer', selectedViewId: savedViewId,
-            selection: entryRef, filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'everyone' as const } };
+            // Ready is a question about Tasks: kept on PRs & Issues it hides every entry, and no control there lifts it.
+            selection: entryRef, filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'everyone' as const, ready: true as const } };
         const created = await mutateTriageSavedViews({
             catalog: harness.accountKv.catalog(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1), mintViewId: () => savedViewId,
         }, { kind: 'create', expectedRevision: harness.accountKv.revision(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1),
