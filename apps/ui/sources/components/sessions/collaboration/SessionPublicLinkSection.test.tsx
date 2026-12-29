@@ -229,6 +229,8 @@ describe('SessionPublicLinkSection', () => {
         expect(screen.findByTestId('session-public-link-options-cancel')).toBeNull();
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options-create')?.props.accessibilityState).toMatchObject({ disabled: false }));
 
+        expect(screen.getTextContent()).not.toContain(t('session.collaboration.pane.linkNetworkConsequence'));
+
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-url')).not.toBeNull());
         expect(screen.findByTestId('session-public-link-options')).toBeNull();

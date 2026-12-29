@@ -290,7 +290,14 @@ describe('SessionPublicLinkSection deferred approval', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-status')?.props.children).toBe('Off'));
         await screen.pressByTestIdAsync('session-public-link-create');
         const noAdmittedVisual = change === 'new offline visual' || change === 'reused Board item ID';
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(noAdmittedVisual ? '0 of 0' : '0 of 1'));
+        await waitForHomeGovernance(() => {
+            expect(screen.findHostByTestId('session-public-link-options-create')?.props.accessibilityState).toMatchObject({ disabled: false });
+            if (noAdmittedVisual) {
+                expect(screen.getTextContent()).not.toContain('0 of 0');
+            } else {
+                expect(screen.getTextContent()).toContain('0 of 1');
+            }
+        });
         if (change === 'new offline visual') answerPublicVisual(serverId, 'none');
         if (change === 'network widened') answerPublicVisual(serverId, 'open');
         await screen.pressByTestIdAsync('session-public-link-options-create');

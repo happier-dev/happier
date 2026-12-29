@@ -295,7 +295,7 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
     const preparationFailure = visuals.epoch === epoch && !visuals.loading && visuals.result?.status === 'unavailable' && visuals.result.failure
         ? presentSessionAccessFailure(visuals.result.failure) : null;
     const networkPolicyLabel = networkConsequenceStatus === 'ready' && visuals.result?.status === 'ready'
-        ? describePublicLinkNetworkConsequence(visuals.result)
+        ? visuals.result.visualCount === 0 ? null : describePublicLinkNetworkConsequence(visuals.result)
         : networkConsequenceStatus === 'unavailable' ? t('session.collaboration.pane.linkNetworkUnknown') : t('common.loading');
     return {
         scopeKey,

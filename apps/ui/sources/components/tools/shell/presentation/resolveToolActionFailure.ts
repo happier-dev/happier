@@ -27,7 +27,7 @@ export type ToolActionFailurePresentation = Readonly<{
 /** The Action vocabulary's policy, permission and authority denials: the call was not allowed, it did not break. */
 const REFUSAL_CODES: ReadonlySet<string> = new Set([
     'unsupported_action', 'permission_denied', 'credential_scope_denied', 'action_disabled', 'feature_disabled', 'present_user_required',
-    'subtree_denied', 'policy_denied_field', 'target_declined', 'denied', 'workspace_write_denied',
+    'subtree_denied', 'action_scope_restricted', 'policy_denied_field', 'target_declined', 'denied', 'workspace_write_denied',
     'run_access_denied', 'review_comment_permission_denied', 'review_comment_account_custody_denied',
     'codex_tool_restriction_unsupported_auth',
 ]);

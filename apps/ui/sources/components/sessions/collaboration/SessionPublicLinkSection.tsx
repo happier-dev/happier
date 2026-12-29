@@ -204,7 +204,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     description?: string;
     grantsLabel?: string;
     preparationFailure?: PublicLinkCardFailure | null;
-    networkPolicyLabel?: string;
+    networkPolicyLabel?: string | null;
     networkConsequenceStatus?: 'loading' | 'ready' | 'unavailable';
     defaultNetworkOff?: boolean;
     onPrepareNetworkConsequence?: () => Promise<unknown>;
@@ -356,7 +356,7 @@ export function SessionPublicLinkCard(props: Readonly<{
         copyFeedback.markCopied('public-link');
     };
 
-    const networkChoice = describePublicLinkNetworkChoice(props.networkPolicyLabel);
+    const networkChoice = describePublicLinkNetworkChoice(props.networkPolicyLabel ?? undefined);
     const previewUpdate = publicShare && !props.readOnly ? props.updatePreview : undefined;
     const renew = publicShare && !active && !props.readOnly ? props.onRenew : undefined;
     const expiryLabelText = t('session.sharing.expiresIn');
@@ -520,7 +520,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                 disabled={busy}
             />}
             networkTitle={networkChoice.title}
-            networkDescription={networkChoice.description}
+            networkDescription={props.networkPolicyLabel === null ? undefined : networkChoice.description}
             // A link whose content has no network consequence offers no switch for it.
             networkControl={props.networkConsequenceStatus === undefined ? undefined
                 : <PublicLinkNetworkSwitch networkOff={networkOff} onNetworkOffChange={setNetworkOff} disabled={busy} />}

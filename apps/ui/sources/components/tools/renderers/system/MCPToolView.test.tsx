@@ -409,6 +409,20 @@ describe('MCPToolView', () => {
         expect(resolveToolInlineErrorDisplay({ tool, normalizedToolName: tool.name, metadata: null }).append).toBeNull();
     });
 
+    it('shows a Session scope refusal without saying the Action failed', async () => {
+        const text = JSON.stringify({ ok: false, errorCode: 'action_scope_restricted', error: 'action_scope_restricted' });
+        const tool = makeToolCall({
+            name: 'mcp__happier__action_execute',
+            state: 'error',
+            input: { actionId: 'action.invoke', input: {} },
+            result: { content: [{ type: 'text', text }], structuredContent: null, text, isError: true, _mcp: { serverId: 'happier', toolId: 'action_execute' } },
+        });
+        const rendered = (await renderView(tool, 'summary')).getTextContent();
+        expect(rendered).toContain(t('toolView.actionOutcome.refusedReason'));
+        expect(rendered).not.toContain(t('toolView.actionOutcome.failedReason'));
+        expect(rendered).toContain(t('approvals.technicalDetails'));
+    });
+
     it('says why a Session could not start when the failure names the cause', async () => {
         const message = 'This Agent can’t be limited to reading files. Choose another Agent.';
         const text = JSON.stringify(projectSessionSpawnNewRefusalFailureV1({ type: 'error', code: 'spawn_failed', retryable: false,

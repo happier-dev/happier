@@ -497,6 +497,7 @@ describe('native confirmation of a carried executor review', () => {
     }
   });
   it('shows the receiving target replacement consequences without exposing its private receipt', async () => {
+    const { t } = await import('@/text');
     const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
     const { HandoffTargetReplacementApprovalV1Schema } = await import('@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1');
     const approval = HandoffTargetReplacementApprovalV1Schema.parse({ v: 1,
@@ -506,6 +507,7 @@ describe('native confirmation of a carried executor review', () => {
       preview={{ handoffTargetReplacementApproval: approval }} serverId={null} testID="review" />);
     expect(screen.findByTestId('approvals.handoff-target-consequences')).not.toBeNull();
     expect(screen.getTextContent()).toContain('/srv/status');
+    expect(screen.getTextContent()).not.toContain(t('sessionHandoff.targetApproval.sourceLabel'));
     expect(screen.getTextContent()).not.toContain(approval.rootFingerprint);
     expect(screen.getTextContent()).not.toContain(approval.operationId);
     await screen.unmount();

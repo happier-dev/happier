@@ -129,6 +129,22 @@ function ancestorsOf(screen: Screen, id: string) {
 }
 
 describe('SessionPeopleReadinessSection when the Bot is not ready', () => {
+  it('names the inactive Sessions role in the Machine check', async () => {
+    const { resolveMachineSpawnReadinessV1 } = await import('@happier-dev/protocol/machines/machineSpawnReadinessV1');
+    const { machineRolesMetadataFieldV1 } = await import('@happier-dev/protocol/machines/roles/machineRolesV1');
+    const { presentSessionReadiness } = await import('@/components/sessions/model/sessionReadinessPresentation');
+    const { SessionReadinessChecklist } = await import('@/components/sessions/readiness/SessionReadinessChecklist');
+    const machine = resolveMachineSpawnReadinessV1({ selectedMachineId: 'm1', machineReachable: true,
+      machine: { id: 'm1', metadata: { [machineRolesMetadataFieldV1.field]: { active: ['voice'] } } } });
+    const current = composeSessionReadinessV1({ ...facts, machine });
+    const presentation = presentSessionReadiness({ readiness: current, demanded: true, repair: null, loading: false, unavailableReason: null });
+    const screen = await renderScreen(<SessionReadinessChecklist readiness={current} presentation={presentation} sessionId="s1" scope={scope} />);
+
+    expect(screen.findHostByTestId('session-readiness-check.machine')?.props.accessibilityLabel)
+      .toContain('machineDetailPage.startUnavailable.sessionsOff');
+    expect(presentation.cause).toContain('machineDetailPage.startUnavailable.sessionsOff');
+  });
+
   it('keeps Repair its own control: not inside the check-again row, and pressing it never checks again', async () => {
     showNotReady();
     const screen = await renderScreen(

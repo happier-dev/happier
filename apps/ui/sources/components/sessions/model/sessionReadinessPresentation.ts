@@ -4,6 +4,7 @@ import type {
 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 import type { MachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { describeMachineSessionsOff } from '@/components/machines/page/machineStartAvailability';
 import { t } from '@/text';
 
 export type SessionReadinessPresentation = Readonly<{
@@ -32,6 +33,8 @@ export function describeMachineReadinessCause(
       return t('session.collaboration.readiness.cause.machineNotResponding');
     case 'missing':
       return t('session.collaboration.readiness.cause.machineMissing');
+    case 'roleInactive':
+      return describeMachineSessionsOff();
     default:
       return null;
   }
@@ -188,6 +191,8 @@ function checkMachine(
       return row('bad', t('session.collaboration.readiness.facts.notResponding'));
     case 'missing':
       return row('bad', t('session.collaboration.readiness.facts.noMachine'));
+    case 'roleInactive':
+      return row('bad', describeMachineSessionsOff(machineName ?? undefined));
     default:
       return row('unknown', t('session.collaboration.readiness.facts.notChecked'));
   }

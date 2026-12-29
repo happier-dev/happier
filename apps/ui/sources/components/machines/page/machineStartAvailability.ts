@@ -5,6 +5,10 @@ import type { MachinePageTabId } from './machinePageTabQuery';
 import { machinePageHref, type MachinePageTarget } from './machinePageHref';
 import type { MachinesDoor } from './machinesDoor';
 
+export function describeMachineSessionsOff(machine = t('machine.thisMachineInSentence')): string {
+    return t('machineDetailPage.startUnavailable.sessionsOff', { machine });
+}
+
 /**
  * Why the Machine page's Start session is disabled, in words, from the canonical spawn readiness (MR6: a disabled
  * control names its reason at the control). Nothing while a start is possible or the Machine is still being read.
@@ -16,7 +20,7 @@ export function describeMachineStartUnavailable(readiness: MachineSpawnReadiness
         case 'rpcUnavailable': return t('machineDetailPage.startUnavailable.notAnswering', { machine });
         case 'revoked': return t('machineDetailPage.startUnavailable.removed', { machine });
         case 'replaced': return t('machineDetailPage.startUnavailable.replaced', { machine });
-        case 'roleInactive': return t('machineDetailPage.startUnavailable.sessionsOff', { machine });
+        case 'roleInactive': return describeMachineSessionsOff(machine);
         case 'ready':
         case 'unknown':
         case 'missing':
