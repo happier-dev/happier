@@ -99,7 +99,7 @@ describe('CLI and MCP model prices through captured Account Actions', () => {
       });
       const beforeCatalogReads = catalogReads;
       const result = await executor.execute('usage.query', { queries: [100, 110].map(startMs => normalizeUsageQuery({
-        period: { startMs, endMs: 200 }, sources: [usageAppCallsSourceId('env')],
+        period: { startMs, endMs: 200 }, timeZoneOffsetMinutes: 60, sources: [usageAppCallsSourceId('env')],
         costBasis: 'api_equivalent', includeComparison: false, includeQuota: false, includeSessionEvidence: false,
         includeTranscriptEvidence: false, includeWorkEvidence: false,
       })) }, { surface, serverId: 'home', authority: 'account_automation' });
@@ -109,7 +109,7 @@ describe('CLI and MCP model prices through captured Account Actions', () => {
       expect(catalogReads - beforeCatalogReads).toBe(1);
       expect(routed).toEqual([100, 110].map(since => ({ actionId: 'action.invoke', target: { kind: 'machine', machineId: 'collector' },
         input: { action: parseQualifiedPluginActionId(TELEMETRY_COSTS_READ_ACTION_ID_V1),
-          input: { source, since, until: 200, granularity: 'day' } } })));
+          input: { source, since, until: 200, granularity: 'day', timeZoneOffsetMinutes: 60 } } })));
       for (const slice of results) {
         expect(slice.sources.find(item => item.source === 'accounting')).toMatchObject({ status: 'available' });
       }
