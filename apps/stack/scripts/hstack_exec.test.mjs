@@ -895,6 +895,23 @@ test('a run with --queue-first that waits keeps one free place, not all of them'
   assert.equal(await Promise.race([ended, late]), 0);
 });
 
+test('a worker with memory for it takes one more large run, however many it has', { skip, timeout: 60_000 }, async t => {
+  const { base, start, worker } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w' }] }));
+  writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo 60 ;; *MemTotal*/proc/meminfo) echo 250 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  for (let place = 1; place <= 8; place += 1) {
+    const holder = spawn('flock', ['-F', join(worker, `.happier-stack/run/places/large-${place}`), 'sleep', '50'], { stdio: 'ignore' });
+    t.after(() => holder.kill());
+  }
+  await sleep(1000);
+  const child = start('--target=w', '--large', '--', 'echo', 'started');
+  t.after(() => child.kill());
+  assert.equal(await Promise.race([new Promise(resolve => child.once('close', resolve)), sleep(20_000, 'still waiting')]), 0);
+});
+
 test('a run with --queue-first gets the memory for the next one, also where more places are free', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, launcher, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3 }] }));

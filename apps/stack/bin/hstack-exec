@@ -481,10 +481,10 @@ free_memory() { # GB-that-stay-free
   if [ "$starting" -gt 0 ]; then memory=$((${memory:-0} - starting)) what="$what, less what runs that just started will use"; fi
 }
 
-# How many runs a worker takes: one large one per 32 GB, which may use 20 GB, and one small one per
-# 16 GB, which may use 8. Small are runs that name their test files and runs of a patch.
-default_places() { # size
-  places=$(memory_gb MemTotal); [ "$1" = small ] && places=$((${places:-0} / 16)) || places=$((${places:-0} / 32))
+# The most runs of one size a worker takes; before that its free memory and its load decide. A large run may use
+# 20 GB, a small one 8. Small are runs that name their test files and runs of a patch.
+default_places() {
+  places=$(memory_gb MemTotal); places=$((${places:-0} / 16))
   [ "$places" -ge 1 ] || places=1; echo "$places"
 }
 
@@ -546,16 +546,16 @@ probe_worker() { # caller size needs places
     # It waits for memory: the others hold back for it, but not on a small computer, where it would hardly ever get so much.
     if [ "$(memory_gb MemTotal)" -ge $((2 * $(needed_memory "$2"))) ]; then
       gives_way "$2"
-      [ "$2" = small ] || [ "$(free_here "$2" "${4:-$(default_places "$2")}")" -eq 0 ] || touch "$HOME/.happier-stack/run/places/large.short"
+      [ "$2" = small ] || [ "$(free_here "$2" "${4:-$(default_places)}")" -eq 0 ] || touch "$HOME/.happier-stack/run/places/large.short"
     fi
     echo "$memory GB $what, needs $(needed_memory "$2")"; return
   fi
   # Small runs take every piece of memory that gets free. On 29 December 2026 large ones waited two hours beside them.
   if [ "$2" = small ] && [ -n "$(find "$HOME/.happier-stack/run/places/large.short" -mmin -0.5 2>/dev/null)" ] \
     && [ -z "$(find "$HOME/.happier-stack/run/places" -name 'large-*.start' -mmin -20)" ]; then echo 'a large run has waited here for 20 minutes and is next'; return; fi
-  count_room "$2" "${4:-$(default_places "$2")}"
+  count_room "$2" "${4:-$(default_places)}"
   if gives_way "$2" && [ "$fit" -le 1 ]; then echo "a run with${first:+out} --queue-first is next"; return; fi
-  [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places "$2")} places for $2 runs are taken"; return; }
+  [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places)} places for $2 runs are taken"; return; }
   echo "$room $fit"
 }
 
@@ -592,7 +592,7 @@ serve() { # checkout-id folder wait size places needs command...
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
   trim_cache trimmed-cache 12e9 cache
   if [ "$(free_disk_mb "$base")" -lt 8600 ]; then say 'this worker has less than 8.6 GB of free disk'; exit 75; fi
-  places=${places:-$(default_places "$size")} needed=$(needed_memory "$size")
+  places=${places:-$(default_places)} needed=$(needed_memory "$size")
   said=''
   while :; do
     free_memory "$(emergency_memory)"; count_room "$size" "$places"
