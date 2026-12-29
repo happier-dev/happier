@@ -36,13 +36,15 @@ function publishClosedOutcome(outcome: WorkspaceReplaceCloseOutcome, machine: st
   if (outcome.approval) return;
   const summary = summarizeReplaceResults(outcome.results);
   const { title, details } = formatReplaceResult(summary);
-  if (!outcome.error && !summary.replacedFiles && !summary.undoChanged && !details) return;
+  const restoredAfterClose = outcome.operation === 'restore' && outcome.restored > 0;
+  const sticky = Boolean(outcome.error || summary.replacedFiles || summary.undoChanged || details);
+  if (!sticky && !restoredAfterClose) return;
   const undo = outcome.undo;
   const key = `universal-search:replace-undo:${randomUUID()}`;
   publishPresentationNotice({
     key,
     severity: outcome.error || summary.failed ? 'error' : 'info',
-    sticky: true,
+    sticky,
     message: outcome.error === 'outcome_unknown'
       ? t('universalSearch.replace.outcomeUnknown', { machine })
       : outcome.error ? t(outcome.operation === 'restore' ? 'universalSearch.replace.undoFailed' : 'universalSearch.replace.applyFailed', { machine })

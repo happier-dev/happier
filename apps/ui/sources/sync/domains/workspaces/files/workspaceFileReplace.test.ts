@@ -783,10 +783,13 @@ describe('useWorkspaceReplace', () => {
             await undo;
         });
         expect(whileUndoing).toBeNull();
+        const { t } = await import('@/text');
         if (outcome === 'restored') {
-            expect(readPresentationNotice()).toBeNull();
+            expect(readPresentationNotice()).toMatchObject({
+                severity: 'info', sticky: false, message: t('universalSearch.replace.undoneTitle'),
+            });
+            expect(readPresentationNotice()?.undo).toBeUndefined();
         } else {
-            const { t } = await import('@/text');
             await waitForHomeGovernance(() => expect(readPresentationNotice()).toMatchObject({
                 severity: 'error', message: t('universalSearch.replace.undoFailed', { machine: 'Machine' }), undo: expect.anything(),
             }));
