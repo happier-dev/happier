@@ -390,6 +390,7 @@ import { registerMachineDirectTransferExportRpcHandlers } from '../../../../../.
 import { TransferEndpointCandidateSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { deploymentCopyDataLinkChildRoleV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
     DeploymentBindingsPreparedInputV1Schema } from '@happier-dev/protocol';
 import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -3707,8 +3708,10 @@ describe("external Action execution authorization", () => {
             // Duplicate's reviewed data Link (ORCHTOP-COMPOSED-GAPS-1125, 18:35Z): the provider created the copy, then Home
             // refused this Link with effect_family. It links only a data copy of the reviewed source Environment's data Link
             // to the Environment this Create allocated.
-            const linkContent = async () => {
-                const artifact = await createArtifact({ actorUserId: fixture.account.id, artifactId: crypto.randomUUID(),
+            const linkContent = async (artifactId: string = crypto.randomUUID()) => {
+                const saved = await db.artifact.findUnique({ where: { id: artifactId }, select: { headerVersion: true, bodyVersion: true } });
+                if (saved) return { contentArtifactId: artifactId, contentHeaderVersion: saved.headerVersion, contentBodyVersion: saved.bodyVersion };
+                const artifact = await createArtifact({ actorUserId: fixture.account.id, artifactId,
                     header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: 'Copied database' })),
                     body: decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
                 if (!artifact.ok) throw new Error(artifact.error);
@@ -3721,7 +3724,10 @@ describe("external Action execution authorization", () => {
                 pluginId: contribution.pluginId, contributionLocalId: contribution.localId, ...await linkContent() } });
             const sourceData = await dataLink(selected.environmentId);
             const foreignData = await dataLink(other.environmentId);
-            const linkAt = async (role: string, environmentId: string, parent = { input: rootInput, authorization: projected }) => {
+            // Home admits only the one private link content this Create reserves for that source Link.
+            const reservedContent = (dataLinkId: string, binding = root.binding) =>
+                createDeploymentPreparationContentArtifactIdV1(binding, { templateDataTargetLinkId: dataLinkId });
+            const linkAt = async (role: string, environmentId: string, contentId?: string, parent = { input: rootInput, authorization: projected }) => {
                 const linked = await invokeHostReviewedChildV1({ parent: { actionId, input: parent.input },
                     context: { surface: 'cli', serverId: homeId, runtimeAccountId: fixture.account.id,
                         externalActionTarget: root.binding.target, externalActionExecutionAuthorization: parent.authorization },
@@ -3735,7 +3741,7 @@ describe("external Action execution authorization", () => {
                         const body = DeploymentTargetLinkInputV1Schema.parse({ serverId: homeId, environmentId,
                             expectedRevision: current.revision, requestKey: crypto.randomUUID(), targetId: contribution.localId,
                             role: 'data', source: { kind: 'plugin', contribution }, targetKind: 'platform', machines: [],
-                            ...await linkContent() });
+                            ...await linkContent(contentId) });
                         const headers = await port.createRequestHeaders({ effectActionId: 'deployments.targets.link', method: 'POST', path, body });
                         if (!headers) throw new Error('reviewed_child_http_headers_required');
                         const response = await app.inject({ method: 'POST', url: path, payload: body, headers });
@@ -3744,15 +3750,16 @@ describe("external Action execution authorization", () => {
                 if (!linked.ok) throw new Error(linked.errorCode);
                 return linked.result as { status: number; body: string };
             };
-            const copied = await linkAt(deploymentCopyDataLinkChildRoleV1(sourceData.id), destination.environmentId);
+            const copied = await linkAt(deploymentCopyDataLinkChildRoleV1(sourceData.id), destination.environmentId, reservedContent(sourceData.id));
             expect(copied.status, copied.body).toBe(200);
             expect(JSON.parse(copied.body)).toMatchObject({ ok: true, environmentId: destination.environmentId });
-            for (const [role, environmentId] of [
-                [deploymentCopyDataLinkChildRoleV1(foreignData.id), destination.environmentId],
-                [deploymentCopyDataLinkChildRoleV1(sourceData.id), other.environmentId],
-                ['template.link', destination.environmentId],
+            for (const [role, environmentId, contentId] of [
+                [deploymentCopyDataLinkChildRoleV1(foreignData.id), destination.environmentId, reservedContent(foreignData.id)],
+                [deploymentCopyDataLinkChildRoleV1(sourceData.id), other.environmentId, reservedContent(sourceData.id)],
+                [deploymentCopyDataLinkChildRoleV1(sourceData.id), destination.environmentId, undefined],
+                ['template.link', destination.environmentId, undefined],
             ] as const) {
-                const refused = await linkAt(role, environmentId);
+                const refused = await linkAt(role, environmentId, contentId);
                 expect.soft(refused.status, `${role} ${environmentId === other.environmentId ? 'other' : 'destination'} ${refused.body}`).toBe(401);
             }
             // A Create without a copy source cannot link a data copy, even to an Environment its Account owns.
@@ -3764,7 +3771,7 @@ describe("external Action execution authorization", () => {
                 installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey, isCurrent: async () => true });
             if (!plainProjected) throw new Error('plain_create_requester_http_projection_required');
             const withoutSource = await linkAt(deploymentCopyDataLinkChildRoleV1(sourceData.id), destination.environmentId,
-                { input: plainCreate, authorization: plainProjected });
+                reservedContent(sourceData.id, plainRoot.binding), { input: plainCreate, authorization: plainProjected });
             expect(withoutSource.status, withoutSource.body).toBe(401);
             expect(await db.deploymentTargetLink.count({ where: { environmentId: other.environmentId, role: 'data' } })).toBe(1);
             expect(await db.deploymentTargetLink.count({ where: { environmentId: destination.environmentId, role: 'data' } })).toBe(1);
