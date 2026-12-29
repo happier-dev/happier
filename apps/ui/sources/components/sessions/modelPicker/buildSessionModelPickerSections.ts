@@ -22,6 +22,7 @@ import { t } from '@/text';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import {
     teamCredentialRecoveryLabel,
+    resourceSharerLabel,
     teamCredentialRecoveryPresentation,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { buildTeamCredentialModelPickerSections, namesOwnRecovery, createTeamCredentialModelEligibility, teamCredentialDeliveryLabel, presentTeamCredentialPickerName, teamCredentialUnavailableReason } from './buildTeamCredentialModelPickerSections';
@@ -495,6 +496,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
             ? input.teamNameById?.[teamResource.teamId] ?? t('teams.title')
             : null;
         const homeName = teamResource ? input.homeNameByTeamId?.[teamResource.teamId] : null;
+        const sharer = teamResource ? resourceSharerLabel(teamResource) : null;
         const teamDelivery = isTeamCredentialProviderModelPickerValue(selectedValue) && selectedValue.deliveryMode !== 'brokered'
             ? teamCredentialDeliveryLabel(selectedValue.deliveryMode)
             : null;
@@ -517,11 +519,11 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 label,
             ].filter((value): value is string => Boolean(value)).join(', ')
             : teamResource
-                ? [teamName, homeName, presentTeamCredentialPickerName(teamResource, input.teamCredentialDisplayNames), label, teamDelivery, teamUnavailableReason, teamRecovery]
+                ? [teamName, homeName, presentTeamCredentialPickerName(teamResource, input.teamCredentialDisplayNames), sharer, label, teamDelivery, teamUnavailableReason, teamRecovery]
                     .filter((value): value is string => Boolean(value)).join(', ')
                 : undefined;
         const teamDescription = teamResource
-            ? [presentTeamCredentialPickerName(teamResource, input.teamCredentialDisplayNames), teamName, homeName, teamDelivery, teamUnavailableReason, teamRecovery]
+            ? [presentTeamCredentialPickerName(teamResource, input.teamCredentialDisplayNames), teamName, homeName, sharer, teamDelivery, teamUnavailableReason, teamRecovery]
                 .filter((value): value is string => Boolean(value)).join(' · ')
             : null;
         sections.unshift({
@@ -539,6 +541,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
                             ? t('common.unavailable')
                             : t('settingsProviders.detail.deletedDescription'),
                 ...(accessibilityLabel ? { accessibilityLabel } : {}),
+                ...(teamName && sharer ? { source: { label: `${teamName} · ${sharer}`, native: false, inDescription: true } } : {}),
                 disabled: !(teamResource && retainedTeamModelEligible && input.onRecoverTeamCredentialResource),
                 availability: 'unavailable',
                 unavailableReason: recovery ? t(presentProviderError(recovery.error).titleKey)

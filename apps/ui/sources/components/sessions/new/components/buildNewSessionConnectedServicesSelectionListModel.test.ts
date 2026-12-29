@@ -417,6 +417,34 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
         expect(setBindingForService).toHaveBeenCalledWith('anthropic', { source: 'connected', selection: 'profile', profileId: 'opaque-route-42' });
     });
 
+    it('distinguishes unavailable sign-ins with the same name and Team by who shared them', () => {
+        const service = { pluginId: 'service.plugin', localId: 'mail' } as const;
+        const people = ['Avery', 'Morgan'];
+        const resources = people.map((name, i) => ({
+            id: `connection-${i}`, teamId: 'team-1', displayName: null,
+            sourceOwnerDisplayName: name, resourceRevision: 7,
+            readiness: { kind: 'broker_unavailable' as const }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
+            sessionUsePolicy: 'personal_allowed' as const, providerModels: [],
+            sourcePresentation: { kind: 'connected_service' as const, service },
+            connectedServiceSelections: [{ source: 'team_resource' as const, resourceId: `connection-${i}`, deliveryMode: 'brokered' as const }],
+        }));
+        const model = buildModel({
+            supportedServiceIds: ['service.plugin/mail'], profileOptionsByServiceId: {}, bindingsByServiceId: {},
+            includeNativeAuthOption: false, teamCredentialResources: resources,
+            teamCredentialDisplayNames: { 'connection-0': 'Work account', 'connection-1': 'Work account' },
+            teamNameById: { 'team-1': 'Work Team' },
+        });
+        for (const [i, name] of people.entries()) {
+            const id = createTeamResourceServiceOptionId(resources[i]!.connectedServiceSelections[0]!);
+            const row = firstStaticSection(model).options.find(option => option.id === id);
+            const sharedBy = t('session.sharing.sharedBy', { name });
+            expect(row).toMatchObject({ label: 'Work account', disabled: true });
+            expect(row?.subtitle).toContain(sharedBy);
+            expect(row?.accessibilityLabel).toContain(sharedBy);
+        }
+    });
+
     it('offers each brokered Connected Account and Pool resource exactly once', () => {
         const setBindingForService = vi.fn();
         const service = { pluginId: 'service.plugin', localId: 'mail' } as const;

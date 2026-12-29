@@ -22,7 +22,7 @@ import {
     areTeamResourceConnectedServiceSelectionsEqual,
     type ConnectedServicesServiceBinding,
 } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
-import { teamCredentialRecoveryPresentation } from '@/components/settings/teams/credentials/teamCredentialPresentation';
+import { resourceSharerLabel, teamCredentialRecoveryPresentation } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { recoveryShortLabel, resourceShortUnavailableLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { presentConnectedAccountSignedOut } from '@/components/settings/connectedServices/account/connectedAccountCredentialStatusLabel';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -404,6 +404,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                     binding: selection,
                 }) : {};
                 const teamName = params.teamNameById?.[resource.teamId]?.trim();
+                const sharer = resourceSharerLabel(resource);
                 if (!selectable) markUnavailable(optionId, resourceShortUnavailableLabel(readiness, resourceStatus));
                 // What choosing this row means, said here because nothing asks again afterwards.
                 const consequence = selectable ? describeTeamCredentialSelectionConsequence(
@@ -412,10 +413,10 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                 ) : null;
                 // Unusable: a few words and the step this viewer can take; the row press opens that recovery.
                 const subtitle = [(selectable
-                    ? joinHappierFacts(teamName, params.translate(selection.deliveryMode === 'brokered'
+                    ? joinHappierFacts(teamName, sharer, params.translate(selection.deliveryMode === 'brokered'
                         ? 'teams.credentials.delivery.brokered'
                         : 'teams.credentials.delivery.direct'))
-                    : joinHappierFacts(teamName, resourceShortUnavailableLabel(readiness, resourceStatus),
+                    : joinHappierFacts(teamName, sharer, resourceShortUnavailableLabel(readiness, resourceStatus),
                         recovery === null ? null : recoveryShortLabel(recovery))), availability.subtitle, consequence,
                 ].filter(Boolean).join('\n\n');
                 options.push({
@@ -461,6 +462,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                 subtitle: retainedReadiness
                     ? joinHappierFacts(
                         retainedTeamName,
+                        retainedResource ? resourceSharerLabel(retainedResource) : null,
                         resourceShortUnavailableLabel(retainedReadiness, retainedStatus),
                         retainedRecovery === null ? null : recoveryShortLabel(retainedRecovery),
                     )

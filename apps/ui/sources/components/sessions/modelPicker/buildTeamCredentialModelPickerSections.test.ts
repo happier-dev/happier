@@ -116,6 +116,22 @@ describe('Team resource refusals without model projections', () => {
         expect(option?.label).not.toBe(t('common.unavailable'));
     });
 
+    it('distinguishes unavailable resources with the same name and Team by who shared them', () => {
+        const people = ['Avery', 'Morgan'];
+        const resources = people.map((name, i) => ({ ...resource, id: `connection-${i}`, sourceOwnerDisplayName: name }));
+        const sections = buildTeamCredentialModelPickerSections({
+            ...input, teamCredentialResources: resources,
+            teamCredentialDisplayNames: { 'connection-0': 'Work account', 'connection-1': 'Work account' },
+        });
+        expect(sections.flatMap(section => section.options.map(option => option.label))).toEqual(['Work account', 'Work account']);
+        for (const [i, name] of people.entries()) {
+            const row = sections[i]?.options[0];
+            const sharedBy = t('session.sharing.sharedBy', { name });
+            expect(row?.source?.label).toContain(sharedBy);
+            expect(row?.accessibilityLabel).toContain(sharedBy);
+        }
+    });
+
     it('opens recovery for the actual resource when the consumer provides it', () => {
         const recovered: typeof resource[] = [];
         const option = buildTeamCredentialModelPickerSections({

@@ -18,7 +18,7 @@ export { teamCredentialDeliveryLabel };
 import { resourceShortUnavailableLabel, resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { teamCredentialCatalogConfidenceLabel } from '@/components/settings/teams/credentials/catalogConfidencePresentation';
 import { describeTeamCredentialSelectionConsequence, projectTeamCredentialSelectionConsequence } from '@/components/sessions/teamCredentials/teamCredentialSelection';
-import { formatLimitResetUtc, limitMetricLabel, sourceKindLabel, teamCredentialRecoveryLabel, teamCredentialRecoveryPresentation } from '@/components/settings/teams/credentials/teamCredentialPresentation';
+import { formatLimitResetUtc, limitMetricLabel, resourceSharerLabel, sourceKindLabel, teamCredentialRecoveryLabel, teamCredentialRecoveryPresentation } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { describeDirectDeliveryVisibility } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { presentRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -184,7 +184,8 @@ export function buildTeamCredentialModelPickerSections(
                 ? presentRunTeamCredentialRejection('restricted_direct_new_session_required') : null);
         const teamName = input.teamNameById?.[resource.teamId] ?? t('teams.title');
         const homeName = input.homeNameByTeamId?.[resource.teamId];
-        const accountName = `${displayName} · ${teamName}`;
+        const sharer = resourceSharerLabel(resource);
+        const accountName = [displayName, teamName, sharer].filter(Boolean).join(' · ');
         const isAvailable = (row: (typeof eligibleModels)[number]) => !readPolicyReason(row) && current
             && readTeamCredentialDeliveryReadinessV1(resource.readiness, row.selection.deliveryMode).kind === 'available'
             && row.availability === 'available';
@@ -242,7 +243,7 @@ export function buildTeamCredentialModelPickerSections(
                     ? { onActivate: () => input.onRecoverTeamCredentialResource?.(resource) } : {}),
                 accessibilityLabel: [
                     input.teamNameById?.[resource.teamId] ?? t('teams.title'), input.homeNameByTeamId?.[resource.teamId],
-                    displayName, row.descriptor.name || row.selection.modelId,
+                    displayName, sharer, row.descriptor.name || row.selection.modelId,
                     row.selection.deliveryMode === 'direct' && available ? undefined : way, confidence, experimental, consequence,
                     available ? undefined : unavailableReason, available ? undefined : recovery,
                 ].filter((value): value is string => Boolean(value)).join(', '),
@@ -261,6 +262,7 @@ export function buildTeamCredentialModelPickerSections(
                 value: null,
                 key: `team-resource:${resource.teamId}:${resource.id}`,
                 label: displayName,
+                ...(sharer ? { source: { label: `${teamName} · ${sharer}`, native: false, inDescription: true } } : {}),
                 description: [unavailableReason, recovery]
                     .filter((value): value is string => Boolean(value)).join(' · '),
                 disabled: policyDenied || !input.onRecoverTeamCredentialResource,
@@ -270,7 +272,7 @@ export function buildTeamCredentialModelPickerSections(
                         input.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`)),
                 ...(!policyDenied && input.onRecoverTeamCredentialResource
                     ? { onActivate: () => input.onRecoverTeamCredentialResource?.(resource) } : {}),
-                accessibilityLabel: [teamName, homeName, displayName, unavailableReason, recovery]
+                accessibilityLabel: [teamName, homeName, displayName, sharer, unavailableReason, recovery]
                     .filter((value): value is string => Boolean(value)).join(', '),
             });
         }
