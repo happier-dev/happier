@@ -802,7 +802,7 @@ async function prepareRequesterSessionBootstrapForAccount(
     const readOwnApprovalStore: AdmittedRequesterSessionBootstrap['readOwnApprovalStore'] = currentness.mode === 'e2ee' && !credentials.encryption
       ? resolveServerFeaturesSnapshot => ownApprovalStore ??= import('@/session/actions/approvals/artifactStore').then(
         ({ createCliApprovalsArtifactStore }) => createCliApprovalsArtifactStore({
-          credentials, serverId: attribution.serverId, serverIdentityId: homeServerIdentityId,
+          credentials, serverId: attribution.serverId, ...(homeServerIdentityId ? { serverIdentityId: homeServerIdentityId } : {}),
           serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, operationContext: savedSecretOperationContext,
           resolveServerFeaturesSnapshot,
         }))

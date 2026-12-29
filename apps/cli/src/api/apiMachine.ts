@@ -2324,7 +2324,7 @@ export class ApiMachineClient {
                 if (!authorization.authentication || !installation
                     || installation.installationId !== this.machineRuntimeInstallationId) return null;
                 const session = await openSessionRpcContext(authorization.sessionId, signal);
-                if (!session || 'errorCode' in session) return session;
+                if (!session || session.errorCode) return session;
                 const executor = session.requester && this.externalActionIngressOwner?.createSessionApprovalExecutor?.(
                     { ...session.requester.runtime, resolveExactSessionEncryptionMaterial: sessionId => {
                         const { encryption } = session;
@@ -2340,7 +2340,7 @@ export class ApiMachineClient {
             },
             resolveSessionBrowserContent: async ({ authorization, signal }) => {
                 const session = await openSessionRpcContext(authorization.sessionId, signal);
-                if (!session || 'errorCode' in session) return session;
+                if (!session || session.errorCode) return session;
                 try {
                     const { encryption } = session;
                     return createMachineContentCodec(encryption.mode === 'plain' ? { encryptionMode: 'plain' } : encryption.ctx);
