@@ -138,6 +138,7 @@ export const actions = {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: { key: 'plugins.social.text.publishASocialPost', fallback: 'Publish a social post' },
         connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: SOCIAL_PURPOSE }],
         inputSchema: publishInput,
+        operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } } as const,
         confirmation: {
             title: { key: 'plugins.social.text.publishThesePostsQuestion', fallback: 'Publish these posts?' }, inputFields: [accountField, contributedAccountField, postsField],
             variant: {
