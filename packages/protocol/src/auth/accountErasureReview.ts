@@ -15,9 +15,11 @@ export { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema, 
 export const ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 = '/v1/auth/account/delete/preview' as const;
 export const ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1 = 'shared-environments-v1' as const;
 export const ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1 = 'v1' as const;
+export const ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1 = 'v1' as const;
 export const AccountErasurePreviewQueryV1Schema = lazyZodSchema(() => z.object({
   detail: z.optional(z.string()),
   teamComputerLoss: z.optional(z.string()),
+  teamContentLoss: z.optional(z.string()),
 }));
 
 /** The Home provides scope and counts. The owner opens Environment names via their Artifact keys. */
@@ -37,6 +39,12 @@ export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.stric
     projectName: z.string(),
     environmentContent: z.nullable(RetainedDeploymentArtifactContentReferenceV1Schema),
   }))),
+  teamEnvironmentsLosingContent: z.optional(z.array(z.strictObject({
+    environmentId: DeploymentIdentifierV1Schema,
+    projectName: z.string(),
+    environmentRemoved: z.optional(z.literal(true)),
+    environmentContent: z.nullable(RetainedDeploymentArtifactContentReferenceV1Schema),
+  }))),
 }));
 export type AccountErasurePreviewResponseV1 = z.infer<typeof AccountErasurePreviewResponseV1Schema>;
 
@@ -45,8 +53,9 @@ export async function openAccountErasureReviewV1(preview: AccountErasurePreviewR
 ): Promise<OpenedAccountErasureReviewV1 | ReturnType<typeof accountErasureReviewUnavailable>> {
   const remaining = preview.remainingDeployments ?? [];
   const teamComputerLoss = preview.teamEnvironmentsLosingOwnComputer ?? [];
+  const teamContentLoss = preview.teamEnvironmentsLosingContent ?? [];
   const contents = [...preview.sharedEnvironments, ...remaining.flatMap(row => [row.environmentContent, row.targetContent]),
-    ...teamComputerLoss.flatMap(({ environmentContent }) => environmentContent ? [environmentContent] : [])];
+    ...[...teamComputerLoss, ...teamContentLoss].flatMap(({ environmentContent }) => environmentContent ? [environmentContent] : [])];
   const ids = [...new Set(contents.filter(hasDeploymentArtifactContentV1).map(content => content.contentArtifactId))];
   const headers = new Map((ids.length ? await readHeaders(ids) : []).map(artifact => [artifact.artifactId, artifact]));
   const readTitle = (content: RetainedDeploymentArtifactContentReferenceV1 | null, kind: string) => {
@@ -75,10 +84,18 @@ export async function openAccountErasureReviewV1(preview: AccountErasurePreviewR
       readTitle(targetContent, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1)) }));
   const teamEnvironmentsLosingOwnComputer = teamComputerLoss.map(({ projectName, environmentContent }) =>
     displayName(projectName.trim(), readTitle(environmentContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1)));
-  return { sharedEnvironments, ...(sharedEnvironmentsUnavailable !== undefined || teamEnvironmentsLosingOwnComputer.length
+  const teamEnvironmentsLosingContent: string[] = [];
+  const teamEnvironmentsEnding: string[] = [];
+  for (const { projectName, environmentContent, environmentRemoved } of teamContentLoss) {
+    const names = environmentRemoved ? teamEnvironmentsEnding : teamEnvironmentsLosingContent;
+    names.push(displayName(projectName.trim(), readTitle(environmentContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1)));
+  }
+  return { sharedEnvironments, ...(sharedEnvironmentsUnavailable !== undefined || teamEnvironmentsLosingOwnComputer.length || teamContentLoss.length
     ? { sharedEnvironmentDetails: {
       unavailable: sharedEnvironmentsUnavailable ?? false,
       environments: details,
+      ...(teamEnvironmentsEnding.length ? { teamEnvironmentsEnding } : {}),
+      ...(teamEnvironmentsLosingContent.length ? { teamEnvironmentsLosingContent } : {}),
       ...(teamEnvironmentsLosingOwnComputer.length ? { teamEnvironmentsLosingOwnComputer } : {}),
     } } : {}),
     ...(preview.storeCancellations ? { storeCancellations: preview.storeCancellations } : {}),

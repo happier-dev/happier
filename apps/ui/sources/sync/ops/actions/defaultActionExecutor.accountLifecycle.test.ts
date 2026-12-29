@@ -109,7 +109,7 @@ describe('Account leaving Action admission', () => {
         expect(steps).toEqual(['confirmed', 'deleted']);
     });
 
-    it('reviews each Team Environment losing this computer before confirming deletion', async () => {
+    it('reviews each Team Environment losing this computer or deployment content before confirming deletion', async () => {
         const actionId = 'account.delete';
         const actionArgs = { serverId: 'home-a', accountId: 'alice' };
         const ref = (contentArtifactId: string) => ({ contentArtifactId, contentHeaderVersion: 3, contentBodyVersion: 2 });
@@ -129,6 +129,10 @@ describe('Account leaving Action admission', () => {
                                 { environmentId: 'private-environment', projectName: '', environmentContent: null },
                             ],
                         } : {}),
+                        ...(query.get('teamContentLoss') === 'v1' ? { teamEnvironmentsLosingContent: [
+                            { environmentId: 'docs-live', projectName: 'Docs', environmentContent: ref('open-content') },
+                            { environmentId: 'store-live', projectName: 'Store', environmentContent: ref('stale-content'), environmentRemoved: true },
+                        ] } : {}),
                     });
                 },
                 readArtifactHeaders: async ids => ids.map(id => {
@@ -140,6 +144,10 @@ describe('Account leaving Action admission', () => {
             presentUserActionConfirmation: async ({ preview }) => {
                 const shown = presentActionApproval({ kind: 'confirmation', actionId, actionArgs, preview });
                 expect(shown.summary).toContain('Docs · Production will lose its connection to your computer.');
+                expect(shown.summary).toContain('Docs · Production will lose some deployment content when you delete your account.');
+                expect(shown.summary).toContain('Store will be removed from the Team, because nobody else can open its settings. What it runs stays on its computer or platform.');
+                expect(shown.summary).not.toContain('Store will lose some deployment content');
+                expect(shown.summary).toContain('go back and share access with a member who can manage the Project Source');
                 expect(shown.summary).toContain('Store will lose its connection to your computer.');
                 expect(shown.summary).toContain('A Team Environment will lose its connection to your computer.');
                 expect(shown.summary).not.toContain('Stale title');

@@ -8836,6 +8836,11 @@ const zhHans: typeof en = {
     erasureSharedDetailsUnavailable: "无法检查所有共享环境。你仍然可以删除账号。",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
         ? `团队环境「${name}」将断开与你的电脑的连接。` : "有一个团队环境将断开与你的电脑的连接。",
+    erasureTeamEnvironmentContentLoss: ({ name }: { name: string }) => name
+        ? `删除账户后，${name} 将丢失部分部署内容。` : "删除账户后，一个团队环境将丢失部分部署内容。",
+    erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
+        `${name || "一个团队环境"}将从团队中移除，因为其他人都无法打开其设置。它运行的内容会留在原有的计算机或平台上。`,
+    erasureTeamEnvironmentContentLossHelp: "要保留这些内容，请返回并与能够管理项目来源的成员共享访问权限。如果继续，团队仍无法打开的内容将被删除。",
     erasureReviewUnavailableTitle: "无法检查将删除的内容",
     erasureReviewUnavailable: "无法检查将删除哪些共享环境。请重试。",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} 在 ${platform} 上运行。`,

@@ -11,6 +11,8 @@ import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 }
 import { sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import * as privacyKit from 'privacy-kit';
 import { db } from '@/storage/db';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { inTx } from '@/storage/inTx';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -30,7 +32,8 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { createDeploymentAcceptedExecution, deploymentAcceptedExecutionColumns } from './deploymentAcceptedExecution';
 import { projectDeploymentReceiptHeader } from './deploymentService';
 import { listDeploymentReceiptsInTx, readDeploymentEnvironmentInTx, readDeploymentReceiptInTx } from './deploymentReadService';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, DeploymentEnvironmentGetResultV1Schema,
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, buildDeploymentAccountChangeV1, DeploymentEnvironmentGetResultV1Schema,
+    DeploymentEnvironmentListWithArtifactsResultV1Schema, DeploymentEnvironmentGetWithArtifactsResultV1Schema,
     DeploymentTeardownProofV1Schema,
     DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
@@ -221,6 +224,174 @@ export function deploymentAccountPurgeCases() {
         await expect(db.artifactGrant.findMany({ where: { artifactId: { in: ids } }, orderBy: { id: 'asc' } }))
             .resolves.toEqual(grants.map(grant => ({ ...grant, createdByAccountId: null })));
         await expect(readReceipt()).resolves.toMatchObject({ ok: true, deployment: { id: receipt.id, ...receiptContent } });
+    });
+
+    it('transfers content to the lowest Source id and preserves both Teams’ grants', async () => {
+        const firstCreated = await liveTeamDeploymentFixture('owner', 'account');
+        const other = await liveTeamDeploymentFixture('owner');
+        const artifactId = firstCreated.content.contentArtifactId;
+        await db.artifactGrant.create({ data: { artifactId,
+            ...teamResourceGrantFixture({ teamId: other.team.id, accessLevel: 'admin', createdByAccountId: firstCreated.author.id }) } });
+        await db.deploymentEnvironment.update({ where: { id: other.environmentId }, data: firstCreated.content });
+        const ownerTeamId = firstCreated.source.id < other.source.id ? firstCreated.team.id : other.team.id;
+
+        await expect(deleteAccountForErasure({ accountId: firstCreated.author.id })).resolves.toMatchObject({ status: 'deleted' });
+        await expect(db.artifact.findUnique({ where: { id: artifactId } })).resolves.toMatchObject({ ownerTeamId, accountId: null });
+        await expect(db.artifactGrant.findMany({ where: { artifactId }, select: { teamId: true, accessLevel: true } }))
+            .resolves.toEqual(expect.arrayContaining([firstCreated.team.id, other.team.id].map(teamId => ({ teamId, accessLevel: 'admin' }))));
+        for (const { colleague, source } of [firstCreated, other]) {
+            await expect(inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: colleague.id, artifactId, projectSourceId: source.id })))
+                .resolves.toMatchObject({ ok: true, artifact: { id: artifactId } });
+        }
+    });
+
+    it.each(['historical', 'referenced'] as const)('erases an Account-private %s blob revision', async placement => {
+        const fixture = await liveTeamDeploymentFixture('owner', 'account');
+        const before = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: fixture.environmentId }, select: { revision: true } });
+        const id = fixture.content.contentArtifactId;
+        const row = await db.artifact.findUniqueOrThrow({ where: { id } });
+        const blob = await db.artifactBlob.create({ data: { id: randomUUID(), artifactId: id,
+            storageKey: randomUUID(), encryptionMode: 'plain', storedSizeBytes: 12n } });
+        await db.artifactRevision.create({ data: { artifactId: id, bodyVersion: 1, body: row.body, blobId: blob.id } });
+        await db.artifact.update({ where: { id }, data: { bodyVersion: 2 } });
+        if (placement === 'historical') {
+            await db.deploymentEnvironment.update({ where: { id: fixture.environmentId }, data: { contentBodyVersion: 2 } });
+        }
+        const checked = await inTx(tx => purgeRetiredAccountDeploymentGraphInTx(tx, {
+            accountId: fixture.author.id, preflight: true, previewSharedEnvironments: true, previewTeamContentLoss: true, previewTeamComputerLoss: true,
+        }));
+        expect(checked).toMatchObject({ status: 'ok', teamEnvironmentsLosingOwnComputer: [], teamEnvironmentsLosingContent: placement === 'referenced'
+            ? [expect.objectContaining({ environmentId: fixture.environmentId })] : [] });
+        const deletePrivateFile = vi.spyOn(blobFiles, 'deletePrivateFile').mockResolvedValue();
+        try {
+            await expect(deleteAccountForErasure({ accountId: fixture.author.id })).resolves.toMatchObject({ status: 'deleted' });
+            expect(deletePrivateFile).toHaveBeenCalledWith(blob.storageKey);
+        } finally {
+            deletePrivateFile.mockRestore();
+        }
+        await expect(db.artifactBlob.findUnique({ where: { id: blob.id } })).resolves.toBeNull();
+        await expect(db.artifactRevision.findUnique({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 1 } } })).resolves.toBeNull();
+        if (placement === 'historical') {
+            await expect(db.artifact.findUnique({ where: { id } })).resolves.toMatchObject({ ownerTeamId: fixture.team.id, bodyVersion: 2 });
+        }
+        await expect(db.deploymentEnvironment.findUnique({ where: { id: fixture.environmentId } })).resolves.toMatchObject({
+            contentArtifactId: placement === 'historical' ? id : null,
+            revision: placement === 'historical' ? before.revision : before.revision + 1,
+        });
+    });
+
+    it.each(['environment', 'runtime', 'link', 'domain', 'receipt'] as const)(
+        'keeps the Team Project readable after erasing unavailable %s content', async loss => {
+            const f = await liveTeamDeploymentFixture('owner', 'account');
+            const receiptContent = await f.saveContent(DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, {});
+            const receipt = await f.createReceipt('succeeded', receiptContent);
+            await db.deploymentTargetLink.update({ where: { id: f.targetLinkId }, data: { activeDeploymentId: receipt.id } });
+            const before = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } });
+            const domainContent = await f.saveContent(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, 'deployment-domain.v1', {});
+            const domain = await db.deploymentDomain.create({ data: { environmentId: f.environmentId, targetLinkId: f.targetLinkId,
+                createdByAccountId: f.author.id, state: 'active', ...domainContent } });
+            const childContent = await f.saveContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'deployment-target-link.v1', {});
+            const child = await db.deploymentTargetLink.create({ data: { environmentId: f.environmentId, createdByAccountId: f.author.id,
+                role: 'data', sourceKind: 'plugin', pluginId: 'example.deploy', contributionLocalId: 'database',
+                targetKind: 'database', state: 'configured', ...childContent } });
+            const healthyContent = await f.saveContent(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'deployment-environment.v1',
+                { name: 'Healthy', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [] });
+            const healthy = await db.deploymentEnvironment.create({ data: { projectSourceId: f.source.id,
+                createdByAccountId: f.colleague.id, purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers', ...healthyContent } });
+            const automation = await db.automation.create({ data: { accountId: f.colleague.id, name: 'Team schedule',
+                enabled: true, deploymentEnvironmentId: f.environmentId, templateCiphertext: '{}' } });
+            const affected = { environment: [f.content], runtime: [f.targetContent], link: [childContent], domain: [domainContent],
+                receipt: [receiptContent] }[loss];
+            for (const { contentArtifactId } of affected) {
+                const artifact = await db.artifact.findUniqueOrThrow({ where: { id: contentArtifactId } });
+                const blob = await db.artifactBlob.create({ data: { id: randomUUID(), artifactId: contentArtifactId,
+                    storageKey: randomUUID(), encryptionMode: 'plain', storedSizeBytes: 12n } });
+                await db.artifactRevision.create({ data: { artifactId: contentArtifactId, bodyVersion: 1, body: artifact.body, blobId: blob.id } });
+                await db.artifact.update({ where: { id: contentArtifactId }, data: { bodyVersion: 2 } });
+            }
+            const ends = loss === 'environment' || loss === 'runtime';
+            const preview = await inTx(tx => purgeRetiredAccountDeploymentGraphInTx(tx, {
+                accountId: f.author.id, preflight: true, previewSharedEnvironments: 'counts', previewTeamContentLoss: true,
+            }));
+            expect(preview).toMatchObject({ status: 'ok', teamEnvironmentsLosingContent: [{ environmentId: f.environmentId }] });
+            if (preview.status !== 'ok') throw new Error('Expected erasure preview');
+            expect(preview.teamEnvironmentsLosingContent?.[0]?.environmentRemoved).toBe(ends ? true : undefined);
+            const removeFile = vi.spyOn(blobFiles, 'deletePrivateFile').mockResolvedValue();
+            try {
+                await expect(deleteAccountForErasure({ accountId: f.author.id })).resolves.toMatchObject({ status: 'deleted' });
+            } finally { removeFile.mockRestore(); }
+
+            await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+                const query = new URLSearchParams({ serverId: f.serverId, includeArtifacts: 'true' });
+                const listQuery = new URLSearchParams(query);
+                listQuery.set('projectSourceId', f.source.id);
+                const headers = { 'x-test-user-id': f.colleague.id };
+                const [list, archivedList, affectedDetail, healthyDetail] = await Promise.all([
+                    app.inject({ method: 'GET', url: `/v1/deployments/environments?${listQuery}`, headers }),
+                    app.inject({ method: 'GET', url: `/v1/deployments/environments?${listQuery}&includeDeleted=true`, headers }),
+                    app.inject({ method: 'GET', url: `/v1/deployments/environments/${f.environmentId}?${query}`, headers }),
+                    app.inject({ method: 'GET', url: `/v1/deployments/environments/${healthy.id}?${query}`, headers }),
+                ]);
+                expect(list.statusCode, list.body).toBe(200);
+                const active = DeploymentEnvironmentListWithArtifactsResultV1Schema.parse(list.json());
+                expect(active).toMatchObject({ ok: true });
+                if (!active.ok) throw new Error('Expected readable active list');
+                expect(active.items.map(row => row.id).sort()).toEqual((ends ? [healthy.id] : [healthy.id, f.environmentId]).sort());
+                expect(archivedList.statusCode, archivedList.body).toBe(200);
+                expect(DeploymentEnvironmentListWithArtifactsResultV1Schema.parse(archivedList.json())).toMatchObject({
+                    ok: true, items: expect.arrayContaining([expect.objectContaining({ id: f.environmentId,
+                        ...(ends ? { deletedAtMs: expect.any(Number) } : {}) }), expect.objectContaining({ id: healthy.id, ...healthyContent })]),
+                });
+                expect(affectedDetail.statusCode, affectedDetail.body).toBe(200);
+                const detail = DeploymentEnvironmentGetWithArtifactsResultV1Schema.parse(affectedDetail.json());
+                expect(detail).toMatchObject({ ok: true, environment: { id: f.environmentId } });
+                if (!detail.ok) throw new Error('Expected readable retained detail');
+                expect(detail.environment.deletedAtMs).toEqual(ends ? expect.any(Number) : undefined);
+                expect(healthyDetail.statusCode, healthyDetail.body).toBe(200);
+                expect(DeploymentEnvironmentGetWithArtifactsResultV1Schema.parse(healthyDetail.json())).toMatchObject({
+                    ok: true, environment: { id: healthy.id, ...healthyContent },
+                    artifacts: [expect.objectContaining({ id: healthyContent.contentArtifactId })],
+                });
+            });
+            await expect(db.deploymentEnvironment.findUnique({ where: { id: f.environmentId } })).resolves.toMatchObject({
+                deletedAt: ends ? expect.any(Date) : null, runtimeTargetLinkId: ends ? null : f.targetLinkId, revision: before.revision + 1,
+            });
+            const change = buildDeploymentAccountChangeV1({
+                projectSourceId: f.source.id, environmentId: f.environmentId, revision: before.revision + 1,
+            });
+            await expect(db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+                accountId: f.colleague.id, kind: 'account', entityId: change.entityId,
+            } }, select: { hint: true } })).resolves.toEqual({ hint: change.hint });
+            await expect(db.deploymentTargetLink.findUnique({ where: { id: f.targetLinkId } })).resolves.toMatchObject({
+                deletedAt: ends ? expect.any(Date) : null, detachedAt: ends ? expect.any(Date) : null,
+                activeDeploymentId: receipt.id, contentArtifactId: loss === 'runtime' ? null : f.targetContent.contentArtifactId,
+            });
+            await expect(db.deploymentTargetLink.findUnique({ where: { id: child.id } })).resolves.toMatchObject({
+                deletedAt: ends || loss === 'link' ? expect.any(Date) : null,
+                contentArtifactId: loss === 'link' ? null : childContent.contentArtifactId,
+            });
+            await expect(db.deploymentDomain.findUnique({ where: { id: domain.id } })).resolves.toMatchObject({
+                deletedAt: ends || loss === 'domain' ? expect.any(Date) : null,
+                contentArtifactId: loss === 'domain' ? null : domainContent.contentArtifactId,
+            });
+            await expect(readDeploymentReceiptInTx(db, f.colleague.id, { serverId: f.serverId,
+                environmentId: f.environmentId, deploymentId: receipt.id })).resolves.toMatchObject({
+                ok: true, deployment: { id: receipt.id, contentArtifactId: loss === 'receipt' ? null : receiptContent.contentArtifactId },
+            });
+            await expect(db.automation.findUnique({ where: { id: automation.id } })).resolves.toMatchObject({ enabled: !ends });
+        },
+    );
+
+    it('retires unattended Deploy with its Account and lets a continuing member enable their own', async () => {
+        const f = await liveTeamDeploymentFixture('owner', 'account');
+        const create = (accountId: string) => db.automation.create({ data: { accountId,
+            name: 'Scheduled Deploy', enabled: true, deploymentEnvironmentId: f.environmentId, templateCiphertext: '{}' } });
+        const automation = await create(f.author.id);
+        await expect(deleteAccountForErasure({ accountId: f.author.id })).resolves.toMatchObject({ status: 'deleted' });
+        await expect(db.automation.findMany({ where: { deploymentEnvironmentId: f.environmentId, enabled: true } })).resolves.toEqual([]);
+        await expect(db.automation.findUnique({ where: { id: automation.id } })).resolves.toBeNull();
+        const enabled = await create(f.colleague.id);
+        await expect(db.automation.findMany({ where: { deploymentEnvironmentId: f.environmentId, enabled: true } })).resolves.toEqual([enabled]);
     });
 
     it('preserves a retired Environment on a continuing Team without its creator', async () => {
@@ -484,39 +655,40 @@ export function deploymentAccountPurgeCases() {
         });
     });
 
-    it('preserves shared encrypted Team setup until an admin replaces it', async () => {
+    it.each(['current manager', 'stale manager', 'no envelope'] as const)('settles encrypted Team setup custody with %s', async holder => {
         const admin = await fixture(false, 'e2ee');
         const leaving = await fixture(true, 'e2ee', admin.source.id);
         const { accountId: readerId } = await createRotatedE2eeAccount();
         await makeShareEligibleForTest(leaving.account.id, readerId);
-        await makeShareEligibleForTest(admin.account.id, readerId);
+        const { accountId: newRecipientId } = await createRotatedE2eeAccount();
         const team = await db.team.create({ data: { name: 'Shared setup', memberships: { create: [
             { accountId: admin.account.id, role: 'owner' },
             { accountId: leaving.account.id, role: 'admin' },
-            { accountId: readerId, role: 'member' },
+            { accountId: readerId, role: 'admin' },
+            { accountId: newRecipientId, role: 'member' },
         ] } } });
         const source = await db.projectSource.update({ where: { id: admin.source.id }, data: { owner: { kind: 'team', teamId: team.id } } });
         const serverId = await getOrCreateServerIdentityId();
 
-        async function saveSetup(publisher: typeof leaving.account, expectedRevision: number) {
+        async function saveSetup(publisher: typeof leaving.account, expectedRevision: number, recipientId?: string, body = 2) {
             const dataKey = new Uint8Array(32).fill(42);
             const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
             const ownerKey = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy',
                 dataKey, recipientPublicKey: publisher.contentPublicKey!, randomBytes }));
             const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: publisher.id,
-                kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, header: new Uint8Array([1]), body: new Uint8Array([2]),
+                kind: PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, header: new Uint8Array([1]), body: new Uint8Array([body]),
                 dataEncryptionKey: ownerKey, headerVersion: 1, bodyVersion: 1 } });
             const context = { actorAccountId: publisher.id, artifactId: artifact.id, projectSourceId: source.id };
             const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, context));
             if (!census.ok) throw new Error(census.error);
             const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
-                recipients: census.value.recipients.filter(recipient => recipient.recipientAccountId === readerId),
+                recipients: census.value.recipients.filter(recipient => recipient.recipientAccountId === recipientId),
                 actor: { accountId: publisher.id }, admits: () => true,
                 dataKey, purpose: 'artifact', homeId: serverId, randomBytes,
             });
             await expect(inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { ...context,
                 expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes }))).resolves.toMatchObject({
-                ok: true, value: { appliedRecipientAccountIds: [readerId] },
+                ok: true, value: { appliedRecipientAccountIds: recipientId ? [recipientId] : [] },
             });
             const saved = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: source.id,
                 expectedRevision, patch: { attachment: { kind: 'attach', attachment: {
@@ -530,16 +702,54 @@ export function deploymentAccountPurgeCases() {
         const readSetup = (artifactId: string) => inTx(tx => readArtifactForCallerInTx(tx, {
             actorAccountId: readerId, artifactId, projectSourceId: source.id,
         }));
-        const original = await saveSetup(leaving.account, source.revision);
-        await expect(readSetup(original.artifactId)).resolves.toMatchObject({ ok: true, artifact: { access: 'view' } });
-        await expect(deleteAccountForErasure({ accountId: leaving.account.id })).resolves.toMatchObject({
-            status: 'failed', blocker: { reason: 'source_sharing' },
-        });
-        await expect(readSetup(original.artifactId)).resolves.toMatchObject({ ok: true, artifact: { access: 'view' } });
-        const replacement = await saveSetup(admin.account, original.revision);
-        await expect(deleteAccountForErasure({ accountId: leaving.account.id })).resolves.toMatchObject({ status: 'deleted' });
-        await expect(db.artifact.findUnique({ where: { id: original.artifactId } })).resolves.toBeNull();
-        await expect(readSetup(replacement.artifactId)).resolves.toMatchObject({ ok: true, artifact: { access: 'view' } });
+        const original = await saveSetup(leaving.account, source.revision, holder === 'no envelope' ? undefined : readerId);
+        if (holder !== 'no envelope') {
+            await expect(readSetup(original.artifactId)).resolves.toMatchObject({ ok: true });
+        }
+        if (holder === 'stale manager') {
+            await db.artifactKeyEnvelope.updateMany({ where: { artifactId: original.artifactId, recipientAccountId: readerId },
+                data: { recipientContentPublicKeyFingerprint: 'stale-recipient-key' } });
+        }
+        const result = await deleteAccountForErasure({ accountId: leaving.account.id });
+        expect(result).toMatchObject({ status: 'deleted' });
+        const row = await db.artifact.findUnique({ where: { id: original.artifactId } });
+        if (holder === 'current manager') {
+            expect(row).toMatchObject({ accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'e2ee' });
+            const context = { actorAccountId: readerId, artifactId: original.artifactId, projectSourceId: source.id };
+            const heldEnvelope = await db.artifactKeyEnvelope.findUniqueOrThrow({ where: {
+                artifactId_recipientAccountId: { artifactId: original.artifactId, recipientAccountId: readerId },
+            } });
+            const heldKey = privacyKit.encodeBase64(heldEnvelope.encryptedDataKey);
+            expect(row?.dataEncryptionKey).toHaveLength(0);
+            await expect(readSetup(original.artifactId)).resolves.toMatchObject({ ok: true, artifact: { dataEncryptionKey: Uint8Array.from(heldEnvelope.encryptedDataKey) } });
+            const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, context));
+            if (!census.ok) throw new Error(census.error);
+            const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
+                recipients: census.value.recipients.filter(recipient => recipient.recipientAccountId === newRecipientId),
+                actor: { accountId: readerId }, admits: () => true,
+                dataKey: new Uint8Array(32).fill(42), purpose: 'artifact', homeId: serverId,
+                randomBytes: size => crypto.getRandomValues(new Uint8Array(size)),
+            });
+            const reshared = await inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, { ...context,
+                expectedDataEncryptionKey: heldKey, recipientKeyEnvelopes }));
+            expect(reshared, JSON.stringify(reshared)).toMatchObject({
+                ok: true, value: { appliedRecipientAccountIds: [newRecipientId] },
+            });
+            const readAsMember = (artifactId: string) => inTx(tx => readArtifactForCallerInTx(tx, {
+                ...context, artifactId, actorAccountId: newRecipientId,
+            }));
+            await expect(readAsMember(original.artifactId)).resolves.toMatchObject({
+                ok: true, artifact: { body: new Uint8Array([2]), bodyVersion: 1 },
+            });
+            const publisher = await db.account.findUniqueOrThrow({ where: { id: readerId } });
+            const latestSource = await db.projectSource.findUniqueOrThrow({ where: { id: source.id } });
+            const replacement = await saveSetup(publisher, latestSource.revision, newRecipientId, 3);
+            await expect(readAsMember(replacement.artifactId)).resolves.toMatchObject({
+                ok: true, artifact: { body: new Uint8Array([3]), bodyVersion: 1 },
+            });
+        } else {
+            expect(row).toBeNull();
+        }
     });
 
     it.each([false, true])('preserves a colleague’s Target, Domain and receipt history (live Environment: %s)', async live => {
@@ -973,15 +1183,9 @@ export function deploymentAccountPurgeCases() {
             const result = await deleteAccountForErasure({ accountId: eraser.id });
             const account = await db.account.findUnique({ where: { id: eraser.id } });
             const defaults = await db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: source.id } });
-            if (directReader) {
-                expect(result).toMatchObject({ status: 'failed', blocker: { reason: 'source_sharing' } });
-                expect(account?.status).toBe('active');
-                expect(defaults?.contentArtifactId).toBe(defaultsContent.id);
-            } else {
-                expect(result).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
-                expect(account).toBeNull();
-                expect(defaults).toMatchObject({ contentArtifactId: null, contentHeaderVersion: null, contentBodyVersion: null });
-            }
+            expect(result).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+            expect(account).toBeNull();
+            expect(defaults).toMatchObject({ contentArtifactId: null, contentHeaderVersion: null, contentBodyVersion: null });
             await expect(db.projectSource.findUnique({ where: { id: source.id } })).resolves.toEqual(source);
             await expect(db.deploymentEnvironment.findUnique({ where: { id: other.environment.id } })).resolves.toEqual(other.environment);
             await expect(db.deploymentEnvironment.findUnique({ where: { id: preview.id } })).resolves.toEqual(preview);
@@ -1042,18 +1246,24 @@ export function deploymentAccountPurgeCases() {
         expect(receiptFieldCounts).toEqual([13, 13]);
     });
 
-    it.each([false, true])('refuses erasure while the person’s Team Environment is live (archived: %s)', async archived => {
+    it.each([false, true])('keeps a readable authored Team Environment live when the Account is deleted (archived: %s)', async archived => {
         const { owner, admin, team } = await sharedTeamFixture();
         if (!archived) await db.team.update({ where: { id: team.id }, data: { archivedAt: null } });
         await db.projectSource.update({ where: { id: owner.source.id }, data: { deletedAt: null } });
-        const environment = await db.deploymentEnvironment.update({ where: { id: admin.environment.id }, data: { deletedAt: null } });
+        const content = await db.artifact.create({ data: { id: randomUUID(), ownerTeamId: team.id, teamEncryptionMode: 'plain',
+            kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Team Environment' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        } });
+        const environment = await db.deploymentEnvironment.update({ where: { id: admin.environment.id },
+            data: { deletedAt: null, contentArtifactId: content.id } });
 
-        expect(await deleteAccountForErasure({ accountId: admin.account.id })).toEqual({
-            status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-            blocker: { reason: 'source_sharing', projectSourceId: owner.source.id },
+        await expect(deleteAccountForErasure({ accountId: admin.account.id })).resolves.toMatchObject({ status: 'deleted' });
+        await expect(db.account.findUnique({ where: { id: admin.account.id } })).resolves.toBeNull();
+        await expect(db.deploymentEnvironment.findUnique({ where: { id: environment.id } })).resolves.toMatchObject({
+            id: environment.id, deletedAt: null, createdByAccountId: null,
         });
-        expect(await db.account.findUnique({ where: { id: admin.account.id }, select: { status: true } })).toEqual({ status: 'active' });
-        expect(await db.deploymentEnvironment.findUnique({ where: { id: environment.id } })).toEqual(environment);
     });
 
     it('preserves a live foreign-authored Environment on an Account Source', async () => {
@@ -1385,7 +1595,7 @@ export function deploymentAccountPurgeCases() {
         expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
     });
 
-    it('preserves a live Team Environment even if its Source is deleted', async () => {
+    it('retains the Environment and receipt history after settings loss even if its Source is deleted', async () => {
         const f = await fixture(true);
         const team = await db.team.create({ data: { name: 'Retained Team' } });
         await db.projectSource.update({ where: { id: f.source.id }, data: {
@@ -1393,9 +1603,13 @@ export function deploymentAccountPurgeCases() {
         } });
         const environment = await db.deploymentEnvironment.update({ where: { id: f.environment.id },
             data: { deletedAt: null } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toMatchObject({ status: 'failed', code: 'account_erasure_deployment_cleanup_required', blocker: { reason: 'source_sharing' } });
-        expect(await db.deploymentEnvironment.findUnique({ where: { id: environment.id } })).toEqual(environment);
-        expect(await db.deployment.findUnique({ where: { id: f.receipt.id } })).toEqual(f.receipt);
+        await expect(deleteAccountForErasure({ accountId: f.account.id })).resolves.toMatchObject({ status: 'deleted' });
+        await expect(db.deploymentEnvironment.findUnique({ where: { id: environment.id } })).resolves.toMatchObject({
+            id: environment.id, deletedAt: expect.any(Date), createdByAccountId: null, contentArtifactId: null,
+        });
+        await expect(db.deployment.findUnique({ where: { id: f.receipt.id } })).resolves.toMatchObject({
+            id: f.receipt.id, requestedByAccountId: null, state: f.receipt.state,
+        });
     });
 
     it('erases an E2EE Account after its Team Source and Environment were retired', async () => {
@@ -1632,19 +1846,14 @@ export function deploymentAccountPurgeCases() {
         expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
     });
 
-    it('names a foreign Automation and allows erasure after its owner deletes it', async () => {
+    it('keeps a colleague’s Automation after its shared Environment is erased', async () => {
         const own = await fixture(true);
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
         const automation = await db.automation.create({ data: { accountId: other.id, name: 'Shared Environment',
-            enabled: false, deploymentEnvironmentId: own.environment.id, templateCiphertext: '{}' } });
-        expect(await deleteAccountForErasure({ accountId: own.account.id })).toMatchObject({
-            status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-            blocker: { reason: 'foreign_automation', environmentId: own.environment.id },
-        });
-        expect(await deleteAutomation({ accountId: other.id, automationId: automation.id })).toBeTruthy();
+            enabled: true, deploymentEnvironmentId: own.environment.id, templateCiphertext: '{}' } });
         expect(await deleteAccountForErasure({ accountId: own.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.automation.findUnique({ where: { id: automation.id } })).toMatchObject({
-            accountId: other.id, deploymentEnvironmentId: null, name: automation.name, deletedAt: expect.any(Date),
+            accountId: other.id, deploymentEnvironmentId: null, name: automation.name, enabled: false, deletedAt: null,
         });
     });
 

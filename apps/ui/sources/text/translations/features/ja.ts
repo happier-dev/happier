@@ -8896,6 +8896,11 @@ const ja: typeof en = {
     erasureSharedDetailsUnavailable: "一部の共有環境を確認できませんでした。アカウントの削除は続行できます。",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
         ? `チーム環境「${name}」は、あなたのコンピューターとの接続を失います。` : "チーム環境が、あなたのコンピューターとの接続を失います。",
+    erasureTeamEnvironmentContentLoss: ({ name }: { name: string }) => name
+        ? `アカウントを削除すると、${name} のデプロイコンテンツの一部が失われます。` : "アカウントを削除すると、チーム環境のデプロイコンテンツの一部が失われます。",
+    erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
+        `${name || "チームの環境"}は設定を開ける人がほかにいないため、チームから削除されます。実行中のものはそのコンピューターやプラットフォームに残ります。`,
+    erasureTeamEnvironmentContentLossHelp: "コンテンツを残すには、前に戻り、プロジェクトソースを管理できるメンバーにアクセスを共有してください。このまま続けると、チームがまだ開けないコンテンツは削除されます。",
     erasureReviewUnavailableTitle: "削除される内容を確認できませんでした",
     erasureReviewUnavailable: "削除される共有環境を確認できませんでした。もう一度お試しください。",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} は ${platform} で動いています。`,

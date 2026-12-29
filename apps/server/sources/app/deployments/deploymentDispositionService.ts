@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { afterTx, type Tx } from '@/storage/inTx';
+import { afterTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import { removeUnusedManagedRepositoryWebhook } from '@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook';
@@ -20,7 +20,7 @@ import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/d
 import { isUnstartedDeploymentFirstDeployFailureV1, selectHeldDeploymentPredecessorIdV1 } from '@happier-dev/deployments';
 import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deploymentAcceptedExecution';
 import { readDeploymentPendingContent } from './deploymentPendingService';
-import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
+import { readDeploymentDomainInventoryInTx, retireDeploymentDomainsInTx } from './deploymentDomainService';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx } from './deploymentPublication';
 import { machineSecretGrantStorageKey, withdrawEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { readDeploymentTeardownSubjectsInTx } from './deploymentTeardownSubjects';
@@ -51,6 +51,13 @@ function targetDisposition(now: Date, disposition: 'keep-running' | 'transferred
             : disposition === 'transferred' ? { state: 'none', activeDeploymentId: null } : {}),
         revision: { increment: 1 },
     };
+}
+
+export async function retireDeploymentTargetLinksInTx(tx: Tx,
+    scope: { environmentId: string } | { id: { in: string[] } }, now: Date, detachKeepRunning: boolean,
+) {
+    await tx.deploymentTargetLink.updateMany({ where: { ...scope, deletedAt: null, ...('environmentId' in scope ? { detachedAt: null } : {}) },
+        data: targetDisposition(now, detachKeepRunning ? 'keep-running' : 'removed') });
 }
 
 async function hasTransferredDeploymentCustodyInTx(tx: Tx, link: Link, runtimeTargetLinkId: string | null,
@@ -491,7 +498,7 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
 export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Readonly<{
     environment: DeploymentEnvironmentRow; source: AdmittedDeploymentEnvironment['admission']['source'];
     now: Date; detachKeepRunning?: boolean; knownAccountIds?: readonly string[];
-    revokeAppMachines?: () => Promise<void>; transferredLinkIds?: readonly string[];
+    revokeAppMachines?: () => Promise<void>; transferredLinkIds?: readonly string[]; retireDomains?: true;
     forwardManagedWebhook?: ForwardManagedPluginWebhookOperation;
 }>): Promise<number | DeploymentFailure> {
     const { environment, now } = input;
@@ -556,13 +563,13 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
             });
         }
     }
-    await tx.deploymentTargetLink.updateMany({ where: { environmentId: environment.id, deletedAt: null, detachedAt: null },
-        data: targetDisposition(now, input.detachKeepRunning ? 'keep-running' : 'removed') });
+    await retireDeploymentTargetLinksInTx(tx, { environmentId: environment.id }, now, input.detachKeepRunning === true);
+    if (input.retireDomains) await retireDeploymentDomainsInTx(tx, { environmentId: environment.id }, now);
     const changed = await tx.deploymentEnvironment.updateMany({ where: { id: environment.id, revision: environment.revision },
         data: { deletedAt: now, runtimeTargetLinkId: null, telemetryMachineId: null, telemetryTokenHash: null,
             telemetryEventsEnabled: false, analyticsPublicKeyHash: null, ...clearedDeploymentTelemetryPendingAssignment,
             revision: { increment: 1 } } });
-    if (changed.count !== 1) throw new Error('Locked deployment Environment changed during deletion');
+    if (changed.count !== 1) throw new TransactionReplayRequiredError('deployment-environment-revision-changed');
     await recordHostedAnalyticsEnvironmentErasureInTx(tx, environment, process.env);
     await publishSavedSecretUsageChangesInTx(tx,
         (readDeploymentBindingSavedSecretRevisionsV1(environment.referencedSavedSecretRevisions) ?? []).map(capture => capture.resourceId));

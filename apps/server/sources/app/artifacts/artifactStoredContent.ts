@@ -26,6 +26,11 @@ const ArtifactDbSealedContentV1Schema = createStoredReadSchema(z.strictObject({
     c: z.string().check(z.minLength(1)),
 }));
 
+// Transfers clear the Account's slot and retain the existing recipient envelope suite.
+export function artifactRecipientEnvelopeSuite(ownerIsTeam: boolean, ownerKeySlot: Uint8Array): 'other' | undefined {
+    return ownerIsTeam && ownerKeySlot.byteLength !== 0 ? 'other' : undefined;
+}
+
 type ArtifactContentField = "header" | "body" | "provenance";
 export type ArtifactStorageOwner = Readonly<{ owner: ArtifactOwnerV1; accountId?: never }>
     | Readonly<{ accountId: string; owner?: never }>;
@@ -246,9 +251,17 @@ export function openArtifactProvenanceBytes(params: ArtifactStorageOwner & Reado
 }
 
 
-type PlainArtifactTeamTransferFailure = 'e2ee' | 'blob_reference' | 'invalid_stored_content' | 'storage_key_unavailable';
+type PlainArtifactTeamTransferFailure = 'e2ee' | 'invalid_stored_content' | 'storage_key_unavailable';
 type PlainArtifactTeamTransferPreparation = Readonly<{ ok: true; apply: () => Promise<void> }>
     | Readonly<{ ok: false; artifactId: string; reason: PlainArtifactTeamTransferFailure }>;
+
+/** If the removed file was the head, retain the newest inline revision as the head. */
+export function readInlineArtifactTransferHistory<T extends { bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null }>(
+    row: T & { currentBlobId: string | null; revisions: readonly (T & { blobId: string | null })[] },
+): readonly T[] {
+    const inline = row.revisions.filter(revision => revision.blobId === null);
+    return row.currentBlobId === null ? [row, ...inline] : inline.sort((a, b) => b.bodyVersion - a.bodyVersion);
+}
 
 /** Prepare under Account erasure's existing content fence and apply within that same transaction. */
 export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: string,
@@ -274,7 +287,6 @@ export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: s
             // Home-authored Plain deployment kinds are the exception to Account-mode storage.
             if (accountMode?.status !== 'ready' || (accountMode.mode !== 'plain' && !isHostedDeploymentArtifactStoredKind(row.kind))
                 || row.provenanceDataEncryptionKey !== null) return refuse('invalid_stored_content');
-            if (row.currentBlobId !== null || row.revisions.some(revision => revision.blobId !== null)) return refuse('blob_reference');
             const teamId = destinations.get(artifactId)!;
             const owner = { kind: 'team' as const, teamId };
             const openAndReseal = (field: ArtifactContentField, content: Uint8Array, bodyVersion?: number):
@@ -292,7 +304,7 @@ export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: s
             const header = openAndReseal('header', row.header);
             if (typeof header === 'string') return refuse(header);
             const revisions = [];
-            for (const revision of [row, ...row.revisions]) {
+            for (const revision of readInlineArtifactTransferHistory(row)) {
                 const { bodyVersion } = revision;
                 const body = openAndReseal('body', revision.body);
                 if (typeof body === 'string') return refuse(body);
@@ -301,10 +313,13 @@ export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: s
                 revisions.push({ bodyVersion, body, provenance });
             }
             const [head, ...history] = revisions;
+            if (!head) return refuse('invalid_stored_content');
             writes.push(async () => {
+                await eraseArtifactBlobRevisionsForTeamTransferInTx(tx, artifactId, head.bodyVersion);
                 await tx.artifact.update({ where: { id: artifactId, accountId }, data: {
                     accountId: null, ownerTeamId: teamId, teamEncryptionMode: 'plain',
-                    header, body: head!.body, provenance: head!.provenance, updatedAt,
+                    header, body: head.body, provenance: head.provenance, updatedAt,
+                    ...(row.currentBlobId !== null ? { bodyVersion: head.bodyVersion, currentBlobId: null, lastUpdateOperation: null } : {}),
                 } });
                 for (const { bodyVersion, ...data } of history) {
                     await tx.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId, bodyVersion } }, data });
@@ -313,4 +328,9 @@ export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: s
         }
     }
     return { ok: true, apply: async () => { for (const write of writes) await write(); } };
+}
+
+/** The chosen head is stored on the parent. Blob files and their inventory rows are erased by the Account owner. */
+export async function eraseArtifactBlobRevisionsForTeamTransferInTx(tx: Tx, artifactId: string, headBodyVersion: number): Promise<void> {
+    await tx.artifactRevision.deleteMany({ where: { artifactId, OR: [{ blobId: { not: null } }, { bodyVersion: headBodyVersion }] } });
 }

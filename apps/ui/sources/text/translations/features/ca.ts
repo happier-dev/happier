@@ -8939,6 +8939,11 @@ const ca: typeof en = {
     erasureSharedDetailsUnavailable: "No s’han pogut comprovar tots els entorns compartits. Encara pots suprimir el teu compte.",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
         ? `L’entorn d’equip «${name}» perdrà la connexió amb el teu ordinador.` : "Un entorn d’equip perdrà la connexió amb el teu ordinador.",
+    erasureTeamEnvironmentContentLoss: ({ name }: { name: string }) => name
+        ? `${name} perdrà una part del contingut de desplegament quan suprimeixis el compte.` : "Un entorn de l’equip perdrà una part del contingut de desplegament quan suprimeixis el compte.",
+    erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
+        `${name || "Un entorn de l’equip"} es retirarà de l’equip perquè ningú més pot obrir-ne la configuració. El que hi funciona es quedarà a l’ordinador o a la plataforma.`,
+    erasureTeamEnvironmentContentLossHelp: "Per conservar el contingut, torna enrere i comparteix-lo amb un membre que pugui gestionar la font del projecte. Si continues, se suprimirà el contingut que l’equip encara no pugui obrir.",
     erasureReviewUnavailableTitle: "No s’ha pogut comprovar què se suprimirà",
     erasureReviewUnavailable: "No s’ha pogut comprovar quins entorns compartits se suprimirien. Torna-ho a provar.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} s’executa a ${platform}.`,

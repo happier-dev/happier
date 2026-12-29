@@ -8963,6 +8963,11 @@ const pl: typeof en = {
     erasureSharedDetailsUnavailable: "Nie udało się sprawdzić wszystkich współdzielonych środowisk. Nadal możesz usunąć konto.",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
         ? `Środowisko zespołu „${name}” utraci połączenie z twoim komputerem.` : "Środowisko zespołu utraci połączenie z twoim komputerem.",
+    erasureTeamEnvironmentContentLoss: ({ name }: { name: string }) => name
+        ? `Po usunięciu konta środowisko ${name} utraci część zawartości wdrożenia.` : "Po usunięciu konta środowisko zespołu utraci część zawartości wdrożenia.",
+    erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
+        `${name || "Środowisko zespołu"} zostanie usunięte z zespołu, ponieważ nikt inny nie może otworzyć jego ustawień. To, co w nim działa, pozostanie na jego komputerze lub platformie.`,
+    erasureTeamEnvironmentContentLossHelp: "Aby zachować zawartość, wróć i udostępnij ją osobie, która może zarządzać źródłem projektu. Jeśli przejdziesz dalej, zawartość, której zespół nadal nie może otworzyć, zostanie usunięta.",
     erasureReviewUnavailableTitle: "Nie udało się sprawdzić, co zostanie usunięte",
     erasureReviewUnavailable: "Nie udało się sprawdzić, które współdzielone środowiska zostaną usunięte. Spróbuj ponownie.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} działa na ${platform}.`,

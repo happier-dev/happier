@@ -722,6 +722,11 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     }
     const teamComputerLoss = erasureDetails?.success
         ? erasureDetails.data.teamEnvironmentsLosingOwnComputer?.map(name => t('homeGovernance.erasureTeamEnvironmentComputerLoss', { name })) ?? [] : [];
+    const teamContentLoss = erasureDetails?.success ? [
+        ...(erasureDetails.data.teamEnvironmentsEnding ?? []).map(name => t('homeGovernance.erasureTeamEnvironmentContentLossRemoval', { name })),
+        ...(erasureDetails.data.teamEnvironmentsLosingContent ?? []).map(name => t('homeGovernance.erasureTeamEnvironmentContentLoss', { name })),
+    ] : [];
+    if (teamContentLoss.length) teamContentLoss.push(t('homeGovernance.erasureTeamEnvironmentContentLossHelp'));
     const remaining = erasure.success ? erasure.data.remainingDeployments ?? [] : [];
     const erasureHomeId = input.serverId ?? input.executionOriginV1?.serverId ?? readNonEmptyString(readRecord(input.actionArgs).serverId);
     const erasureMachines = remaining.length && erasureHomeId
@@ -794,7 +799,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         title,
         summary: [governanceSummary ?? acquireLine ?? visibleSummary,
             input.kind === 'confirmation' && spec.id === FRIENDS_REMOVE_ACTION_ID_V1 ? t('friends.directSharesStay') : null,
-            disclosure, storeBilling, ...shareLoss, ...teamComputerLoss, ...staysOutside, ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
+            disclosure, storeBilling, ...shareLoss, ...teamComputerLoss, ...teamContentLoss, ...staysOutside, ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),
         // Archiving a Team ends members' access, so its verb is destructive; a manager restores it, so it is not
         // irreversible and never says it can't be undone. Uninstalling a plugin keeps its data, so neither is that.

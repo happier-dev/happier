@@ -1,3 +1,4 @@
+import { planAccountDeploymentArtifactCustodyInTx } from '@/app/artifacts/artifactTeamCustody';
 import { recordHostedAnalyticsEnvironmentErasureInTx, type HostedAnalyticsEnvironmentScope } from './hostedAnalyticsService';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -9,7 +10,7 @@ import { hasDeploymentArtifactContentV1, type DeploymentArtifactContentReference
 import { deploymentContentReference } from './deploymentStoredContent';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
-import { isPlainArtifactDataKeyBytes, preparePlainArtifactTeamTransfersInTx } from '@/app/artifacts/artifactStoredContent';
+import { eraseArtifactBlobRevisionsForTeamTransferInTx, preparePlainArtifactTeamTransfersInTx } from '@/app/artifacts/artifactStoredContent';
 import { readEnvironmentReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveProjectSourceAudiencesInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
@@ -17,7 +18,10 @@ import { readAccountOwnedProjectSourceIdsInTx, readProjectSourceSetupIdsInTx, re
 import { clearProjectDeploymentDefaultsForErasedArtifactInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { projectSourceSetupContentReference, readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
 import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deploymentAcceptedExecution';
-import { readDeploymentTargetCleanupBlockerInTx } from './deploymentDispositionService';
+import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
+import { lockDeploymentEnvironmentsInTx } from './deploymentEnvironmentService';
+import { retireDeploymentDomainsInTx } from './deploymentDomainService';
+import { readDeploymentTargetCleanupBlockerInTx, removeAdmittedDeploymentEnvironmentInTx, retireDeploymentTargetLinksInTx } from './deploymentDispositionService';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesBatchInTx } from './deploymentPublication';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows, TEARDOWN_ATTEMPT_SELECT } from './deploymentTeardownProof';
@@ -25,6 +29,7 @@ import { clearErasedAccountDeploymentEnvironmentReferencesInTx } from '@/app/aut
 
 type SharedEnvironment = AccountErasurePreviewResponseV1['sharedEnvironments'][number];
 type TeamComputerLoss = NonNullable<AccountErasurePreviewResponseV1['teamEnvironmentsLosingOwnComputer']>[number];
+type TeamContentLoss = NonNullable<AccountErasurePreviewResponseV1['teamEnvironmentsLosingContent']>[number];
 export type SharedEnvironmentPreview = 'counts' | 'details';
 type SharedSource = Readonly<{
     source: ProjectSourceV1;
@@ -73,8 +78,9 @@ type PurgeDecision = ReturnType<typeof refused> | Readonly<{
     remainingDeployments: readonly RemainingDeployment[];
     sharedEnvironments?: SharedEnvironment[];
     teamEnvironmentsLosingOwnComputer?: TeamComputerLoss[];
-    applyPlainArtifactTransfers: () => Promise<void>;
+    teamEnvironmentsLosingContent?: TeamContentLoss[];
     changedTeamSourceIds: readonly string[];
+    transferringArtifactIds: readonly string[];
     retiringEnvironments: readonly HostedAnalyticsEnvironmentScope[];
     retiringEnvironmentControllerIds: readonly string[];
     retiringSetups: ReadonlyMap<string, string>;
@@ -99,6 +105,8 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     accountId: string; preflight?: boolean; endingTeamIds?: ReadonlySet<string>;
     previewSharedEnvironments?: SharedEnvironmentPreview;
     previewTeamComputerLoss?: boolean;
+    previewTeamContentLoss?: boolean;
+    deleteErasedBlobRows?: (transferringArtifactIds: readonly string[]) => Promise<void>;
 }>): Promise<PurgeDecision> {
     const { accountId } = input;
     const busy = deploymentInProgressStates();
@@ -108,13 +116,9 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         orderBy: { id: 'asc' }, select: { id: true } });
     if (requested) return refused('running_work', { deploymentId: requested.id });
     const artifacts = await tx.artifact.findMany({ where: { accountId },
-        select: { id: true, kind: true, dataEncryptionKey: true } });
+        select: { id: true } });
     const artifactIds = new Set(artifacts.map(row => row.id));
-    const plainKinds = new Map(artifacts.filter(row => isPlainArtifactDataKeyBytes(row.dataEncryptionKey))
-        .map(row => [row.id, row.kind]));
     const references = await readProjectSourceContentReferencesInTx(tx, { artifactIds: [...artifactIds] });
-    const runningContent = references.find(ref => ref.deploymentReceiptState && busy.includes(ref.deploymentReceiptState));
-    if (runningContent) return refused('running_work', { artifactId: runningContent.contentArtifactId });
     const authored = await tx.deploymentEnvironment.findMany({ where: { createdByAccountId: accountId },
         select: { projectSourceId: true } });
     const ownedSourceIds = new Set((await readAccountOwnedProjectSourceIdsInTx(tx, accountId)).map(row => row.id));
@@ -165,7 +169,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             deploymentDefaults: true,
             deploymentEnvironments: { include: { targetLinks: { include: { machines: true } },
                 deployments: { select: { ...TEARDOWN_ATTEMPT_SELECT, environmentId: true, requestedAt: true } },
-                domains: true, automations: { select: { accountId: true, deletedAt: true } } } },
+                domains: true } },
         } }));
     }
     const environments: (typeof sources)[number]['deploymentEnvironments'] = [];
@@ -178,9 +182,14 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     const linkMemberships: string[] = [];
     const retiredDomains: string[] = [];
     const retiringSetups = new Map<string, string>();
-    const continuingTeamContentSources: ProjectSourceV1[] = [];
-    const machineChanges = new Map<ProjectSourceV1, Array<{
+    const teamContentLoss = new Map<ProjectSourceV1, Array<{ environment: (typeof environments)[number]; environmentRemoved: boolean }>>();
+    const endingLinks: string[] = [];
+    const endingDomains: string[] = [];
+    const lostReceiptVersions: Array<{ environmentId: string; contentArtifactId: string; contentBodyVersion: number }> = [];
+    const environmentChanges = new Map<ProjectSourceV1, Array<{
         environment: (typeof environments)[number]; fields: (typeof environmentMachineFields)[number][];
+        losesComputer: boolean;
+        environmentRemoved: boolean;
     }>>();
     const refsBySource = new Map<string, typeof references>();
     for (const reference of references) {
@@ -188,7 +197,19 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         bucket.push(reference);
         refsBySource.set(reference.projectSourceId, bucket);
     }
-    const transfers = new Map<string, string>();
+    const candidates = new Map<string, { teamId: string; references: typeof references }>();
+    for (const row of sources) {
+        const parsed = sourceFromRow(row);
+        if (!parsed.success) continue;
+        const owner = sourceOwner(parsed.data);
+        if (owner.kind !== 'team' || input.endingTeamIds?.has(owner.teamId)) continue;
+        const refs = (refsBySource.get(row.id) ?? []).filter(ref => row.deletedAt === null
+            || ref.expectedStoredKind !== PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1);
+        const setup = row.deletedAt === null && projectSourceSetupContentReference(parsed.data);
+        if (setup && artifactIds.has(setup.contentArtifactId)) refs.push(setup);
+        if (refs.length) candidates.set(row.id, { teamId: owner.teamId, references: refs });
+    }
+    const custody = await planAccountDeploymentArtifactCustodyInTx(tx, accountId, candidates);
     const changedTeamSourceIds = new Set<string>();
     for (const source of sources) {
         if (!source.deploymentDefaults && source.deploymentEnvironments.length === 0 && !setupSourceIds.has(source.id)) continue;
@@ -216,34 +237,26 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         const scope = authoredEnvironment || authoredDefaults || authoredSetup ? { projectSourceId: source.id } : {};
         const defaultsArtifactId = source.deploymentDefaults?.contentArtifactId ?? null;
         const currentAuthoredDefaults = authoredDefaults && defaultsArtifactId === retiringDefaults.get(source.id);
-        const keptContent = new Set<string>();
         const sourceRefs = refsBySource.get(source.id) ?? [];
-        if (teamContinues) {
-            // Removing a Source withdraws Setup and Defaults access. Its detached
-            // Deployment graph can still retain history for the Team.
-            for (const reference of authoredSetup && !source.deletedAt ? [...sourceRefs, authoredSetup] : sourceRefs) {
-                const id = reference.contentArtifactId;
-                if (reference.expectedStoredKind !== plainKinds.get(id)) continue;
-                if (reference.expectedStoredKind === PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1
-                    && (!currentAuthoredDefaults || source.deletedAt)) continue;
-                const previous = transfers.get(id);
-                if (previous !== undefined && previous !== owner.teamId) return refused('source_sharing', scope);
-                transfers.set(id, owner.teamId);
-                keptContent.add(id);
-                changedTeamSourceIds.add(source.id);
-            }
-        }
-        const losesContent = (id: string | null) => id !== null && artifactIds.has(id) && !keptContent.has(id);
-        const losesSetup = authoredSetup && losesContent(authoredSetup.contentArtifactId);
-        const losesDefaults = currentAuthoredDefaults && losesContent(defaultsArtifactId);
+        const losesContent = (id: string | null, version: number | null) =>
+            id !== null && artifactIds.has(id) && (version === null || !custody.revisions.get(id)?.has(version));
+        const losesSetup = authoredSetup && (source.deletedAt !== null || losesContent(authoredSetup.contentArtifactId, authoredSetup.contentBodyVersion));
+        const losesDefaults = currentAuthoredDefaults && (source.deletedAt !== null
+            || losesContent(defaultsArtifactId, source.deploymentDefaults?.contentBodyVersion ?? null));
         if (currentAuthoredDefaults && !losesDefaults) retiringDefaults.delete(source.id);
-        if (teamContinues && source.deletedAt === null && (losesSetup || losesDefaults)) {
-            continuingTeamContentSources.push(parsed.data);
-        }
         if (authoredSetup && losesSetup) retiringSetups.set(source.id, authoredSetup.contentArtifactId);
-        const privateReceiptEnvironmentIds = new Set(sourceRefs.flatMap(ref =>
-            ref.environmentId && ref.expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && losesContent(ref.contentArtifactId)
-                ? [ref.environmentId] : []));
+        if (teamContinues && (sourceRefs.length || authoredSetup)) changedTeamSourceIds.add(source.id);
+        const lostReceiptEnvironmentIds = new Set<string>();
+        for (const ref of sourceRefs) {
+            if (ref.expectedStoredKind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 || !ref.environmentId
+                || !losesContent(ref.contentArtifactId, ref.contentBodyVersion)) continue;
+            if (!teamContinues && ref.deploymentReceiptState && busy.includes(ref.deploymentReceiptState)) {
+                return refused('running_work', { artifactId: ref.contentArtifactId });
+            }
+            lostReceiptEnvironmentIds.add(ref.environmentId);
+            if (teamContinues) lostReceiptVersions.push({ environmentId: ref.environmentId,
+                contentArtifactId: ref.contentArtifactId, contentBodyVersion: ref.contentBodyVersion });
+        }
 
         for (const environment of source.deploymentEnvironments) {
             if (environment.createdByAccountId === accountId && (owner.kind !== 'team' || (!teamContinues && !environment.deletedAt))) {
@@ -260,43 +273,59 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
                 return value !== null && ownedMachines.has(value);
             });
             if (machineFields.length && !environment.deletedAt && !teamContinues) return refused('source_sharing', scope);
-            if (teamContinues && !environment.deletedAt && privateReceiptEnvironmentIds.has(environment.id)) {
-                return refused('source_sharing', scope);
-            }
-            if (losesContent(environment.contentArtifactId)) {
-                if (!environment.deletedAt) return refused('source_sharing', scope);
+            let losesDeploymentContent = Boolean(losesSetup || losesDefaults || lostReceiptEnvironmentIds.has(environment.id));
+            const losesSettings = losesContent(environment.contentArtifactId, environment.contentBodyVersion);
+            if (losesSettings) {
+                if (!environment.deletedAt && !teamContinues) return refused('source_sharing', scope);
                 retiredEnvironmentContent.push(environment.id);
+                losesDeploymentContent = true;
             }
+            const runtimeLink = environment.targetLinks.find(link => link.id === environment.runtimeTargetLinkId);
+            const environmentRemoved = teamContinues && !environment.deletedAt
+                && (losesSettings
+                    || Boolean(runtimeLink && losesContent(runtimeLink.contentArtifactId, runtimeLink.contentBodyVersion)));
             let losingLiveTarget = false;
             for (const link of environment.targetLinks) {
+                const linkLosesContent = losesContent(link.contentArtifactId, link.contentBodyVersion);
+                if (linkLosesContent) {
+                    if (!link.deletedAt && !teamContinues) return refused('source_sharing', scope);
+                    retiredLinks.push(link.id);
+                    if (!link.deletedAt && (!environmentRemoved || link.detachedAt)) endingLinks.push(link.id);
+                    losesDeploymentContent = true;
+                }
+                if (!teamContinues && link.createdByAccountId === accountId
+                    && !environment.deletedAt && !link.deletedAt) return refused('source_sharing', scope);
                 const hasPlacement = link.machineId !== null && ownedMachines.has(link.machineId);
                 const hasMember = link.machines.some(member => ownedMachines.has(member.machineId));
                 if (!hasPlacement && !hasMember) continue;
                 if (!link.deletedAt && !teamContinues) return refused('source_sharing', scope);
                 if (hasPlacement) {
-                    (link.deletedAt || link.detachedAt ? linkPlacements : liveLinkPlacements).push(link.id);
+                    (link.deletedAt || link.detachedAt || environmentRemoved || linkLosesContent ? linkPlacements : liveLinkPlacements).push(link.id);
                 }
                 if (hasMember) linkMemberships.push(link.id);
                 if (!link.deletedAt && !link.detachedAt) losingLiveTarget = true;
             }
-            if (machineFields.length || (!environment.deletedAt && losingLiveTarget)) {
-                const changes = machineChanges.get(parsed.data) ?? [];
-                changes.push({ environment, fields: machineFields });
-                machineChanges.set(parsed.data, changes);
-                if (!environment.deletedAt) changedTeamSourceIds.add(source.id);
-            }
-            for (const { children, retired } of [
-                { children: environment.targetLinks, retired: retiredLinks },
-                { children: environment.domains, retired: retiredDomains },
-            ]) {
-                for (const child of children) {
-                    if (losesContent(child.contentArtifactId)) {
-                        if (!child.deletedAt) return refused('source_sharing', scope);
-                        retired.push(child.id);
-                    }
-                    if (!teamContinues && child.createdByAccountId === accountId
-                        && !environment.deletedAt && !child.deletedAt) return refused('source_sharing', scope);
+            for (const domain of environment.domains) {
+                if (losesContent(domain.contentArtifactId, domain.contentBodyVersion)) {
+                    if (!domain.deletedAt && !teamContinues) return refused('source_sharing', scope);
+                    retiredDomains.push(domain.id);
+                    if (!domain.deletedAt && !environmentRemoved) endingDomains.push(domain.id);
+                    losesDeploymentContent = true;
                 }
+                if (!teamContinues && domain.createdByAccountId === accountId
+                    && !environment.deletedAt && !domain.deletedAt) return refused('source_sharing', scope);
+            }
+            if (teamContinues && losesDeploymentContent) {
+                const affected = teamContentLoss.get(parsed.data) ?? [];
+                affected.push({ environment, environmentRemoved });
+                teamContentLoss.set(parsed.data, affected);
+            }
+            const losesComputer = Boolean(machineFields.length || (!environment.deletedAt && losingLiveTarget));
+            if (losesComputer || (teamContinues && losesDeploymentContent && !environment.deletedAt)) {
+                const changes = environmentChanges.get(parsed.data) ?? [];
+                changes.push({ environment, fields: machineFields, losesComputer, environmentRemoved });
+                environmentChanges.set(parsed.data, changes);
+                if (!environment.deletedAt) changedTeamSourceIds.add(source.id);
             }
             if (!teamContinues && environment.deployments.some(receipt => busy.includes(receipt.state) && environment.targetLinks.some(link =>
                 link.id === receipt.targetLinkId && link.createdByAccountId === accountId))) {
@@ -306,13 +335,8 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
 
     }
 
-    // Hand-over for encrypted content continues to use the existing refusal.
-    const continuingAudiences = await resolveProjectSourceAudiencesInTx(tx, continuingTeamContentSources);
-    const sharedTeamContent = continuingTeamContentSources.find((_, index) =>
-        continuingAudiences[index].some(id => id !== accountId));
-    if (sharedTeamContent) return refused('source_sharing', { projectSourceId: sharedTeamContent.id });
-    const preparedTransfers = await preparePlainArtifactTeamTransfersInTx(tx, accountId, transfers);
-    if (!preparedTransfers.ok) return refused('source_sharing', { artifactId: preparedTransfers.artifactId });
+    const preparedTransfers = await preparePlainArtifactTeamTransfersInTx(tx, accountId, custody.plain);
+    if (!preparedTransfers.ok) return refused('graph_dependencies', { artifactId: preparedTransfers.artifactId });
 
     const environmentIds = environments.map(row => row.id);
     const environmentSet = new Set(environmentIds);
@@ -377,9 +401,6 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
                 projectName: projectNames.get(row.projectSourceId) ?? '',
                 environmentContent, targetContent: deploymentContentReference(link) });
         }
-        if (row.automations.some(automation => automation.accountId !== accountId && !automation.deletedAt)) {
-            return refuseGraph('foreign_automation', scope);
-        }
     }
     const retiredPreviews = new Set<string>();
     const retiredCompanions = new Set<string>();
@@ -436,31 +457,95 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     const retiringEnvironmentControllerIds = [...new Set([
         ...environments.flatMap(({ deletedAt, controllerMachineId }) =>
             deletedAt === null && controllerMachineId ? [controllerMachineId] : []),
-        ...[...machineChanges.values()].flatMap(changes => changes.flatMap(({ environment, fields }) =>
+        ...[...environmentChanges.values()].flatMap(changes => changes.flatMap(({ environment, fields }) =>
             !environment.deletedAt && fields.includes('controllerMachineId') && environment.controllerMachineId
                 ? [environment.controllerMachineId] : [])),
     ])];
     const admitted = { status: 'ok' as const, retiringEnvironmentControllerIds, remainingDeployments: remaining, retiringSetups, retiringDefaults,
-        applyPlainArtifactTransfers: preparedTransfers.apply, changedTeamSourceIds: [...changedTeamSourceIds],
+        changedTeamSourceIds: [...changedTeamSourceIds],
+        transferringArtifactIds: [...custody.plain.keys(), ...custody.encrypted.keys()],
         retiringEnvironments: environments.map(({ id, projectSourceId, telemetryEventsEnabled, telemetryMachineId }) =>
             ({ id, projectSourceId, telemetryEventsEnabled, telemetryMachineId })) };
     if (input.preflight && !input.previewSharedEnvironments) return admitted;
     if (input.preflight && input.previewSharedEnvironments) {
         const namedSources = input.previewTeamComputerLoss
-            ? [...machineChanges].filter(([, changes]) => changes.some(({ environment }) => !environment.deletedAt)) : [];
+            ? [...environmentChanges].filter(([, changes]) => changes.some(({ environment, losesComputer }) => losesComputer && !environment.deletedAt)) : [];
         const audiences = await resolveProjectSourceAudiencesInTx(tx, namedSources.map(([source]) => source));
         const teamEnvironmentsLosingOwnComputer = namedSources.flatMap(([source, changes], index) => {
             const canRead = audiences[index].includes(accountId);
-            return changes.flatMap(({ environment }) => environment.deletedAt ? [] : [{
+            return changes.flatMap(({ environment, losesComputer }) => !losesComputer || environment.deletedAt ? [] : [{
                 environmentId: environment.id, projectName: canRead ? source.name : '',
                 environmentContent: canRead ? deploymentContentReference(environment) : null,
             }]);
         });
+        const contentSources = input.previewTeamContentLoss ? [...teamContentLoss] : [];
+        const contentAudiences = await resolveProjectSourceAudiencesInTx(tx, contentSources.map(([source]) => source));
+        const teamEnvironmentsLosingContent = contentSources.flatMap(([source, affected], index) => {
+            const canRead = contentAudiences[index].includes(accountId);
+            return affected.map(({ environment, environmentRemoved }) => ({
+                ...(environmentRemoved ? { environmentRemoved: true as const } : {}),
+                environmentId: environment.id, projectName: canRead ? source.name : '',
+                environmentContent: canRead ? deploymentContentReference(environment) : null,
+            }));
+        });
         return { ...admitted, ...(input.previewTeamComputerLoss ? { teamEnvironmentsLosingOwnComputer } : {}),
+            ...(input.previewTeamContentLoss ? { teamEnvironmentsLosingContent } : {}),
             sharedEnvironments: await describeErasedSharedEnvironmentsInTx(tx, accountId, sharedSources, input.previewSharedEnvironments) };
     }
-    const retiredRowsWhere = (ids: string[]) => ({ id: { in: ids }, deletedAt: { not: null } });
+    await input.deleteErasedBlobRows?.(admitted.transferringArtifactIds);
     await preparedTransfers.apply();
+    for (const [id, { teamId, provenanceKey, bodyVersion, promoteInlineHead }] of custody.encrypted) {
+        const inlineHead = promoteInlineHead ? await tx.artifactRevision.findFirstOrThrow({
+            where: { artifactId: id, blobId: null }, orderBy: { bodyVersion: 'desc' },
+            select: { bodyVersion: true, body: true, provenance: true },
+        }) : null;
+        await eraseArtifactBlobRevisionsForTeamTransferInTx(tx, id, inlineHead?.bodyVersion ?? bodyVersion);
+        await tx.artifact.update({ where: { id, accountId }, data: {
+            accountId: null, ownerTeamId: teamId, teamEncryptionMode: 'e2ee',
+            dataEncryptionKey: new Uint8Array(), provenanceDataEncryptionKey: provenanceKey,
+            ...(inlineHead ? { ...inlineHead, currentBlobId: null, lastUpdateOperation: null } : {}),
+        } });
+    }
+    for (const refs of portableQueryChunks({ values: lostReceiptVersions, bindingsPerValue: 3 })) {
+        await tx.deployment.updateMany({ where: { OR: [...refs] }, data: { contentArtifactId: null } });
+    }
+    const liveSources = [...environmentChanges].filter(([, changes]) => changes.some(({ environment }) => !environment.deletedAt));
+    const audiences = await resolveProjectSourceAudiencesInTx(tx, liveSources.map(([source]) => source));
+    const audienceBySource = new Map(liveSources.map(([source], index) => [source, audiences[index]]));
+    const publications = [];
+    const endingEnvironments = liveSources.flatMap(([, changes]) => changes.flatMap(change =>
+        change.environmentRemoved ? [change.environment.id] : []));
+    await lockDeploymentEnvironmentsInTx(tx, endingEnvironments);
+    const now = endingLinks.length || endingDomains.length || endingEnvironments.length
+        ? await readTransactionDatabaseTime(tx) : null;
+    if (now) {
+        await forIds(endingLinks, ids => retireDeploymentTargetLinksInTx(tx, { id: { in: ids } }, now, true), 4);
+        await forIds(endingDomains, ids => retireDeploymentDomainsInTx(tx, { id: { in: ids } }, now), 4);
+    }
+    for (const [source, changes] of environmentChanges) {
+        const accountIds = (audienceBySource.get(source) ?? []).filter(id => id !== accountId);
+        for (const { environment, fields, environmentRemoved } of changes) {
+            let revision = environment.revision;
+            if (environmentRemoved && now) {
+                const result = await removeAdmittedDeploymentEnvironmentInTx(tx, { environment, source, now,
+                    knownAccountIds: accountIds, detachKeepRunning: true, retireDomains: true });
+                if (typeof result !== 'number') throw new Error(result.error);
+                revision = result;
+                if (!fields.length) continue;
+            }
+            const changed = await tx.deploymentEnvironment.updateMany({ where: { id: environment.id, revision }, data: {
+                ...Object.fromEntries(fields.map(field => [field, null])),
+                ...(fields.includes('telemetryMachineId') ? { telemetryTokenHash: null, telemetryEventsEnabled: false,
+                    analyticsPublicKeyHash: null, ...clearedDeploymentTelemetryPendingAssignment } : {}),
+                ...(!environment.deletedAt && !environmentRemoved ? { revision: { increment: 1 } } : {}),
+            } });
+            if (changed.count !== 1) throw new TransactionReplayRequiredError('deployment-environment-revision-changed');
+            if (!environment.deletedAt && !environmentRemoved) publications.push({ projectSourceId: source.id, environmentId: environment.id,
+                revision: environment.revision + 1, activityChanged: true,
+                accountIds });
+        }
+    }
+    await publishDeploymentChangesBatchInTx(tx, publications);
     await forIds(linkPlacements, ids => tx.deploymentTargetLink.updateMany({
         where: { id: { in: ids }, machine: { is: { accountId } } },
         data: { machineId: null, installationId: null },
@@ -475,28 +560,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     await forIds(linkMemberships, ids => tx.deploymentTargetLink.updateMany({
         where: { id: { in: ids }, deletedAt: null }, data: { revision: { increment: 1 } },
     }));
-    const liveSources = [...machineChanges].filter(([, changes]) => changes.some(({ environment }) => !environment.deletedAt));
-    const audiences = await resolveProjectSourceAudiencesInTx(tx, liveSources.map(([source]) => source));
-    const audienceBySource = new Map(liveSources.map(([source], index) => [source, audiences[index]]));
-    const publications = [];
-    for (const [source, changes] of machineChanges) {
-        for (const { environment, fields } of changes) {
-            const changed = await tx.deploymentEnvironment.updateMany({ where: { id: environment.id, revision: environment.revision }, data: {
-                ...Object.fromEntries(fields.map(field => [field, null])),
-                ...(fields.includes('telemetryMachineId') ? { telemetryTokenHash: null, telemetryEventsEnabled: false,
-                    analyticsPublicKeyHash: null, ...clearedDeploymentTelemetryPendingAssignment } : {}),
-                ...(!environment.deletedAt ? { revision: { increment: 1 } } : {}),
-            } });
-            if (changed.count !== 1) throw new TransactionReplayRequiredError('deployment-environment-revision-changed');
-            if (!environment.deletedAt) publications.push({ projectSourceId: source.id, environmentId: environment.id,
-                revision: environment.revision + 1, activityChanged: true,
-                accountIds: (audienceBySource.get(source) ?? []).filter(id => id !== accountId) });
-        }
-    }
-    await publishDeploymentChangesBatchInTx(tx, publications);
-    const retiredContentWhere = (ids: string[]) => ({
-        ...retiredRowsWhere(ids), contentArtifact: { is: { accountId } },
-    });
+    const retiredContentWhere = (ids: string[]) => ({ id: { in: ids } });
     await forIds(retiredEnvironmentContent, ids => tx.deploymentEnvironment.updateMany({
         where: retiredContentWhere(ids), data: { contentArtifactId: null },
     }), 1);

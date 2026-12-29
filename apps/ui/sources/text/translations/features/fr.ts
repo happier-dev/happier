@@ -8972,6 +8972,11 @@ const fr: typeof en = {
     erasureSharedDetailsUnavailable: "Impossible de vérifier tous les environnements partagés. Tu peux quand même supprimer ton compte.",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
         ? `L’environnement d’équipe « ${name} » perdra sa connexion à ton ordinateur.` : "Un environnement d’équipe perdra sa connexion à ton ordinateur.",
+    erasureTeamEnvironmentContentLoss: ({ name }: { name: string }) => name
+        ? `${name} perdra une partie de son contenu de déploiement lorsque vous supprimerez votre compte.` : "Un environnement de l’équipe perdra une partie de son contenu de déploiement lorsque vous supprimerez votre compte.",
+    erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
+        `${name || "Un environnement de l’équipe"} sera retiré de l’équipe, car personne d’autre ne peut ouvrir ses paramètres. Ce qui y tourne reste sur son ordinateur ou sa plateforme.`,
+    erasureTeamEnvironmentContentLossHelp: "Pour conserver ce contenu, revenez en arrière et partagez-le avec une personne qui peut gérer la source du projet. Si vous continuez, le contenu que l’équipe ne peut toujours pas ouvrir sera supprimé.",
     erasureReviewUnavailableTitle: "Impossible de vérifier ce qui sera supprimé",
     erasureReviewUnavailable: "Impossible de vérifier quels environnements partagés seraient supprimés. Réessaie.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} tourne sur ${platform}.`,

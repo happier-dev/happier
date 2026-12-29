@@ -8834,6 +8834,11 @@ const es: typeof en = {
     erasureSharedDetailsUnavailable: "No se pudieron comprobar todos los entornos compartidos. Aún puedes eliminar tu cuenta.",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
         ? `El entorno del equipo «${name}» perderá la conexión con tu ordenador.` : "Un entorno de equipo perderá la conexión con tu ordenador.",
+    erasureTeamEnvironmentContentLoss: ({ name }: { name: string }) => name
+        ? `${name} perderá parte del contenido de despliegue cuando elimines tu cuenta.` : "Un entorno del equipo perderá parte del contenido de despliegue cuando elimines tu cuenta.",
+    erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
+        `${name || "Un entorno del equipo"} se quitará del equipo porque nadie más puede abrir su configuración. Lo que ejecuta seguirá en su equipo o plataforma.`,
+    erasureTeamEnvironmentContentLossHelp: "Para conservar el contenido, vuelve atrás y compártelo con alguien que pueda gestionar la fuente del proyecto. Si continúas, se eliminará el contenido que el equipo aún no pueda abrir.",
     erasureReviewUnavailableTitle: "No se pudo comprobar qué se eliminará",
     erasureReviewUnavailable: "No se pudo comprobar qué entornos compartidos se eliminarían. Inténtalo de nuevo.",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} se ejecuta en ${platform}.`,

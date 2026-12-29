@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema } from "@happier-dev/protocol/auth/accountErasure";
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
     AccountErasurePreviewResponseV1Schema } from "@happier-dev/protocol/auth/accountErasureReview";
-import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from "@happier-dev/protocol/artifacts/deploymentArtifactKindsV1";
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from "@happier-dev/protocol/artifacts/deploymentArtifactKindsV1";
 
 import { auth } from "@/app/auth/auth";
 import type { Socket } from "socket.io";
@@ -480,6 +480,42 @@ describe("registerAccountErasureRoute", () => {
                 ],
             });
         });
+    });
+
+    it("returns named Team content loss in the opted-in deletion review", async () => {
+        const departing = await createAccount("content-owner");
+        const survivor = await createAccount("team-content-owner");
+        const team = await db.team.create({ data: { name: "Team", memberships: { create: [
+            { accountId: survivor.id, role: "owner" }, { accountId: departing.id, role: "admin" },
+        ] } } });
+        const source = await db.projectSource.create({ data: {
+            createdByAccountId: survivor.id, name: "Documentation", audience: [], attachments: [],
+            owner: { kind: "team", teamId: team.id },
+        } });
+        const artifact = await db.artifact.create({ data: { id: "team-environment-content", accountId: departing.id,
+            kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            header: new Uint8Array([1]), body: new Uint8Array([2]), dataEncryptionKey: new Uint8Array([3]),
+            headerVersion: 1, bodyVersion: 1 } });
+        const environmentContent = { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: source.id, createdByAccountId: survivor.id,
+            protection: "production", purpose: "standard", deployerMode: "members", ...environmentContent,
+        } });
+        await withAuthenticatedTestApp(app => registerAccountErasureRoute(app), async app => {
+            const preview = async (version: string) => {
+                const response = await app.inject({ method: "GET",
+                    url: `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?detail=shared-environments-v1${version}`,
+                    headers: { "x-test-user-id": departing.id } });
+                expect(response.statusCode, response.body).toBe(200);
+                return AccountErasurePreviewResponseV1Schema.parse(response.json());
+            };
+            expect(await preview("")).not.toHaveProperty("teamEnvironmentsLosingContent");
+            expect(await preview("&teamContentLoss=v1")).toMatchObject({
+                erasureBlocked: false,
+                teamEnvironmentsLosingContent: [{ environmentId: environment.id, projectName: source.name, environmentContent, environmentRemoved: true }],
+            });
+        });
+        expect(await db.artifact.findUnique({ where: { id: artifact.id } })).not.toBeNull();
     });
 
     it("rejects malformed confirmation before deleting the Account or disconnecting sockets", async () => {

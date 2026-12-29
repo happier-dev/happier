@@ -190,6 +190,13 @@ details; this list is the overview.
   and exact grant subject.
   For grants saved by earlier 0.3 development builds, save the Variables again from a
   device that can read their sources.
+- **A Team can keep shared deployment content when its author deletes their Account.** A remaining
+  Team member who can manage the Project Source needs an envelope for their current key. Readers
+  open the content with their own copy. The Delete account review names Environments that will be
+  removed because their settings or selected runtime settings are unreadable. It also names
+  Environments that will lose other deployment details. You can go back and share access before
+  confirming. What is running stays on its computer or platform. The Team can enable its own
+  automatic Deploy and choose replacements for private connections.
 - **When a saved Workflow starts is the Home's word.** An Action or Workflow that starts by itself
   still needs content your Account made.
 - **An AI account used through its owner's computer** is reached on the computer the Home names.

@@ -103,19 +103,29 @@ controller, build, edge and telemetry assignments. Another operator can
 reassign the work to an available computer. Removing the assignment sends no
 stop or teardown command.
 
-Erasure transfers plain Artifacts for those Environments, Targets, Domains and
+Erasure transfers Artifacts for those Environments, Targets, Domains and
 settled Receipts, along with attached setup and current deployment defaults,
-to the Team. The transfer keeps the same Artifact IDs, versions, revision
-history and surviving access grants. Encrypted Artifacts still use the
-existing erasure rules. If continuing work needs one of those Artifacts, a
-Team admin must replace it or otherwise release the dependency before erasure.
-Retired history can remain readable with a reference to private details
-removed. A plain Artifact with an external object in its current content or
-retained revisions can also block erasure.
+to the Team. Encrypted content passes when a continuing member who can manage
+the Source has a recipient envelope for their current key. Readers receive
+their own envelopes. If several Teams qualify, the Team of the lowest Source
+ID takes ownership and the other grants stay. Inline versions keep their IDs.
+Unused Account-private blob revisions go with the Account. A referenced blob
+or encrypted revision without a qualified reader is listed against the affected
+Environment in the deletion review. The person can use the existing sharing
+flow or confirm erasure and let those revisions go. If the Environment's
+settings or selected runtime target settings are lost, the Environment and
+its links and Domains retire. Readable history stays, and Happier leaves what
+is running on the computer or platform. If only a Domain or another target
+link loses its content, that item retires. A Receipt without its content keeps
+its history entry. The Team can replace missing private connections and
+secrets. The departing person's
+scheduled Deploys and permissions retire with the Account, and members can
+enable their own Deploys. A colleague's Automation attached to an erased
+Environment stays with them and loses its binding.
 
 Queued or running work that depends on the departing Account still blocks
-erasure. The purge also refuses when an independently owned record would lose
-an active Automation binding or a required graph reference. The HTTP 409
+erasure. Independently owned records can require graph closure before the
+Account's graph is erased. The HTTP 409
 response `account_erasure_deployment_cleanup_required`
 carries a typed blocker and an owned deployment, Environment, target, Source or
 Artifact reference when available. The public Action result carries the blocker

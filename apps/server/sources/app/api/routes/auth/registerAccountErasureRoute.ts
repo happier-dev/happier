@@ -1,6 +1,6 @@
 import { homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
 import { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema, AccountErasureRequestV1Schema, AccountErasureResponseV1Schema } from '@happier-dev/protocol/auth/accountErasure';
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1,
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1,
     AccountErasurePreviewQueryV1Schema, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { accountErasureFailureResponse, deleteAccountForErasure, readAccountErasureBlockingPreconditionInTx, readManualAccountManagedResourceDependenciesInTx } from "@/app/plugins/data/accountDataErase";
 import { isNonMachinePresentUserSignIn, requireNonMachinePresentUserSignIn, requirePresentUser } from "@/app/api/utils/requirePresentUser";
@@ -27,10 +27,11 @@ export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetch
         async (request, reply) => {
             const details = request.query.detail === ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1;
             const includeTeamComputerLoss = request.query.teamComputerLoss === ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1;
+            const includeTeamContentLoss = request.query.teamContentLoss === ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1;
             const [storeCancellations, review] = await Promise.all([
                 readStoreCancellations(request, request.userId),
                 inTx(async tx => {
-                    const precondition = await readAccountErasureBlockingPreconditionInTx(tx, request.userId, 'read', details ? 'details' : 'counts', includeTeamComputerLoss);
+                    const precondition = await readAccountErasureBlockingPreconditionInTx(tx, request.userId, 'read', details ? 'details' : 'counts', includeTeamComputerLoss, includeTeamContentLoss);
                     return {
                         sharedEnvironments: precondition.status === 'ok' ? precondition.sharedEnvironments ?? [] : [],
                         ...(details ? { sharedEnvironmentsUnavailable: precondition.status === 'rejected' } : {}),
@@ -39,6 +40,8 @@ export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetch
                         erasureBlocked: !isNonMachinePresentUserSignIn(request) || precondition.status === 'rejected',
                         ...(precondition.status === 'ok' && precondition.remainingDeployments.length
                             ? { remainingDeployments: [...precondition.remainingDeployments] } : {}),
+                        ...(includeTeamContentLoss && precondition.status === 'ok' && precondition.teamEnvironmentsLosingContent?.length
+                            ? { teamEnvironmentsLosingContent: precondition.teamEnvironmentsLosingContent } : {}),
                         ...(includeTeamComputerLoss && precondition.status === 'ok' && precondition.teamEnvironmentsLosingOwnComputer?.length
                             ? { teamEnvironmentsLosingOwnComputer: precondition.teamEnvironmentsLosingOwnComputer } : {}) };
                 }),

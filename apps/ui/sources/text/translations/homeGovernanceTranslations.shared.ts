@@ -215,6 +215,12 @@ export const en = {
     erasureSharedDetailsUnavailable: "Could not check every shared Environment. You can still delete your account.",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
         ? `The Team Environment ${name} will lose its connection to your computer.` : "A Team Environment will lose its connection to your computer.",
+    erasureTeamEnvironmentContentLoss: ({ name }: { name: string }) => name
+        ? `${name} will lose some deployment content when you delete your account.`
+        : 'A Team Environment will lose some deployment content when you delete your account.',
+    erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
+        `${name || "A Team Environment"} will be removed from the Team, because nobody else can open its settings. What it runs stays on its computer or platform.`,
+    erasureTeamEnvironmentContentLossHelp: 'To keep content the Team can use, go back and share access with a member who can manage the Project Source. Content the Team still cannot open is deleted if you continue.',
     erasureReviewUnavailableTitle: 'Could not check what will be deleted',
     erasureReviewUnavailable: 'Could not check which shared Environments would be deleted. Try again.',
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} runs on ${platform}.`,

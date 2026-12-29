@@ -5,6 +5,7 @@ import { eraseDiscussionAccessGrantsForAccountInTx } from '@/app/discussions/acc
 import { applyMachineAccessImpactsInTx, captureMachineAccessImpactsInTx } from '@/app/machines/machineAccessEffects';
 import { eraseSessionAccessGrantsForAccountInTx } from '@/app/session/access/sessionAccessGrantService';
 import { withdrawRetiredAccountSessionSharingInTx } from '@/app/session/delete/deleteOwnedSession';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 
 /**
@@ -18,6 +19,7 @@ export async function withdrawErasedAccountAccessInTx(tx: Tx, input: Readonly<{
     accountId: string;
     machineIds: readonly string[];
     machineAccountIds: readonly string[];
+    transferringArtifactIds?: readonly string[];
 }>): Promise<void> {
     const { accountId } = input;
     const machineAccessImpacts = await captureMachineAccessImpactsInTx(tx, {
@@ -35,7 +37,17 @@ export async function withdrawErasedAccountAccessInTx(tx: Tx, input: Readonly<{
     await tx.publicSessionShare.deleteMany({ where: { artifact: { accountId } } });
     await tx.artifactSignedInLink.deleteMany({ where: { createdByUserId: accountId } });
     await tx.artifactSignedInLink.deleteMany({ where: { artifact: { accountId } } });
-    await tx.artifactGrant.deleteMany({ where: { artifact: { accountId } } });
+    const transferring = new Set(input.transferringArtifactIds);
+    const owned = { artifact: { accountId } };
+    if (transferring.size === 0) {
+        await tx.artifactGrant.deleteMany({ where: owned });
+    } else {
+        const grants = await tx.artifactGrant.findMany({ where: owned, select: { id: true, artifactId: true } });
+        const idsToWithdraw = grants.flatMap(grant => transferring.has(grant.artifactId) ? [] : [grant.id]);
+        for (const ids of portableQueryChunks({ values: idsToWithdraw, bindingsPerValue: 1 })) {
+            await tx.artifactGrant.deleteMany({ where: { id: { in: [...ids] } } });
+        }
+    }
     // A document kept in someone else's shared folder is open to that folder's readers.
     await tx.artifact.updateMany({ where: { accountId, sharedFolderId: { not: null } }, data: { sharedFolderId: null } });
     await tx.artifactSharedFolderGrant.deleteMany({ where: { folder: { accountId } } });

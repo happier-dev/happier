@@ -8857,6 +8857,11 @@ const zhHant: typeof en = {
     erasureSharedDetailsUnavailable: "無法檢查所有共用環境。你仍然可以刪除帳號。",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
         ? `團隊環境「${name}」將中斷與你的電腦的連線。` : "有一個團隊環境將中斷與你的電腦的連線。",
+    erasureTeamEnvironmentContentLoss: ({ name }: { name: string }) => name
+        ? `刪除帳戶後，${name} 將失去部分部署內容。` : "刪除帳戶後，一個團隊環境將失去部分部署內容。",
+    erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
+        `${name || "一個團隊環境"}將從團隊中移除，因為其他人都無法開啟其設定。它執行的內容會留在原有的電腦或平台上。`,
+    erasureTeamEnvironmentContentLossHelp: "若要保留這些內容，請返回並與可管理專案來源的成員分享存取權限。如果繼續，團隊仍無法開啟的內容將會刪除。",
     erasureReviewUnavailableTitle: "無法檢查將刪除的內容",
     erasureReviewUnavailable: "無法檢查將刪除哪些共用環境。請再試一次。",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} 在 ${platform} 上執行。`,

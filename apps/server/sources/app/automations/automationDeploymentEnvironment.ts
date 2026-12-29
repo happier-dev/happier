@@ -23,18 +23,14 @@ import { markSharedWorkflowTriggerSummariesChangedInTx, publishAutomationMutatio
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { getWorkflowPublicationAudienceInTx, type WorkflowPublicationAudience } from '@/app/workflows/workflowPublicationAudience';
 
-/** Erasure removes the Environment from its own Automations, from already
- * deleted foreign Automations, and from surviving Accounts' stored Automation
- * change hints (preserving the coarse invalidation row). Foreign Automation
- * history stays with its owner.
- */
+/** Withdraw attached Automations and remove their Environment references from stored hints. */
 export async function clearErasedAccountDeploymentEnvironmentReferencesInTx(tx: Tx, input: Readonly<{
     accountId: string; environmentIds: readonly string[];
 }>): Promise<void> {
     if (input.environmentIds.length === 0) return;
-    for (const ids of portableQueryChunks({ values: input.environmentIds, bindingsPerValue: 1, fixedBindings: 4 })) {
-        await tx.automation.updateMany({ where: { deploymentEnvironmentId: { in: [...ids] },
-            OR: [{ accountId: input.accountId }, { deletedAt: { not: null } }] },
+    for (const id of input.environmentIds) await disableDeploymentEnvironmentAutomationsInTx(tx, id);
+    for (const ids of portableQueryChunks({ values: input.environmentIds, bindingsPerValue: 1 })) {
+        await tx.automation.updateMany({ where: { deploymentEnvironmentId: { in: [...ids] } },
             data: { deploymentEnvironmentId: null, deploymentPreviewRole: null } });
     }
     const erasedEnvironmentIds = [...new Set(input.environmentIds)];

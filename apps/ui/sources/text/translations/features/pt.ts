@@ -8933,6 +8933,11 @@ const pt: typeof en = {
     erasureSharedDetailsUnavailable: "Não foi possível verificar todos os ambientes compartilhados. Você ainda pode excluir sua conta.",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
         ? `O ambiente da equipe “${name}” perderá a conexão com seu computador.` : "Um ambiente de equipe perderá a conexão com seu computador.",
+    erasureTeamEnvironmentContentLoss: ({ name }: { name: string }) => name
+        ? `${name} perderá parte do conteúdo de implantação quando você excluir sua conta.` : "Um ambiente da equipe perderá parte do conteúdo de implantação quando você excluir sua conta.",
+    erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
+        `${name || "Um ambiente da equipe"} será removido da equipe porque ninguém mais consegue abrir suas configurações. O que ele executa permanece no computador ou na plataforma.`,
+    erasureTeamEnvironmentContentLossHelp: "Para manter o conteúdo, volte e compartilhe o acesso com alguém que possa gerenciar a fonte do projeto. Se continuar, o conteúdo que a equipe ainda não conseguir abrir será excluído.",
     erasureReviewUnavailableTitle: "Não foi possível verificar o que será excluído",
     erasureReviewUnavailable: "Não foi possível verificar quais ambientes compartilhados seriam excluídos. Tente novamente.",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} roda em ${platform}.`,

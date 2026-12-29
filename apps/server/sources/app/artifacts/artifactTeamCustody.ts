@@ -5,7 +5,10 @@ import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
 import { resolveTeamMembershipCapabilities } from '@/app/teams/memberships/capabilities';
-import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
+import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
+import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
+import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
+import { artifactRecipientEnvelopeSuite, isPlainArtifactDataKeyBytes } from './artifactStoredContent';
 import type { TeamRole } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -92,7 +95,7 @@ export async function readTeamArtifactCustodyLossInTx(tx: Tx, input: CustodyTran
         values: affectedIds, bindingsPerValue: 1,
     }).map(ids => tx.artifact.findMany({
         where: { id: { in: [...ids] } },
-        select: { id: true, kind: true, ownerTeamId: true, provenanceDataEncryptionKey: true,
+        select: { id: true, kind: true, ownerTeamId: true, dataEncryptionKey: true, provenanceDataEncryptionKey: true,
             keyEnvelopes: { select: { recipientAccountId: true, recipientContentPublicKeyFingerprint: true,
                 encryptedDataKey: true, encryptedProvenanceDataKey: true } } },
     })))).flat();
@@ -101,6 +104,7 @@ export async function readTeamArtifactCustodyLossInTx(tx: Tx, input: CustodyTran
         if (!artifact.ownerTeamId) continue;
         const teamManagers = managers.get(artifact.ownerTeamId);
         const departingAccounts = departingByTeam.get(artifact.ownerTeamId);
+        const suite = artifactRecipientEnvelopeSuite(true, artifact.dataEncryptionKey);
         let departingWrap = false;
         let survivingWrap = false;
         for (const wrap of artifact.keyEnvelopes) {
@@ -108,11 +112,11 @@ export async function readTeamArtifactCustodyLossInTx(tx: Tx, input: CustodyTran
             const recipient = current.get(wrap.recipientAccountId);
             if (!account || !recipient) continue;
             const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-            if (!projectResourceRecipientEnvelope(account, wrap, readiness, recipient, 'other')) continue;
+            if (!projectResourceRecipientEnvelope(account, wrap, readiness, recipient, suite)) continue;
             if (artifact.provenanceDataEncryptionKey !== null && (!wrap.encryptedProvenanceDataKey
                 || !projectResourceRecipientEnvelope(account, {
                     ...wrap, encryptedDataKey: wrap.encryptedProvenanceDataKey,
-                }, readiness, recipient, 'other'))) continue;
+                }, readiness, recipient, suite))) continue;
             if (departingAccounts?.has(wrap.recipientAccountId)) departingWrap = true;
             else survivingWrap = true;
             if (survivingWrap) break;
@@ -143,4 +147,85 @@ export async function withdrawAccountTeamArtifactRecipientsInTx(tx: Tx, accountI
     const refusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence: 'account-mutation' });
     if (refusal) throw new TeamArtifactKeyHandoffRequiredError(refusal.items);
     await tx.artifactKeyEnvelope.deleteMany({ where: { recipientAccountId: accountId, artifact: { ownerTeamId: { not: null } } } });
+}
+
+
+/** Account-owned content enters Team custody only along Sources that already use it. */
+export async function planAccountDeploymentArtifactCustodyInTx(tx: Tx, accountId: string,
+    sources: ReadonlyMap<string, { teamId: string; references: readonly ProjectSourceContentReference[] }>,
+) {
+    const artifactIds = [...new Set([...sources.values()].flatMap(source => source.references.map(ref => ref.contentArtifactId)))];
+    const rows = (await Promise.all(portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 1 }).map(ids =>
+        tx.artifact.findMany({ where: { accountId, id: { in: [...ids] }, deletedAt: null },
+            select: { id: true, kind: true, bodyVersion: true, currentBlobId: true, dataEncryptionKey: true,
+                provenanceDataEncryptionKey: true, revisions: { select: { bodyVersion: true, blobId: true } },
+                keyEnvelopes: { where: { recipientAccountId: { not: accountId } }, select: { recipientAccountId: true,
+                    recipientContentPublicKeyFingerprint: true, encryptedDataKey: true, encryptedProvenanceDataKey: true,
+                    recipient: { select: RECIPIENT_READINESS_SELECT } } } },
+        } as const),
+    ))).flat();
+    const artifacts = new Map(rows.map(row => [row.id, row]));
+    const users = [...new Set(rows.flatMap(row => row.keyEnvelopes.map(wrap => wrap.recipientAccountId)))];
+    const current = await readCurrentAccountResourceRecipientsInTx(tx, users);
+    const teamIds = [...new Set([...sources.values()].map(({ teamId }) => teamId))];
+    const teamsByAccount = new Map<string, Set<string>>();
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const memberships = await tx.teamMembership.findMany({ where: { teamId: { in: [...ids] },
+            accountId: { not: accountId }, status: 'active', account: { status: 'active' } },
+            select: { accountId: true, teamId: true } });
+        for (const member of memberships) {
+            const teams = teamsByAccount.get(member.accountId) ?? new Set<string>();
+            teams.add(member.teamId);
+            teamsByAccount.set(member.accountId, teams);
+        }
+    }
+    const manageableSources = new Map<string, Set<string>>();
+    for (const user of users) {
+        const teams = teamsByAccount.get(user);
+        if (!teams) continue;
+        const ids = [...sources].flatMap(([id, source]) => teams.has(source.teamId) ? [id] : []);
+        if (!ids.length) continue;
+        const admitted = await resolveProjectSourcesAccessInTx(tx, user, ids, {}, { includeDeleted: true });
+        manageableSources.set(user, new Set([...admitted].flatMap(([id, access]) => access.ok && access.canManage ? [id] : [])));
+    }
+
+    const plain = new Map<string, string>();
+    const encrypted = new Map<string, { teamId: string; provenanceKey: Uint8Array<ArrayBuffer> | null;
+        bodyVersion: number; promoteInlineHead: boolean }>();
+    const revisions = new Map<string, Set<number>>();
+    const usedInline = (artifact: typeof rows[number], version: number) => version === artifact.bodyVersion
+        ? artifact.currentBlobId === null
+        : artifact.revisions.some(revision => revision.bodyVersion === version && revision.blobId === null);
+    // Source ids are opaque ASCII identifiers. Use the same ordering on every database.
+    for (const sourceId of [...sources.keys()].sort()) {
+        const { teamId, references } = sources.get(sourceId)!;
+        for (const ref of references) {
+            const row = artifacts.get(ref.contentArtifactId);
+            if (!row || row.kind !== ref.expectedStoredKind || !usedInline(row, ref.contentBodyVersion)) continue;
+            if (!plain.has(row.id) && !encrypted.has(row.id)) {
+                if (isPlainArtifactDataKeyBytes(row.dataEncryptionKey)) {
+                    plain.set(row.id, teamId);
+                } else {
+                    const holder = row.keyEnvelopes.find(wrap => {
+                        if (!manageableSources.get(wrap.recipientAccountId)?.has(sourceId)) return false;
+                        const recipient = current.get(wrap.recipientAccountId);
+                        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(wrap.recipient);
+                        if (!projectCurrentResourceRecipientEnvelope(wrap.recipient, wrap, readiness, recipient, true)) return false;
+                        return row.provenanceDataEncryptionKey === null || (wrap.encryptedProvenanceDataKey !== null
+                            && projectCurrentResourceRecipientEnvelope(wrap.recipient,
+                                { ...wrap, encryptedDataKey: wrap.encryptedProvenanceDataKey }, readiness, recipient, true) !== null);
+                    });
+                    if (!holder) continue;
+                    encrypted.set(row.id, { teamId, provenanceKey: holder.encryptedProvenanceDataKey
+                        ? new Uint8Array(holder.encryptedProvenanceDataKey) : null, bodyVersion: row.bodyVersion,
+                        promoteInlineHead: row.currentBlobId !== null });
+                }
+            }
+            revisions.set(row.id, new Set([
+                ...(row.currentBlobId === null ? [row.bodyVersion] : []),
+                ...row.revisions.flatMap(revision => revision.blobId === null ? [revision.bodyVersion] : []),
+            ]));
+        }
+    }
+    return { plain, encrypted, revisions };
 }

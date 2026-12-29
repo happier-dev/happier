@@ -2873,7 +2873,9 @@ The development whole-Account erasure integration checks initial authority and o
 before it uses the existing disable/revoke, idempotent object deletion, and then row
 deletion in committed steps. Retirement itself ends other
 people's access, including Session, Artifact, shared-folder, Discussion, Machine and saved-secret grants
-and public links, so it stays ended when object deletion has to be retried. The [deployment erasure owner](deployment.md#account-erasure-03-development)
+and public links, so it stays ended when object deletion has to be retried. Grants for
+content that qualifies to pass to a continuing Deployment Team survive that transfer.
+The [deployment erasure owner](deployment.md#account-erasure-03-development)
 also checks retirement and dependency closure before retirement, then purges its
 private graph in the first row-deletion step, after blob deletion and before Artifacts and Machines.
 Public-profile withdrawal commits with terminal disable before external object deletion.

@@ -108,9 +108,9 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
             references.push({ ...row, contentArtifactId: row.contentArtifactId, environmentId: id, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
                 ...(createdByAccountId ? { hostedDeploymentAuthorAccountId: createdByAccountId } : {}) });
         }
-        for (const { environment, targetLinkId, state, requestedByAccountId, ...content } of receipts) if (content.contentArtifactId !== null) {
+        for (const { environment, environmentId, targetLinkId, state, requestedByAccountId, ...content } of receipts) if (content.contentArtifactId !== null) {
             references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
-                expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, receiptTargetLinkId: targetLinkId, deploymentReceiptState: state,
+                expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, environmentId, receiptTargetLinkId: targetLinkId, deploymentReceiptState: state,
                 ...(requestedByAccountId ? { hostedDeploymentAuthorAccountId: requestedByAccountId } : {}) });
         }
         for (const { id, environment, createdByAccountId, ...content } of links) {

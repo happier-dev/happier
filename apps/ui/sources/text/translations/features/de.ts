@@ -8948,6 +8948,11 @@ const de: typeof en = {
     erasureSharedDetailsUnavailable: "Es konnten nicht alle geteilten Umgebungen geprüft werden. Du kannst dein Konto trotzdem löschen.",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
         ? `Die Team-Umgebung „${name}“ verliert die Verbindung zu deinem Computer.` : "Eine Team-Umgebung verliert die Verbindung zu deinem Computer.",
+    erasureTeamEnvironmentContentLoss: ({ name }: { name: string }) => name
+        ? `${name} verliert beim Löschen deines Kontos einen Teil der Bereitstellungsinhalte.` : "Eine Teamumgebung verliert beim Löschen deines Kontos einen Teil der Bereitstellungsinhalte.",
+    erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
+        `${name || "Eine Team-Umgebung"} wird aus dem Team entfernt, weil sonst niemand seine Einstellungen öffnen kann. Was dort läuft, bleibt auf dem Computer oder der Plattform.`,
+    erasureTeamEnvironmentContentLossHelp: "Wenn das Team Inhalte behalten soll, gehe zurück und teile den Zugriff mit einer Person, die die Projektquelle verwalten kann. Wenn du fortfährst, werden Inhalte gelöscht, die das Team weiterhin nicht öffnen kann.",
     erasureReviewUnavailableTitle: "Es ließ sich nicht prüfen, was gelöscht wird",
     erasureReviewUnavailable: "Es ließ sich nicht prüfen, welche geteilten Umgebungen gelöscht würden. Versuche es erneut.",
     erasureDeploymentTarget: ({ name, platform }: { name: string; platform: string }) => `${name} läuft auf ${platform}.`,
