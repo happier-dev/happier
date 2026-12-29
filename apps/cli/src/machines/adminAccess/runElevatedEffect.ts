@@ -683,7 +683,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                     terminal = record;
                 }
                 else if (record.type === 'result' && record.result.status === 'checked' && 'plan' in record.result) {
-                    if (request.kind === 'checkSecurity' || request.kind === 'apply' || request.kind === 'nativeApply' || 'firewallIntent' in request || planSent) { protocolFailed = true; await stop(stopReason ?? rememberNativeFailure('native_protocol_invalid')); continue; }
+                    if (request.kind === 'checkSecurity' || request.kind === 'apply' || request.kind === 'nativeApply' || request.kind === 'repairAccess' || 'firewallIntent' in request || planSent) { protocolFailed = true; await stop(stopReason ?? rememberNativeFailure('native_protocol_invalid')); continue; }
                     const plan = record.result.plan;
                     if (!sameStrictJsonValue(plan.basis, request.basis) || !sameStrictJsonValue(plan.steps, request.steps)
                         || !sameStrictJsonValue(plan.checks, request.checks)) {
