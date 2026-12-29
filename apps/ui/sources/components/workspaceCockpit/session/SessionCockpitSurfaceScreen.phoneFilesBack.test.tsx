@@ -74,7 +74,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained'] as const)('returns from phone Files through Chat to the list that opened the Session (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'stash'] as const)('returns from phone Files through Chat to the list that opened the Session (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -89,7 +89,7 @@ it.each(['clean', 'file', 'retained'] as const)('returns from phone Files throug
     const rootPath = '/tmp/repo';
     const fileName = entry === 'retained' ? 'untracked.txt' : 'README.md';
     const fileRowTestId = `repository-tree-row-${fileName}`;
-    const snapshot = fileViewSnapshot({ rootPath, ...(entry === 'clean' ? {} : { entries: [{
+    const snapshot = fileViewSnapshot({ rootPath, ...(entry === 'stash' ? { capabilities: { readStash: true } } : {}), ...(entry === 'clean' ? {} : { entries: [{
         path: fileName,
         ...(entry === 'retained'
             ? { kind: 'untracked', includeStatus: '?', pendingStatus: '?' }
@@ -105,6 +105,13 @@ it.each(['clean', 'file', 'retained'] as const)('returns from phone Files throug
             if (request.method === RPC_METHODS.LIST_DIRECTORY) {
                 return { success: true, truncated: false, entries: [{ name: fileName, type: 'file' }] };
             }
+            if (request.method === RPC_METHODS.SCM_STASH_LIST) return { success: true, stashes: [
+                { stashRef: 'stash@{0}', stashOid: 'a'.repeat(40), kind: 'branch', branch: 'main' },
+                { stashRef: 'stash@{1}', stashOid: 'b'.repeat(40), kind: 'branch', branch: 'older' },
+            ] };
+            if (request.method === RPC_METHODS.SCM_STASH_SHOW) return { success: true, diff: [
+                'diff --git a/old.md b/README.md', 'similarity index 100%', 'rename from old.md', 'rename to README.md', '',
+            ].join('\n') };
             if (request.method === 'scm.status.snapshot') return { success: true, snapshot };
             return { success: true, exists: true, kind: 'file', sizeBytes: 16 };
         },
@@ -184,6 +191,26 @@ it.each(['clean', 'file', 'retained'] as const)('returns from phone Files throug
     await act(async () => { workspace.openHref(`/session/s1?${params}`); });
     await settle();
     await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
+
+    if (entry === 'stash') {
+        await screen.pressByTestIdAsync('session-cockpit-tab-git');
+        await settle();
+        await vi.waitFor(() => expect(screen.findHostByTestId('git-kept-aside-notice.secondaryAction')).not.toBeNull());
+        await screen.pressByTestIdAsync('git-kept-aside-notice.secondaryAction');
+        await settle();
+        await vi.waitFor(() => expect(screen.findHostByTestId('diff-files-open:README.md::0')).not.toBeNull());
+        await screen.pressByTestIdAsync('diff-files-open:README.md::0');
+        await settle();
+        expect(new URL(window.location.href).searchParams.get('path')).toBe('README.md');
+        await screen.pressByTestIdAsync('session-header-back');
+        await settle();
+        expect(new URL(window.location.href).searchParams.get('details')).toBe('scmStash');
+        expect(screen.findHostByTestId('diff-files-open:README.md::0')).not.toBeNull();
+        await screen.pressByTestIdAsync('session-header-back');
+        await settle();
+        expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('git');
+        return;
+    }
 
     await openFiles();
 
