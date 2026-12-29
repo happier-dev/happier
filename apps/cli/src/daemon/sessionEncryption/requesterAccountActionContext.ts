@@ -25,6 +25,7 @@ import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accou
 import type { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { ResolveExternalActionEncryption } from '../externalActions/executeExternalAction';
+import { readPressedWorkflowMaterial, retainPressedWorkflowMaterial } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import type { RequesterEnvironmentAccessObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 
@@ -341,14 +342,16 @@ export function rebindRequesterAccountActionContext(
   });
   const verifiedRequester = readRetainedVerifiedExternalActionRequester(previous);
   const approvedData = approvedAskPluginData.get(previous);
-  // Enriching private Account ports keeps the exact admitted root's proof and Ask values.
-  const sameRoot = (verifiedRequester || approvedData) && authorization.token === previous.token
+  const pressedMaterial = readPressedWorkflowMaterial(previous);
+  // Only enrich the same signed root with its admitted private data.
+  const sameRoot = (verifiedRequester || approvedData || pressedMaterial) && authorization.token === previous.token
     && sameStrictJsonValue(authorization.binding, previous.binding);
   const bound = verifiedRequester && sameRoot
     ? retainVerifiedExternalActionRequester({ authorization: carrier, isCurrent: verifiedRequester.isCurrent,
       ...(verifiedRequester.ownerShareUnlisted ? { ownerShareUnlisted: true } : {}) })
     : carrier;
   if (approvedData && sameRoot) approvedAskPluginData.set(bound, approvedData);
+  if (pressedMaterial && sameRoot) retainPressedWorkflowMaterial(bound, pressedMaterial);
   Object.defineProperty(projection, requesterActionContext, {
     value: Object.freeze({ ...context, authorization: bound }), enumerable: false,
   });
