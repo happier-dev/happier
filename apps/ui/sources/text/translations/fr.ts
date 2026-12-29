@@ -18218,10 +18218,10 @@ settingsSession: {
       `Impossible de se connecter à ${serverUrl}. Vérifie ta connexion et que le Home est en marche, puis réessaie.`,
     serverIncompatibleTitle: "Home non pris en charge",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-      `${serverUrl} a renvoyé une réponse inattendue. Mets ce Home à jour ou choisis-en un autre pour continuer.`,
+      `Cette version de Happier ne peut pas lire la réponse de ${serverUrl}. Mets à jour Happier ou ce Home, ou choisis-en un autre pour continuer.`,
     homeUnreachableTitle: ({ home }: { home: string }) => `Impossible de joindre ${home}`,
     homeIncompatibleTitle: ({ home }: { home: string }) => `${home} n’est pas pris en charge`,
-    homeIncompatibleReason: "Il a renvoyé une réponse inattendue. Mets ce Home à jour, puis réessaie.",
+    homeIncompatibleReason: "Cette version de Happier ne peut pas lire la réponse de ce Home. Mets à jour Happier ou ce Home, puis réessaie.",
     chooseAnotherHome: "Choisir un autre Home",
     startDifferently: "Ou commence autrement :",
 

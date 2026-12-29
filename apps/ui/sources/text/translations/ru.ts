@@ -18169,10 +18169,10 @@ settingsSession: {
       `Мы не можем подключиться к ${serverUrl}. Проверьте подключение и что Home запущен, затем повторите попытку.`,
     serverIncompatibleTitle: "Home не поддерживается",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-      `${serverUrl}: получен неожиданный ответ. Обновите этот Home или выберите другой Home, чтобы продолжить.`,
+      `Эта версия Happier не может прочитать ответ ${serverUrl}. Обновите Happier или этот Home либо выберите другой Home, чтобы продолжить.`,
     homeUnreachableTitle: ({ home }: { home: string }) => `Не удаётся подключиться к ${home}`,
     homeIncompatibleTitle: ({ home }: { home: string }) => `${home} не поддерживается`,
-    homeIncompatibleReason: "Получен неожиданный ответ. Обновите этот Home и повторите попытку.",
+    homeIncompatibleReason: "Эта версия Happier не может прочитать ответ этого Home. Обновите Happier или этот Home и повторите попытку.",
     chooseAnotherHome: "Выбрать другой Home",
     startDifferently: "Или начните иначе:",
 

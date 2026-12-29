@@ -18170,10 +18170,10 @@ settingsSession: {
       `Nie możemy połączyć się z ${serverUrl}. Sprawdź połączenie i czy Home działa, a potem spróbuj ponownie.`,
     serverIncompatibleTitle: "Home nie jest obsługiwany",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-      `${serverUrl}: nieoczekiwana odpowiedź. Zaktualizuj ten Home lub wybierz inny Home, aby kontynuować.`,
+      `Ta wersja Happier nie może odczytać odpowiedzi z ${serverUrl}. Zaktualizuj Happier lub ten Home albo wybierz inny Home, aby kontynuować.`,
     homeUnreachableTitle: ({ home }: { home: string }) => `Nie można połączyć się z ${home}`,
     homeIncompatibleTitle: ({ home }: { home: string }) => `${home} nie jest obsługiwany`,
-    homeIncompatibleReason: "Zwrócono nieoczekiwaną odpowiedź. Zaktualizuj ten Home i spróbuj ponownie.",
+    homeIncompatibleReason: "Ta wersja Happier nie może odczytać odpowiedzi tego Home. Zaktualizuj Happier lub ten Home i spróbuj ponownie.",
     chooseAnotherHome: "Wybierz inny Home",
     startDifferently: "Albo zacznij inaczej:",
 

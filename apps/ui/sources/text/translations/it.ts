@@ -18567,10 +18567,10 @@ settingsSession: {
       `Non riusciamo a connetterci a ${serverUrl}. Controlla la connessione e che il Home sia in esecuzione, poi riprova.`,
     serverIncompatibleTitle: "Home non supportato",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-      `${serverUrl} ha restituito una risposta inattesa. Aggiorna quel Home o scegli un altro Home per continuare.`,
+      `Questa versione di Happier non riesce a leggere la risposta di ${serverUrl}. Aggiorna Happier o quell’Home, oppure scegli un altro Home per continuare.`,
     homeUnreachableTitle: ({ home }: { home: string }) => `Impossibile raggiungere ${home}`,
     homeIncompatibleTitle: ({ home }: { home: string }) => `${home} non è supportato`,
-    homeIncompatibleReason: "Ha restituito una risposta inattesa. Aggiorna quell’Home, poi riprova.",
+    homeIncompatibleReason: "Questa versione di Happier non riesce a leggere la risposta di quell’Home. Aggiorna Happier o quell’Home, poi riprova.",
     chooseAnotherHome: "Scegli un altro Home",
     startDifferently: "Oppure inizia in un altro modo:",
 

@@ -67,6 +67,8 @@ export type ConnectHomeAtAddressResult =
         remediation: EndpointReachabilityRemediation | null;
         cause?: Exclude<EndpointReadinessProbeResult, { status: 'ready' }>;
         certificateFailure?: HomeClientCertificateFailure;
+        /** The Home answered, but with something this App can't read (a newer or much older Home). */
+        incompatible?: true;
     }>
     | Readonly<{ kind: 'connected'; profile: ServerProfile }>;
 
@@ -194,7 +196,11 @@ async function connectAtPreparedAddress(
     }
     if (snapshot?.status !== 'ready') {
         const certificateFailure = readServerFeaturesCertificateFailure(snapshot);
-        return { kind: 'unreachable', remediation: null, ...(certificateFailure ? { certificateFailure } : {}) };
+        const incompatible = snapshot?.status === 'unsupported' && snapshot.reason === 'invalid_payload' && snapshot.cause === 'schema';
+        return {
+            kind: 'unreachable', remediation: null,
+            ...(certificateFailure ? { certificateFailure } : {}), ...(incompatible ? { incompatible } : {}),
+        };
     }
     const observedCanonicalAddress = snapshot.features.capabilities.server?.canonicalServerUrl ?? '';
     const observedCanonicalUrl = canonicalizeServerUrl(observedCanonicalAddress);

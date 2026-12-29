@@ -66,7 +66,7 @@ export function homeConnectFailureMessage(result: ConnectHomeAtAddressResult): s
             return t('errors.homeIdentityMismatch', { home: result.home });
         case 'unreachable':
             return (result.certificateFailure && describeHomeCertificateFailure(result.certificateFailure.code)?.title)
-                ?? t('homesJourneys.homeUnreachable');
+                ?? t(result.incompatible ? 'welcome.homeIncompatibleReason' : 'homesJourneys.homeUnreachable');
         default:
             return t('errors.operationFailed');
     }

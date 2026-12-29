@@ -18630,10 +18630,10 @@ settingsSession: {
       `${serverUrl} に接続できません。接続と Home が動作中かを確認してから、もう一度お試しください。`,
     serverIncompatibleTitle: "サポートされていない Home",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-      `${serverUrl} から想定外の応答が返されました。その Home を更新するか、別の Home を選んで続行してください。`,
+      `このバージョンの Happier では、${serverUrl} の応答を読み取れません。Happier またはその Home を更新するか、別の Home を選んで続行してください。`,
     homeUnreachableTitle: ({ home }: { home: string }) => `${home} に接続できません`,
     homeIncompatibleTitle: ({ home }: { home: string }) => `${home} はサポートされていません`,
-    homeIncompatibleReason: "想定外の応答が返されました。その Home を更新してから、もう一度お試しください。",
+    homeIncompatibleReason: "このバージョンの Happier では、その Home の応答を読み取れません。Happier またはその Home を更新してから、もう一度お試しください。",
     chooseAnotherHome: "別の Home を選ぶ",
     startDifferently: "ほかの方法で始める:",
 

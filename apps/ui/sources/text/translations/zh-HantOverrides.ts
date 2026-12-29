@@ -15376,10 +15376,10 @@ settingsSession: {
             `無法連線到 ${serverUrl}。請檢查網路連線以及 Home 是否正在執行，然後再試一次。`,
         serverIncompatibleTitle: '不支援的 Home',
         serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-            `${serverUrl} 回傳了意外的回應。請更新該 Home 或選擇其他 Home 以繼續。`,
+            `此版本的 Happier 無法讀取 ${serverUrl} 的回應。請更新 Happier 或該 Home，或選擇其他 Home 以繼續。`,
         homeUnreachableTitle: ({ home }: { home: string }) => `無法連線到 ${home}`,
         homeIncompatibleTitle: ({ home }: { home: string }) => `不支援 ${home}`,
-        homeIncompatibleReason: "回傳了意外的回應。請更新該 Home 後重試。",
+        homeIncompatibleReason: "此版本的 Happier 無法讀取該 Home 的回應。請更新 Happier 或該 Home 後重試。",
         chooseAnotherHome: "選擇其他 Home",
         startDifferently: "或換一種方式開始：",
 

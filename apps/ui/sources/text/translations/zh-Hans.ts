@@ -17857,10 +17857,10 @@ settingsSession: {
       `无法连接到 ${serverUrl}。请检查网络连接以及 Home 是否在运行，然后重试。`,
     serverIncompatibleTitle: "不支持的 Home",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-      `${serverUrl} 返回了意外的响应。请更新该 Home 或选择其他 Home 以继续。`,
+      `此版本的 Happier 无法读取 ${serverUrl} 的响应。请更新 Happier 或该 Home，或选择其他 Home 以继续。`,
     homeUnreachableTitle: ({ home }: { home: string }) => `无法连接到 ${home}`,
     homeIncompatibleTitle: ({ home }: { home: string }) => `不支持 ${home}`,
-    homeIncompatibleReason: "返回了意外的响应。请更新该 Home 后重试。",
+    homeIncompatibleReason: "此版本的 Happier 无法读取该 Home 的响应。请更新 Happier 或该 Home 后重试。",
     chooseAnotherHome: "选择其他 Home",
     startDifferently: "或换一种方式开始：",
 

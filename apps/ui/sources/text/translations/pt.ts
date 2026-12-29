@@ -18447,10 +18447,10 @@ settingsSession: {
       `Não conseguimos conectar a ${serverUrl}. Verifique sua conexão e se o Home está em execução, depois tente novamente.`,
     serverIncompatibleTitle: "Home não suportado",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-      `${serverUrl} retornou uma resposta inesperada. Atualize esse Home ou escolha outro Home para continuar.`,
+      `Esta versão do Happier não consegue ler a resposta de ${serverUrl}. Atualize o Happier ou esse Home, ou escolha outro Home para continuar.`,
     homeUnreachableTitle: ({ home }: { home: string }) => `Não é possível conectar a ${home}`,
     homeIncompatibleTitle: ({ home }: { home: string }) => `${home} não é suportado`,
-    homeIncompatibleReason: "Retornou uma resposta inesperada. Atualize esse Home e tente novamente.",
+    homeIncompatibleReason: "Esta versão do Happier não consegue ler a resposta desse Home. Atualize o Happier ou esse Home e tente novamente.",
     chooseAnotherHome: "Escolher outro Home",
     startDifferently: "Ou comece de outro jeito:",
 

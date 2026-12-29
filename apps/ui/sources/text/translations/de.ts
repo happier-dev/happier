@@ -18438,10 +18438,10 @@ settingsSession: {
             `Wir können keine Verbindung zu ${serverUrl} herstellen. Prüfe deine Verbindung und ob das Home läuft, und versuche es dann noch einmal.`,
         serverIncompatibleTitle: 'Home nicht unterstützt',
         serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-            `${serverUrl} hat unerwartet geantwortet. Aktualisiere dieses Home oder wähle ein anderes, um weiterzumachen.`,
+            `Diese Version von Happier kann die Antwort von ${serverUrl} nicht lesen. Aktualisiere Happier oder dieses Home, oder wähle ein anderes, um weiterzumachen.`,
         homeUnreachableTitle: ({ home }: { home: string }) => `${home} nicht erreichbar`,
         homeIncompatibleTitle: ({ home }: { home: string }) => `${home} wird nicht unterstützt`,
-        homeIncompatibleReason: "Unerwartete Antwort erhalten. Aktualisiere dieses Home und versuche es erneut.",
+        homeIncompatibleReason: "Diese Version von Happier kann die Antwort dieses Homes nicht lesen. Aktualisiere Happier oder dieses Home und versuche es erneut.",
         chooseAnotherHome: "Anderes Home wählen",
         startDifferently: "Oder anders beginnen:",
 

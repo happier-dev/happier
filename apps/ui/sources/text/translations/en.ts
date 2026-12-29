@@ -20592,10 +20592,10 @@ const enWelcome = {
     `We can’t connect to ${serverUrl}. Check your connection and that the Home is running, then try again.`,
   serverIncompatibleTitle: 'Home not supported',
   serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-    `${serverUrl} returned an unexpected response. Update that Home or choose a different Home to continue.`,
+    `This version of Happier can’t read the answer from ${serverUrl}. Update Happier or that Home, or choose a different Home to continue.`,
   homeUnreachableTitle: ({ home }: { home: string }) => `Can’t reach ${home}`,
   homeIncompatibleTitle: ({ home }: { home: string }) => `${home} isn’t supported`,
-  homeIncompatibleReason: "It returned an unexpected response. Update that Home, then retry.",
+  homeIncompatibleReason: "This version of Happier can’t read that Home’s answer. Update Happier or that Home, then retry.",
   chooseAnotherHome: "Choose another Home",
   startDifferently: "Or start differently:",
 

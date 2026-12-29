@@ -17429,10 +17429,10 @@ settingsSession: {
             `No podem connectar-nos a ${serverUrl}. Comprova la connexió i que el Home estigui en marxa, i torna-ho a provar.`,
         serverIncompatibleTitle: 'Home no compatible',
         serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
-            `${serverUrl} ha retornat una resposta inesperada. Actualitza aquest Home o tria un altre Home per continuar.`,
+            `Aquesta versió de Happier no pot llegir la resposta de ${serverUrl}. Actualitza Happier o aquest Home, o tria un altre Home per continuar.`,
         homeUnreachableTitle: ({ home }: { home: string }) => `No es pot connectar a ${home}`,
         homeIncompatibleTitle: ({ home }: { home: string }) => `${home} no és compatible`,
-        homeIncompatibleReason: "Ha retornat una resposta inesperada. Actualitza aquest Home i torna-ho a provar.",
+        homeIncompatibleReason: "Aquesta versió de Happier no pot llegir la resposta d’aquest Home. Actualitza Happier o aquest Home i torna-ho a provar.",
         chooseAnotherHome: "Tria un altre Home",
         startDifferently: "O comença d’una altra manera:",
 

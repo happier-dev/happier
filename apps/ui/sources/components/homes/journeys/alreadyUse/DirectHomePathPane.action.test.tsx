@@ -166,6 +166,23 @@ it.each([true, false])('checks signed-in Action admission before probing (disabl
     expect(probes.sort()).toEqual(disabled ? [] : ['/health', '/v1/features']);
 });
 
+it('says that a Home answered when this App cannot read its answer', async () => {
+    await account.restore({ machines: [], currentAccount: false });
+    const address = 'https://newer-home.test';
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== address) return account.home.request(input, init);
+        return Response.json(url.pathname === '/v1/features'
+            ? { features: {}, capabilities: { encryption: { storagePolicy: 'a_newer_policy' } } }
+            : { status: 'ok' });
+    });
+    const screen = await renderScreen(<DirectHomePathPane initialAddress={address} onHomeConnected={() => {}} onLeave={() => {}} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('already-use-happier.home-connect');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('welcome.homeIncompatibleReason')));
+    expect(screen.getTextContent()).not.toContain(t('homesJourneys.homeUnreachable'));
+});
+
 it('retries a rejected saved certificate without asking for another one', async () => {
     const { serverId } = await account.restore({ machines: [], currentAccount: true, serverIdentityId: 'srv_certificate_retry' });
     const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
