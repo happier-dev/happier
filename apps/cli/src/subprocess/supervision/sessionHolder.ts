@@ -924,7 +924,7 @@ export class SessionHolderChild extends HolderProcess {
                 if (reply.ok !== true || typeof value?.stream !== 'number') {
                     const code = typeof reply.code === 'string' ? reply.code : typeof reply.error === 'string' ? reply.error : 'spawn_failed';
                     const rpcErrorCode = readRpcErrorCode(reply);
-                    refuseStart(this.target && code === 'holder_disconnected'
+                    refuseStart((this.target || this.finiteWorkspaceChannel) && code === 'holder_disconnected'
                         ? workspaceHolderUnavailable()
                         : Object.assign(new Error(rpcErrorCode ? 'The server this folder is on can’t be reached'
                             : `Session holder could not start ${label}`), { code, syscall: 'spawn',
@@ -1099,7 +1099,7 @@ export class SessionHolderChild extends HolderProcess {
                 this.closed = true;
                 this.holderConnectionFailed = true;
                 this.holderFailureCode = failure.rpcErrorCode;
-                for (const stream of this.streams.values()) stream.observeExit(null, null);
+                this.endWorkspaceConnection(failure.rpcErrorCode ? socket.errored ?? undefined : undefined);
                 this.emit('holderDisconnected');
                 return;
             }
@@ -1138,13 +1138,13 @@ export class SessionHolderChild extends HolderProcess {
      * The holder ends a workspace client's commands with its connection and numbers the output of
      * the next one from 1 again. Kept numbers would skip that output, and its command would never end.
      */
-    private endWorkspaceConnection(): void {
+    private endWorkspaceConnection(error: Error = workspaceHolderUnavailable()): void {
         this.deliveredSeq = 0;
         this.acknowledgedSeq = 0;
         this.unclaimedStreamFrames.clear();
         for (const stream of this.streams.values()) {
             // Not every stream has an error listener (a loopback connection); its exit still tells the owner.
-            if (stream.listenerCount('error') > 0) stream.emit('error', workspaceHolderUnavailable());
+            if (stream.listenerCount('error') > 0) stream.emit('error', error);
             stream.observeExit(null, null);
         }
     }

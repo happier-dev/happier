@@ -654,7 +654,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       }
       finish({
         ok: false,
-        errorCode: 'code_step_spawn_failed',
+        errorCode: (managedChild && readManagedWorkspaceFailureCode(error)) || 'code_step_spawn_failed',
         error: error.message,
         calls: broker.calls,
         logs: getLogs(),

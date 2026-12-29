@@ -1143,6 +1143,73 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     }
   });
 
+  it.each(['starting', 'registered'] as const)('keeps the workspace reason after a successful probe, with the Code worker %s', async (stage) => {
+    const incoming = new PassThrough();
+    const reachedWorker = Promise.withResolvers<string>();
+    const frame = (kind: string, payload: Buffer) => {
+      const header = Buffer.alloc(5);
+      header.write(kind);
+      header.writeUInt32BE(payload.length, 1);
+      incoming.write(Buffer.concat([header, payload]));
+    };
+    const streamFrame = (kind: string, sequence: number, data: string) => {
+      const prefix = Buffer.alloc(12);
+      prefix.writeBigUInt64BE(BigInt(sequence));
+      prefix.writeUInt32BE(1, 8);
+      frame(kind, Buffer.concat([prefix, Buffer.from(data)]));
+    };
+    const outgoing = new Writable({
+      write(bytes: Buffer, _encoding, done) {
+        const kind = String.fromCharCode(bytes[0]!);
+        if (kind === 'q') {
+          const { id, argv } = JSON.parse(bytes.subarray(5).toString());
+          if (argv[0] === '/bin/sh') {
+            frame('r', Buffer.from(JSON.stringify({ id, ok: true, value: { stream: 1 } })));
+            streamFrame('O', 1, '/runtime/node\n');
+            streamFrame('X', 2, JSON.stringify({ code: 0, signal: null }));
+          } else if (stage === 'starting') {
+            reachedWorker.resolve(argv[0]);
+          } else {
+            frame('r', Buffer.from(JSON.stringify({ id, ok: true, value: { stream: 2 } })));
+          }
+        } else if (kind === 'I' && bytes.readUInt32BE(5) === 2) {
+          reachedWorker.resolve(JSON.parse(bytes.subarray(9).toString()).type);
+        }
+        done();
+      },
+    });
+    const channel = Duplex.from({ readable: incoming, writable: outgoing });
+    const root = '/work/project';
+    const source = createHolderWorkspaceSource({
+      id: 'target:code', rootPath: root, holder: openSessionHolderWorkspaceChannel(channel), helperPath: '/holder/helper',
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({
+      store, codeModePlacement: 'sandbox', codeModeWorkspaceSource: source,
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: root, checkoutRootPath: root } }),
+      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+    });
+    const runId = 'sandbox-code-worker';
+    const running = coordinator.run({
+      runId, inputs: {}, executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } },
+      definition: {
+        version: 1, inputs: [], defaults: { agentTarget },
+        blocks: [{ kind: 'code', id: 'check', input: [], code: 'return { checked: true };' }],
+      },
+    });
+    try {
+      expect(await Promise.race([reachedWorker.promise, running])).toBe(stage === 'starting' ? '/runtime/node' : 'start');
+      channel.destroy();
+      await expect(running).resolves.toMatchObject({ reason: 'agent_cli_target_unavailable' });
+      const step = store.readCurrent({ runId, blockId: 'check', scope: [], memberOrdinal: '0' });
+      expect(step).toMatchObject({ lifecycle: 'failed', reason: 'agent_cli_target_unavailable' });
+      expect(step?.failureCause?.phase).toBeUndefined();
+    } finally {
+      channel.destroy();
+      await running.catch(() => undefined);
+    }
+  });
+
   it('P1-6: honors executionSeed (Test step / Pin output) and reports onInvocationSettled for code and finish blocks', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const settledInvocations: Array<{ blockId: string; blockKind?: string; lifecycle: string }> = [];
