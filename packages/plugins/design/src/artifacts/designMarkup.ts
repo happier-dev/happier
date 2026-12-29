@@ -8,6 +8,7 @@ import { CanvasDesignIdV1Schema, CanvasLayerElementV1Schema, CanvasLayerTextV1Sc
 
 export const designId = CanvasDesignIdV1Schema;
 export const DESIGN_TARGET_ATTRIBUTE = 'data-design-target';
+export const DESIGN_LAYER_ATTRIBUTE = 'data-sc-layer';
 export const DESIGN_BLOCK_BASE_ATTRIBUTE = 'data-design-block-base';
 export const designBlockProvenanceAttribute = {
     system: 'data-design-block-system',

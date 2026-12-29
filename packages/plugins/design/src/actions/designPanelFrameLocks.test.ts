@@ -3,6 +3,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { inlineDesignCascade } from '../artifacts/designCode.js';
+import { DesignProposalDiscussionReceiptSchema } from './designProposalContracts.js';
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 
 it.each([true, false])('checks nested locks when Keep improving reorders sibling branches (%s)', async swap => {
@@ -115,4 +116,53 @@ it.each(['full', 'content'] as const)('keeps local CSS on a %s lock without rest
         decision: { consumedImageCount: 0, value: { decision: 'done', better: true, reason: 'Easier to scan.', notes: [] } },
     });
     check(home.rows.get(source.ref.artifactId)!);
+});
+
+it.each(['direct', 'proposal'] as const)('keeps CSS on the originally protected layer after a %s lock edit', async route => {
+    const home = await createDesignMixFixture();
+    onTestFinished(home.dispose);
+    const { ref } = pinned('destination');
+    const head = work('Original');
+    const frame = head.frames[frameId]!;
+    const card = frame.layerTree.nodes.card!;
+    if (card.kind !== 'element') throw new Error('Expected the card');
+    card.attributes['data-design-lock'] = 'full';
+    frame.stylesheet = 'section, footer { padding: 41px }';
+    home.advance(ref.artifactId, head);
+    const revision = home.revisions.get(ref.artifactId)!;
+    const source = { ref, revision, frameId, rounds: 1 };
+    const { layerIdAttribute: id, repoFrameAttribute, repoTextPrefix } = designRepoMarkup;
+    const html = `<div ${repoFrameAttribute}=""><section ${id}="card" data-design-lock="full" style="font-size:20px"><!--${repoTextPrefix}"copy"-->Original</section><footer ${id}="new-footer">New help</footer></div>`;
+    const { draft } = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, {
+        source, best: { ref, revision, scene: head }, draft: { title: 'Reviewed', html, hypothesis: 'Clearer.' },
+    }) as { draft: typeof head };
+    await home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+        source, bestRef: ref, bestRevision: revision, draft, title: 'Reviewed',
+        decision: { consumedImageCount: 0, value: { decision: 'done', better: true, reason: 'Clearer.', notes: [] } },
+    });
+    const check = () => inlineDesignCascade(home.rows.get(ref.artifactId)!.frames[frameId]!);
+    expect(check().get('card')).toMatchObject({ padding: '41px' });
+    expect(check().get('new-footer')).toEqual({});
+    const edit = (nodeId: string, value: string | null) => ({
+        op: 'set_attributes', nodeId, attributes: { 'data-design-lock': value },
+    });
+    const direct = (nodeId: string, value: string | null) => home.invoke(DESIGN_ACTION_IDS.edit, {
+        ref, expectedRevision: home.revisions.get(ref.artifactId)!, frameId,
+        expectedFrameRevision: home.rows.get(ref.artifactId)!.frames[frameId]!.frameRevision,
+        mutationId: `lock-${nodeId}`, operations: [edit(nodeId, value)], allowLocked: true,
+    });
+    await direct('card', null);
+    if (route === 'direct') await direct('new-footer', 'full');
+    else {
+        const baseRevision = home.revisions.get(ref.artifactId)!;
+        const proposal = DesignProposalDiscussionReceiptSchema.parse(await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+            target: { v: 1, ref, baseRevision, frameId, nodeId: 'new-footer',
+                frameRevision: home.rows.get(ref.artifactId)!.frames[frameId]!.frameRevision },
+            operations: [edit('new-footer', 'full')], localId: 'new-lock',
+        }));
+        if (!('firstMessage' in proposal)) throw new Error('Expected the new proposal');
+        await home.decideProposal({ proposalRef: proposal.firstMessage.messageRef, decision: 'accept', expectedRevision: baseRevision });
+    }
+    expect(check().get('card')).toMatchObject({ padding: '41px' });
+    expect(check().get('new-footer')).toEqual({});
 });

@@ -17,7 +17,7 @@ import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { designStylesheetDataUri } from './stylesheetDataUri.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_LAYER_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
 import {
   DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaAttributionChanged, designMediaCreditParts, readDesignUnsplashPhoto,
 } from '../artifacts/designUnsplashPhoto.js';
@@ -25,7 +25,7 @@ import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
 import { projectDesignFrameReferences, serializeDesignInlineStyles } from '../artifacts/designCode.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-export const DESIGN_LAYER_ATTRIBUTE = 'data-sc-layer';
+export { DESIGN_LAYER_ATTRIBUTE } from '../artifacts/designMarkup.js';
 
 /** One offline font face of the Work: WOFF2 bytes from the Work's package, or an already-resolved blob URL. */
 export type DesignFontFace = Readonly<{

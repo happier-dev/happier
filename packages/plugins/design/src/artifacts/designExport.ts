@@ -1,7 +1,7 @@
 import valueParser from 'postcss-value-parser';
 import { designMediaCreditParts, readDesignUnsplashPhoto } from './designUnsplashPhoto.js';
 import {
-    escapeDesignXmlText, generateDesignCode, projectDesignFrameReferences, serializeDesignAttributes, serializeDesignFontFaces,
+    designStylesheetLayerIdAttribute, escapeDesignXmlText, generateDesignCode, projectDesignFrameReferences, serializeDesignAttributes, serializeDesignFontFaces,
     serializeDesignInlineStyles, serializeDesignMarkup, serializeDesignStyleBlock,
 } from './designCode.js';
 import { designSvgPresentationAttributes, parseDesignStylesheet, type DesignStylesV1 } from './designMarkup.js';
@@ -123,6 +123,7 @@ export function serializeDesignSvgDocument(input: FrameExport, css: string, styl
     const layers = serializeDesignMarkup(frame.layerTree, {
         syntax: 'xml',
         rootsInHtml,
+        layerIdAttribute: designStylesheetLayerIdAttribute(frame.stylesheet),
         ...(input.assets === undefined ? {} : { assets: input.assets }),
     });
     const styleTag = css ? `<style>${escapeDesignXmlText(css)}</style>` : '';
@@ -151,6 +152,7 @@ export function exportDesignCode(format: DesignCodeExportFormat, input: FrameExp
     if (format === 'svg') return { format, ...codeInfo[format], code: serializeDesignSvgDocument({ ...input, frame }, css, style) };
 
     const layers = serializeDesignMarkup(frame.layerTree, {
+        layerIdAttribute: designStylesheetLayerIdAttribute(frame.stylesheet),
         ...(format === 'html-css' ? {} : { syntax: 'template' }),
         ...(input.assets === undefined ? {} : { assets: input.assets }),
     });

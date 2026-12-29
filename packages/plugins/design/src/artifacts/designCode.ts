@@ -4,14 +4,14 @@ import { compile } from 'css-select';
 import { AttributeAction, parse, SelectorType, stringify, type Selector } from 'css-what';
 import { Document, Element, Text, type AnyNode, type ChildNode } from 'domhandler';
 import postcss from 'postcss';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, designHtmlVoidTags, type DesignLayerV1, type DesignStylesV1, type DesignLayerTreeV1 } from './designMarkup.js';
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_LAYER_ATTRIBUTE, designHtmlVoidTags, designRepoMarkup, type DesignLayerV1, type DesignStylesV1, type DesignLayerTreeV1 } from './designMarkup.js';
 import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaCreditParts, readDesignUnsplashPhoto } from './designUnsplashPhoto.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_GRADIENT_VECTOR_ATTRIBUTE } from '../render/designGradients.js';
 import { projectDesignFrameReferenceScene, projectDesignReferences } from './designReferences.js';
-import { collectDesignLayerSubtree, designLayerLocks, designLockAttribute, type DesignFrameV1 } from './designWorkV1.js';
+import { collectDesignLayerSubtree, designLayerLocks, type DesignFrameV1 } from './designWorkV1.js';
 
-function designDom(tree: DesignLayerTreeV1) {
+function designDom(tree: DesignLayerTreeV1, layerIdAttribute?: string) {
     const document = new Document([]);
     const elements = new Map<string, Element>();
     const pending = [{ parent: document as Document | Element, ids: tree.roots }];
@@ -23,7 +23,8 @@ function designDom(tree: DesignLayerTreeV1) {
             if (layer.kind === 'text') {
                 node = new Text(layer.text);
             } else {
-                const element = new Element(layer.tag, layer.attributes);
+                const attributes = layerIdAttribute ? { ...layer.attributes, [layerIdAttribute]: id } : layer.attributes;
+                const element = new Element(layer.tag, attributes);
                 elements.set(id, element);
                 pending.push({ parent: element, ids: layer.children });
                 node = element;
@@ -101,8 +102,8 @@ type DesignDomIndex = Readonly<{
     byTag: Map<string, DesignElementEntry[]>;
 }>;
 
-function indexDesignDom(tree: DesignLayerTreeV1): DesignDomIndex {
-    const elements = designDom(tree);
+function indexDesignDom(tree: DesignLayerTreeV1, layerIdAttribute?: string): DesignDomIndex {
+    const elements = designDom(tree, layerIdAttribute);
     const allEntries: DesignElementEntry[] = [];
     const byId = new Map<string, DesignElementEntry[]>();
     const byClass = new Map<string, DesignElementEntry[]>();
@@ -357,24 +358,44 @@ export function inlineDesignCascade(frame: DesignFrameV1): ReadonlyMap<string, D
     return applyDesignCascadeRules(frame, getParsedCascadeRules(frame.stylesheet));
 }
 
-/** Keep author rules for locked subtrees without applying them to newly authored layers. */
+/** Retained selectors use the identity already present in rendered scenes. */
+export function designStylesheetLayerIdAttribute(stylesheet: string) {
+    return stylesheet.includes(`[${DESIGN_LAYER_ATTRIBUTE}=`) ? DESIGN_LAYER_ATTRIBUTE : undefined;
+}
+
+/** Keep author rules on the layers they protected when Improve started. */
 export function retainDesignLockedStylesheet(frame: DesignFrameV1): string {
-    if (!frame.stylesheet || !designLayerLocks(frame.layerTree).size) return '';
+    if (!frame.stylesheet) return '';
+    const { layerTree } = frame;
+    const protectedIds = [...designLayerLocks(layerTree).keys()].filter(id => layerTree.nodes[id]?.kind === 'element');
+    const rendererIdentity = parse(`[${DESIGN_LAYER_ATTRIBUTE}]`);
+    const attribute = (name: string, value: string): Selector =>
+        ({ type: SelectorType.Attribute, name, value, action: AttributeAction.Equals, ignoreCase: null, namespace: null });
+    const guard: Selector = { type: SelectorType.Pseudo, name: 'where', data: protectedIds.flatMap(id => [
+        [attribute(DESIGN_LAYER_ATTRIBUTE, id)],
+        // Repository HTML already uses its own layer identity and has no renderer marker.
+        [{ type: SelectorType.Pseudo, name: 'not', data: rendererIdentity }, attribute(designRepoMarkup.layerIdAttribute, id)],
+    ]) };
     const stylesheet = postcss.parse(frame.stylesheet);
-    const guard = parse(`:where([${designLockAttribute}], [${designLockAttribute}] *)`)[0]![0]!;
-    const guardSelector = stringify([[guard]]);
+    let retained = false;
     stylesheet.walkRules(rule => {
         let selectors: Selector[][];
         try { selectors = parse(rule.selector); }
         catch { rule.remove(); return; }
-        for (const selector of selectors) {
-            if (selector.some(token => token.type === SelectorType.Pseudo && stringify([[token]]) === guardSelector)) continue;
-            const pseudoElement = selector.findIndex(token => token.type === SelectorType.PseudoElement);
-            selector.splice(pseudoElement === -1 ? selector.length : pseudoElement, 0, guard);
-        }
-        rule.selector = stringify(selectors);
+        const scoped = selectors.flatMap(selector => {
+            if (selector.some(token => token.type === SelectorType.Pseudo && token.name === 'where'
+                && designStylesheetLayerIdAttribute(stringify([[token]])))) return [selector];
+            if (!protectedIds.length) return [];
+            const authored = [...selector];
+            const pseudoElement = authored.findIndex(token => token.type === SelectorType.PseudoElement);
+            authored.splice(pseudoElement === -1 ? authored.length : pseudoElement, 0, guard);
+            return [authored];
+        });
+        if (scoped.length === 0) { rule.remove(); return; }
+        retained = true;
+        rule.selector = stringify(scoped);
     });
-    return stylesheet.toString();
+    return retained ? stylesheet.toString() : '';
 }
 
 export function projectDesignFrameReferences(frame: DesignFrameV1, scope = frame.frameId, nodeId?: string): DesignFrameV1 {
@@ -393,7 +414,7 @@ function applyDesignCascadeRules(
     rules: readonly ParsedCascadeRule[],
 ): ReadonlyMap<string, DesignStylesV1> {
     if (rules.length === 0) return inlineStylesOnly(frame);
-    const domIndex = indexDesignDom(frame.layerTree);
+    const domIndex = indexDesignDom(frame.layerTree, designStylesheetLayerIdAttribute(frame.stylesheet));
     const { elements } = domIndex;
     const matchesById = new Map<string, Map<string, { weight: Specificity; value: string; order: number }>>();
     for (let r = 0; r < rules.length; r += 1) {
@@ -620,10 +641,12 @@ export function generateDesignCode(
         if (Object.keys(style).length) values.push(` style={${JSON.stringify(style).replaceAll('<', '\\u003c')}${options ? ' as CSSProperties' : ''}}`);
         return values.join('');
     }
+    const layerIdAttribute = preserveStylesheet ? designStylesheetLayerIdAttribute(frame.stylesheet) : undefined;
     const chunks = serializeDesignLayers(frame.layerTree, {
         text: value => `{${codeString(value)}}`,
         start(layer, id, attributes) {
-            return `<${layer.tag}${props(inline?.get(id) ?? layer.styles, attributes)}${isVoid(layer) || layer.children.length === 0 ? ' />' : '>'}`;
+            const markup = layerIdAttribute ? { ...attributes, [layerIdAttribute]: id } : attributes;
+            return `<${layer.tag}${props(inline?.get(id) ?? layer.styles, markup)}${isVoid(layer) || layer.children.length === 0 ? ' />' : '>'}`;
         },
         end: layer => isVoid(layer) || layer.children.length === 0 ? '' : `</${layer.tag}>`,
         creditStart: '<figure style={{ margin: 0 }}>',
