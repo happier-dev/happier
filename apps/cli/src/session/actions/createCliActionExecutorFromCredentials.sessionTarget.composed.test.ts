@@ -27,6 +27,14 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client/rpc/socketRpcCodec';
+import { handleActionsCommand } from '@/cli/commands/actions';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
+import { authorizedDispatch, testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 import { buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
 
 /** Home names the withdrawal to the Session's own person. */
@@ -852,6 +860,108 @@ describe('original CLI Session Action delivery', () => {
             expect(await createCliActionExecutorFromCredentials({ ...options, machineId: 'machine-a' }).execute(actionId, input, { surface: 'cli' }))
                 .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
             expect(delivered).toHaveLength(1);
+        });
+    });
+
+    it.each(['machine-a', 'machine-b'])('addresses Browser recordings on the Session computer %s with only --session-id', async machineId => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-browser-session-' }, async () => {
+            vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, '');
+            const previousExitCode = process.exitCode;
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+            const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: null };
+            const sessionId = 'c123456789012345678901234';
+            const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', share: null,
+                machineId, metadata: JSON.stringify({ machineId, path: '/workspace', flavor: 'claude' }) });
+            const origin = 'https://catalog.test';
+            const calls = [
+                { actionId: 'browser.har.record.start', input: { browserSessionId: sessionId, origins: [origin] }, result: { ok: true } },
+                { actionId: 'browser.har.record.stop', input: {}, result: { entries: [], partial: false } },
+                { actionId: 'browser.har.record.save', input: { recordingFile: 'answers.har' },
+                    result: { recordingFile: 'answers.har', hash: 'fixture-hash' } },
+                { actionId: 'browser.requestRules.set', input: { browserSessionId: sessionId, rules: { v: 1, services: [
+                    { id: 'catalog', name: 'Catalog', mode: 'answers', origins: [origin], recordingFile: 'answers.har' },
+                ] } }, result: { ok: true } },
+            ] as const;
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                if (url.endsWith('/v1/account/encryption/currentness')) return createAccountEncryptionCurrentnessRequestFixture(credentials)();
+                if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            const fetchLocal = globalThis.fetch;
+            vi.stubGlobal('fetch', (url: string | URL | Request, options?: RequestInit) =>
+                String(url).endsWith('/v1/features/authenticated') ? Promise.resolve(Response.json({ features: {}, capabilities: {} }))
+                    : fetchLocal(url, options));
+            const received: Array<{ machineId: string; actionId: string; sessionId: string | undefined }> = [];
+            const homeRefusals: string[] = [];
+            const executorFor = (receiver: string): NonNullable<Parameters<typeof createDaemonControlApp>[0]['externalActionApi']>['executor'] => ({
+                execute: async (actionId, input, context) => {
+                    const call = calls.find(candidate => candidate.actionId === actionId);
+                    if (!call) throw new Error(`Unexpected daemon Action: ${actionId}`);
+                    expect(input).toEqual(call.input);
+                    received.push({ machineId: receiver, actionId, sessionId: context?.defaultSessionId });
+                    return { ok: true, result: call.result };
+                },
+            });
+            const resolveTarget = createDaemonExternalActionTargetResolver({ credentials });
+            const app = createDaemonControlApp({ machineId: 'machine-a', controlToken: 'fixture-control-token', getChildren: () => [],
+                stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => { throw new Error('Unexpected spawn'); },
+                requestShutdown() {}, onHappySessionWebhook() {},
+                externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'srv_home', currentAccountId: 'owner',
+                    resolveTarget, executor: executorFor('machine-a'), verifyPat: async () => { throw new Error('Unexpected PAT'); },
+                    executeOriginalAccountAction: request => dispatchOriginalAccountAction({
+                        ...request, credentials, serverHttpBaseUrl: 'https://home.test', serverIdentityId: 'srv_home',
+                        requestId: request.actionRequestId!, target: request.target!,
+                    }) } });
+            // The Home network boundary admits the Session's computer and forwards to real daemon ingress.
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                const actionId = calls.find(call => new URL(url).pathname === '/v1/actions/' + call.actionId)?.actionId;
+                if (!actionId) throw new Error(`Unexpected Home POST: ${url}`);
+                const envelope = ExternalActionRequestEnvelopeSchema.parse(body);
+                expect(envelope.target).toEqual({ kind: 'session', sessionId });
+                const request = authorizedDispatch({ actionId,
+                    envelope, placement: { machineId, target: { kind: 'machine', machineId } },
+                    principal: { accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 4 }, authority: 'account_automation' },
+                });
+                const outcome = await executeExternalAction({ ...request,
+                    receivingCustody: testAccountActionCustody, currentMachineId: machineId, currentAccountId: 'owner',
+                    currentServerId: request.executionAuthorization.binding.serverIdentityId,
+                    currentInstallationId: request.executionAuthorization.binding.installationId,
+                    externalActionMachineRequestPrivateKey: nacl.box.keyPair().secretKey,
+                    verifyExecutionAuthorization: async () => true, resolveTarget, executor: executorFor(machineId) });
+                if (outcome.kind !== 'response') {
+                    homeRefusals.push(JSON.stringify(outcome));
+                    throw new Error('Daemon ingress refused the Home envelope');
+                }
+                return { status: 200, data: outcome.response };
+            });
+            try {
+                await app.listen({ host: '127.0.0.1', port: 0 });
+                const address = app.server.address();
+                if (!address || typeof address === 'string') throw new Error('Missing local daemon address');
+                writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'test',
+                    controlToken: 'fixture-control-token', machineId: 'machine-a', accountId: 'owner' });
+                for (const { actionId, input, result } of calls) {
+                    const stdout = captureStdoutJsonOutput<unknown>();
+                    try {
+                        await handleActionsCommand(['invoke', actionId, '--session-id', sessionId, '--input-json', JSON.stringify(input), '--json'], {
+                            readCredentialsFn: async () => credentials,
+                            createExecutorFn: options => createCliActionExecutorFromCredentials({ ...options, serverId: configuration.activeServerId,
+                                serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test', externalActionClient: true,
+                                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } }),
+                        });
+                        expect(stdout.json(), [actionId, ...stdout.chunks, ...homeRefusals].join(' ')).toMatchObject({ ok: true, data: result });
+                    } finally {
+                        stdout.restore();
+                    }
+                }
+                expect(received).toEqual(calls.map(({ actionId }) => ({ machineId, actionId, sessionId })));
+            } finally {
+                process.exitCode = previousExitCode;
+                vi.unstubAllEnvs();
+                await app.close();
+            }
         });
     });
 

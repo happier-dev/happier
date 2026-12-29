@@ -70,6 +70,7 @@ import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallReadRequestSche
 import { buildMachineAgentsDetectRequest, MachineAcpInventoryRequestSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { createSessionDataKeyCipher } from './encryption';
 import { mintExternalActionExecutionAuthorization } from './externalActionAuthorizationHttp';
+import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { projectRelayedHomeAuthorizationFailure, readSignedHomeAuthorizationHttpError, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1730,7 +1731,8 @@ async function prepareOriginalAccountAction(
       && spec.originalExecution?.machineAdmission !== 'requester_own_work') {
       return fail('target_unavailable', 'dispatch.target_kind');
     }
-    if (placement.placement !== 'session' && action.data !== SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    if (placement.placement !== 'session' && action.data !== SESSION_MESSAGE_SEND_ACTION_ID_V1
+      && !usesBrowserActionSessionTarget(action.data)) {
       return fail('target_unavailable', 'dispatch.target_kind');
     }
   } else if (input.sessionMachineId) {

@@ -191,6 +191,7 @@ import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionRequesterPolicy, resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { readInitiatingActionCallerV1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { MachineAccessGrantsListResultV1Schema, MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -2081,7 +2082,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         && isDeploymentEnvironmentPlacementActionV1(actionId, admittedInput, executionPlacement, { canPrepareAccountBindings: true })
         // Native reads keep their existing read receiver and transport.
         && !isDeploymentReadActionIdV1(actionId);
-      let selectedOriginalMachine = (environmentPlacement || requireDaemonIngress || params.externalActionClient || managedMachineDaemonIngress
+      const browserSessionTarget = context.externalActionTarget?.kind === 'session' && usesBrowserActionSessionTarget(spec.id);
+      let selectedOriginalMachine = !browserSessionTarget && (environmentPlacement || requireDaemonIngress || params.externalActionClient || managedMachineDaemonIngress
         || requiresOriginalAccountMachineActionProof(spec.id, admittedInput, context, executionPlacement)
         || declaredDaemonIngress)
         && (environmentPlacement || executionPlacement === 'machine' || controlControllerTarget !== null) && originalCliCaller
@@ -2112,6 +2114,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // Reuse ingress's schema-admitted Session selector/placement owner. Group
       // selector intent stays with the executor rather than naming one publisher.
       const sessionPlaced = executionPlacement === 'session';
+      const usesSessionRoute = sessionPlaced || browserSessionTarget;
       const sessionDefault = readNonEmptyString(context.defaultSessionId);
       if (originalCliCaller && sessionDefault && sessionPlaced
         && !readRecord(admittedInput)?.sessionId) {
@@ -2121,10 +2124,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const reconciliation = reconcileExternalActionTarget({ actionId: spec.id, rawInput: admittedInput,
         target: context.externalActionTarget, currentMachineId: params.machineId ?? '', context,
         ...(originalCliCaller && sessionPlaced && sessionDefault ? { selectedSessionId: sessionDefault } : {}) });
-      if (originalCliCaller && sessionPlaced && context.externalActionTarget?.kind === 'session'
+      if (originalCliCaller && usesSessionRoute && context.externalActionTarget?.kind === 'session'
         && reconciliation.kind === 'rejected') return { context,
           invocation: createOneShotPatInvocation(async () => reconciliation.execution) };
-      const sessionTarget = sessionPlaced && reconciliation.kind === 'ready' && reconciliation.target?.kind === 'session'
+      const sessionTarget = usesSessionRoute && reconciliation.kind === 'ready' && reconciliation.target?.kind === 'session'
         ? reconciliation.target.sessionId : null;
       const localHistoryFollow = originalCliCaller && params.settledHistoryFollow && !requireDaemonIngress
         && context.authority !== 'account_automation' && !params.machineId && !context.externalActionTarget;
@@ -2463,7 +2466,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (sessionDispatch) {
           // Message input uses its live publisher or the Machine enqueue/resume
           // path. Retained Session effects bind the exact Session before signing.
-          target = reconciliation.kind === 'ready' && (reconciliation.sessionPlacementFromTarget
+          target = reconciliation.kind === 'ready' && (browserSessionTarget || reconciliation.sessionPlacementFromTarget
             || spec.originalExecution?.nativePurpose === 'session_board_write'
             || isPersonSignedSessionControlActionIdV1(actionId)
             || readSignedSessionActionRpcV1(actionId) !== undefined)
@@ -2505,7 +2508,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         return { context: originalContext, invocation: createOneShotPatInvocation(async () => {
           // Preparation captured the credential used by every receiving call.
           if (signal?.aborted) return actionFailure('cancelled');
-          if (sessionDispatch && target?.kind === 'session') {
+          const browserOnOwnDaemon = browserSessionTarget && ownDaemon && sessionDispatch?.machineId === daemonControlTarget?.machineId;
+          if (sessionDispatch && target?.kind === 'session' && !browserOnOwnDaemon) {
             try {
               const requestId = context.actionRequestId ?? randomUUID();
               const copyGuestReplay = sessionDispatch.copyGuestReplay;
