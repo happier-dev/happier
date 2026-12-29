@@ -91,6 +91,18 @@ function attributionLink(value: string | undefined): string | undefined {
 
 type ElementLayer = Extract<DesignLayerV1, { kind: 'element' }>;
 
+/** A copy may install the same bytes under a different Work-local ID. */
+export function remapDesignMediaAsset(layer: ElementLayer, assetId: string): void {
+    if (layer.assetId === assetId) return;
+    const photo = readDesignUnsplashPhoto(layer);
+    if (layer.attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] === layer.assetId
+        && layer.attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] !== undefined) {
+        layer.attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] = assetId;
+    }
+    if (photo) layer.attributes[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE] = writeDesignUnsplashPhoto(photo, assetId);
+    layer.assetId = assetId;
+}
+
 export function designMediaAttributionChanged(before: ElementLayer, after: ElementLayer): boolean {
     return (before.assetId !== after.assetId && (after.attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] !== undefined
         || after.attributes[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE] !== undefined))

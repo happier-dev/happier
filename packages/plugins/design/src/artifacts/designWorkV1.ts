@@ -5,7 +5,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designLayerCanContainChildren, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, mapDesignSvgPresentationAttributes, renameDesignCssVariables, replaceDesignCssValue, sameDesignInlineStyles, sameDesignLayer,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
-import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from './designUnsplashPhoto.js';
+import { DESIGN_MEDIA_CREDIT_ATTRIBUTES, remapDesignMediaAsset } from './designUnsplashPhoto.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
 import { DesignParameterKeyV1Schema, DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
 export { DesignParameterV1Schema, DesignParametersV1Schema, isDesignParameterRangeValue, type DesignParameterV1 } from './designParameterSchema.js';
@@ -482,7 +482,7 @@ export function remapDesignLayerCopy(
             const copy = structuredClone(layer);
             if (copy.kind === 'element') {
                 copy.children = copy.children.map(child => ids.get(child)!);
-                if (mapAssetId && copy.assetId !== undefined) copy.assetId = mapAssetId(copy.assetId);
+                if (mapAssetId && copy.assetId !== undefined) remapDesignMediaAsset(copy, mapAssetId(copy.assetId));
                 remapMasks?.(id, copy);
                 const definition = grades.get(id);
                 if (definition) copy.attributes.id = definition;
@@ -511,7 +511,7 @@ export function remapDesignLayerCopy(
                             if (baseCopy.kind === 'element') {
                                 baseCopy.children = baseCopy.children.map(child => baseIds.get(child)!);
                                 if (mapAssetId && baseCopy.assetId !== undefined && ids.has(baseNodeId)) {
-                                    baseCopy.assetId = mapAssetId(baseCopy.assetId);
+                                    remapDesignMediaAsset(baseCopy, mapAssetId(baseCopy.assetId));
                                 }
                                 remapBaseMasks?.(baseNodeId, baseCopy);
                                 const baseGradeDef = grades.get(baseNodeId);

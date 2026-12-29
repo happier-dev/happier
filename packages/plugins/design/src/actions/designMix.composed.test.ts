@@ -1,3 +1,4 @@
+import { designMediaCreditParts, writeDesignCopiedMediaAttribution } from '../artifacts/designUnsplashPhoto.js';
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { projectDesignPlacementParameters } from '../artifacts/designParameters.js';
@@ -546,6 +547,9 @@ it.each([true, false])('applies a packaged image from another Work when bytes ma
         const image = pictureTree.nodes[pictureTree.roots[0]!]!;
         if (image.kind !== 'element') throw new Error('Expected the source image');
         image.assetId = sourcePicture.assetId;
+        Object.assign(image.attributes, writeDesignCopiedMediaAttribution({
+            credit: { text: 'Ada', url: 'https://example.com/ada' }, rights: { label: 'CC BY 4.0' },
+        }, sourcePicture.assetId));
         const placed = placeDesignBlock({
             id: 'hero', title: 'Hero', revision: 1, layerTree: pictureTree,
             parameters: [{ kind: 'image', key: 'cover-field', label: 'Cover', defaultAssetId: sourcePicture.assetId }],
@@ -572,7 +576,10 @@ it.each([true, false])('applies a packaged image from another Work when bytes ma
             const parent = tree.nodes.card;
             if (parent?.kind !== 'element') throw new Error('Expected the destination layer');
             const copiedImage = parent.children[0]!;
-            expect(tree.nodes[copiedImage]).toMatchObject({ tag: 'img', assetId: 'cover' });
+            const copied = tree.nodes[copiedImage];
+            if (copied?.kind !== 'element') throw new Error('Expected the copied image');
+            expect(copied).toMatchObject({ tag: 'img', assetId: 'cover' });
+            expect(designMediaCreditParts(copied)).toContainEqual({ text: 'Ada', href: 'https://example.com/ada' });
             expect(projectDesignPlacementParameters(saved, frameId, copiedImage)).toMatchObject([
                 { value: { kind: 'asset', assetId: 'cover' }, edited: false },
             ]);
