@@ -304,7 +304,7 @@ export async function declineTerminalAuthRequest(params: Readonly<{
   }, { signal: params.signal, timeout: resolveConnectedServicesServerApiTimeoutMs() });
 }
 
-class TerminalAuthRequestDeclinedError extends Error {
+export class TerminalAuthRequestDeclinedError extends Error {
   readonly code = 'AUTH_REQUEST_DECLINED';
 
   constructor() {

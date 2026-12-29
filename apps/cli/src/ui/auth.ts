@@ -71,6 +71,7 @@ import {
     createTerminalAuthRequest,
     declineTerminalAuthRequest,
     TerminalAuthEnrollmentVerificationError,
+    TerminalAuthRequestDeclinedError,
     readTerminalAuthRequestStatus,
     resolveAuthenticatedExactHomeConnectionDescriptorObservation,
     verifyTerminalAuthEnrollmentRuntime,
@@ -124,8 +125,8 @@ export class AuthenticationCancelledError extends Error {
 export class AuthenticationDeclinedError extends Error {
     readonly code = 'authentication_declined';
 
-    constructor() {
-        super('This computer wasn\'t connected: the request was declined in Happier. To connect it after all, run the same command again.');
+    constructor(cause: TerminalAuthRequestDeclinedError) {
+        super('This computer wasn\'t connected: the request was declined in Happier. To connect it after all, run the same command again.', { cause });
         this.name = 'AuthenticationDeclinedError';
     }
 }
@@ -970,7 +971,6 @@ async function waitForAuthentication(
 
                     const status = statusRes.data?.status;
                     if (status === 'not_found') {
-                        if (statusRes.data.declined === true) throw new AuthenticationDeclinedError();
                         print(`\n\nAuthentication request expired. Please run \`${readCliToolName()} auth login\` again.`);
                         return null;
                     }
@@ -1038,7 +1038,8 @@ async function waitForAuthentication(
             } catch (error) {
                 if (error instanceof CredentialRequestRedirectError || error instanceof StoredSignInAddressConflictError) throw error;
                 throwIfCancelled();
-                if (error instanceof AuthenticationCancelledError || error instanceof AuthenticationDeclinedError) throw error;
+                if (error instanceof AuthenticationCancelledError) throw error;
+                if (error instanceof TerminalAuthRequestDeclinedError) throw new AuthenticationDeclinedError(error);
                 if (waitExpired()) {
                     printWaitExpired();
                     return null;
