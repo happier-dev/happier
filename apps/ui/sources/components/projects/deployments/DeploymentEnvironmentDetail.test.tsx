@@ -6248,7 +6248,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
       await screen.pressByTestIdAsync(open);
       await waitForHomeGovernance(() => expect(answered).toBe(true));
       const { t } = await import('@/text');
-      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.namedFailed', { name: 'Cloudflare Pages' })));
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('ui.pluginUi.actionReadFailed')));
       await screen.pressByTestIdAsync(open);
       await waitForContent(screen, 'plugin-contributed-action-form-submit');
       const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
