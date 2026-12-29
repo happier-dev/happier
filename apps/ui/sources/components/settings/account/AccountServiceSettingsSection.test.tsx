@@ -130,6 +130,44 @@ describe('Account Service settings continuation composition', () => {
         expect(getPendingDirectoryHomeEnrollment()).toBeNull();
     });
 
+    it.each([false, true])('shows a Home adoption failure on the matching row (another Home present: %s)', async (includeValidHome) => {
+        const { home } = fixture;
+        const conflictingHome = {
+            ...home,
+            homeServerIdentityId: 'srv_conflicting_home',
+            canonicalServerUrl: 'https://conflicting-home.test',
+            label: 'Conflicting Home',
+            preferred: false,
+            connectionDescriptor: {
+                ...home.connectionDescriptor,
+                homeServerIdentityId: 'srv_conflicting_home',
+                canonicalServerUrl: 'https://conflicting-home.test',
+                endpoints: [{ kind: 'https' as const, url: 'https://conflicting-home.test' }],
+            },
+        };
+        await adoptHomeProfile({
+            descriptor: { ...conflictingHome.connectionDescriptor, homeServerIdentityId: 'srv_saved_at_same_address' },
+            source: 'account-directory',
+        });
+        fixture.state.homes = [];
+        fixture.state.preferredHomeServerIdentityId = null;
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-directory-empty')).not.toBeNull());
+
+        fixture.state.homes = includeValidHome ? [conflictingHome, { ...home, preferred: false }] : [conflictingHome];
+        await screen.pressByTestIdAsync('settings-account-service-homes-refresh');
+
+        const failure = t('settingsAccount.accountServiceHomeConnectionFailed');
+        const rowSubtitle = (id: string) => screen!.findAll((node) => (
+            node.props?.testID === `settings-account-service-home-${id}` && 'subtitle' in node.props
+        ))[0]?.props.subtitle;
+        await vi.waitFor(() => expect(rowSubtitle(conflictingHome.homeServerIdentityId)).toBe(failure));
+        if (includeValidHome) {
+            expect(screen.findByTestId('settings-account-service-home-srv_home_b')).not.toBeNull();
+            expect(rowSubtitle(home.homeServerIdentityId)).toBeUndefined();
+        }
+    });
+
     it('loads the signed Directory for the managed service without offering a change', async () => {
         // Native startup hands the policy to the renderer through the web runtime config.
         onTestFinished(installWebLockManagerMock().restore);

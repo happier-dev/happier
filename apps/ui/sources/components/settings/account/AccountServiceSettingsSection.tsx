@@ -8,6 +8,7 @@ const LOCALE_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
     second: '2-digit',
 });
 import * as React from 'react';
+import { findAccountServiceDirectoryAdoptionFailure } from '@happier-dev/cli-common/accountService';
 import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { moveAccountCredentialJourneyToMain } from '@/auth/flows/accountCredentialJourney';
 import { View } from 'react-native';
@@ -1273,12 +1274,9 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                             ? authStatusByProfileId[resolveServerProfileScopeId(profile)] === 'signedIn'
                             : false;
                         const reconciliation = directorySnapshot.reconciliation;
-                        const adoptionFailed = (
-                            reconciliation?.kind === 'completed'
-                            || reconciliation?.kind === 'cancelled'
-                        ) && reconciliation.failures.some((failure) => (
-                            failure.homeServerIdentityId === home.homeServerIdentityId
-                        ));
+                        const adoptionFailed = reconciliation.kind !== 'not_run'
+                            && reconciliation.kind !== 'snapshot_unavailable'
+                            && findAccountServiceDirectoryAdoptionFailure(reconciliation, home.homeServerIdentityId) !== null;
                         const pendingForHome = pendingEnrollment?.homeServerIdentityId === home.homeServerIdentityId
                             ? pendingEnrollment
                             : null;
