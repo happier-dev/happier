@@ -4041,7 +4041,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }, false, childOptions?.execute),
     });
     const stopThenArchiveSession = async (sessionId: string, childContext: ActionExecutorContext): Promise<ActionExecuteResult> => {
-      const stopped = await executeHostChild('session.stop', { sessionId }, childContext);
+      const stopped = await executeHostChild('session.stop', { sessionId, stopIntent: 'lifecycle_control' }, childContext);
       if (!stopped.ok || isDeferredApprovalResult(stopped)) return stopped;
       const stopFailure = readSessionStopConfirmationFailure(sessionId, stopped.result);
       if (stopFailure) return stopFailure;

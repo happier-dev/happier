@@ -1,3 +1,4 @@
+import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { FeatureDecision } from '@happier-dev/protocol/features/decision';
 import type { InboxReadPositionV1 } from '@happier-dev/protocol/actions/appShellActionFamily';
 import type { SessionStopRecovery } from '@/sync/ops/sessionStopContract';
@@ -121,7 +122,7 @@ export type SessionBulkStopAndArchiveOperation = (
         hideInactiveSessions: boolean;
         isPinned: boolean;
         archiveAfterStop: 'always';
-        stopSession: () => Promise<SessionBulkMutationResult>;
+        stopSession: (stopIntent?: SessionStopIntent) => Promise<SessionBulkMutationResult>;
         archiveSession: (operation?: SessionArchiveOperation) => Promise<SessionBulkMutationResult>;
         stopErrorMessage: string;
         archiveErrorMessage: string;
@@ -156,7 +157,7 @@ export type SessionBulkActionExecutionContext = Readonly<{
     setSessionTagAssignments?: SessionBulkTagAssignmentOperation;
 
     hideInactiveSessions?: boolean;
-    stopSession?: SessionBulkOperation;
+    stopSession?: (target: SessionBulkActionTarget, stopIntent?: SessionStopIntent) => Promise<SessionBulkMutationResult>;
     archiveSession?: (target: SessionBulkActionTarget, operation?: SessionArchiveOperation) => Promise<SessionBulkMutationResult>;
     unarchiveSession?: SessionBulkOperation;
     markSessionsRead?: SessionBulkGroupOperation<object>;

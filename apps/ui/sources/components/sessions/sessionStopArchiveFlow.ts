@@ -1,3 +1,4 @@
+import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
@@ -48,7 +49,7 @@ export type StopSessionAndMaybeArchiveParams = Readonly<{
     hideInactiveSessions: boolean;
     isPinned: boolean;
     archiveAfterStop: 'never' | 'always';
-    stopSession: () => Promise<SessionMutationResult>;
+    stopSession: (stopIntent?: SessionStopIntent) => Promise<SessionMutationResult>;
     archiveSession: (operation?: SessionArchiveOperation) => Promise<SessionMutationResult>;
     stopErrorMessage: string;
     archiveErrorMessage: string;
@@ -215,7 +216,7 @@ export async function stopSessionAndRunAction(params: StopSessionAndRunActionPar
 
 export async function stopSessionAndMaybeArchive(params: StopSessionAndMaybeArchiveParams): Promise<void | false> {
     const run = (operation?: SessionArchiveOperation) => stopSessionAndRunAction({
-        stopSession: params.stopSession,
+        stopSession: () => params.archiveAfterStop === 'always' ? params.stopSession('lifecycle_control') : params.stopSession(),
         stopErrorMessage: params.stopErrorMessage,
         ...(params.archiveAfterStop === 'always' ? { endAction: {
             run: () => params.archiveSession(operation),

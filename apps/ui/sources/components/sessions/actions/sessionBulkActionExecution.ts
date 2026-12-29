@@ -471,7 +471,7 @@ async function executeArchiveAction(params: Readonly<{
                     hideInactiveSessions: params.context.hideInactiveSessions === true,
                     isPinned: target.pinned === true,
                     archiveAfterStop: 'always',
-                    stopSession: () => stopSession(target),
+                    stopSession: (stopIntent) => stopSession(target, stopIntent),
                     archiveSession: (operation) => archiveSession(target, operation),
                     stopErrorMessage: params.context.stopErrorMessage ?? DEFAULT_STOP_ERROR_MESSAGE,
                     archiveErrorMessage: params.context.archiveErrorMessage ?? DEFAULT_ARCHIVE_ERROR_MESSAGE,

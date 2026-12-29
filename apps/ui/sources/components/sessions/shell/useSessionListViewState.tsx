@@ -2160,7 +2160,9 @@ export function useSessionListViewStateFromPaneState(
         foldersFeatureDecision: { state: folderActionsEnabled ? 'enabled' : 'disabled' },
         stopErrorMessage: t('sessionInfo.failedToStopSession'),
         archiveErrorMessage: t('sessionInfo.failedToArchiveSession'),
-        stopSession: async (target) => await executeSessionLifecycleAction('session.stop', target.sessionId, { serverId: target.serverId ?? null }),
+        stopSession: async (target, stopIntent) => await executeSessionLifecycleAction('session.stop', target.sessionId, {
+            serverId: target.serverId ?? null, stopIntent,
+        }),
         archiveSession: async (target, archiveOperation) => await executeSessionLifecycleAction('session.archive', target.sessionId, { serverId: target.serverId ?? null, archiveOperation }),
         unarchiveSession: async (target) => await executeSessionLifecycleAction('session.unarchive', target.sessionId, { serverId: target.serverId ?? null }),
         setManualReadState: async (target, readState) => await sessionSetManualReadStateWithServerScope(

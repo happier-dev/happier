@@ -356,8 +356,10 @@ async function runStopArchiveFlow(params: Readonly<{
         hideInactiveSessions: params.context?.hideInactiveSessions === true,
         isPinned: params.target.isPinned,
         archiveAfterStop: params.archiveAfterStop,
-        stopSession: async () => {
-            const result = await stopSession(params.address.sessionId, { serverId: params.address.serverId });
+        stopSession: async (stopIntent) => {
+            const result = await stopSession(params.address.sessionId, {
+                serverId: params.address.serverId, ...(stopIntent ? { stopIntent } : {}),
+            });
             if (result.success && params.archiveAfterStop === 'never') {
                 publishPresentationNotice({ key: `session-stop:${params.address.serverId}:${params.address.sessionId}`,
                     severity: 'info', message: t('sessionInfo.sessionStopped') });

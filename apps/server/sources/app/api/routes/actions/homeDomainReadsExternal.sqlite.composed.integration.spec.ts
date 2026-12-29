@@ -1,4 +1,5 @@
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -14,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 import tweetnacl from 'tweetnacl';
 import {
     ACCOUNT_PLAN_GET_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1,
-    SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, type ActionId,
+    SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
 import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
@@ -586,8 +587,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
     }, 300_000);
     it('publishes that Stop is unavailable when an opened Home cloud adapter opts out',
         () => exerciseHomeCloudRuntime({ ...devinControl, control: 'unsupported' }), 300_000);
-    it('delivers abort to a running Home cloud turn and accepts the next message',
-        () => exerciseHomeCloudRuntime({ ...devinControl, control: 'abort' }), 300_000);
+    it.each([devinControl, droidControl])('delivers abort to a running $agent Home cloud turn and accepts the next message',
+        control => exerciseHomeCloudRuntime({ ...control, control: 'abort' }), 300_000);
     it('keeps a Session stopped from a terminal until its person resumes it',
         () => exerciseHomeCloudRuntime({ ...devinControl, control: 'terminal stop' }), 300_000);
     it('saves a Devin answer on the next observation when its first save fails',
@@ -598,7 +599,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         agent, service, environment, origin, refusal, ...delivery
     }: (typeof homeCloudRuntimeCases)[number] | (typeof devinControl & (
         { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' } | { answerSaveFails: true }
-    )) | (typeof droidControl & { heldStop: 'two clients' | 'resume' })) {
+    )) | (typeof droidControl & ({ heldStop: 'two clients' | 'resume' } | { control: 'abort' }))) {
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
         const modelGrant = 'modelGrant' in delivery ? delivery.modelGrant : undefined;
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
@@ -617,7 +618,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const answerSaveFails = 'answerSaveFails' in delivery;
         const readsDevinTurn = answerSaveFails || replyCase || firstFollowUp || restartingDevin || (stopReopen !== undefined && agent === 'devin');
         const heldStop = 'heldStop' in delivery ? delivery.heldStop : undefined;
-        const readsDroidTurn = restartingDroid || heldStop !== undefined || (stopReopen !== undefined && agent === 'droid');
+        const droidAbort = agent === 'droid' && 'control' in delivery && delivery.control === 'abort';
+        const readsDroidTurn = restartingDroid || heldStop !== undefined || droidAbort || (stopReopen !== undefined && agent === 'droid');
         const releaseVendorStop = Promise.withResolvers<void>();
         const stopAndSendOrder: string[] = [];
         let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
@@ -733,6 +735,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     }
                     return Response.json({ ...devin, ...responseState, ...(recovery ? { session_id: vendorId + '-' + i } : {}) });
                 }
+                if (droidAbort) droidStatus = 'running';
                 if (heldStop === 'resume' && i === 1) {
                     if (stopAndSendOrder.includes('idle observed')) droidReplies[1] = 'Answer to the resumed message';
                     stopAndSendOrder.push('send');
@@ -750,6 +753,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await releaseVendorStop.promise;
                     stopAndSendOrder.push('cancel accepted');
                 }
+                if (droidAbort) droidStatus = 'idle';
                 return Response.json({ status: stopReopen || heldStop === 'resume' ? 'running' : 'idle' });
             }
             if (!devinAnswers) return new Response(null, { status: 503 });
@@ -794,7 +798,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (url.pathname === vendorPath + '/elicitations') return Response.json({ elicitations: [] });
             return new Response(null, { status: 404 });
         };
-        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://home.example.test');
         vi.stubGlobal('fetch', fetchVendor);
         let stop: (() => ReturnType<typeof invoke>) | undefined;
         try {
@@ -1354,6 +1358,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     });
                 } else {
                     devinStops = true;
+                    const cancellation = `POST ${vendorPath}/${agent === 'droid' ? 'interrupt' : 'sleep'}`;
                     const abort = { method: `${sessionId}:abort`, params: { reason: 'user' } };
                     const outsiderToken = await createAccountTokenForTests(accountId, {
                         kind: 'account', authority: 'present_user', signIn: 'new',
@@ -1361,22 +1366,26 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     const refuse = vi.fn();
                     await triggerSocketHandler(createObservationSocket(accountId, outsiderToken), SOCKET_RPC_EVENTS.CALL, abort, refuse);
                     expect(refuse).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
-                    expect(requests).not.toContain(`POST ${vendorPath}/sleep`);
+                    expect(requests).not.toContain(cancellation);
 
                     const acknowledge = vi.fn();
                     await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, abort, acknowledge);
-                    expect(acknowledge).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
-                    expect(requests).toContain(`POST ${vendorPath}/sleep`);
+                    expect(acknowledge).toHaveBeenCalledWith({ ok: true, result: { requested: true } });
+                    expect(requests.filter(request => request === cancellation)).toHaveLength(1);
                     await vi.waitFor(async () => expect(await readTurns()).toEqual(['cancelled']), { timeout: 30_000 });
+                    await vi.waitFor(async () => {
+                        expect(await db.sessionMessage.count({ where: { sessionId, localId: { endsWith: ':turn_cancelled' } } })).toBe(1);
+                    }, { timeout: 5000 });
                     await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } }))
                         .resolves.toEqual({ active: true });
 
                     await send('next prompt');
                     await vi.waitFor(() => {
-                        expect(requests).toContain(`POST ${vendorPath}/messages`);
-                        expect(submissions[1]).toEqual({ message: 'next prompt' });
+                        expect(requests).toContain(`POST ${agent === 'droid' ? droidExecute : `${vendorPath}/messages`}`);
+                        expect(submissions[1]).toMatchObject(agent === 'droid' ? { prompt: 'next prompt' } : { message: 'next prompt' });
                     }, { timeout: 30_000 });
                     await vi.waitFor(async () => expect(await readTurns()).toEqual(['cancelled', 'in_progress']), { timeout: 30_000 });
+                    expect(submissions).toHaveLength(2);
                 }
                 return;
             }
@@ -2188,6 +2197,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'Cursor sends again after key and consent change', branch: 'renewed' },
         { name: 'asks for consent before Cursor uses a key after its owner turns encryption on', branch: 'encryption_turned_on' },
         { name: 'cancels a direct Cursor follow-up before reporting the Session stopped', branch: 'cancel_before_receipt' },
+        { name: 'confirms Cursor turn Stop in the App and publishes the stopped marker', branch: 'turn_stop' },
+        { name: 'delivers a fresh Cursor prompt after Archive without a separate Resume', branch: 'archive_send' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'closes the Home Session when Cursor refuses cancellation', branch: 'cancel_refused' },
         { name: 'closes the Home Session after the Cursor connection is removed', branch: 'cancel_removed' },
@@ -2367,7 +2378,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const readsCursor = branch === 'read_refused' || removesKey;
         const watchesCursorUsage = branch === 'usage_sender';
         const rotatesDuringStream = branch === 'encrypted_rotation';
-        const stopsCursor = branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
+        const stopsCursor = branch === 'turn_stop' || branch === 'archive_send' || branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
         const takesUp = pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
         const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
@@ -2416,6 +2427,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         let firstCursorStreamSignal: AbortSignal | undefined;
         const replacementRequests: { path: string; usesReplacement: boolean }[] = [];
         const releaseCursorStream = Promise.withResolvers<void>();
+        const cursorCancelAccepted = Promise.withResolvers<void>();
         let firstRunFinished = false;
         let lateReplyAvailable = false;
         let runReadStatus = 200;
@@ -2482,6 +2494,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
                 }
                 if (branch === 'cancel_refused') return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
+                cursorCancelAccepted.resolve();
                 return Response.json({ id: 'run-1' }, { status: 202 });
             }
             const stream = new RegExp(`^${agentPath}/runs/(run-[1-4])/stream$`).exec(url.pathname);
@@ -2511,7 +2524,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 if (readsCursor && !replyAfterReopening) return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'RUNNING' });
                 return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
             }
-            if (stream && (stopsCursor || readsCursor || (watchesCursorUsage && stream[1] === 'run-2') || rotatesDuringStream || (takesUp && stream[1] === 'run-1'))) {
+            if (stream && ((stopsCursor && (branch !== 'archive_send' || stream[1] === 'run-1')) || readsCursor || (watchesCursorUsage && stream[1] === 'run-2') || rotatesDuringStream || (takesUp && stream[1] === 'run-1'))) {
                 const signal = init?.signal;
                 const { readable, writable } = new TransformStream<Uint8Array>();
                 const writer = writable.getWriter();
@@ -2520,13 +2533,19 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     firstCursorStreamSignal = signal ?? undefined;
                     void releaseCursorStream.promise.then(close);
                 }
+                if ((branch === 'turn_stop' || branch === 'archive_send') && stream[1] === 'run-1') {
+                    void cursorCancelAccepted.promise.then(async () => {
+                        await writer.write(new TextEncoder().encode('event: result\ndata: {"runId":"run-1","status":"CANCELLED"}\n\n'));
+                        close();
+                    }).catch(() => undefined);
+                }
                 if (signal?.aborted) close();
                 else signal?.addEventListener('abort', close, { once: true });
                 return new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (stream) {
                 if (otherRowFails) return new Response('', { headers: { 'content-type': 'text/event-stream' } });
-                if (stream[1] === 'run-2' && !publicationWriteFailure && !rotated && branch !== 'embed' && branch !== 'replica_send' && !losesFirst) {
+                if (stream[1] === 'run-2' && !publicationWriteFailure && !rotated && branch !== 'embed' && branch !== 'replica_send' && branch !== 'archive_send' && !losesFirst) {
                     return new Response('', { headers: { 'content-type': 'text/event-stream' } });
                 }
                 const canary = branch === 'renewed' && stream[1] === 'run-2' ? rotatedVendorCanary : syntheticVendorCanary;
@@ -2558,7 +2577,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (url.pathname === agentPath) return Response.json({ id: vendorAgentId });
             return new Response(null, { status: 404 });
         };
-        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://home.example.test');
         vi.stubGlobal('fetch', fetchVendor);
         try {
             let targetApp = app;
@@ -3076,6 +3095,60 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     sessionPublisherPresence: presence, cancelHomeCloudTurn: homeCloud.cancelAdmittedTurn,
                     observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
                 });
+                if (branch === 'archive_send') {
+                    const archive = () => app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/archive`,
+                        headers: startHeaders, payload: {} });
+                    const activeArchive = await archive();
+                    expect(activeArchive.statusCode, activeArchive.body).toBe(409);
+                    const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, startHeaders);
+                    expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    expect(cancelRequests()).toHaveLength(1);
+                    const archived = await archive();
+                    expect(archived.statusCode, archived.body).toBe(200);
+                    const unarchived = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/unarchive`, headers: startHeaders });
+                    expect(unarchived.statusCode, unarchived.body).toBe(200);
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'fresh prompt' }, startHeaders);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
+                        { agentTurnId: 'run-1', status: 'cancelled' },
+                        { agentTurnId: 'run-2', status: 'completed' },
+                    ]), { timeout: 5000 });
+                    expect(vendorSubmissions).toMatchObject([
+                        {}, { path: agentPath + '/runs', input: { prompt: { text: 'fresh prompt' } } },
+                    ]);
+                    const messages = await db.sessionMessage.findMany({ where: { sessionId, localId: 'run-2' } });
+                    expect(messages).toHaveLength(1);
+                    expect(JSON.stringify(messages[0]?.content)).toContain('reply from run-2');
+                    return;
+                }
+                if (branch === 'turn_stop') {
+                    const executor = createActionExecutor({
+                        sessionTurnCancel: async ({ sessionId: targetId }) => {
+                            const acknowledgement = vi.fn<(reply: { ok: true; result: unknown }) => void>();
+                            await triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, {
+                                method: `${targetId}:abort`, params: {},
+                            }, acknowledgement);
+                            const reply = acknowledgement.mock.lastCall?.[0];
+                            expect(reply?.ok).toBe(true);
+                            return reply?.result;
+                        },
+                    });
+                    expect.soft(await executor.execute(SESSION_TURN_CANCEL_ACTION_ID_V1, { sessionId }, {
+                        surface: 'ui', authority: 'present_user',
+                    })).toMatchObject({ ok: true, result: { requested: true } });
+                    expect(cancelRequests()).toHaveLength(1);
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([{ status: 'cancelled' }]), { timeout: 5000 });
+                    await vi.waitFor(async () => {
+                        const stoppedMarker = await db.sessionMessage.findMany({
+                            where: { sessionId, localId: 'run-1:turn_cancelled' }, select: { content: true },
+                        });
+                        expect(stoppedMarker).toMatchObject([{
+                            content: { t: 'plain', v: { content: { data: { type: 'turn_cancelled', id: 'run-1' } } } },
+                        }]);
+                    }, { timeout: 5000 });
+                    await expect(readSession()).resolves.toMatchObject({ active: true });
+                    return;
+                }
                 if (watchesCursorUsage) {
                     const { turnId } = await db.sessionTurn.findFirstOrThrow({ where: turnWhere });
                     lateReplyAvailable = true;

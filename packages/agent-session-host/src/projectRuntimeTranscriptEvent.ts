@@ -238,7 +238,7 @@ function commitRuntimeTurnCancellation(
   params: Parameters<typeof projectRuntimeTranscriptEvent>[0],
   event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>,
 ): Promise<TerminalSourceMessageReceipt> | undefined {
-  if (!params.provider || !params.runtimeMessageDeltaBridge || params.questionWaitTurnId === event.turnId) return undefined;
+  if (!params.provider || params.replayCloudTranscript || params.questionWaitTurnId === event.turnId) return undefined;
   return commitRuntimeTurnCancellationMarker({ session: params.session, provider: params.provider, event,
     ...(params.admission === undefined ? {} : { admission: params.admission }) });
 }
@@ -1242,12 +1242,10 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind };
   }
   if (event.kind === 'turn-cancelled') {
-    if (!params.runtimeMessageDeltaBridge || !params.provider) {
-      return { projected: false, reason: 'unsupported_event' };
-    }
+    if (!params.provider || params.replayCloudTranscript) return { projected: false, reason: 'unsupported_event' };
     const marker = cancellationMarker ?? commitRuntimeTurnCancellation(params, event);
     void marker?.catch(() => undefined);
-    const assistantReceipt = await flushRequiredRuntimeTranscriptSegments({
+    const assistantReceipt = params.runtimeMessageDeltaBridge ? await flushRequiredRuntimeTranscriptSegments({
       bridge: params.runtimeMessageDeltaBridge,
       reason: params.questionWaitTurnId === event.turnId ? 'turn-end' : 'abort',
       eventKind: event.kind,
@@ -1255,7 +1253,7 @@ async function projectRuntimeTranscriptEventContent(
       ...(params.questionWaitTurnId === event.turnId ? {} : { interruptedReason: 'turn-cancelled' }),
       stoppedSession: params.session,
       onTurnRowCommitted,
-    });
+    }) : {};
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
       sessionId: params.session.sessionId,
       turnId: event.turnId,

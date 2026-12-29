@@ -4197,16 +4197,9 @@ function deferActionPort<T>(create: () => T): () => T {
           || admittedTarget.serverId && !areServerProfileIdentifiersEquivalent(admittedTarget.serverId, accountContext.serverId))) {
           return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
         }
-        if (session.runtimePlacement?.kind === 'home') {
-          if (resumeRequest || approvedNewDirectoryCreation) {
-            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
-          }
-          const input = { sessionId, intent: 'resume' };
-          const execution = await executeAccountHomeCloudAction({
-            account: accountContext, actionId: SESSION_OPEN_ACTION_ID_V1, input,
-            sessionEncryptionMode: session.encryptionMode, requestId: actionRequestId ?? randomUUID(), context, signal,
-          });
-          return execution.ok ? execution.result : execution;
+        const homeHosted = session.runtimePlacement?.kind === 'home';
+        if (homeHosted && (resumeRequest || approvedNewDirectoryCreation)) {
+          return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
         }
         if (session.archivedAt != null) {
           const restored = await sessionUnarchiveWithServerScope(sessionId, {
@@ -4215,6 +4208,14 @@ function deferActionPort<T>(create: () => T): () => T {
           if (!restored.success) return { ok: false, errorCode: restored.code ?? 'action_failed',
             error: (restored.code === SESSION_MANAGED_TARGET_BUSY_CODE ? restored.message : undefined)
               ?? t('sessionInfo.failedToUnarchiveSession'), details: restored };
+        }
+        if (homeHosted) {
+          const input = { sessionId, intent: 'resume' };
+          const execution = await executeAccountHomeCloudAction({
+            account: accountContext, actionId: SESSION_OPEN_ACTION_ID_V1, input,
+            sessionEncryptionMode: session.encryptionMode, requestId: actionRequestId ?? randomUUID(), context, signal,
+          });
+          return execution.ok ? execution.result : execution;
         }
         // The person can't know a folder that another person's Machine made for their Session; Resume needs only the Machine.
         const messageTarget = projectSessionMessageTarget({ session, target: machineTarget });

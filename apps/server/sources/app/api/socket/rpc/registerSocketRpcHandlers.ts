@@ -2181,7 +2181,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     observeRpcCall({
                         scope, durationMs: Date.now() - startedAt, result: 'ok',
                     });
-                    callback?.({ ok: true, result });
+                    const response = sessionAuthorization.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1
+                        && 'ok' in result && result.ok ? { requested: true } : result;
+                    callback?.({ ok: true, result: response });
                     return;
                 }
                 // A Session Agent serves the turn requester, who can differ from the socket Account.

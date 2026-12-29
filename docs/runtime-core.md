@@ -1422,8 +1422,12 @@ The Home publisher and CLI host use the portable lifecycle in
 Home's publisher registers a generation in the existing Session presence
 owner and writes through the existing Session transcript, Turn and Pending
 owners. Reopen admits the current requester and restores the retained vendor
-Session and workspace. Stop Turn reports a cancellation refusal to the
-requester and leaves the Turn active. Stop Session retires the publisher after
+Session and workspace. The App unarchives a Session before Resume. Archive's
+prerequisite Stop does not create an explicit Stop hold, so a fresh message
+can unarchive the Session and wake its publisher. Stop Turn acknowledges the
+request and the transcript records the stopped Turn when the runtime confirms
+cancellation. On refusal, Stop Turn reports the cause and leaves the Turn
+active. Stop Session retires the publisher after
 admission, even if the vendor refuses cancellation or the connection is gone.
 When that happens, Home settles the Turn as cancelled and the transcript
 shows that the vendor may still be working. Reopening can recover a later
