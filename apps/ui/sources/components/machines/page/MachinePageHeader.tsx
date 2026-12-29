@@ -581,7 +581,7 @@ const MachineSentence = React.memo(function MachineSentence(props: Readonly<{
 });
 
 function isReplacementCandidate(candidate: Machine, machineId: string): boolean {
-    return candidate.id !== machineId && !candidate.revokedAt && !candidate.replacedByMachineId;
+    return candidate.id !== machineId && candidate.isShared !== true && !candidate.revokedAt && !candidate.replacedByMachineId;
 }
 
 /**

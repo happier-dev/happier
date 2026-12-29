@@ -188,6 +188,35 @@ it.each(['use', 'manage', 'owner', 'unknown'] as const)('shows Manage controls b
     }
 });
 
+it('offers replacement only with an owned candidate and omits shared candidates from the picker', async () => {
+    const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://replacement-custody.test',
+        accountId: 'owner', currentAccount: true }], route: () => undefined });
+    const serverId = homes.homes.a!.id;
+    const store = getStorage();
+    const previous = store.getState();
+    const machine = createHydratedPlainMachineFixture({ id: 'old', accountId: 'owner', machine: { isShared: false } });
+    const shared = createMachineFixture({ id: 'shared-candidate', isShared: true });
+    const owned = createHydratedPlainMachineFixture({ id: 'owned-candidate', accountId: 'owner', machine: { isShared: false } });
+    store.getState().applyMachines([machine, shared], true, { sourceServerId: serverId });
+    const target = { machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId, machine,
+        machineName: 'Old', machineSentenceName: 'Old', isServerSwitching: false, isHydratingMachine: false, switchReady: true };
+    const screen = await renderScreen(<ModalProvider>
+        <HeaderWithWorkingCounts target={target} managedIdentity={null} renaming={false} onRename={() => {}} />
+    </ModalProvider>);
+    try {
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'machine-detail-menu')!;
+        expect.soft(menu().props.items.some((item: { id: string }) => item.id === 'replace')).toBe(false);
+        await act(async () => store.getState().applyMachines([machine, shared, owned], true, { sourceServerId: serverId }));
+        await act(async () => menu().props.onSelect('replace'));
+        expect(screen.findByTestId('machine-replacement-picker-candidate:owned-candidate')).not.toBeNull();
+        expect(Boolean(screen.findByTestId('machine-replacement-picker-candidate:shared-candidate'))).toBe(false);
+    } finally {
+        await screen.unmount();
+        await homes.dispose();
+        store.setState(previous);
+    }
+});
+
 it('projects only the changed presence row in an open 400-Machine replacement picker', async () => {
     const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://replacement-count.test',
         accountId: 'owner', currentAccount: true }],
