@@ -28,7 +28,7 @@ it('launches a configured Windows package shim through the canonical command inv
       Object.defineProperty(process, 'platform', { value: 'win32' });
       await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'stdioMcpServerLauncher.ts')).href)});
     `;
-    const result = spawnSync(process.execPath, ['--import', resolveTsxImportHookPath()!, '--input-type=module', '--eval', script], {
+    const result = spawnSync(process.execPath, ['--conditions=happier-source', '--import', resolveTsxImportHookPath()!, '--input-type=module', '--eval', script], {
       env: { ...process.env, TSX_TSCONFIG_PATH: resolveCliTsxTsconfigPath(), COMSPEC: shell, HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE: config }, encoding: 'utf8',
     });
     expect(result.status, result.stderr).toBe(0);

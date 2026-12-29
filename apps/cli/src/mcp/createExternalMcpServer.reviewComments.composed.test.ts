@@ -27,6 +27,7 @@ import { SignedRootActionExecuteRequestSchema } from '@/daemon/externalActions/s
 import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { writeStoredCredentialsForServerId } from '@/persistence';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
@@ -81,11 +82,13 @@ async function withStandaloneReviewMcp(
 ) {
   const root = await mkdtemp(join(tmpdir(), 'happier-stdio-review-comments-'));
   const home = fastify();
+  const updates = await createRequesterCurrentnessSocketHarness();
   const client = new Client({
     name: 'review-comments-stdio-test',
     version: '1',
   });
   onTestFinished(async () => {
+    await updates.close();
     await home.close();
     resetActiveAccountSettingsSnapshotForTests();
     vi.unstubAllEnvs();
