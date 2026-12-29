@@ -297,38 +297,6 @@ export function createPluginSecretStore(params: PluginSecretsOwnerParams): Plugi
     });
 }
 
-/**
- * Atomically re-encrypts one explicit plugin namespace under replacement
- * caller-owned key material. This is intentionally a migration-only primitive:
- * the caller selects the bounded namespace and retains authority for retiring
- * its source key after this owner has completed the file rewrite.
- */
-export async function resealPurposeKeyedPluginSecretStore(params: Readonly<{
-    pluginId: string;
-    paths: PluginStorePaths;
-    sourceKey: Uint8Array;
-    destinationKey: Uint8Array;
-}>): Promise<void> {
-    const source = createPluginSecretsEncryptedOwner({
-        pluginId: params.pluginId,
-        paths: params.paths,
-        secretKey: params.sourceKey,
-    });
-    const destination = createPluginSecretsEncryptedOwner({
-        pluginId: params.pluginId,
-        paths: params.paths,
-        secretKey: params.destinationKey,
-    });
-    await source.mutate(async (secrets) => {
-        const entries = await Promise.all(Object.entries(secrets).map(async ([name, secret]) => {
-            const plaintext = await source.decrypt(secret);
-            return [name, await destination.encrypt(plaintext)] as const;
-        }));
-        for (const [name, secret] of entries) setOwnRecordValue(secrets, name, secret);
-        return { write: entries.length > 0, result: undefined };
-    });
-}
-
 function stableSecretError(code: string, message: string, details?: JsonValue): PluginError {
     return new PluginError({ code, message, ...(details === undefined ? {} : { details }) });
 }
