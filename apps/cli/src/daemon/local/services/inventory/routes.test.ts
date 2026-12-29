@@ -7,6 +7,7 @@ import { createWorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
+import { listenerAdapter, listenerResourceId, observeListener } from '@happier-dev/plugins-machine-services/manifest';
 import { LocalServiceInventorySnapshotV1Schema, DaemonLocalServiceInventoryWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { projectLocalServiceInventorySnapshotDeltaV1 } from './wire';
 import { createLocalServiceInventoryAnnotationsFileStore } from './annotationsFile';
@@ -39,7 +40,57 @@ function snapshotAt(generatedAt: number, entryId = 'entry-1') {
     };
 }
 
+async function watchSocket(routes: ReturnType<typeof createLocalServiceInventoryRoutes>, port = 5173) {
+    const phases: string[] = [];
+    const observation = await observeListener({
+        adapter: listenerAdapter,
+        nativeResourceId: listenerResourceId({ protocol: 'tcp', address: '127.0.0.1', port }),
+    }, value => phases.push(value.phase), routes.listenerInventory);
+    return { phases, dispose: observation.dispose };
+}
+
 describe('createLocalServiceInventoryRoutes', () => {
+    it('keeps a forgotten listener present until a complete scan observes its disappearance', async () => {
+        const registry = createLocalServiceInventoryRegistry();
+        registry.replaceSnapshot(snapshotAt(1_000));
+        const watch = await watchSocket(createLocalServiceInventoryRoutes({ registry }));
+        try {
+            expect(registry.forgetEntry({ inventoryId: 'entry-1', updatedAt: 1_100 }).ok).toBe(true);
+            expect(registry.getSnapshot().entries).toEqual([]);
+            expect(watch.phases).toEqual(['running']);
+            registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [] });
+            expect(watch.phases).toEqual(['running', 'stopped']);
+        } finally { await watch.dispose(); }
+    });
+
+    it('stays unknown when invalidation precedes the first accepted scan', async () => {
+        const registry = createLocalServiceInventoryRegistry();
+        registry.invalidate('preview');
+        const watch = await watchSocket(createLocalServiceInventoryRoutes({ registry }));
+        try {
+            expect(watch.phases).toEqual(['unknown']);
+            registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [] });
+            expect(watch.phases).toEqual(['unknown', 'stopped']);
+        } finally { await watch.dispose(); }
+    });
+
+    it.each(['darwin_lsof_scan_partial', 'windows_netstat_scan_partial'])(
+        'observes presence but cannot prove absence from %s', async code => {
+            const registry = createLocalServiceInventoryRegistry();
+            registry.replaceSnapshot({ ...snapshotAt(1_000), diagnostics: [{ code, severity: 'warning' as const }] });
+            const routes = createLocalServiceInventoryRoutes({ registry });
+            const present = await watchSocket(routes);
+            const missing = await watchSocket(routes, 5174);
+            try {
+                expect(present.phases).toEqual(['running']);
+                expect(missing.phases).toEqual(['unknown']);
+                registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [] });
+                expect(present.phases).toEqual(['running', 'stopped']);
+                expect(missing.phases).toEqual(['unknown', 'stopped']);
+            } finally { await Promise.all([present.dispose(), missing.dispose()]); }
+        },
+    );
+
     it('wakes a passive Session summary for recorded exits without acquiring native demand', async () => {
         const registry = createLocalServiceInventoryRegistry();
         registry.replaceSnapshot(snapshotAt(1_000));

@@ -1,7 +1,7 @@
 import { isLocalServiceInventoryTargetV1, projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1, type LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherScopeV1, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { listenerResourceId, type ListenerInventory, type ListenerSocket } from '@happier-dev/plugins-machine-services/manifest';
+import { listenerResourceId, type ListenerInventory, type ListenerSocket, type ListenerSocketSnapshot } from '@happier-dev/plugins-machine-services/manifest';
 
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createParkWatch, type ParkWatchResult } from '@/daemon/lifecycle/parkWatch';
@@ -10,9 +10,7 @@ import { getHostWorktreePortsOwner, type WorktreePortsOwner } from '@/workspaces
 
 import { assertLocalServiceReadCustody } from '../credentialAdmission';
 import type { LocalServiceInventoryLabelSource } from './labels';
-import type {
-    LocalServiceInventoryRegistry,
-} from './registry';
+import { projectScannedListenerSocket, type LocalServiceInventoryRegistry } from './registry';
 import type { NormalizedLocalServiceInventorySnapshot } from './scanner';
 
 export type LocalServiceInventoryWatchResult = ParkWatchResult<NormalizedLocalServiceInventorySnapshot> & Readonly<{
@@ -83,33 +81,36 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
      * inventory nobody has scanned. Coalesced by the same single flight as `refreshSnapshot`.
      */
     ensureFreshSnapshot?: () => Promise<void>;
+    ensureFreshListeners?: () => Promise<void>;
     isInventoryEnabled?: () => boolean;
     /** Fired whenever the parked-watcher count changes, so the runtime can follow demand. */
     onWatcherCountChanged?: (count: number) => void;
     observeLauncherScopes?: (scopes: readonly LocalServiceLauncherScopeV1[], signal?: AbortSignal) => Promise<() => void>;
-}>): LocalServiceInventoryRoutes & Readonly<{ hasLifecycleDemand(): boolean }> {
+}>): LocalServiceInventoryRoutes & Readonly<{ hasLifecycleDemand(): boolean; hasListenerDemand(): boolean }> {
     const watches = createParkWatch({ onWatcherCountChanged: input.onWatcherCountChanged });
-    const listenerSnapshots = new WeakMap<NormalizedLocalServiceInventorySnapshot, ReadonlyMap<string, ListenerSocket>>();
-    const readListenerSnapshot = () => {
-        const snapshot = input.registry.getSnapshot();
-        if (snapshot.generatedAt === 0 || snapshot.refreshState === 'error' || input.isInventoryEnabled?.() === false) return null;
-        const retained = listenerSnapshots.get(snapshot);
-        if (retained) return retained;
+    const listenerWatches = createParkWatch({ onWatcherCountChanged: input.onWatcherCountChanged });
+    const listenerSnapshots = new WeakMap<NonNullable<ReturnType<LocalServiceInventoryRegistry['readListenerScan']>>,
+        Readonly<{ source: NormalizedLocalServiceInventorySnapshot; result: ListenerSocketSnapshot }>>();
+    const readListenerSnapshot = (): ListenerSocketSnapshot => {
+        const scan = input.registry.readListenerScan();
+        if (!scan || input.isInventoryEnabled?.() === false) return null;
+        const source = input.registry.getSnapshot();
+        const cached = listenerSnapshots.get(scan);
+        if (cached?.source === source) return cached.result;
         const sockets = new Map<string, ListenerSocket>();
-        for (const entry of snapshot.entries) {
-            // A successful scan keeps missing entries for inventory history. Only current
-            // listeners witness presence. A failed scan never reaches this projection.
-            if (entry.state !== 'listening') continue;
-            const name = entry.labels.find(label => label.source === 'user')?.text.trim();
-            const socket = { protocol: entry.protocol, address: entry.address.host, port: entry.port,
-                pid: entry.provenance?.process?.pid, ...(name ? { name } : {}) };
+        for (const entry of scan.entries) {
+            const scannedSocket = projectScannedListenerSocket(entry);
+            if (!scannedSocket) continue;
+            const name = input.registry.readScannedEntryLabels(entry).find(label => label.source === 'user')?.text.trim();
+            const socket = name ? { ...scannedSocket, name } : scannedSocket;
             const id = listenerResourceId(socket);
             const existing = sockets.get(id);
             if (!existing) sockets.set(id, socket);
             else if (existing.pid !== socket.pid) sockets.set(id, { ...existing, pid: undefined });
         }
-        listenerSnapshots.set(snapshot, sockets);
-        return sockets;
+        const result = { sockets, complete: scan.coverage === 'complete' };
+        listenerSnapshots.set(scan, { source, result });
+        return result;
     };
     let subscribedLaunchers = 0;
     const readFor = async <T>(ingress: RpcHandlerContext | undefined, read: () => T | Promise<T>): Promise<T> => {
@@ -125,12 +126,12 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
     return {
         listenerInventory: {
             async read() {
-                await input.ensureFreshSnapshot?.();
+                await input.ensureFreshListeners?.();
                 return readListenerSnapshot();
             },
             observe(listener) {
                 const unsubscribe = input.registry.subscribe(() => listener(readListenerSnapshot()));
-                const releaseDemand = watches.retainDemand();
+                const releaseDemand = listenerWatches.retainDemand();
                 return () => { unsubscribe(); releaseDemand(); };
             },
         },
@@ -274,6 +275,9 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
         },
         watcherCount() {
             return watches.watcherCount();
+        },
+        hasListenerDemand() {
+            return listenerWatches.watcherCount() > 0;
         },
         hasLifecycleDemand() {
             return subscribedLaunchers > 0 || watches.watcherCount() > 0;

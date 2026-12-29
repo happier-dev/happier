@@ -17,7 +17,10 @@ export type ListenerDiscoveryEvidence = Readonly<{
     processId?: number;
     socketIds?: readonly string[];
 }>;
-export type ListenerSocketSnapshot = ReadonlyMap<string, ListenerSocket> | null;
+export type ListenerSocketSnapshot = Readonly<{
+    sockets: ReadonlyMap<string, ListenerSocket>;
+    complete: boolean;
+}> | null;
 export type ListenerInventory = Readonly<{
     read(): Promise<ListenerSocketSnapshot>;
     observe(listener: (snapshot: ListenerSocketSnapshot) => void): () => void;
@@ -38,7 +41,7 @@ export function shouldCorrelateListeners(context?: ListenerInvocationContext): b
 
 function observation(snapshot: ListenerSocketSnapshot, instance: ManagedServiceNativeInstanceV1): ManagedServiceNativeObservationV1 {
     return {
-        phase: snapshot === null ? 'unknown' : snapshot.has(instance.nativeResourceId) ? 'running' : 'stopped',
+        phase: snapshot?.sockets.has(instance.nativeResourceId) ? 'running' : snapshot?.complete ? 'stopped' : 'unknown',
         readiness: 'not_reported',
         endpoint: null,
     };
@@ -71,7 +74,7 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
     async discover(_machine, _options, context) {
         const snapshot = await (context as ListenerInvocationContext | undefined)?.listenerInventory?.read();
         if (!snapshot) return { kind: 'unavailable', code: 'native_adapter_unavailable' };
-        return { kind: 'ready', failures: [], candidates: [...snapshot].map(([nativeResourceId, socket]) => {
+        return { kind: 'ready', failures: [], candidates: [...snapshot.sockets].map(([nativeResourceId, socket]) => {
             const host = socket.address.includes(':') ? `[${socket.address}]` : socket.address;
             const instance = { adapter: listenerAdapter, nativeResourceId };
             return { instance, name: socket.name ?? `${host}:${socket.port}`, observation: observation(snapshot, instance), listenerSocket: socket };

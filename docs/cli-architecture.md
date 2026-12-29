@@ -9064,7 +9064,11 @@ captures coalesce only identical field and command-root demand. These changes
 neither add a census timer nor alter the inventory/watch owners' cadence.
 
 In 0.3 development, Local Services observes native listeners at the inventory
-runtime's existing cadence while a consumer is subscribed. One cancellation-owned
+runtime's existing cadence while a consumer is subscribed. A saved Machine listener
+watch holds socket-only demand. A mounted inventory consumer also holds process and
+Workspace detail demand. Watches use scanned sockets before Forget filters the
+inventory. An incomplete scan can prove presence. Only a complete scan can prove
+that a port is gone. One cancellation-owned
 `inventory.watch` request with `observationOnly: true` holds that demand across
 the ordinary value-watch replies. Last-consumer departure or transport disconnect
 releases it; real replies do not dispose and re-enroll declaration watches.

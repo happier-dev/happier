@@ -74,7 +74,7 @@ describe('bundled systemd Machine services', () => {
         const owned = { protocol: 'tcp', address: '127.0.0.1', port: 43210, pid: 12_345 } as const;
         const unowned = { ...owned, port: 43211, pid: 23_456 };
         const { root, runtime, target, context } = await createSystemdHostFixture(1, {
-            read: async () => new Map([owned, unowned].map(socket => [listenerResourceId(socket), socket])),
+            read: async () => ({ complete: true, sockets: new Map([owned, unowned].map(socket => [listenerResourceId(socket), socket])) }),
             observe: () => () => {},
         });
         let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
