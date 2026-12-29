@@ -88,7 +88,7 @@ export function createCliTranscriptActionDeps(
           // ordinary Account event socket would require a person's bearer.
           const observed = await waitForSessionInputResult({ ...request, timeoutMs: timeoutSeconds * 1_000,
             observeThroughHomeReplyWait: context.externalActionExecutionAuthorization !== undefined });
-          if (!observed.ok) throw createActionExecuteFailureError({ ok: false, errorCode: observed.code,
+          if (!observed.ok) throw createActionExecuteFailureError({ ok: false, errorCode: observed.code, error: observed.code,
             ...(observed.candidates ? { candidates: observed.candidates } : {}),
             ...(observed.failureCause ? { failureCause: observed.failureCause } : {}) });
           return { ok: true, sessionId: observed.sessionId, localId: observed.localId, result: observed.result };
