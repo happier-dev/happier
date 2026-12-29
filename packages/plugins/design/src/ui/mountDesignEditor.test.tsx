@@ -5205,6 +5205,57 @@ describe('Studio editing commands', () => {
         }
     });
 
+    it('keeps a replacement picture when a queued cutout loses its preceding save', async () => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const source = createDesignPackageAssetV1('image/gif', gif);
+        const replacement = createDesignPackageAssetV1('image/png', png);
+        const cutout = createDesignPackageAssetV1('image/png', Uint8Array.of(...png, 0));
+        const first = Promise.withResolvers<void>();
+        const saving = vi.fn();
+        const infer = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: cutout.bytes } }));
+        const f = await studio({ image: source, infer, beforeEdit: () => { saving(); return first.promise; } });
+        const otherLayerId = layerIdByName(f.scene(), f.frameId, 'Start a Team');
+        const select = (nodeId: string) => act(async () => {
+            const layer = [...f.host.querySelectorAll('[data-dce-placement]')]
+                .map(placement => placement.shadowRoot?.querySelector(`[data-sc-layer="${nodeId}"]`)).find(Boolean)!;
+            layer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 }));
+        });
+        const remove = () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => button.textContent?.trim() === 'Remove background')!;
+
+        try {
+            await select(otherLayerId);
+            await act(async () => { expect(f.key('Delete')).toBe(true); });
+            expect(saving).toHaveBeenCalledOnce();
+            await select(f.layerId);
+            await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+                .find(tab => tab.textContent === 'Style')!.click());
+            expect(remove().disabled).toBe(false);
+            await act(async () => remove().click());
+            expect(infer).not.toHaveBeenCalled();
+
+            await f.uploadFromAnotherStudio();
+            await f.editFromAnotherStudio([{ op: 'set_asset', nodeId: f.layerId, assetId: replacement.assetId }]);
+            expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+        } finally {
+            await act(async () => first.resolve());
+        }
+
+        expect(f.reopen).toHaveBeenCalled();
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+        expect(f.nodes()[otherLayerId]).toBeDefined();
+        expect(infer).not.toHaveBeenCalled();
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+
+        await select(f.layerId);
+        await act(async () => remove().click());
+        expect(infer).toHaveBeenCalledOnce();
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+        const undo = f.status.mock.lastCall![1] as { run(): Promise<void> };
+        await act(async () => undo.run());
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+    });
+
     it('keeps waiting edits for Retry when another writer changed the same frame', async () => {
         const first = Promise.withResolvers<void>();
         const started = vi.fn();

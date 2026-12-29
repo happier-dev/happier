@@ -3399,6 +3399,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
+  function activeEditSettlement() {
+    return writes > 0 ? pending : undefined;
+  }
+
   /**
    * The Work to hand on once the edits made so far have settled; nothing from a closed editor. One that was refused or
    * waits for approval stops this handoff and says why. The editor then shows the saved design, and a new press sends it.
@@ -3407,7 +3411,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function savedWork({ leaveRetryVisible = false } = {}) {
     const waiting = offlineRetry;
     if (waiting) await retrySave(waiting);
-    const [queuedRefusal, backgroundRefusal] = await Promise.all([waiting || writes > 0 ? pending : undefined, backgroundRemoval]);
+    const [queuedRefusal, backgroundRefusal] = await Promise.all([waiting ? pending : activeEditSettlement(), backgroundRemoval]);
     const refusal = queuedRefusal ?? backgroundRefusal;
     if (!root || input.signal.aborted) return undefined;
     if (restoredCheckoutDraft()) {
@@ -4266,6 +4270,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function runBackgroundRemoval(frameId: string, nodeId: string): Promise<SaveRefusal | undefined> {
+    const source = work.frames[frameId]?.layerTree.nodes[nodeId];
+    const sourceAssetId = source?.kind === 'element' ? source.assetId : undefined;
+    const settlingEdits = activeEditSettlement();
     const controller = new AbortController();
     bgRemovalStop = undefined;
     bgRemovalState = { frameId, nodeId, busy: true, progressLabel: say('plugins.design.ui.removingBackground2', 'Removing background…'), error: null };
@@ -4288,8 +4295,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     };
     try {
-      await pending;
+      const queuedRefusal = await settlingEdits;
       if (!root || !artifact || runSignal.aborted) return undefined;
+      if (queuedRefusal) {
+        bgRemovalState = null;
+        render();
+        return queuedRefusal;
+      }
+      // A newer saved revision is usable only if it still has the picture this press selected.
+      const savedSource = committed?.frames[frameId]?.layerTree.nodes[nodeId];
+      if (savedSource?.kind !== 'element' || savedSource.assetId !== sourceAssetId) {
+        throw new PluginError({ code: 'version_mismatch' });
+      }
       const requestId = globalThis.crypto.randomUUID();
       if (input.watchBackgroundRemoval) {
         void input.watchBackgroundRemoval(requestId, (progress, stop) => {
