@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +27,7 @@ import { encodeBase64 } from '@/api/encryption';
 import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
-import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { renderWorkflowSessionStepInput } from './sessionStepExecutor';
 import { ActionsSettingsV1Schema, ExternalActionExecutionAuthorizationV1Schema, TargetActionApprovalRequestV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunSummaryV1Schema,
   SessionAgentSpawnPolicyV1StrictSchema, WorkflowAcceptedSnapshotV1Schema, openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
@@ -58,6 +58,125 @@ const outputSchema = { type: 'object', properties: { kind: { const: 'accepted' }
   required: ['kind', 'custodyId'], additionalProperties: false };
 
 describe('workflow contributed Action leaves', () => {
+  it.each(['plain', 'e2ee'] as const)('reads each saved Data View once per Repeat step on a %s Account', async (mode) => {
+    const { default: fastify } = await import('fastify');
+    const { randomUUID } = await import('node:crypto');
+    const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+    const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+    const { createResourceDataKey } = await import('@/api/encryption/resourceDataKey');
+    const { encryptWithDataKey } = await import('@/api/encryption');
+    const { createCliArtifactActions } = await import('@/session/actions/artifactActions');
+    const { registerAccountArtifactRoutes, registerAccountHomeHttp } = await import('@/session/actions/widgetApproval.testkit');
+    const { installAxiosFastifyAdapter } = await import('@/testkit/http/axiosAdapter');
+    const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support');
+    const { plugin } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
+    const engine = await import('../../../../../packages/plugins/database-clickhouse/src/index');
+    const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+    const { ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+    const { encodePlainArtifactStoredContent } = await import('@happier-dev/protocol');
+    const { encodeAnalyticsViewArtifact, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+    const { runViewStatement } = await import('../../../../../packages/plugins/analytics-views/src/viewAccountActions');
+    const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+    type ActionsService = import('@happier-dev/plugin-sdk/actions').ActionsService;
+
+    const accountId = 'owner';
+    const origin = 'https://view-home.test';
+    const app = fastify();
+    const reads: string[] = [];
+    app.addHook('onRequest', async request => {
+      const match = /^\/v1\/artifacts\/([^/?]+)(?:\?|$)/.exec(request.url);
+      if (request.method === 'GET' && match) reads.push(match[1]!);
+    });
+    registerAccountHomeHttp(app, { accountId, serverId: 'home', encryptionMode: mode });
+    const home = registerAccountArtifactRoutes(app, accountId, { encryptionMode: mode });
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+    vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+      expect(url.hostname).toBe('fixture-clickhouse');
+      expect(String(init.body)).toMatch(/^SELECT (1|42 AS value)$/);
+      return String(init.body) === 'SELECT 1' ? new Response('["1"]\n["UInt8"]\n["1"]\n')
+        : new Response('["value"]\n["UInt64"]\n["42"]\n');
+    });
+    try {
+      await runWithServerHttpBaseUrl(origin, () => withReopenedWorkbenchEngineQuery(engine, {
+        connectionString: 'clickhouse://fixture@fixture-clickhouse:8123/default?transport=http', sql: 'SELECT 42 AS value',
+      }, async query => {
+        const machineKey = new Uint8Array(32).fill(7);
+        const encryption = { type: 'dataKey' as const, machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey };
+        const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const artifacts = createAccountArtifactStore({ credentials: { token, encryption: mode === 'plain' ? null : encryption },
+          getAccountEncryptionMode: async () => mode });
+        const unused = (): never => { throw new Error('Unexpected operation while reading saved Data Views'); };
+        const artifactAction = createCliArtifactActions({ store: artifacts, beforeDelete: unused, resolvePublishCaller: unused });
+        const alpha = { title: 'Alpha', id: randomUUID() };
+        const beta = { title: 'Beta', id: randomUUID() };
+        for (const { id, title } of [alpha, beta]) {
+          const { header, body } = encodeAnalyticsViewArtifact({ title,
+            source: { kind: 'database-query', savedQuery: query.ref }, presentation: { kind: 'table' } });
+          if (mode === 'plain') {
+            home.seed(id, encodePlainArtifactStoredContent(header), encodePlainArtifactStoredContent({ body }));
+          } else {
+            const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', mode, credentials: { encryption } });
+            if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Artifact key');
+            home.seed(id, encodeBase64(encryptWithDataKey(header, key.dataKey)), encodeBase64(encryptWithDataKey({ body }, key.dataKey)), key.dataEncryptionKey);
+          }
+        }
+
+        const localId = ANALYTICS_VIEW_ACTION_IDS.read;
+        const actionId = formatQualifiedPluginActionId({ pluginId: plugin.manifest.id, localId });
+        const declared = plugin.manifest.contributes.actions?.find(action => action.id === localId);
+        const action = ActionDefinitionV1Schema.parse({ kindVersion: 1, id: actionId, title: 'Read Data View', description: null,
+          safety: 'safe', placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true },
+          inputHints: null, inputSchema: declared?.inputSchema, outputSchema: declared?.resultSchema });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+          listContributedActionDefinitions: () => [action], readContributedActionSchemas: createCommittedContributedActionSchemaReader(() => [action]),
+          async invokeContributedAction({ input, context }) {
+            const execute = (async (ref: string | import('@happier-dev/plugin-sdk').PluginContributionRef, value: JsonValue,
+              options?: { signal?: AbortSignal }) => {
+              if (ref === ARTIFACT_GET_ACTION_ID_V1) {
+                return artifactAction({ actionId: ref, input: value, context, signal: options?.signal, readOnly: true });
+              }
+              expect(ref).toEqual(runViewStatement);
+              const { savedQuery, parameters } = DatabaseStatementReadSavedQueryInputV1Schema.parse(value);
+              expect(savedQuery).toEqual(query.ref);
+              return query.invokeStatement({ parameters }, accountId, { signal: options?.signal });
+            }) as ActionsService['execute'];
+            const result = await kit.invokeAction(localId, input, { requesterAccount: { accountId }, surface: 'cli', signal: context.signal,
+              services: { actions: { execute, observe: unused, executeAdmittedTargetedOperation: unused,
+                observeAdmittedTargetedOperation: unused, executeWithExecutionOrigin: unused,
+                executeAdmittedTargetedOperationWithExecutionOrigin: unused } } });
+            return { ok: true, result };
+          },
+        });
+        const repeat = (count: number, order: readonly (typeof alpha)[]): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {}, blocks: [
+          { kind: 'loop', id: 'repeat', repetition: { kind: 'count', count: { kind: 'literal', value: count } }, body: order.map(({ id }, index) => ({
+            kind: 'action', id: `read-${index}`, actionId, input: { artifactId: { kind: 'literal', value: id } },
+          })) },
+        ] });
+        const short = repeat(2, [beta, alpha]);
+        try {
+          for (const [definition, count, order] of [[short, 2, [beta, alpha]], [short, 2, [beta, alpha]],
+            [repeat(20, [beta, alpha]), 20, [beta, alpha]], [repeat(2, [alpha, beta]), 2, [alpha, beta]]] as const) {
+            reads.length = 0;
+            const store = createInMemoryWorkflowCoordinatorStore();
+            const coordinator = createTestWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: unused,
+              action: { executor, buildContext: async params => buildWorkflowActionContext(params), observeRun: unused },
+            }, undefined, [action]);
+            const result = await coordinator.run({ runId: randomUUID(), inputs: {}, definition, authorization, executionTarget: { kind: 'session' } });
+            const leaves = store.list().filter(row => row.blockId.startsWith('read-'));
+            expect(result, JSON.stringify(leaves)).toMatchObject({ state: 'succeeded' });
+            expect(leaves.map(row => row.result)).toMatchObject(Array.from({ length: count }, () => order.map(({ title }) => ({ title }))).flat());
+            expect(reads).toEqual(Array.from({ length: count }, () => order.map(({ id }) => id)).flat());
+          }
+        } finally { await kit.dispose(); }
+      }));
+    } finally {
+      restoreHttp();
+      vi.unstubAllGlobals();
+      await app.close();
+    }
+  });
+
   it.each([
     { form: 'single', outcome: 'succeeded' },
     { form: 'batch', outcome: 'succeeded' },

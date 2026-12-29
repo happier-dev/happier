@@ -1369,6 +1369,59 @@ describe('workflow editor declared bindings', () => {
         expect(screen.findByTestId('editor-action-plugin-field-oldField')).not.toBeNull();
         expect(changed).toHaveBeenCalledTimes(1);
     });
+    it('binds two saved Data Views to separate Read Data View steps in reverse creation order', async () => {
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const { ANALYTICS_VIEW_ACTION_IDS } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url)));
+        const action = manifest.contributes.actions.find(candidate => candidate.id === ANALYTICS_VIEW_ACTION_IDS.read)!;
+        machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
+            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: 'Data Views', version: manifest.version,
+                enabled: true, source: { kind: 'path', locator: '/plugins/analytics-views' } } },
+            actionsById: { [`${manifest.id}/${action.id}`]: { id: action.id, pluginId: manifest.id, occurrenceId: 'occurrence-a',
+                title: 'Read Data View', scopes: action.scopes, surfaces: action.surfaces, execution: { target: 'daemon' },
+                dangerLevel: action.dangerLevel, available: true,
+                inputHints: normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema) } } }) });
+        const alpha = { id: '07699560-e1e2-48bd-9798-2104dde643a9', title: 'Alpha orders' };
+        const beta = { id: '07d9c4a0-6326-4001-988d-08c7a5010659', title: 'Beta orders' };
+        for (const { id, title } of [alpha, beta]) {
+            const { header, body } = encodeAnalyticsViewArtifact({ title,
+                source: { kind: 'database-query', savedQuery: { ownerAccountId: 'account-a', rowId: 'query-orders', revision: 1 } },
+                presentation: { kind: 'table' } });
+            await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kind: deriveArtifactStoredKindV1(header),
+                header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }) }) });
+        }
+        const actionId = formatQualifiedPluginActionId({ pluginId: manifest.id, localId: action.id });
+        const initial: WorkflowActionLeafV1[] = [
+            { kind: 'action', id: 'read-0', actionId, input: {} },
+            { kind: 'action', id: 'read-1', actionId, input: { artifactId: { kind: 'literal', value: `${alpha.id}41` } } },
+        ];
+        let saved = initial;
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'orders', name: 'Read orders',
+            definition: createWorkflowDefinitionFixture({ blocks: initial }) });
+        function Editor() {
+            const [selected, setSelected] = React.useState(saved);
+            return <>{selected.map((block, index) => <harness.WorkflowActionBlockEditor key={block.id} block={block} draft={draft}
+                composerScope={{ kind: 'machine', machineId: 'machine-a' }} selected ordinal={index + 1} total={selected.length}
+                actions={[]} onSelect={() => {}} testIDPrefix="editor"
+                onChangeBlock={next => { saved = saved.map(current => current.id === next.id ? next : current); setSelected(saved); }} />)}</>;
+        }
+        const screen = await renderScreen(<Editor />);
+        for (const [index, view] of [beta, alpha].entries()) {
+            const field = `editor-action-read-${index}-field-artifactId-literal`;
+            const choice = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === field);
+            await vi.waitFor(() => expect(choice()).toBeDefined());
+            await act(async () => choice()!.props.onOpenChange(true));
+            await waitForHomeGovernance(() => expect(choice()?.props.items.map((item: { title: string }) => item.title))
+                .toEqual(expect.arrayContaining([alpha.title, beta.title])));
+            await chooseDropdownMenuItem(screen, field, `view:${view.id}`);
+        }
+        expect(saved.map(block => block.input.artifactId)).toEqual([
+            { kind: 'literal', value: beta.id }, { kind: 'literal', value: alpha.id },
+        ]);
+        await screen.unmount();
+    });
     it('chooses the Data View of a series step by name and fills in what the step reads', async () => {
         const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
         const { pluginId, localId } = WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;

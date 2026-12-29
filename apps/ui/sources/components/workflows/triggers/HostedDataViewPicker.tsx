@@ -17,6 +17,7 @@ export function HostedDataViewPicker(props: Readonly<{
     testID: string;
     accountLifetime?: ServerAccountScopeLifetime | null;
     selected: HostedDataViewSelection | null;
+    access?: 'readable' | 'owner';
     onChange: (selection: HostedDataViewSelection) => void;
 }>) {
     const [page, setPage] = React.useState<Readonly<{
@@ -45,7 +46,7 @@ export function HostedDataViewPicker(props: Readonly<{
             signal: controller.signal,
         }).then(result => {
             if (controller.signal.aborted) return;
-            const items = projectAnalyticsViewOptionsV1(result, 'owner').map(({ value, label }) => ({ artifactId: value, title: label }));
+            const items = projectAnalyticsViewOptionsV1(result, props.access ?? 'owner').map(({ value, label }) => ({ artifactId: value, title: label }));
             setPage(previous => ({ items: nextCursor && previous ? [...previous.items, ...items] : items, nextCursor: result.nextCursor }));
         }, () => {
             if (!controller.signal.aborted) setFailed(true);
@@ -54,7 +55,7 @@ export function HostedDataViewPicker(props: Readonly<{
             activeRead.current = null;
             if (!controller.signal.aborted) setLoading(false);
         });
-    }, [props.accountLifetime]);
+    }, [props.access, props.accountLifetime]);
 
     const onOpenChange = React.useCallback((open: boolean) => {
         if (open && page === null && !failed) loadPage();

@@ -5,16 +5,13 @@ import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/a
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 
-import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { Text } from '@/components/ui/text/Text';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readDataViewSeriesSource } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { HostedDataViewPicker } from '../triggers/HostedDataViewPicker';
-import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { useWorkflowDataViewLifetime, WorkflowDataViewValue } from './WorkflowDataViewValue';
 import { workflowEditorStyles } from './workflowEditorStyles';
 
 type ActionInput = WorkflowActionLeafV1['input'];
@@ -47,10 +44,8 @@ export function WorkflowSeriesViewField(props: Readonly<{
     issue?: string;
     onChange: (bindings: ActionInput) => void;
 }>): React.ReactElement {
-    const editorLifetime = useWorkflowAccountLifetime();
-    const lifetime = React.useMemo(() => editorLifetime === undefined ? captureActiveServerAccountScopeLifetime() : editorLifetime, [editorLifetime]);
+    const lifetime = useWorkflowDataViewLifetime();
     const artifactId = readArtifactId(props.input.viewRef);
-    const [title] = useArtifactTitleProjections(lifetime?.scope ?? null, artifactId === null ? [] : [artifactId]);
     const [problem, setProblem] = React.useState<string | null>(null);
     const activeRead = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => activeRead.current?.abort(), [lifetime]);
@@ -83,10 +78,9 @@ export function WorkflowSeriesViewField(props: Readonly<{
 
     const notice = problem ?? props.issue;
     return <View>
-        {props.editable ? <HostedDataViewPicker testID={props.testID} accountLifetime={lifetime}
-            selected={artifactId === null ? null : { artifactId, title: title ?? t('workflows.triggers.hosted.view') }}
-            onChange={view => fireAndForget(choose(view.artifactId), { tag: 'workflows.seriesView.choose' })} />
-            : <Text testID={props.testID} style={workflowEditorStyles.actionFieldLabel}>{title ?? t('workflows.triggers.hosted.view')}</Text>}
+        {props.editable ? <WorkflowDataViewValue artifactId={artifactId} picker={{ testID: props.testID,
+            onChange: id => fireAndForget(choose(id), { tag: 'workflows.seriesView.choose' }) }} />
+            : <Text testID={props.testID} style={workflowEditorStyles.actionFieldLabel}><WorkflowDataViewValue artifactId={artifactId} /></Text>}
         {notice === undefined ? null : <Text accessibilityRole="alert" style={workflowEditorStyles.metaText}>{notice}</Text>}
     </View>;
 }
