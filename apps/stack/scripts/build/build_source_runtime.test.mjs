@@ -1103,6 +1103,8 @@ test('source edits refresh the inventory module consumed by a running Metro', as
     'import { CHANNEL_STATE_COLLECTION } from "../collections.js";\nexport function renderSurface() { return CHANNEL_STATE_COLLECTION; }\n');
   const inventoryPath = fixture.path('consumer/inventory.js');
   withPatchedProcessEnv(t, {
+    // A developer's running App: with CI set, Expo watches no files.
+    CI: null,
     HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath,
     HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
     HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS: '1',
