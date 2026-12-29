@@ -72,7 +72,7 @@ it('opens owner metadata for live approvals from the cold compact rows', async (
     const reads = home.httpRequests.filter(request => request.path === '/v2/sessions/read-batch')
       .map(request => SessionReadBatchRequestV1Schema.parse(request.body));
     expect(reads.map(read => read.sessionIds)).toEqual([['approval-one'], ['approval-two']]);
-    expect(reads.every(read => !read.messages && !read.turns)).toBe(true);
+    expect(reads.every(read => !read.includeMessages)).toBe(true);
     expect(screen.findByTestId('allowance.stopped')).toBeNull();
     expect(screen.findByTestId('allowance.blocked-input')).toBeNull();
   } finally {
@@ -130,8 +130,7 @@ it.each(['three matches', 'finding closes', 'scope retires', 'three matches afte
         expect(request.home).toBe('main');
         expect(request.accountId).toBe('coach-owner');
         const demand = SessionReadBatchRequestV1Schema.parse(request.body);
-        expect(demand.messages).toBeUndefined();
-        expect(demand.turns).toBeUndefined();
+        expect(demand.includeMessages).toBe(false);
         return demand.sessionIds;
       });
     storage.getState().applyServerScopedSessionListRows(server.id, candidates.map(candidate =>
