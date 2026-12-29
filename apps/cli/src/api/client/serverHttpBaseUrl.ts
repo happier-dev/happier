@@ -43,6 +43,14 @@ export function resolveActiveHomeHttpBaseUrl(): string {
   return runtimePublication?.origin ?? normalizeServerHttpBaseUrl(configuration.apiServerUrl);
 }
 
+/** An invocation bound to the active Home keeps its identity when its carrier changes. */
+export function resolveServerHttpHomeIdentityBaseUrl(): string {
+  const origin = resolveServerHttpBaseUrl();
+  return runtimePublication?.origin === origin && runtimePublication.serverId === configuration.activeServerId
+    ? normalizeServerHttpBaseUrl(configuration.apiServerUrl)
+    : origin;
+}
+
 // A child cannot use the daemon's private bridge, even after it has a direct upstream.
 export function readPublishedDirectHomeOrigin(serverId: string): string | undefined {
   const publication = runtimePublication;

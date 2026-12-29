@@ -2423,6 +2423,13 @@ Connected Account satisfies sign-in only when that account, or a pool with that
 active account, is selected by the default. Other healthy accounts remain available
 for recovery without becoming the default. Detailed inventory and passive Home/Machine
 summaries share this projection; default changes do not require another CLI probe.
+
+In 0.3 development source, a bare terminal start reads the current purpose
+selection while the Home answers. On connection loss it can use the running
+daemon's last accepted selection for that Home, Account and sign-in. An accepted
+empty selection uses native authentication, and a Home refusal is reported.
+The selection carries no credential material. The launch still needs a native
+sign-in or a credential its existing owner can open.
 `useMachineAgents` evaluates Account health against the exact Machine's cached
 Connected Account declarations through `readConnectedAccountDescriptorProjection`,
 `mergeConnectedAccountDescriptorProjections` and `projectConnectedServiceRegistryEntries`.

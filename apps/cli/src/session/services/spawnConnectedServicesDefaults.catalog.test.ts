@@ -4,7 +4,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveDirectCliConnectedServiceBindings } from '@/cli/connectedServices/resolveDirectCliConnectedServiceBindings';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
@@ -24,6 +24,101 @@ function declaredPurpose() {
 }
 
 describe('spawn defaults from the current purpose catalog', () => {
+  it.each(['warm', 'refused', 'withdrawn', 'answered before interruption', 'different sign-in', 'cold'] as const)(
+    'reads bare-start defaults during a Home connection failure (%s)', async scenario => {
+      const base = 'https://bare-start-purpose-catalog.example';
+      const credentialsFor = (sid: string) => ({
+        token: `header.${Buffer.from(JSON.stringify({ sub: 'bare-start-account', sid })).toString('base64url')}.signature`,
+        encryption: null,
+      });
+      const credentials = credentialsFor('observed');
+      const scope = declaredPurpose();
+      const service = scope.serviceRefs[0]!;
+      const selection = { source: 'connected', selection: 'group', groupId: 'selected-group' };
+      const selected = { connectedServices: { v: 2, bindingsByServiceId: {
+        [`${service.pluginId}/${service.localId}`]: selection,
+      } } };
+      let home: 'online' | 'forbidden' | 'withdrawn' | 'interrupted' | 'offline' = 'online';
+      let currentnessReadAfterInterruption = 0;
+      vi.spyOn(axios, 'get').mockImplementation(async input => {
+        const path = new URL(String(input)).pathname;
+        if (home === 'offline' || (path.endsWith('/currentness') && (home === 'forbidden'
+          || (home === 'interrupted' && ++currentnessReadAfterInterruption > 1)))) {
+          throw Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' });
+        }
+        if (path.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 7,
+          signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        if (path.endsWith('/connected-accounts/purposes')) return home === 'forbidden'
+          ? { status: 403, data: {} } : { status: 200, data: { status: 'present', revision: home === 'withdrawn' ? 3 : 2,
+            content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: home === 'withdrawn' ? [] : [
+              { purpose: scope.purpose, target: { kind: 'group', service, groupId: selection.groupId } },
+            ] } } } } };
+        throw new Error(`Unexpected Home demand: ${path}`);
+      });
+      await runWithServerHttpBaseUrl(base, async () => {
+        setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials),
+          loadedAtMs: 1, settingsVersion: 7, settings: accountSettingsParse({}), rawSettings: {}, settingsSecretsReadKeys: [] });
+        const start = (signIn = credentials) => resolveDirectCliConnectedServiceBindings({ agentId: 'codex',
+          credentials: signIn, authRaw: undefined, authJsonRaw: undefined });
+        if (scenario !== 'cold') await expect(start()).resolves.toMatchObject(selected);
+        if (scenario === 'refused') {
+          home = 'forbidden';
+          await expect(start()).rejects.toMatchObject({ catalogReason: 'forbidden' });
+        }
+        if (scenario === 'withdrawn') {
+          home = 'withdrawn';
+          await expect(start()).resolves.toBeNull();
+        }
+        if (scenario === 'answered before interruption') {
+          home = 'interrupted';
+          await expect(start()).rejects.toMatchObject({ catalogReason: 'unreachable' });
+        }
+        home = 'offline';
+        const offline = start(scenario === 'different sign-in' ? credentialsFor('another-sign-in') : credentials);
+        if (scenario === 'warm') await expect(offline).resolves.toMatchObject(selected);
+        else if (scenario === 'withdrawn') await expect(offline).resolves.toBeNull();
+        else await expect(offline).rejects.toMatchObject({
+          message: 'Connect to your Home once before starting a Session offline.',
+        });
+      });
+    },
+  );
+
+  it('keeps the accepted selection when this Home changes its local carrier', async () => {
+    const credentials = { token: 'carrier-start-account', encryption: null };
+    let online = true;
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      if (!online) throw Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' });
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 7,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path.endsWith('/connected-accounts/purposes')) return { status: 200, data: { status: 'absent' } };
+      throw new Error(`Unexpected Home demand: ${path}`);
+    });
+    const first = publishServerHttpRuntimeOrigin('http://127.0.0.1:49162', 'iroh');
+    try {
+      setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials),
+        loadedAtMs: 1, settingsVersion: 7, settings: accountSettingsParse({}), rawSettings: {}, settingsSecretsReadKeys: [] });
+      const start = () => resolveDirectCliConnectedServiceBindings({ agentId: 'codex',
+        credentials, authRaw: undefined, authJsonRaw: undefined });
+      await expect(start()).resolves.toBeNull();
+      online = false;
+      const second = publishServerHttpRuntimeOrigin('http://127.0.0.1:49163', 'https');
+      try {
+        await expect(start()).resolves.toBeNull();
+        await runWithServerHttpBaseUrl('https://different-home.example', async () => {
+          await expect(start()).rejects.toMatchObject({
+            message: 'Connect to your Home once before starting a Session offline.',
+          });
+        });
+      } finally {
+        second();
+      }
+    } finally {
+      first();
+    }
+  });
+
   it('reports a disconnected live observation despite healthy HTTP and recovers the same invocation on reconnect', async () => {
     const accountId = 'spawn-default-observation';
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };

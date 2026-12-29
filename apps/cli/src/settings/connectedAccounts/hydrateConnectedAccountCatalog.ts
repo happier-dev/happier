@@ -9,11 +9,13 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { beginActiveConnectedAccountCatalogRefresh, commitActiveConnectedAccountCatalog,
   getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
-  readConnectedAccountCatalogFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+  readConnectedAccountCatalogFromSnapshot, readRetainedConnectedAccountStartPurposes } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import { createCliConnectedAccountCatalogStore } from './connectedAccountCatalogStore';
+import { createCliConnectedAccountCatalogStore, isConnectedAccountCatalogHomeConnectionLoss } from './connectedAccountCatalogStore';
+import { connectedAccountStartIdentity, readDaemonRetainedStartPurposes } from './purposeCatalogStartControl';
 
-const pending = new Map<string, Promise<ConnectedAccountCatalogSnapshotV1>>();
+type CatalogObservation = Readonly<{ catalog: ConnectedAccountCatalogSnapshotV1; failure?: unknown }>;
+const pending = new Map<string, Promise<CatalogObservation>>();
 const reloadAfterPending = new Set<string>();
 
 type ConnectedAccountCatalogRefreshInput = Readonly<{
@@ -21,8 +23,6 @@ type ConnectedAccountCatalogRefreshInput = Readonly<{
   operationContext?: SavedSecretOperationContextV1;
   authorizeRequest?: Parameters<typeof createCliConnectedAccountCatalogStore>[0]['authorizeRequest'];
   readMode?: 'admitted';
-  /** Sees the original read failure behind the published reason. */
-  onReadFailure?: (error: unknown) => void;
 }>;
 
 /** One classification for catalog transport/opening failures, including admission bootstrap. */
@@ -43,22 +43,24 @@ export function refreshActiveConnectedAccountCatalog(
   input: ConnectedAccountCatalogRefreshInput,
   reobserve = false,
 ): Promise<ConnectedAccountCatalogSnapshotV1> {
-  return refreshConnectedAccountCatalog(input, reobserve);
+  return refreshConnectedAccountCatalog(input, reobserve).then(observed => observed.catalog);
 }
 
 function refreshConnectedAccountCatalog(
   input: ConnectedAccountCatalogRefreshInput,
   reobserve: boolean,
-): Promise<ConnectedAccountCatalogSnapshotV1> {
+): Promise<CatalogObservation> {
   const context = input.operationContext;
   const scopeKey = context?.readSnapshot()?.scopeKey ?? resolveAccountSettingsScopeKey(input.credentials);
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-  const workKey = `${scopeKey}:${lifetimeToken}:${input.key}:${input.readMode ?? 'transfer'}`;
+  const startIdentity = !context && !input.authorizeRequest && input.key === 'purposes'
+    ? connectedAccountStartIdentity(input.credentials) : undefined;
+  const workKey = `${scopeKey}:${lifetimeToken}:${input.key}:${input.readMode ?? 'transfer'}:${startIdentity ?? ''}`;
   const store = createCliConnectedAccountCatalogStore(input);
-  const publish = async (catalog: ConnectedAccountCatalogSnapshotV1) => {
+  const publish = async (catalog: ConnectedAccountCatalogSnapshotV1, retainOnConnectionLoss = false) => {
     store.assertCurrent();
     return context ? context.commitConnectedAccountCatalog({ key: input.key, catalog })
-      : commitActiveConnectedAccountCatalog({ scopeKey, lifetimeToken, key: input.key, catalog });
+      : commitActiveConnectedAccountCatalog({ scopeKey, lifetimeToken, key: input.key, catalog, startIdentity, retainOnConnectionLoss });
   };
   if (!context) {
     const existing = pending.get(workKey);
@@ -70,11 +72,11 @@ function refreshConnectedAccountCatalog(
       return existing;
     }
     if (!beginActiveConnectedAccountCatalogRefresh({ scopeKey, lifetimeToken, key: input.key })) {
-      return Promise.resolve({ status: 'unavailable', reason: 'scope-retired' });
+      return Promise.resolve({ catalog: { status: 'unavailable', reason: 'scope-retired' } });
     }
   }
-  let work!: Promise<ConnectedAccountCatalogSnapshotV1>;
-  work = (async (): Promise<ConnectedAccountCatalogSnapshotV1> => {
+  let work!: Promise<CatalogObservation>;
+  work = (async (): Promise<CatalogObservation> => {
     while (true) {
       if (!context) reloadAfterPending.delete(workKey);
       let catalog: ConnectedAccountCatalogSnapshotV1;
@@ -88,15 +90,16 @@ function refreshConnectedAccountCatalog(
         catalog = { status: 'unavailable', reason: readConnectedAccountCatalogUnavailableReason(error, input.signal) };
       }
       if (!context && reloadAfterPending.has(workKey)) continue;
-      if (readFailure) input.onReadFailure?.(readFailure);
       try {
-        if (!await publish(catalog)) return { status: 'unavailable', reason: 'scope-retired' };
-      } catch { return { status: 'unavailable', reason: 'scope-retired' }; }
+        if (!await publish(catalog, isConnectedAccountCatalogHomeConnectionLoss(readFailure))) {
+          return { catalog: { status: 'unavailable', reason: 'scope-retired' } };
+        }
+      } catch { return { catalog: { status: 'unavailable', reason: 'scope-retired' } }; }
       // Publication preserves identity for an unchanged row; consumers qualify
       // their observation against that canonical snapshot, not the parsed copy.
       const snapshot = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
-      return snapshot ? readConnectedAccountCatalogFromSnapshot(snapshot, input.key)
-        : { status: 'unavailable', reason: 'scope-retired' };
+      return { catalog: snapshot ? readConnectedAccountCatalogFromSnapshot(snapshot, input.key)
+        : { status: 'unavailable', reason: 'scope-retired' }, failure: readFailure };
     }
   })().finally(() => {
     if (pending.get(workKey) === work) { pending.delete(workKey); reloadAfterPending.delete(workKey); }
@@ -105,43 +108,56 @@ function refreshConnectedAccountCatalog(
   return work;
 }
 
-/** For a start: an encryption change nobody confirmed here stays its own refusal, because it names the command that resolves it. */
-async function readForStart<Input extends ConnectedAccountCatalogRefreshInput>(input: Input,
-  read: (input: Input) => Promise<ConnectedAccountCatalogSnapshotV1>): Promise<ConnectedAccountCatalogSnapshotV1> {
-  let refusal: unknown;
-  const catalog = await read({ ...input,
-    onReadFailure: error => { if (isAccountModeDowngradeUnverifiedError(error)) refusal = error; } });
-  if (refusal) throw refusal;
-  return catalog;
+/** Keep the refusal that names how to confirm an Account mode change. */
+function readStartedCatalog(observation: CatalogObservation) {
+  if (isAccountModeDowngradeUnverifiedError(observation.failure)) throw observation.failure;
+  return observation.catalog;
 }
 
 /** Session admission activates a missing catalog and leaves source maintenance to the transfer owner. */
-export function refreshConnectedAccountCatalogForAdmission(
+export async function refreshConnectedAccountCatalogForAdmission(
   input: ConnectedAccountCatalogRefreshInput & Readonly<{ operationContext: SavedSecretOperationContextV1 }>,
 ): Promise<ConnectedAccountCatalogSnapshotV1> {
-  return readForStart(input, started => refreshConnectedAccountCatalog({ ...started, readMode: 'admitted' }, true));
+  return readStartedCatalog(await refreshConnectedAccountCatalog({ ...input, readMode: 'admitted' }, true));
 }
 
-export function readActiveConnectedAccountCatalogForStart(input: ConnectedAccountCatalogRefreshInput): Promise<ConnectedAccountCatalogSnapshotV1> {
-  return readForStart(input, readActiveConnectedAccountCatalog);
+export async function readActiveConnectedAccountCatalogForStart(input: ConnectedAccountCatalogRefreshInput): Promise<ConnectedAccountCatalogSnapshotV1> {
+  const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+  const observation = await readActiveConnectedAccountCatalogObservation(input);
+  const catalog = readStartedCatalog(observation);
+  if (catalog.status !== 'unavailable' || input.key !== 'purposes' || input.operationContext
+    || input.authorizeRequest || !isConnectedAccountCatalogHomeConnectionLoss(observation.failure)) return catalog;
+  input.signal?.throwIfAborted();
+  const identity = connectedAccountStartIdentity(input.credentials);
+  const retained = readRetainedConnectedAccountStartPurposes(identity)
+    ?? await readDaemonRetainedStartPurposes(identity, input.signal);
+  if (lifetime !== getActiveAccountSettingsSnapshotLifetimeToken()) return { status: 'unavailable', reason: 'scope-retired' };
+  if (retained) return retained;
+  throw Object.assign(new Error('Connect to your Home once before starting a Session offline.'), {
+    code: 'connected_services_default_unavailable', catalogReason: 'unreachable',
+  });
 }
 
-export async function readActiveConnectedAccountCatalog(input: Parameters<typeof refreshActiveConnectedAccountCatalog>[0]) {
+export async function readActiveConnectedAccountCatalog(input: ConnectedAccountCatalogRefreshInput): Promise<ConnectedAccountCatalogSnapshotV1> {
+  return (await readActiveConnectedAccountCatalogObservation(input)).catalog;
+}
+
+async function readActiveConnectedAccountCatalogObservation(input: ConnectedAccountCatalogRefreshInput): Promise<CatalogObservation> {
   const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
   const snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
   const expectedScope = input.operationContext?.readSnapshot()?.scopeKey ?? resolveAccountSettingsScopeKey(input.credentials);
   if (!snapshot || snapshot.scopeKey !== expectedScope
     || input.operationContext && !await input.operationContext.isCurrent(input.signal)
     || !input.operationContext && lifetime !== getActiveAccountSettingsSnapshotLifetimeToken()) {
-    return { status: 'unavailable' as const, reason: 'scope-retired' as const };
+    return { catalog: { status: 'unavailable', reason: 'scope-retired' } };
   }
   const current = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
-  if (current?.scopeKey !== expectedScope) return { status: 'unavailable' as const, reason: 'scope-retired' as const };
+  if (current?.scopeKey !== expectedScope) return { catalog: { status: 'unavailable', reason: 'scope-retired' } };
   // Explicit Actions can follow another client's write before its Account
   // change hint reaches this daemon (or a captured invocation snapshot).
   // Reobserve an active destination without repeating source/history maintenance;
   // only a durably absent destination needs the same activation owner.
-  return refreshActiveConnectedAccountCatalog({ ...input, readMode: 'admitted' }, true);
+  return refreshConnectedAccountCatalog({ ...input, readMode: 'admitted' }, true);
 }
 
 /** Existing Account observer only refreshes domains already demanded by a live consumer. */

@@ -138,6 +138,7 @@ type AccountSettingsSlot = {
   lifetimeEpoch: number;
   // Observed ACP row evidence survives temporary withdrawal of runtime authority.
   acpCatalogRevision: number | undefined;
+  retainedStartPurposes?: Readonly<{ identity: string; catalog: ReadyPurposeCatalog }>;
   // Connected Services projections can change the configured External Session
   // source set without changing Account Settings themselves.
   connectedServicesProjectionRevision: number;
@@ -451,6 +452,7 @@ export function commitActiveAccountSettingsSnapshot(
     slot.lifetimeToken = ++lifetimeTokenSequence;
     slot.lifetimeEpoch += 1;
     slot.acpCatalogRevision = undefined;
+    slot.retainedStartPurposes = undefined;
     slot.connectedServiceProjectionRevisions.clear();
     slot.connectedServicesProjectionRevision = 0;
   }
@@ -771,9 +773,19 @@ export function preserveConnectedAccountCatalogCleanup(
       ? { cleanup: previous.cleanup } : {}) };
 }
 
+type ReadyPurposeCatalog = Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>;
+
+/** The settled launch selection belongs to this settings lifetime and exact sign-in. */
+export function readRetainedConnectedAccountStartPurposes(identity: string): ReadyPurposeCatalog | null {
+  const retained = currentSlot().retainedStartPurposes;
+  return retained?.identity === identity ? retained.catalog : null;
+}
+
 /** The row revision is independent of Account preferences; the existing Account lifetime owns publication. */
 export function commitActiveConnectedAccountCatalog(input: Readonly<{
   scopeKey: string; lifetimeToken: number; key: ConnectedAccountCatalogKeyV1; catalog: ConnectedAccountCatalogSnapshotV1;
+  startIdentity?: string;
+  retainOnConnectionLoss?: boolean;
 }>): boolean {
   const slot = slotFor(input.scopeKey);
   const { active, published } = slot;
@@ -784,6 +796,10 @@ export function commitActiveConnectedAccountCatalog(input: Readonly<{
   const observed = preserveConnectedAccountCatalogCleanup(incumbent, input.catalog);
   const unchanged = incumbent !== undefined && isDeepStrictEqual(incumbent, observed);
   const catalog = unchanged ? incumbent : observed;
+  if (input.key === 'purposes' && !input.retainOnConnectionLoss) {
+    slot.retainedStartPurposes = input.startIdentity && catalog.status === 'ready'
+      ? { identity: input.startIdentity, catalog } : undefined;
+  }
   const next = input.key === 'configurations' ? { ...active, connectedConfigurationCatalog: catalog }
     : { ...active, connectedPurposeCatalog: catalog };
   slot.active = next;
@@ -1013,6 +1029,7 @@ export function clearActiveAccountSettingsSnapshot(): void {
   if (!previous) return;
   zeroRetiredSavedSecretResourceDataKeys(previous.savedSecretResources, undefined);
   slot.active = null;
+  slot.retainedStartPurposes = undefined;
   slot.acpCatalogRevision = undefined;
   slot.lifetimeToken = ++lifetimeTokenSequence;
   slot.lifetimeEpoch += 1;
@@ -1145,6 +1162,7 @@ export function resetActiveAccountSettingsSnapshotForTests(): void {
   zeroRetiredSavedSecretResourceDataKeys(previous?.savedSecretResources, undefined);
   processSlot.active = null;
   processSlot.published = null;
+  processSlot.retainedStartPurposes = undefined;
   processSlot.acpCatalogRevision = undefined;
   if (previous) {
     processSlot.lifetimeToken = ++lifetimeTokenSequence;

@@ -1,3 +1,4 @@
+import { refreshActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import type { StoredCredentials } from '@/persistence';
 import { refreshDaemonAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, subscribeActiveAccountSettingsKeys } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -33,6 +34,13 @@ export function warmDaemonAccountCatalogs(input: Readonly<{
     if (signal.aborted) onAbort();
     else check(getActiveAccountSettingsSnapshot());
   }));
+  // Keep the installed sign-in's last accepted launch selection in the Account snapshot.
+  // This independent catalog does not hold up ACP readiness or the ordinary daemon.
+  const warmStartPurposes = async () => {
+    if (!await settingsReady || signal.aborted) return;
+    await refreshActiveConnectedAccountCatalog({ ...input, key: 'purposes', readMode: 'admitted' });
+  };
+  void warmStartPurposes().catch(error => input.logger.debug('Connected Account purpose warmup failed', error));
   const catalogsReady = initialSettings.then(async (ready) => {
     if (!ready) throw new Error('Account settings warmup is unavailable');
     await refreshDaemonAcpCatalog(input);

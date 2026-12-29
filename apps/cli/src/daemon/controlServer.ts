@@ -1,3 +1,6 @@
+import { PURPOSE_CATALOG_START_CONTROL_PATH, PurposeCatalogStartRequestSchema,
+  PurposeCatalogStartResponseSchema } from '@/settings/connectedAccounts/purposeCatalogStartControl';
+import { readRetainedConnectedAccountStartPurposes } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { updateSessionMarkerHeldAgents } from './sessionRegistry';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
@@ -1883,6 +1886,14 @@ export function createDaemonControlApp({
         ? { distClosureFingerprint }
         : {}),
     };
+  });
+
+  typed.post(PURPOSE_CATALOG_START_CONTROL_PATH, {
+    onRequest: requireAuth,
+    schema: { body: PurposeCatalogStartRequestSchema, response: { 200: PurposeCatalogStartResponseSchema } },
+  }, async (request, reply) => {
+    const catalog = PurposeCatalogStartResponseSchema.parse(readRetainedConnectedAccountStartPurposes(request.body.identity));
+    return await reply.code(200).send(catalog);
   });
 
   typed.post(CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH, {

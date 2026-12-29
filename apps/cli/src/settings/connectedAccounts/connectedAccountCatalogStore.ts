@@ -21,11 +21,17 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
 import { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
 
 type CatalogWrite = Readonly<{ record: ConnectedAccountCatalogRecordV1; expectedRevision: number | 'absent';
   selectedSecrets?: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>;
   sourceSettingsVersion?: number; settingsMutation?: ConnectedAccountCatalogRowMutationV1['settingsMutation'] }>;
+
+export function isConnectedAccountCatalogHomeConnectionLoss(error: unknown): boolean {
+  const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+  return kind === 'network' || kind === 'timeout';
+}
 
 /** Captured Home transport only. Protocol owns opening, absence admission and retained-source cutover. */
 export function createCliConnectedAccountCatalogStore(input: Readonly<{
@@ -141,15 +147,28 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     const purposeRow = key === 'purposes' && !input.authorizeRequest
       ? readRow(key).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
       : undefined;
-    const storage = await opening;
+    const storage = await opening.catch(async error => {
+      if (!purposeRow || !isConnectedAccountCatalogHomeConnectionLoss(error)) throw error;
+      // A purpose answer can arrive before the currentness connection fails.
+      const row = await purposeRow;
+      if (row.ok) return null;
+      if (!isConnectedAccountCatalogHomeConnectionLoss(row.error)) throw row.error;
+      throw error;
+    });
+    if (!storage) return { status: 'unavailable' as const, reason: 'unreachable' as const };
     const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, signal: input.signal, readRow: async () => {
       if (!purposeRow) return readRow(key);
       const result = await purposeRow;
       if (!result.ok) throw result.error;
       return result.value;
     } });
-    const current = await readStorageContext('identity');
+    const current = await readStorageContext('identity').catch(error => {
+      if (!isConnectedAccountCatalogHomeConnectionLoss(error)) throw error;
+      return null;
+    });
     await verifyCurrent();
+    if (!current) return catalog.status === 'ready'
+      ? { status: 'unavailable' as const, reason: 'unreachable' as const } : catalog;
     return current.mode === storage.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
   };
   const readCatalog = async (key: ConnectedAccountCatalogKeyV1,

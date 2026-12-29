@@ -1,3 +1,4 @@
+import { connectedAccountStartIdentity } from '@/settings/connectedAccounts/purposeCatalogStartControl';
 import { projectTeamResourceSelectionToSessionPurposeBinding, type PickPoolAccount, type SessionTeamDirectMaterialOrigin } from '@happier-dev/cli-common/connectedAccounts';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
@@ -2503,7 +2504,8 @@ export function createActiveAccountSettingsConnectedAccountPurposeBindingStore(i
       const published = input.operationContext
         ? await input.operationContext.commitConnectedAccountCatalog({ key: 'purposes', catalog })
         : commitActiveConnectedAccountCatalog({ key: 'purposes', catalog,
-            scopeKey: resolveAccountSettingsScopeKey(credentials), lifetimeToken: operation.lifetimeToken });
+            scopeKey: resolveAccountSettingsScopeKey(credentials), lifetimeToken: operation.lifetimeToken,
+            startIdentity: connectedAccountStartIdentity(credentials) });
       if (!published) throw unavailable('scope-retired');
       return value;
     },

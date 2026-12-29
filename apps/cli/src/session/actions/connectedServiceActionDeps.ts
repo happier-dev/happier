@@ -437,9 +437,13 @@ export function createCliConnectedServiceAction(params: Readonly<{
           const catalog = { status: 'ready' as const, revision: result.revision, record: { key: 'purposes' as const, value } };
           if (params.operationContext) await params.operationContext.commitConnectedAccountCatalog({ key: 'purposes', catalog });
           else {
-            const [{ commitActiveConnectedAccountCatalog }, { resolveAccountSettingsScopeKey }] = await Promise.all([import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/accountSettings/accountSettingsScopeKey")]);
+            const [{ commitActiveConnectedAccountCatalog }, { resolveAccountSettingsScopeKey }, { connectedAccountStartIdentity }] = await Promise.all([
+              import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
+              import('@/settings/accountSettings/accountSettingsScopeKey'),
+              import('@/settings/connectedAccounts/purposeCatalogStartControl'),
+            ]);
             commitActiveConnectedAccountCatalog({ scopeKey: resolveAccountSettingsScopeKey(params.credentials), lifetimeToken,
-            key: 'purposes', catalog });
+              key: 'purposes', catalog, startIdentity: connectedAccountStartIdentity(params.credentials) });
           }
         } catch {
           // An acknowledged effect is not a failed mutation when its private
