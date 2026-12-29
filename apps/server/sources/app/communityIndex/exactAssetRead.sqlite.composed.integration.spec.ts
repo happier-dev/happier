@@ -5,7 +5,7 @@ import tweetnacl from 'tweetnacl';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema, CommunityIndexMineV1Schema,
-    CommunityIndexPublishReceiptV1Schema, CommunityIndexListingUpdateReceiptV1Schema,
+    CommunityIndexPublishReceiptV1Schema, CommunityIndexListingUpdateReceiptV1Schema, CommunityIndexReportsV1Schema,
     makeRegistryAssetMessageReferenceV1, type CommunityIndexPublishInputV1 } from '@happier-dev/protocol/registries';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { DiscussionCreateResponseV1Schema, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -502,6 +502,13 @@ describe('exact pack assets through the server API', () => {
                 expect(published.statusCode, published.body).toBe(201);
             }
 
+            const newer = pack(erasedPack.slug, 'second-wave', '2.0.0');
+            const republished = await app.inject({
+                method: 'POST', url: `${listings}/${erasedPack.slug}/versions`, headers: publisherHeaders,
+                payload: { version: newer.version, payload: newer.payload, changelog: 'Second wave' },
+            });
+            expect(republished.statusCode, republished.body).toBe(201);
+
             // Restrict the second pack BEFORE publisher erasure
             const preRestrict = await app.inject({
                 method: 'POST',
@@ -537,6 +544,20 @@ describe('exact pack assets through the server API', () => {
             });
             expect(appealRes.statusCode, appealRes.body).toBe(404);
 
+            const detailUrl = `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/reports?reportId=${encodeURIComponent(reportRes.json().id)}&compareVersion=${erasedPack.version}`;
+            const deniedDetail = await app.inject({ url: detailUrl, headers: reporterHeaders });
+            expect(deniedDetail.statusCode, deniedDetail.body).toBe(403);
+            const detail = await app.inject({ url: detailUrl, headers: operatorHeaders });
+            expect(detail.statusCode, detail.body).toBe(200);
+            const { listing } = CommunityIndexReportsV1Schema.parse(detail.json());
+            expect(listing).toMatchObject({
+                status: 'erased',
+                preview: { summary: { title: erasedPack.slug, version: newer.version }, payload: newer.payload },
+                comparison: { summary: { title: erasedPack.slug, version: erasedPack.version }, payload: erasedPack.payload },
+            });
+            expect(listing?.preview?.summary.publisher).toBeUndefined();
+            expect(listing?.comparison?.summary.publisher).toBeUndefined();
+
             // 2. Operator restricts retained erased asset -> message-purpose read immediately becomes unavailable
             const restrictErased = await app.inject({
                 method: 'POST',
@@ -547,6 +568,16 @@ describe('exact pack assets through the server API', () => {
             expect(restrictErased.statusCode, restrictErased.body).toBe(200);
             expectUnavailable(await app.inject(messageAsset(erasedPack.slug, erasedPack.version, 'wave')));
             expectUnavailable(await app.inject(storeAsset(erasedPack.slug, erasedPack.version, 'wave')));
+
+            const restrictedDetail = await app.inject({ url: detailUrl, headers: operatorHeaders });
+            expect(restrictedDetail.statusCode, restrictedDetail.body).toBe(200);
+            expect(CommunityIndexReportsV1Schema.parse(restrictedDetail.json()).listing).toMatchObject({
+                status: 'restricted', preview: { summary: { title: erasedPack.slug, version: newer.version } },
+                history: { items: expect.arrayContaining([expect.objectContaining({
+                    action: 'community_index.listing.restricted',
+                    summary: { slug: erasedPack.slug, reason: 'legal takedown' },
+                })]) },
+            });
 
             // 3. Operator restores retained erased asset -> message-purpose read works again, but Store & catalog remain excluded and publisher stays null
             const restoreErased = await app.inject({
@@ -588,6 +619,18 @@ describe('exact pack assets through the server API', () => {
                 { slug: erasedPack.slug, status: 'erased', publisherAccountId: null },
                 { slug: preRestrictedPack.slug, status: 'erased', publisherAccountId: null },
             ]));
+
+            const purge = await app.inject({
+                method: 'POST', url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/listings/${erasedPack.slug}/purge`,
+                headers: operatorHeaders, payload: { reason: 'Remove retained test versions' },
+            });
+            expect(purge.statusCode, purge.body).toBe(200);
+            const purgedDetail = await app.inject({ url: detailUrl, headers: operatorHeaders });
+            expect(purgedDetail.statusCode, purgedDetail.body).toBe(200);
+            expect(CommunityIndexReportsV1Schema.parse(purgedDetail.json()).listing).toMatchObject({
+                status: 'purged', preview: null, comparison: null, versions: [],
+            });
+            expectUnavailable(await app.inject(messageAsset(erasedPack.slug, erasedPack.version, 'wave')));
         }, { authentication: 'real' });
     });
 

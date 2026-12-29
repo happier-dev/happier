@@ -65,15 +65,18 @@ export function summaryForVersion(
         sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
         kind: listing.kind as RegistryItemSummaryV1['kind'],
         itemId: listing.slug,
-        title: listing.title,
+        // Retained packs can still be reviewed after erasure clears their title and byline.
+        title: listing.title || listing.slug,
         description: listing.summary,
         ...(listing.category ? { category: listing.category } : {}),
         version: version.version,
-        publisher: {
-            name: listing.publisherByline,
-            ...(listing.publisherAccountId ? { accountId: listing.publisherAccountId } : {}),
-            ...(listing.verified ? { verification: 'happier-reviewed' as const } : {}),
-        },
+        ...(listing.publisherByline ? {
+            publisher: {
+                name: listing.publisherByline,
+                ...(listing.publisherAccountId ? { accountId: listing.publisherAccountId } : {}),
+                ...(listing.verified ? { verification: 'happier-reviewed' as const } : {}),
+            },
+        } : {}),
         license: listing.license,
         updatedAt: listing.updatedAt.getTime(),
         ...(version.assetPackMetadata === null ? {} : {
