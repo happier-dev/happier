@@ -127,7 +127,7 @@ export function createRunnerManagedProviderHttpBindingRequest(
             if (url.origin !== origin.origin) return { ok: false, reasonCode: 'route_not_allowed' };
             const observeFailure = async (error: unknown) => {
                 const reason = classifyManagedProviderRequestOutage(error, signal.aborted);
-                if (!reason) return;
+                if (!reason) return undefined;
                 const marked = await reportOutage?.({
                     bindingProof: proveRunnerManagedProviderBinding(access), reason,
                 }).catch(() => false);
@@ -136,6 +136,7 @@ export function createRunnerManagedProviderHttpBindingRequest(
                 const keylessLoss = reason === 'plugin_managed_server_connection_lost' && Object.keys(access.headers).length === 0;
                 if (marked) return new PluginError({ code: reason, message: 'Managed Provider request ended before the child responded' });
                 if (keylessLoss) return new PluginError({ code: reason, message: 'Managed Provider request lost its connection to the child' });
+                return undefined;
             };
             const response = await openPinnedHttpStream({ url: url.toString(),
                 validatedAddresses: [resolveUrlConnectionIdentity(origin.hostname).hostname],

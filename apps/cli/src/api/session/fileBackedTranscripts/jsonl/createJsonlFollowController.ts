@@ -157,7 +157,7 @@ export function createJsonlFollowController(options: JsonlFollowControllerOption
         },
         async dispose(disposeOptions) {
             if (disposed) {
-                return;
+                return undefined;
             }
             if (disposeOptions?.finalDrain === true && !follower) {
                 follower = new JsonlFollower({
@@ -192,6 +192,7 @@ export function createJsonlFollowController(options: JsonlFollowControllerOption
             keepAlive = false;
             await stop();
             emitJsonlFollowerMetric(options.metrics, { type: 'controller_disposed' });
+            return undefined;
         },
         getPolicy() {
             return policy;
