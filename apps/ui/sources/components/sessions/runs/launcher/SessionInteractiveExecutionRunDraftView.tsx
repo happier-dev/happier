@@ -554,7 +554,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // An unconfirmed Start in a Session can be looked up: its Runs show it, and resuming the Session reaches its runner.
     // A Review asked only of people starts no Run, so it keeps the shared sentence.
     const startsRun = intent !== 'review' || reviewReviewerIdsForStartV1({
-        reviewers: readReviewLauncherReviewers(actionInput), steps: [...readReviewLauncherSteps(actionInput)],
+        reviewers: readReviewLauncherReviewers(actionInput), steps: readReviewLauncherSteps(actionInput).filter(isStartedReviewStep),
     }).length > 0;
     const failureReason = props.sessionId !== null && startsRun && error && typeof error !== 'string' && isActionOutcomeUnknownErrorCodeV1(error.errorCode)
         ? t('sessionDrafts.executionRunStart.submittedUnknown') : crewRowRefusal ?? failurePresentation?.reason ?? null;
