@@ -2837,7 +2837,7 @@ async function prepareOriginalAccountAction(
     const confirmation = input.invocation?.presentUserConfirmation;
     const confirmedByRequester = confirmation?.actionId === actionId && confirmation.requestId === requestId
       && confirmation.accountId === accountId && confirmation.serverId === serverIdentityId
-      && confirmation.target !== undefined && externalActionTargetsEqualV1(confirmation.target, input.target)
+      && confirmation.target && externalActionTargetsEqualV1(confirmation.target, input.target)
       && confirmation.inputDigest === confirmedWorkflowInput?.inputDigest;
     const workflowRequesterConfirmation = confirmedWorkflowInput && custodianAccountId
       && (restrictedWorkflow ? restrictedWorkflowStepActionIds !== undefined : fullGuestWorkflow && confirmedByRequester) ? {
