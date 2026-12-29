@@ -386,7 +386,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           if (!entry) return unavailable('selection_unavailable');
           const [agentId, agent] = entry;
           if (!selectionAlreadyAdmitted && leaf.kind === 'step' && leaf.executionTarget.kind === 'detached_run'
-            && selection.permissionMode === 'read-only') {
+            && (selection.workspaceWrites === 'deny' || selection.permissionMode === 'read-only')) {
             // Detached Runs use the Session bridge when the Agent declares a Session runtime.
             const capabilities = agent.capabilities?.sessions ?? agent.capabilities?.executionRuns;
             if (capabilities && !supportsAgentWorkspaceWriteDenial(capabilities)) return { code: 'role_policy_unenforceable' };

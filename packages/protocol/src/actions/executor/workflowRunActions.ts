@@ -77,7 +77,7 @@ import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefiniti
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
 import { confirmWorkflowRunTeamV1, isRetainedWorkflowRunCensusV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
-  projectWorkflowSeedInvocationBindingV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
+  projectWorkflowSeedInvocationBindingV1, resolveWorkflowInvocationStructureV1,
   resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { readWorkflowStepResult, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
@@ -2398,6 +2398,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         holdsOnlyRunKey: 'heldRun' in enc && enc.heldRun !== undefined,
         ...(ingressContext ? { ingressContext } : {}),
         roleOverrides,
+        ...(executionSeed?.kind === 'test_step' ? { testStepPath: executionSeed.fromOccurrencePath } : {}),
         ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,
           anotherRound: startsAnotherRound,
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),
@@ -2478,12 +2479,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const definition = (await deps.listContributedActionDefinitions?.({ id }, args.context))?.[0];
         if (contributedRefusal && definition && pluginActionDeclarationAlwaysNeedsAccountOwner(definition)) {
           throw createActionExecuteFailureError({ ...contributedRefusal, effectAttempted: false });
-        }
-      }
-      if (executionSeed?.kind === 'test_step') {
-        const locate = createWorkflowAuthoredOccurrenceLocatorV1(materialized.snapshot.authoredDefinition, materialized.snapshot.frozenChildren);
-        if (!resolveWorkflowExecutionSeedTargetV1(locate, executionSeed.fromOccurrencePath, executionSeed.kind)) {
-          throw workflowError('invalid_input');
         }
       }
       // A reused answer must come from the same effective Role, including saved Role choices.

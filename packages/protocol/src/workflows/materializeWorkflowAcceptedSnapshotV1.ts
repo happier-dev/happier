@@ -29,7 +29,7 @@ import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, Wor
   type WorkflowAcceptedAuthorizationV1, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1, type WorkflowDefinitionSavedByV1,
   type WorkflowMaterializedLeafV1, type WorkflowResolvedInputsV1, type WorkflowRoleOverridesV1,
   type WorkflowReplayAgentOverrideV1,
-  type WorkflowRunExecutionTargetV1 } from './workflowDefinitionV1.js';
+  type WorkflowRunExecutionSeedV1, type WorkflowRunExecutionTargetV1 } from './workflowDefinitionV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, parseWorkflowLiteralEngineSelectionV1, readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, resolveWorkflowStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1, type ResolveWorkflowStepSelectionV1Input, type WorkflowResolvedStepSelectionV1, type WorkflowStepSelectionRefusalV1, type WorkflowRoleSelectionContextV1 } from './workflowStepSelectionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { WorkflowAcceptedStepExecutionSelectionV1Schema, WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS, findWorkflowUnsupportedSelectionFieldV1, type WorkflowBlock, type WorkflowDefinitionV1,
@@ -40,6 +40,7 @@ import { WorkflowAcceptedStepExecutionSelectionV1Schema, WORKFLOW_AGENT_STEP_ONL
 import type { WorkflowAcceptedWorkspaceTargetV1 } from './workflowWorkspaceV1.js';
 import { workflowRetryNeedsConsentV1, type WorkflowActionAdmissionContractV1 } from './workflowRetryV1.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
+import { createWorkflowAuthoredOccurrenceLocatorV1, resolveWorkflowExecutionSeedTargetV1 } from './workflowInvocationStructureV1.js';
 import { listWorkflowActionFieldReferencesV1, listWorkflowActionTextInputIndexesV1, readWorkflowActionFieldTextEncodingV1,
   renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from './workflowActionTextV1.js';
 import { collectWorkflowLeavesV1 as leavesOf, deriveWorkflowDestinationsV1, readWorkflowLeafTargetSessionIdsV1 } from './workflowDestinationsV1.js';
@@ -136,6 +137,7 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   /** Host validation of this unchanged root with the same ingress context; never authored Action input. */
   definitionValidation?: ReturnType<typeof validateWorkflowDefinition>;
   roleOverrides?: WorkflowRoleOverridesV1;
+  testStepPath?: WorkflowRunExecutionSeedV1['fromOccurrencePath'];
   /** Host-opened immutable source, never an authored/client-supplied snapshot. */
   replay?: Readonly<{ snapshot: WorkflowAcceptedSnapshotV1; agentOverride?: WorkflowReplayAgentOverrideV1;
     reviewScope?: ReviewNewRoundScopeV1; anotherRound?: boolean }>;
@@ -198,11 +200,13 @@ function isStepSwitchedOffByInput(definition: WorkflowDefinitionV1 | undefined, 
   const condition = step?.kind === 'step' ? step.onlyWhen : undefined;
   if (condition?.kind !== 'compare' || condition.operator !== 'eq'
     || condition.left.kind !== 'input' || condition.right.kind !== 'literal') return false;
-  const { left: { name }, right: { value: expected } } = condition;
+  const { left: { name, path }, right: { value: expected } } = condition;
   const fallback = definition?.inputs.find(field => field.name === name)?.default;
   return frames.length > 0 && frames.every(inputs => {
     const value = Object.hasOwn(inputs, name) ? inputs[name] : fallback;
-    return value !== undefined && !hasUnresolvedValue(value) && !sameStrictJsonValue(value, expected);
+    if (value === undefined || hasUnresolvedValue(value)) return false;
+    const selected = readWorkflowValuePathV1(value, path ?? []);
+    return selected !== undefined && !sameStrictJsonValue(selected, expected);
   });
 }
 
@@ -1933,6 +1937,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   // explicit origin conversation makes that source a placement requirement.
   const implicitOriginSessionId = cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
     && cause.evidence.sourceSessionId === originSessionId ? undefined : originSessionId;
+  const selectedTest = input.testStepPath && resolveWorkflowExecutionSeedTargetV1(
+    createWorkflowAuthoredOccurrenceLocatorV1(root, frozenChildren), input.testStepPath, 'test_step',
+  );
+  if (input.testStepPath && !selectedTest) return invalidInput();
   const leafAvailabilityChecks: Array<Readonly<{
     blockId: string;
     selected: WorkflowMaterializedLeafV1;
@@ -1964,7 +1972,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       const availability = leafAvailabilities[index]!;
       if (availability === true) continue;
       const { blockId, selected } = leafAvailabilityChecks[index]!;
-      if (availability !== false && availability.code === 'role_policy_unenforceable'
+      const selectedForTest = selectedTest?.block.id === blockId
+        && selectedTest.definition === (selected.sourceKey === '$root' ? root : frozenChildren[selected.sourceKey]);
+      if (availability !== false && availability.code === 'role_policy_unenforceable' && !selectedForTest
         && isStepSwitchedOffByInput(definitions.get(selected.sourceKey), blockId, sourceInputs.get(selected.sourceKey) ?? [])) continue;
       const binding = selected.participantBindings?.reference ?? selected.engineBindings?.reference;
       return unavailable(blockId, availability === false ? undefined : availability,

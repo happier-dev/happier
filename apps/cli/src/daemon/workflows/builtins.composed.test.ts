@@ -2611,7 +2611,11 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     { checker: 'configured ACP', builtIn: false, declaresDenial: false },
     { checker: 'Codex', builtIn: false, declaresDenial: true },
     { checker: 'unknown capability', builtIn: false, declaresDenial: undefined },
-  ])('checks $checker at Start for a detached read-only step (built-in: $builtIn)', async ({ builtIn, declaresDenial }) => {
+    { checker: 'configured ACP with a nested input enabling the step', builtIn: false, declaresDenial: false, enabled: true },
+    { checker: 'configured ACP with a nested input disabling the step', builtIn: false, declaresDenial: false, enabled: false },
+    { checker: 'configured ACP explicitly testing the disabled step', builtIn: false, declaresDenial: false, enabled: false, testStep: 'check' },
+    { checker: 'configured ACP testing another step', builtIn: false, declaresDenial: false, enabled: false, testStep: 'other' },
+  ])('checks $checker at Start for a detached read-only step (built-in: $builtIn)', async ({ builtIn, declaresDenial, enabled, testStep }) => {
     const acpIdentity = { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' };
     const customAgent = { kind: 'agent' as const, identity: acpIdentity, definitionId: 'custom-checker' };
     const selected = declaresDenial === false ? customAgent : agentTarget;
@@ -2660,16 +2664,29 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       executionTarget: { serverId: 'home', machineId: project.machineId }, directory: { kind: 'path', path: project.directory } } });
     const definition = builtIn
       ? buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['finding']], checkFix: true })
-      : WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { agentTarget: selected }, blocks: [{
-        kind: 'step', id: 'check', document: { text: 'Read the files', references: [], attachments: [] },
-        execution: { executionTarget: { kind: 'detached_run' }, permissionMode: 'read-only' }, result: { kind: 'text' },
-      }] });
+      : WorkflowDefinitionV1Schema.parse({
+        version: 1, defaults: { agentTarget: selected },
+        inputs: enabled === undefined ? [] : [{ name: 'options', valueType: 'json', required: true }],
+        blocks: [{
+          kind: 'step', id: 'check', document: { text: 'Read the files', references: [], attachments: [] },
+          execution: { executionTarget: { kind: 'detached_run' }, permissionMode: 'read-only' }, result: { kind: 'text' },
+          ...(enabled === undefined ? {} : { onlyWhen: {
+            kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'options', path: ['check'] },
+            right: { kind: 'literal', value: true },
+          } }),
+        }, ...(testStep === 'other' ? [{
+          kind: 'step', id: 'other', document: { text: 'Ask Codex', references: [], attachments: [] },
+          execution: { agentTarget, executionTarget: { kind: 'detached_run' } }, result: { kind: 'text' },
+        }] : [])],
+      });
     const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', serverId: 'home',
       externalActionTarget: { kind: 'machine', machineId: project.machineId, project } } as const;
     const runId = '00000000-0000-4000-8000-000000000a12';
-    const start = await h.executeAction('workflow.run.start', { runId, source: { kind: 'inline', definition },
-      inputs: builtIn ? { implementer: participant(agentTarget), checker: participant(selected) } : {} }, context);
-    if (declaresDenial === false) {
+    const start = await h.executeAction('workflow.run.start', { runId, source: { kind: 'inline', definition,
+      ...(testStep ? { testStep: { fromOccurrencePath: { blockId: testStep, scope: [] } } } : {}) },
+      inputs: builtIn ? { implementer: participant(agentTarget), checker: participant(selected) }
+        : enabled === undefined ? {} : { options: { check: enabled } } }, context);
+    if (declaresDenial === false && (testStep === 'check' || enabled !== false)) {
       expect(start, JSON.stringify(start)).toMatchObject({ ok: false, effectAttempted: false,
         errorCode: 'role_policy_unenforceable', error: 'This Agent can’t be limited to reading files. Choose another Agent.',
         details: { blockId: 'check', ...(builtIn ? { field: 'checker' } : {}) } });

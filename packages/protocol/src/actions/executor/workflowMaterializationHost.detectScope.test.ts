@@ -93,16 +93,23 @@ describe('createWorkflowMaterializationHostV1 targeted capabilities.detect scope
 
     const materialization = await host({ machineId: 'machine-1', directory: '/repo' });
     const leaf = {
+      blockId: 'agent-step',
       kind: 'step' as const,
       executionTarget: { kind: 'detached_run' as const },
       selection: {
         agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent-2', localId: 'agent' } },
       },
     };
-    const first = await materialization.effects.resolveTargetAvailability(leaf as never, { sessionIds: [] });
-    const second = await materialization.effects.resolveTargetAvailability(leaf as never, { sessionIds: [] });
+    const first = await materialization.effects.resolveTargetAvailability(leaf, { sessionIds: [] });
+    const second = await materialization.effects.resolveTargetAvailability(leaf, { sessionIds: [] });
     expect(first).toBe(true);
     expect(second).toBe(true);
+
+    const confined = { ...leaf, selection: { ...leaf.selection, permissionMode: 'default' as const, workspaceWrites: 'deny' as const } };
+    expect(await materialization.effects.resolveTargetAvailability(confined, { sessionIds: [] }))
+      .toEqual({ code: 'role_policy_unenforceable' });
+    expect(await materialization.effects.resolveTargetAvailability(confined, { sessionIds: [], selectionAlreadyAdmitted: true }))
+      .toBe(true);
     expect(detectRequests).toHaveLength(1);
     const cliRequests = (detectRequests[0]?.requests ?? []).filter((r) => r.id.startsWith('cli.'));
     expect(cliRequests).toEqual([{ id: 'cli.acme.agent-2/agent', params: { includeVersion: false } }]);
