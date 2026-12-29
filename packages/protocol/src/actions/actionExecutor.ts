@@ -7865,6 +7865,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // Host review precedes Workflow admission; keep its carried preview for
         // the caller's existing confirmation presenter.
         if (failure.errorCode === 'action_interactive_review_required') return failure;
+        // A manual start may refuse a Preset using the requesting Account's catalog.
+        if (workflowId === WORKFLOW_RUN_START_ACTION_ID_V1 && failure.errorCode === 'profile_launch_unavailable') return failure;
         const workflowFailure = WorkflowActionFailureV1Schema.safeParse(failure);
         if (workflowFailure.success) return workflowFailure.data;
         return readProjectedExternalActionHttpFailureV1(failure) ?? {

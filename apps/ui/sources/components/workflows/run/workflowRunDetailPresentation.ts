@@ -19,7 +19,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeKnownWorkflowRunFailure, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowResultContractFailure, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowResultContractFailure, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -370,6 +370,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? describeWorkflowResultContractFailure(params.progress.reason.code)
             ?? readOtherPersonRefusalForViewV1(params.progress.reason.message)
             ?? describeWorkflowStepSignInRefusal(params.progress.reason.code, params.progress.reason.message)
+            ?? (params.run.origin.kind === 'direct' && params.progress.blockKind === 'step' && execution?.kind !== 'action'
+                && params.progress.reason.code === 'content_unreadable' ? describeUnavailableWorkflowArtifactReference('skill') : null)
             ?? preparationFailure ?? (reviewSettingsRefusal ? t(reviewSettingsRefusal.messageKey) : null)
             ?? describeRecordedTransportFailure(params.progress.reason.code)
             // A classified cause keeps the transport failure under its outer disposition (for example a reset Start).

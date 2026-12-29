@@ -432,6 +432,10 @@ export function isHostedWorkflowLoginIneligible(code: string | null): boolean {
         || code === 'external_secret_unsupported';
 }
 
+export function describeUnavailableWorkflowArtifactReference(kind: 'skill' | 'preset'): string {
+    return `${t(`artifacts.teamReferences.kinds.${kind}`)} · ${t('artifacts.notFoundReason')}`;
+}
+
 function resolveWorkflowProblemCopy(
     error: unknown,
     /**
@@ -459,6 +463,13 @@ function resolveWorkflowProblemCopy(
     });
     if (code === null && error instanceof WorkflowActionError) {
         const details = error.rawDetails;
+        if (scope === 'start' && error.rawCode === 'profile_launch_unavailable'
+            && details && typeof details === 'object' && 'reason' in details
+            && (details.reason === 'forbidden' || details.reason === 'profile-not-found'
+                || details.reason === 'profile_artifact_access_unavailable')) {
+            return { ...present(null, { ...GENERIC_SHAPE, repair: 'none' }),
+                message: describeUnavailableWorkflowArtifactReference('preset') };
+        }
         if (error.rawCode === 'listing_unavailable' || (error.rawCode === 'not_found'
             && details && typeof details === 'object' && 'registryStatus' in details)) {
             return present(null, { ...GENERIC_SHAPE, messageKey: 'capabilities.store.listing.removedBody', repair: 'none' });

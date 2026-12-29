@@ -124,6 +124,21 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunOriginLabel(origin)).toContain(t('automations.pluralEditor.lifecycleEvent.sessionStarted'));
     });
 
+    it.each(['direct', 'automation'] as const)('presents the unavailable Skill in a %s Run', kind => {
+        const code = 'content_unreadable';
+        const message = 'Detached Run skill preparation failed: content_unreadable.';
+        const origin = WorkflowRunOriginV1Schema.parse(kind === 'direct' ? { kind } : { kind, automationId: 'schedule' });
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code, origin });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'work', scope: [] }, reason: { code, message } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code,
+            headline: kind === 'direct' ? `${t('artifacts.teamReferences.kinds.skill')} · ${t('artifacts.notFoundReason')}` : message,
+        });
+    });
+
     it('shows why preparation failed on the invocation and on the Run before invocation data arrives', () => {
         const code = 'workflow_step_preparation_failed';
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });

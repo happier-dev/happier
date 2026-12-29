@@ -17,7 +17,8 @@ import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import type { WorkflowActionExecute } from '@happier-dev/protocol/actions/executor/types';
+import { createUiActionExecutorBoundary, createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { openExternalActionInvocationTransportKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -3683,6 +3684,23 @@ describe('captured Account Action response decoding', () => {
             expect(dispatched).toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable', effectAttempted: false,
                 details: { profileId: presetId, reason: 'forbidden' } });
             expect(received).not.toHaveBeenCalled();
+            const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+                // The Workflow host port forwards the Account transport's response.
+                workflowAction: async () => dispatched as Awaited<ReturnType<WorkflowActionExecute>>,
+            }), captured.accountId);
+            const returned = await executor.executeConfirmed(WORKFLOW_RUN_START_ACTION_ID_V1, input, { surface: 'ui' });
+            expect(returned).toMatchObject(dispatched);
+            if (returned.ok) throw new Error('Expected Preset refusal');
+            const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+            const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+            const { preloadTranslations, t } = await import('@/text');
+            await preloadTranslations('en');
+            const presented = resolveWorkflowProblemPresentation(new WorkflowActionError({
+                message: returned.error, rawCode: returned.errorCode, rawDetails: returned.details, actionFailure: returned,
+            }), 'start');
+            expect(presented.message).toContain(t('artifacts.teamReferences.kinds.preset'));
+            expect(presented.message).toContain(t('artifacts.notFoundReason'));
+            expect(presented.message).not.toContain(presetId);
             return;
         }
         if (deleted || borrowed) {
