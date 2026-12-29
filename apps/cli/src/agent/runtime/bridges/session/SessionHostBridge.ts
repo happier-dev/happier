@@ -350,13 +350,15 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     };
     const planWithHostEvents = {
       ...planWithSessionState,
-      opts: hostOptions?.admittedMachineId === undefined ? planWithSessionState.opts
-        : { ...planWithSessionState.opts, admittedMachineId: hostOptions.admittedMachineId },
+      opts: {
+        ...planWithSessionState.opts,
+        ...(hostOptions?.admittedMachineId === undefined ? {} : { admittedMachineId: hostOptions.admittedMachineId }),
+        ...(hostOptions?.pendingBirthAdmission ? { pendingBirthAdmission: hostOptions.pendingBirthAdmission } : {}),
+      },
       config: {
         ...planWithSessionState.config,
         localWorkflow: hostOptions?.localWorkflow === true,
         publishHostRuntimeEvent,
-        ...(hostOptions?.pendingBirthAdmission ? { pendingBirthAdmission: hostOptions.pendingBirthAdmission } : {}),
         ...(hostOptions?.pluginRuntimeRegistryLease
           ? { pluginRuntimeRegistryLease: hostOptions.pluginRuntimeRegistryLease }
           : {}),
