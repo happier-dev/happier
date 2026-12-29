@@ -21,6 +21,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import { HomeCloudConsentNotice } from '@/components/sessions/new/components/HomeCloudConsentNotice';
 import { useHomeCloudConsent } from '@/components/settings/connectedServices/account/useHomeCloudConsent';
 import { buildCloudAgentInventoryDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { resolveSessionSpawnMultiProviderPool } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { CONNECTED_SERVICES_BINDINGS_KEY, parseConnectedServicesBindingsByServiceIdFromAgentOptionState } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { createApprovalProfileComposerChip } from '@/components/approvals/createApprovalProfileComposerChip';
@@ -2703,22 +2704,27 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamCredentialProviderBinding,
     ]);
     const accountDefaultPoolId = poolSettings?.defaultMultiProviderPoolIdV1;
-    const defaultPoolAppliesToConfiguredAgent = React.useMemo(() => {
-        if (!accountDefaultPoolId || !isConfiguredBackendTargetV2(backendTarget)) return undefined;
-        const pool = poolSettings?.multiProviderPoolsV1.find(candidate => candidate.id === accountDefaultPoolId);
-        const namesChosenAgent = (model: (NonNullable<typeof pool>)['legs'][number]['fallback'] | null) =>
-            model != null && resolveBackendTargetKeyV2(model.agentTarget) === selectedBackendTargetKey;
-        return pool?.legs.some(leg => namesChosenAgent(leg.fallback)) === true
-            || pool?.models.some(row => row.some(namesChosenAgent)) === true;
-    }, [accountDefaultPoolId, backendTarget, poolSettings?.multiProviderPoolsV1, selectedBackendTargetKey]);
-    const poolMaySupplyLaunchRoute = typeof multiProviderPoolId === 'string'
-        || (poolChoiceMayApply && defaultPoolAppliesToConfiguredAgent !== false && !authoredBackendTarget && !hasExplicitBindings
-            && !teamCredentialBindings?.length && !resumeSessionId.trim()
-            && (modelSelectionForAuthoring?.v !== 2 || modelSelectionForAuthoring.ref.source === 'native')
-            && (modelSelectionForAuthoring?.v !== 1 || modelSelectionForAuthoring.ref.providerConnectionId === null));
-    const configuredAgentPoolId = multiProviderPoolId === undefined && defaultPoolAppliesToConfiguredAgent === false
-        ? null
-        : poolMaySupplyLaunchRoute && isConfiguredBackendTargetV2(backendTarget) ? multiProviderPoolId ?? accountDefaultPoolId : undefined;
+    const configuredAgent = isConfiguredBackendTargetV2(backendTarget);
+    const authoredProviderBinding = modelSelectionForAuthoring?.v === 2
+        ? modelSelectionForAuthoring.ref.source !== 'native'
+        : modelSelectionForAuthoring?.v === 1 && modelSelectionForAuthoring.ref.providerConnectionId !== null;
+    const canUseImplicitPool = multiProviderPoolId === undefined && Boolean(accountDefaultPoolId)
+        && !authoredBackendTarget && !hasExplicitBindings && !teamCredentialBindings?.length
+        && !resumeSessionId.trim() && !authoredProviderBinding;
+    const implicitPoolId = React.useMemo(() => {
+        if (!canUseImplicitPool || !poolSettings || (configuredAgent && !canonicalAgentTarget)) return undefined;
+        const selection = resolveSessionSpawnMultiProviderPool({
+            settings: poolSettings,
+            defaultAgent: configuredAgent ? canonicalAgentTarget ?? undefined : undefined,
+            authoredModelId: modelSelectionForAuthoring?.ref.modelId,
+            authoredOptions: sessionConfigOptionOverrides?.overrides,
+            authoredProviderBinding: false,
+        });
+        return selection.kind === 'pool' ? selection.pool.id : undefined;
+    }, [canUseImplicitPool, poolSettings, configuredAgent, canonicalAgentTarget, modelSelectionForAuthoring, sessionConfigOptionOverrides]);
+    const poolMaySupplyLaunchRoute = typeof multiProviderPoolId === 'string' || implicitPoolId !== undefined;
+    const configuredAgentPoolId = configuredAgent && poolMaySupplyLaunchRoute ? multiProviderPoolId ?? implicitPoolId
+        : configuredAgent && canUseImplicitPool ? null : undefined;
     // An Account choice that needs the selected Agent cannot start until that Agent is available.
     const configuredTargetBlocksStart = configuredTargetUnavailable && (configuredAgentPoolId !== undefined
         || !(poolMaySupplyLaunchRoute && !authoredBackendTarget && !isRetainedRegistryAgentTarget(backendTarget)));

@@ -96,7 +96,7 @@ import type { ListSessionSpawnConnectedServices } from './prepareSessionSpawnInp
 import { resolveConnectedServicesLaunchAuth } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
-import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchRoute } from './resolveSessionSpawnMultiProviderPool';
+import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchRoute } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import type { MultiProviderPoolLaunchAccountAdmission } from './admitMultiProviderPoolLaunchRoute';
 import type { SessionSpawnIsolationDecision } from './resolveSessionSpawnManagedDefaults';
 

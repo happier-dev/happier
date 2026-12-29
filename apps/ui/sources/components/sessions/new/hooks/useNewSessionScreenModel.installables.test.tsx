@@ -1559,10 +1559,12 @@ describe('useNewSessionScreenModel (installables)', () => {
         { name: 'remembered configured ACP', definitionId: 'custom-preset', legacyGoose: false, matchingPool: false, retainedPreset: false },
         { name: 'remembered legacy Goose', definitionId: 'registry-f6f3c5c8f04a-goose', legacyGoose: true, matchingPool: false, retainedPreset: false },
         { name: 'added Goose in a retained Preset', definitionId: 'registry-f6f3c5c8f04a-goose', legacyGoose: true, matchingPool: false, retainedPreset: true },
+        { name: 'added Goose with a mapped Pool model and a different fallback', definitionId: 'registry-f6f3c5c8f04a-goose',
+            legacyGoose: true, matchingPool: false, retainedPreset: true, mappedOnly: true },
         { name: 'remembered configured ACP with a compatible pool', definitionId: 'custom-preset', legacyGoose: false, matchingPool: true, retainedPreset: false },
         { name: 'remembered configured ACP with a pool whose admission is unavailable', definitionId: 'custom-preset',
             legacyGoose: false, matchingPool: true, retainedPreset: false, admissionUnavailable: true },
-    ])('handles Start for $name with the Account default Pool configured', async ({ definitionId, legacyGoose, matchingPool, retainedPreset, admissionUnavailable }) => {
+    ])('handles Start for $name with the Account default Pool configured', async ({ definitionId, legacyGoose, matchingPool, retainedPreset, mappedOnly, admissionUnavailable }) => {
         const agentTarget = { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId } as const;
         const fallbackTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude } as const;
         settingsState.lastUsedBackendTarget = retainedPreset ? { kind: 'backend', backendId: 'claude' }
@@ -1589,7 +1591,7 @@ describe('useNewSessionScreenModel (installables)', () => {
         }] };
         settingsState.defaultMultiProviderPoolIdV1 = 'work';
         settingsState.multiProviderPoolsV1 = [MultiProviderPoolV1Schema.parse({
-            id: 'work', label: 'Work', models: [],
+            id: 'work', label: 'Work', models: mappedOnly ? [[null, { agentTarget, modelId: 'acp-model' }]] : [],
             legs: [{
                 group: { service: { pluginId: 'test.provider', localId: 'first' }, groupId: 'one' },
                 fallback: { agentTarget: fallbackTarget, modelId: 'claude-sonnet' },

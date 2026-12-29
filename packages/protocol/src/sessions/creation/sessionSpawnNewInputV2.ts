@@ -1,3 +1,4 @@
+import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchSettings } from '../../connect/multiProviderPoolV1.js';
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
@@ -357,15 +358,21 @@ export function couldUseMultiProviderPoolOnSessionSpawnV2(input: SessionSpawnNew
     && !input.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model' || binding.slot.kind === 'connected_service_purpose');
 }
 
-/** Undefined means a requested pool is absent; null records ordinary launch. */
+/** Undefined means an explicit pool is absent; null records ordinary launch. */
 export function captureSessionSpawnMultiProviderPoolV1(
   input: SessionSpawnNewActionAuthoringInputV2,
-  settings?: Pick<import('../../account/settings/accountSettings.js').AccountSettings,
-    'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'> | null,
+  settings?: MultiProviderPoolLaunchSettings | null,
 ) {
   if (!couldUseMultiProviderPoolOnSessionSpawnV2(input)) return null;
-  const poolId = input.multiProviderPoolId ?? settings?.defaultMultiProviderPoolIdV1;
-  return poolId == null ? null : settings?.multiProviderPoolsV1.find(pool => pool.id === poolId);
+  if (input.multiProviderPoolId != null) return settings?.multiProviderPoolsV1.find(pool => pool.id === input.multiProviderPoolId);
+  if (!settings) return null;
+  const selection = resolveSessionSpawnMultiProviderPool({
+    settings,
+    authoredModelId: input.modelSelectionInput?.modelId ?? input.modelSelection?.ref.modelId ?? input.configuration?.model.value ?? undefined,
+    authoredOptions: input.configuration?.options,
+    authoredProviderBinding: false,
+  });
+  return selection.kind === 'pool' ? selection.pool : null;
 }
 
 export type SessionSpawnNewActionInputV2 = Omit<SessionSpawnNewInputV2, 'organizationPlacement'> & {

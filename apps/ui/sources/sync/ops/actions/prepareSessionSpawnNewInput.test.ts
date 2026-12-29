@@ -17,7 +17,7 @@ const authoredAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.clau
 const executionTarget = { serverId: 'home', machineId: 'selected' };
 const projectTarget = { serverId: 'home', machineId: 'project-machine' };
 const work = { id: 'work', label: 'Work', models: [], legs: [
-    { group: { service: { pluginId: 'test.provider', localId: 'first' }, groupId: 'one' } },
+    { group: { service: { pluginId: 'test.provider', localId: 'first' }, groupId: 'one' }, fallback: { agentTarget: projectAgent, modelId: 'fallback' } },
     { group: { service: { pluginId: 'test.provider', localId: 'second' }, groupId: 'two' } },
 ] };
 
@@ -46,6 +46,22 @@ describe('UI Session authoring preparation', () => {
         expect(prepared.input.executionTarget).toEqual(executionTarget);
         expect(prepared.input.agentTarget).toEqual(multiProviderPoolId === null ? projectAgent : undefined);
         expect(prepared.input.multiProviderPoolId).toBe(multiProviderPoolId);
+    });
+
+    it.each([undefined, 'mapped'] as const)('captures the implicit pool only when the authored model %s has a route', async modelId => {
+        const { fallback: _fallback, ...leg } = work.legs[0]!;
+        const pool = { ...work, legs: [leg], models: [[{ agentTarget: authoredAgent, modelId: 'mapped' }]] };
+        const prepare = createUiPrepareSessionSpawnNewInput({
+            readSettings: async () => ({ ...settingsDefaults, defaultMultiProviderPoolIdV1: 'work', multiProviderPoolsV1: [pool] }),
+            createLoader: () => ({ readSource: async () => { throw new Error('No Source was requested'); } }),
+            resolveDefaultAgentTarget: async () => projectAgent,
+        });
+        const prepared = await prepare({
+            executionTarget, directory: { kind: 'path', path: '/repo' },
+            ...(modelId ? { modelSelectionInput: { modelId, updatedAt: 1 } } : {}),
+        }, { surface: 'ui' });
+        expect(prepared.defaults).toMatchObject({ multiProviderPool: modelId ? pool : null });
+        expect(prepared.input.agentTarget).toEqual(modelId ? undefined : projectAgent);
     });
 
     it('preserves an omitted Agent when captured Project defaults coexist with an Account default pool', async () => {

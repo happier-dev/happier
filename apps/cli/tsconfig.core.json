@@ -3356,7 +3356,6 @@
     "src/session/creation/registerSessionCreationTargetPreparationRpc.ts",
     "src/session/creation/resolveSessionCreationAgentTarget.ts",
     "src/session/creation/resolveSessionSpawnManagedDefaults.ts",
-    "src/session/creation/resolveSessionSpawnMultiProviderPool.ts",
     "src/session/creation/seedManagedSessionDirectory.ts",
     "src/session/creation/sessionLaunchTiming.ts",
     "src/session/diagnostics/sessionExitReport.ts",

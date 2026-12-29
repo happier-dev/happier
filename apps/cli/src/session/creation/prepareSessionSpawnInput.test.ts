@@ -41,7 +41,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
-import { resolveSessionSpawnMultiProviderPool } from './resolveSessionSpawnMultiProviderPool';
+import { resolveSessionSpawnMultiProviderPool } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 
 // HTTP is the boundary. Preparation, context loading, custody and precedence stay real.
 afterEach(() => vi.restoreAllMocks());
