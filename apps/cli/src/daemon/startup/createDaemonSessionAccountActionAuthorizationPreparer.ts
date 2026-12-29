@@ -247,13 +247,12 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     }
     // A Workflow Run takes its key and its person's accounts along, which only their App holds. The App starts it here after their yes.
     if (keyless && operation.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && selectedMachineId === params.machineId) return { requesterAppStart: target };
-    // The guest's running Session does not hold the launch values for its child's picks.
-    // An Ask leaves those values to the guest's App, before minting an effect for this Agent.
+    // The requesting guest's App holds their Account key and resolves the child's selected Skills and MCP servers.
     if (ownRequester && params.externalActionAccountId && profile.id !== params.externalActionAccountId
       && operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && target.kind === 'machine' && target.machineId === params.machineId) {
       const start = SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(operation.input);
       const picks = start.data?.capabilitySelection;
-      if (picks?.skills?.forceIncludeSkillIds?.length || picks?.mcp?.forceIncludeServerIds?.length) {
+      if (keyless || picks?.skills?.forceIncludeSkillIds?.length || picks?.mcp?.forceIncludeServerIds?.length) {
         return { requesterAppStart: target };
       }
     }

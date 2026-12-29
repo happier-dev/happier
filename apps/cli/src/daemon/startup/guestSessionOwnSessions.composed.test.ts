@@ -1285,7 +1285,8 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode => (['off', 'ask', 'nothing', 
 }, 180_000);
 
 it.each((['e2ee', 'plain'] as const).flatMap(mode => (['ask', 'allow', 'off'] as const)
-  .map(saved => ({ mode, saved }))))("asks a $mode Full guest to approve their Agent's picked Session start ($saved)", async ({ mode, saved }) => {
+  .flatMap(saved => mode === 'e2ee' ? [{ mode, saved, picked: true }, { mode, saved, picked: false }]
+    : [{ mode, saved, picked: true }])))("asks a $mode Full guest to approve their Agent's Session start ($saved, picked: $picked)", async ({ mode, saved, picked }) => {
   const actionId = 'session.spawn_new';
   const { fixture, guest, run, bootstrap, createExecutor } = await openGuestJourney(mode, undefined, 'admin');
   const { home, serverId } = fixture;
@@ -1307,7 +1308,7 @@ it.each((['e2ee', 'plain'] as const).flatMap(mode => (['ask', 'allow', 'off'] as
       model: { value: 'gpt-5.3-codex', updatedAtMs: 1, selectionSource: 'explicit' },
       mode: { value: null, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
     },
-    capabilitySelection,
+    ...(picked ? { capabilitySelection } : {}),
   };
   const before = await db.session.count({ where: { accountId: guest.accountId } });
   const asksBefore = await db.artifact.count({ where: { accountId: guest.accountId } });
@@ -1328,7 +1329,7 @@ it.each((['e2ee', 'plain'] as const).flatMap(mode => (['ask', 'allow', 'off'] as
     credentials: device.credentials, serverId, serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl,
   }).approvalsGet({ artifactId, serverId }));
   expect(request).toMatchObject({
-    status: 'open', actionId, actionArgs: { capabilitySelection },
+    status: 'open', actionId, actionArgs: { title: input.title, ...(picked ? { capabilitySelection } : {}) },
     executionOriginV1: { caller: { kind: 'session' }, target: { kind: 'machine', machineId: home.machineId } },
     preview: { requesterCredentialDisclosure: { custodian: { accountId: home.accountId }, effectiveAccessClass: 'full', fullSignIn: true } },
   });
