@@ -169,13 +169,14 @@ function AccountNotificationWebhooksSection({
                     onCancel={() => { setAddingWebhook(false); setNewUrlDirty(false); }}
                 />
             ) : null}
+            {readState === 'unavailable' ? (
+                <SurfaceStateCard testID="settings-notifications-webhooks-unavailable" size="line" kind="unavailable"
+                    title={t('common.unavailable')} action={{ label: t('common.retry'), onPress: retryRead }} />
+            ) : null}
             {webhookChannels.length === 0 && readState === 'loading' ? (
                 <SurfaceStateCard testID="settings-notifications-webhooks-loading" size="line" kind="loading"
                     title={t('common.loading')} />
-            ) : webhookChannels.length === 0 && readState === 'unavailable' ? (
-                <SurfaceStateCard testID="settings-notifications-webhooks-unavailable" size="line" kind="unavailable"
-                    title={t('common.unavailable')} action={{ label: t('common.retry'), onPress: retryRead }} />
-            ) : webhookChannels.length === 0 && !addingWebhook ? (
+            ) : webhookChannels.length === 0 && readState === 'ready' && !addingWebhook ? (
                 <EmptyState
                     testID="settings-notifications-webhooks-empty"
                     layout="line"

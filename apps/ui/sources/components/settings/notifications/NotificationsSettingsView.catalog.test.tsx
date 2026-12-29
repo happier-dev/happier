@@ -205,6 +205,35 @@ async function setControl(fixture: CatalogScreenFixture, setting: SettingRef, va
 }
 
 describe('NotificationsSettingsView catalog control authority', () => {
+    it('retries an unavailable catalog from a retained webhook and restores editing', async () => {
+        const webhook = WebhookNotificationChannelRecordV1Schema.parse({ v: 1, id: 'retained', kind: 'webhook',
+            url: 'https://hooks.example.test/notify', signingSecretRef: null, topics: {} });
+        const fixture = await restoreNotificationsSettingsCatalog({ accountId: 'notification-retry-retained',
+            serverUrl: 'https://notification-retry-retained.example.test', rawSettings: {},
+            catalog: { status: 'present', record: { v: 1, channels: [webhook] } } });
+        disposeHome = fixture.dispose;
+        const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
+        const { refreshNotificationChannelCatalog } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const screen = await renderSettingsView(<NotificationsSettingsView />);
+        disposeScreen = screen.unmount;
+        const editButton = () => screen.findByTestId('settings-notifications-webhook-retained-edit');
+        await act(async () => { await refreshNotificationChannelCatalog(fixture.scope); });
+        await act(async () => { screen.pressRow('settings-notifications-webhook-retained'); });
+        expect(editButton()?.props.disabled).toBe(false);
+
+        fixture.setCatalogReadAvailable(false);
+        await act(async () => { await refreshNotificationChannelCatalog(fixture.scope); });
+        expect(editButton()?.props.disabled).toBe(true);
+        const retry = screen.findAllByType(SurfaceStateCard)
+            .find(card => card.props.testID === 'settings-notifications-webhooks-unavailable')?.props.action;
+        expect(retry).toBeDefined();
+
+        fixture.setCatalogReadAvailable(true);
+        await act(async () => { await retry?.onPress(); });
+        await vi.waitFor(() => expect(editButton()?.props.disabled).toBe(false));
+    });
+
     it('reads current webhook rows without migrating a retained notification setting', async () => {
         const accountId = `notification-webhook-reader-${testScopeId}`;
         const fixture = await restoreNotificationsSettingsCatalog({ accountId, serverUrl: `https://${accountId}.example.test`,
