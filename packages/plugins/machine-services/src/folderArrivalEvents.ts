@@ -187,6 +187,7 @@ type FolderCheckpointV1 = Readonly<{
 type PendingSettledFile = Readonly<{
     file: FileSnapshot;
     changeTimeNs: string;
+    renamed: boolean;
     arrivedAt: number;
 }>;
 type PendingSettledChange = PendingSettledFile | Readonly<{ file: null }>;
@@ -228,8 +229,9 @@ function readFileSystemIdentity(info: BigIntStats): string | undefined {
 
 function snapshotFile(info: BigIntStats): FileSnapshot {
     const fileIdentity = readFileSystemIdentity(info);
-    // Node can report zero or fall back to ctime when birth time is unavailable.
-    const birthTimeNs = info.birthtimeNs !== 0n && info.birthtimeNs !== info.ctimeNs
+    // On Linux a new file's birth time normally equals ctime. Keep that value
+    // for comparison, where the native rename hint can corroborate it.
+    const birthTimeNs = info.birthtimeNs !== 0n && (process.platform === 'linux' || info.birthtimeNs !== info.ctimeNs)
         ? String(info.birthtimeNs)
         : undefined;
     return {
@@ -240,18 +242,30 @@ function snapshotFile(info: BigIntStats): FileSnapshot {
     };
 }
 
-function isNewFolderFile(previous: FileSnapshot | undefined, current: FileSnapshot): boolean {
+function isNewFolderFile(
+    previous: FileSnapshot | undefined,
+    current: FileSnapshot,
+    changeTimeNs: string,
+    renamed = false,
+): boolean {
     return previous === undefined
         || (previous.fileIdentity !== undefined && current.fileIdentity !== undefined && previous.fileIdentity !== current.fileIdentity)
-        || (previous.birthTimeNs !== undefined && current.birthTimeNs !== undefined && previous.birthTimeNs !== current.birthTimeNs);
+        // Node can fall back to ctime. An edit or a scan alone cannot corroborate that value.
+        || (previous.birthTimeNs !== undefined && current.birthTimeNs !== undefined
+            && current.birthTimeNs !== previous.birthTimeNs
+            && (renamed || current.birthTimeNs !== changeTimeNs));
 }
 
-async function scanDirectorySnapshot(directoryPath: string): Promise<Record<string, FileSnapshot>> {
+async function scanDirectorySnapshot(directoryPath: string, previousFiles?: FolderCheckpointV1['files']): Promise<{
+    files: Record<string, FileSnapshot>;
+    arrivals: Set<string>;
+}> {
     const entries = await readdir(directoryPath, { withFileTypes: true });
     // Avoid metadata reads for known non-files. The entry may have changed since readdir.
     const fileEntries = entries.filter((entry) => entry.isFile());
-    const snapshot: Record<string, FileSnapshot> = Object.create(null);
-    if (fileEntries.length === 0) return snapshot;
+    const files: Record<string, FileSnapshot> = Object.create(null);
+    const arrivals = new Set<string>();
+    if (fileEntries.length === 0) return { files, arrivals };
     let nextIndex = 0;
     const workerCount = Math.min(SCAN_STAT_CONCURRENCY, fileEntries.length);
     await Promise.all(Array.from({ length: workerCount }, async () => {
@@ -263,14 +277,20 @@ async function scanDirectorySnapshot(directoryPath: string): Promise<Record<stri
             try {
                 const info = await readFolderFileInfo(directoryPath, entry.name);
                 if (info) {
-                    snapshot[entry.name] = snapshotFile(info);
+                    const file = snapshotFile(info);
+                    files[entry.name] = file;
+                    if (previousFiles && isNewFolderFile(
+                        Object.hasOwn(previousFiles, entry.name) ? previousFiles[entry.name] : undefined, file, String(info.ctimeNs),
+                    )) {
+                        arrivals.add(entry.name);
+                    }
                 }
             } catch {
                 // File disappeared before stat; ignore transient entry.
             }
         }
     }));
-    return snapshot;
+    return { files, arrivals };
 }
 
 function isStoredCheckpoint(value: unknown): value is FolderCheckpointV1 {
@@ -347,15 +367,19 @@ export function createFolderArrivalEventSourceAdapter(
 
         const timer = setTimeout(() => {
             void (async () => {
-                const isCurrent = () => liveWatchers.get(state.basis) === state && state.settleTimers.get(filename)?.timer === timer;
+                const currentPending = () => {
+                    const pending = state.settleTimers.get(filename);
+                    return liveWatchers.get(state.basis) === state && pending?.timer === timer ? pending : undefined;
+                };
                 try {
-                    if (!isCurrent()) return;
+                    if (!currentPending()) return;
                     const settled = await readFolderFileInfo(state.directoryPath, filename).then(
                         info => ({ kind: 'entry' as const, info }),
                         (error: unknown) => error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
                             ? { kind: 'entry' as const, info: null } : { kind: 'gap' as const },
                     );
-                    if (!isCurrent()) return;
+                    const pending = currentPending();
+                    if (!pending) return;
                     state.settleTimers.delete(filename);
                     if (settled.kind === 'gap') {
                         state.settledQueue.delete(filename);
@@ -365,6 +389,7 @@ export function createFolderArrivalEventSourceAdapter(
                         state.settledQueue.set(filename, info ? {
                             file: snapshotFile(info),
                             changeTimeNs: String(info.ctimeNs),
+                            renamed: pending.renamed,
                             arrivedAt: now(),
                         } : { file: null });
                     }
@@ -546,7 +571,7 @@ export function createFolderArrivalEventSourceAdapter(
                     const info = metadata[index];
                     if (!info || state.settleTimers.get(relativePath) !== pending) continue;
                     const file = snapshotFile(info);
-                    if (!isNewFolderFile(previous, file)) continue;
+                    if (!isNewFolderFile(previous, file, String(info.ctimeNs), pending.renamed)) continue;
                     if (files.length === limit) {
                         remainingCount += 1;
                         continue;
@@ -642,7 +667,7 @@ export function createFolderArrivalEventSourceAdapter(
             if (!stored || stored.basis !== basis) {
                 let baselineFiles: Record<string, FileSnapshot>;
                 try {
-                    baselineFiles = await scanDirectorySnapshot(source.directoryPath);
+                    ({ files: baselineFiles } = await scanDirectorySnapshot(source.directoryPath));
                 } catch {
                     disposeWatchState(state);
                     state.watcherError = 'watcher_error';
@@ -675,9 +700,12 @@ export function createFolderArrivalEventSourceAdapter(
             const reconcile = newlyAttached || state.observationGap;
             state.observationGap = false;
             let nextFiles: Map<string, FileSnapshot> | null = null;
+            let scanArrivals: Set<string> | undefined;
             try {
                 if (reconcile) {
-                    nextFiles = new Map(Object.entries(await scanDirectorySnapshot(source.directoryPath)));
+                    const { files, arrivals } = await scanDirectorySnapshot(source.directoryPath, stored.files);
+                    nextFiles = new Map(Object.entries(files));
+                    scanArrivals = arrivals;
                 }
             } catch {
                 disposeWatchState(state);
@@ -695,10 +723,10 @@ export function createFolderArrivalEventSourceAdapter(
                     // A named observation still needs its previous identity to tell an edit from a replacement.
                     if (Object.hasOwn(stored.files, name)) nextFiles.set(name, stored.files[name]!);
                     else nextFiles.delete(name);
+                    scanArrivals?.delete(name);
                 }
             }
-            const missedFiles = nextFiles !== null && [...nextFiles].some(([name, file]) =>
-                isNewFolderFile(Object.hasOwn(stored.files, name) ? stored.files[name] : undefined, file));
+            const missedFiles = scanArrivals !== undefined && scanArrivals.size > 0;
             const status = missedFiles
                 ? { state: 'attention' as const, code: 'observation_gap' }
                 : watcherDegraded ? { state: 'attention' as const, code: 'watcher_error' } : undefined;
@@ -718,7 +746,7 @@ export function createFolderArrivalEventSourceAdapter(
                     || previous.fileIdentity !== file.fileIdentity || previous.birthTimeNs !== file.birthTimeNs) {
                     (nextFiles ??= new Map(Object.entries(stored.files))).set(relativePath, file);
                 }
-                if (!isNewFolderFile(previous, file)) {
+                if (!isNewFolderFile(previous, file, settled.changeTimeNs, settled.renamed)) {
                     continue;
                 }
                 if (subjectContexts === undefined) {

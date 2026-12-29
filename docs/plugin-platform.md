@@ -1172,8 +1172,11 @@ scripts, configuration, registry URLs and private evidence remain outside Events
 Folder Watch keeps its directory checkpoint in the daemon storage of the Machine
 that watches. It reads a checkpoint from Account storage once, when daemon
 storage has none. A file's snapshot can include its birth time as the optional
-decimal nanosecond string `birthTimeNs`. Replacement detection compares birth
-times when both snapshots have one. The watcher's settle timers also drive an
+decimal nanosecond string `birthTimeNs`. The watcher compares the filesystem
+identity and birth times to recognize replacements. A Linux birth time equal to
+the change time can also be the runtime's fallback value. The watcher uses that
+value as replacement evidence when a native rename notification corroborates it.
+The watcher's settle timers also drive an
 on-demand Machine
 surface resource. It uses the requesting Account's admitted folder definitions
 and publishes the 20 most recently written pending arrivals per Machine, or all

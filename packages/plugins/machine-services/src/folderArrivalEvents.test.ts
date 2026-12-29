@@ -644,16 +644,10 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it.runIf(process.platform === 'linux')('emits one arrival for a new file that reuses the baselined inode', async ({ skip }) => {
+    it.runIf(process.platform === 'linux')('reports immediate same-name recreation and ignores in-place edits', async () => {
         const dir = await makeTempWatchDir();
         const target = join(dir, 'receipt.txt');
-        const timestamp = new Date('2026-01-01T00:00:00Z');
         await writeFile(target, 'old');
-        await delay(10);
-        await utimes(target, timestamp, timestamp);
-        const previous = await lstat(target, { bigint: true });
-        skip(previous.birthtimeNs === 0n || previous.birthtimeNs === previous.ctimeNs,
-            'Temporary filesystem does not expose a distinct birth time');
 
         const { context } = createMemoryStorageContext();
         const definition = makeDefinition(dir);
@@ -663,26 +657,31 @@ describe('settled machine-local folder file-arrival observer', () => {
         const subscription = adapter.subscribeWake!(wake);
         try {
             const baseline = await adapter.observe(args);
+            expect(baseline.observations).toEqual([]);
             await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
 
-            unlinkSync(target);
-            writeFileSync(target, 'new');
-            await delay(10);
-            await utimes(target, timestamp, timestamp);
-            const current = await lstat(target, { bigint: true });
-            skip(current.dev !== previous.dev || current.ino !== previous.ino,
-                'Temporary filesystem did not reuse the inode on immediate replacement');
-            expect(current.birthtimeNs).not.toBe(previous.birthtimeNs);
-            expect(current.birthtimeNs).not.toBe(current.ctimeNs);
-            expect(current.size).toBe(previous.size);
-            expect(current.mtimeNs).toBe(previous.mtimeNs);
+            async function observeAfterNativeWake() {
+                await vi.waitFor(() => expect(wake).toHaveBeenCalled());
+                wake.mockClear();
+                const result = await adapter.observe(args);
+                if (result.checkpoint) await adapter.save({ ...args, checkpoint: result.checkpoint });
+                return result.observations;
+            }
 
-            await vi.waitFor(() => expect(wake).toHaveBeenCalled());
-            const result = await adapter.observe(args);
-            expect(result.observations).toMatchObject([{ payload: { relativePath: 'receipt.txt' } }]);
-            expect(result.checkpoint?.value.files['receipt.txt']?.birthTimeNs).toBe(String(current.birthtimeNs));
-            await adapter.save({ ...args, checkpoint: result.checkpoint! });
-            expect((await adapter.observe(args)).observations).toEqual([]);
+            const occurrenceIds = new Set<string>();
+            for (const contents of ['new', 'end']) {
+                // Both filesystem operations finish before the watcher can handle either notification.
+                unlinkSync(target);
+                writeFileSync(target, contents);
+                const arrivals = await observeAfterNativeWake();
+                expect(arrivals).toMatchObject([{ payload: { relativePath: 'receipt.txt' } }]);
+                occurrenceIds.add(arrivals[0]!.occurrenceId);
+                expect((await adapter.observe(args)).observations).toEqual([]);
+
+                await writeFile(target, 'edited in place');
+                expect(await observeAfterNativeWake()).toEqual([]);
+            }
+            expect(occurrenceIds.size).toBe(2);
         } finally {
             subscription.dispose();
         }
