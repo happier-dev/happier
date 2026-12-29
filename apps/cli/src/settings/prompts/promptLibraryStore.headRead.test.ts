@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -8,6 +8,7 @@ import { createRegistryHostV1, listRegistrySourcesV1 } from '@happier-dev/protoc
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 
 it.each(['sources', 'items', 'concurrent skill catalogs'] as const)('lists %s through the Action port with a constant head request shape and no history maintenance', async kind => {
@@ -70,11 +71,11 @@ it.each(['sources', 'items', 'concurrent skill catalogs'] as const)('lists %s th
           const output = await host.execute(kind === 'sources' ? 'registries.sources.list' : 'registries.items.list', kind === 'sources' ? {} : { kind: 'skill' });
           expect(kind === 'sources' ? Reflect.get(output as object, 'sources') : Reflect.get(output as object, 'pages')).toHaveLength(count);
         }
-        expect(requests).toEqual([
+        expect(requests.slice(0, 2).sort()).toEqual([
           'GET /v1/account/encryption/currentness',
           'GET /v1/account/entity-rows/prompt-library',
-          'GET /v1/account/encryption/currentness',
         ]);
+        expect(requests.slice(2)).toEqual(['GET /v1/account/encryption/currentness']);
       }
       if (kind === 'sources') {
         database.prepare('UPDATE rows SET record = NULL, revision = 8 WHERE key = ?').run('registry-sources');
@@ -98,3 +99,72 @@ it.each(['sources', 'items', 'concurrent skill catalogs'] as const)('lists %s th
     database.close();
   }
 });
+
+it.each(['unchanged', 'changed mode', 'withdrawn sign-in'] as const)(
+  'reads Prompt rows while Home holds the opening currentness response and then checks %s',
+  async outcome => {
+    const openingMode = Promise.withResolvers<void>();
+    const rowDelivery = Promise.withResolvers<void>();
+    const requests: string[] = [];
+    let modeRequests = 0;
+    const modeBody = { mode: 'plain', version: 1, settingsVersion: 7,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
+    const modePath = '/v1/account/encryption/currentness';
+    const rowsPath = '/v1/account/entity-rows/prompt-library';
+    const server = createServer(async (request, response) => {
+      const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+      requests.push(path);
+      let result: unknown;
+      if (path === modePath) {
+        if (++modeRequests === 1) {
+          await openingMode.promise;
+          result = modeBody;
+        } else if (outcome === 'withdrawn sign-in') {
+          response.statusCode = 401;
+          result = { error: 'unauthorized' };
+        } else {
+          result = outcome === 'changed mode' ? { ...modeBody, mode: 'e2ee', version: 2 } : modeBody;
+        }
+      } else if (path === rowsPath) {
+        await rowDelivery.promise;
+        result = { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+          key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) },
+        })) };
+      } else {
+        response.statusCode = 404;
+        result = { error: 'unknown_route' };
+      }
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(result));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing HTTP fixture address');
+    const read = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () =>
+      createCliPromptLibraryStore({ credentials: { token: 'prompt-library-start', encryption: null } })
+        .readPromptLibraryCatalog(undefined, { maintainSource: false, demandKey: 'skill-rules' }));
+    // Attach the rejection observer before deliberately revoking the sign-in.
+    const result = read.then(catalog => ({ catalog }), error => ({ error }));
+    try {
+      await vi.waitFor(() => expect(requests.slice().sort()).toEqual([modePath, rowsPath]));
+      openingMode.resolve();
+      expect(modeRequests).toBe(1);
+      rowDelivery.resolve();
+      if (outcome === 'changed mode') {
+        // Plain credentials cannot open the new e2ee mode.
+        expect(await result).toHaveProperty('error');
+      } else if (outcome === 'withdrawn sign-in') {
+        expect(await result).toHaveProperty('error');
+      } else {
+        expect(await result).toMatchObject({ catalog: { status: 'ready' } });
+      }
+      expect(requests.slice(2)).toEqual([modePath]);
+    } finally {
+      openingMode.resolve();
+      rowDelivery.resolve();
+      await result;
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  },
+);

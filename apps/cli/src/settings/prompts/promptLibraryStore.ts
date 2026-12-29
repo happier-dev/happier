@@ -108,10 +108,21 @@ export function createCliPromptLibraryStore(input: Readonly<{
   };
   const preparePromptLibraryCatalog = async (onReady?: (catalog: PromptLibraryCatalogSnapshotV1) => void | Promise<void>,
     options?: Readonly<{ maintainSource?: false }>) => {
-    const context = await readStorageContext('identity');
+    // Finite launch reads can receive the stored envelopes while Account
+    // currentness is in flight. Opening still requires the resolved mode.
+    // Retry reads after a transfer must go back to Home for the winning rows.
+    const openingContext = readStorageContext('identity');
+    let openingRows = options?.maintainSource === false ? readRows() : undefined;
+    // The opening context can refuse before the catalog consumes the row response.
+    void openingRows?.catch(() => undefined);
+    const context = await openingContext;
     const catalog = await loadPromptLibraryCatalogV1({ ...context, signal: input.signal, ...options,
       ...(options?.maintainSource === false ? { deferEmptyInitialization: true } : {}),
-      readRows,
+      readRows: () => {
+        const first = openingRows;
+        openingRows = undefined;
+        return first ?? readRows();
+      },
       skillMigration: {
         writeRecord: value => (() => writeRecord(value))(),
         readArtifactHeaders: refs => runWithServerHttpBaseUrl(base, () => {
