@@ -6,7 +6,6 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import type { SessionChooserPageRequest } from '@/components/sessions/selection/readSessionChooserPage';
 import { readSessionChooserFromCaptureWindow, type SessionChooserTarget } from '@/components/sessions/selection/sessionChooserSource';
 import {
-    openNativeCapturePermissionSettings,
     openRecentCapture,
     type NativeCaptureResult,
     type NativeCaptureSessionTarget,
@@ -282,10 +281,7 @@ export function CaptureEditorShell(props: Readonly<{
                     onToggle={() => text.setIncluded(!text.disclosure.included)}
                     surface={surface}
                     onResolveBlurWarning={text.resolveWarning}
-                    onOpenPermissionSettings={() => {
-                        void text.requestPermission();
-                        void openNativeCapturePermissionSettings('window_text');
-                    }}
+                    onOpenPermissionSettings={() => { void text.requestPermission(); }}
                     onDeclinePermission={() => text.setIncluded(false)}
                 />
             ) : undefined}

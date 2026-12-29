@@ -2,9 +2,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { parsePdfWebViewMessage, type PdfWebViewMessage } from './pdfNativeBridge';
+import { createPdfBridgeFindModel } from './pdfBridgeFindModel';
 import { transferPdfToWebView } from './pdfNativeTransfer';
 
-const boundary = vi.hoisted(() => ({ protected: false, asksPassword: false, destroyed: 0, opened: 0 }));
+const boundary = vi.hoisted(() => ({ protected: false, asksPassword: false, destroyed: 0, opened: 0, unreadablePage: 0 }));
 // The pdf.js library is the genuine boundary. Bridge, document ownership, canvas
 // engine, Find extraction and the strict host parser below are the real owners.
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
@@ -14,8 +15,11 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
         boundary.opened++;
         const document = {
             numPages: 3,
-            getPage: async () => ({ getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
-                getTextContent: async () => ({ items: [{ str: 'retry retry retry' }] }),
+            getPage: async (page: number) => ({ getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
+                getTextContent: async () => {
+                    if (page === boundary.unreadablePage) throw new Error('Unreadable page text');
+                    return { items: [{ str: 'retry retry retry' }] };
+                },
                 render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
             }),
         };
@@ -54,7 +58,13 @@ describe('native PDF composed bridge', () => {
             root = null; rootMargin = '150%'; scrollMargin = '0px'; thresholds = [0];
         };
         const messages: PdfWebViewMessage[] = [];
-        window.ReactNativeWebView = { postMessage: raw => { const parsed = parsePdfWebViewMessage(raw, 'pdf-document'); if (!parsed) throw new Error('Invalid PDF metadata'); messages.push(parsed); } };
+        const find = createPdfBridgeFindModel(script => { Function('window', script)(window); });
+        window.ReactNativeWebView = { postMessage: raw => {
+            const parsed = parsePdfWebViewMessage(raw, 'pdf-document');
+            if (!parsed) throw new Error('Invalid PDF metadata');
+            messages.push(parsed);
+            find.acceptMessage(parsed);
+        } };
         const container = document.createElement('div'); container.id = 'pdf-pages'; document.body.append(container);
         try {
             await import('./pdfWebViewEntry');
@@ -66,10 +76,13 @@ describe('native PDF composed bridge', () => {
             });
             await vi.waitFor(() => expect(messages).toContainEqual({ type: 'ready', pages: 3 }));
             expect(container.querySelectorAll('canvas')).toHaveLength(0);
-            window.__pdfFind('retry');
-            await vi.waitFor(() => expect(messages).toContainEqual({ type: 'find', current: 1, total: 9, complete: true }));
+            boundary.unreadablePage = 2;
+            find.setQuery('missing on readable pages');
+            await vi.waitFor(() => expect(find.status).toEqual({ kind: 'results', current: null, total: 0, coverage: 'partialErrors' }));
+            find.setQuery('retry');
+            await vi.waitFor(() => expect(messages).toContainEqual({ type: 'find', current: 1, total: 6, complete: true, coverage: 'partialErrors' }));
             window.__pdfStep(1); window.__pdfStep(1);
-            expect(messages.at(-1)).toEqual({ type: 'find', current: 3, total: 9, complete: true });
+            expect(messages.at(-1)).toEqual({ type: 'find', current: 3, total: 6, complete: true, coverage: 'partialErrors' });
             const page = container.querySelector('[data-pdf-page="1"]')!;
             intersections([{ target: page, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
             await vi.waitFor(() => expect(container.querySelectorAll('canvas')).toHaveLength(1));
@@ -79,6 +92,7 @@ describe('native PDF composed bridge', () => {
             expect(container.querySelectorAll('canvas')).toHaveLength(0);
             expect(boundary.destroyed).toBe(2);
 
+            boundary.unreadablePage = 0;
             boundary.protected = false;
             boundary.asksPassword = true;
             messages.length = 0;
@@ -93,6 +107,8 @@ describe('native PDF composed bridge', () => {
             await vi.waitFor(() => expect(messages).toContainEqual({ type: 'ready', pages: 3 }));
             expect(container.querySelector('[data-pdf-page="1"]')).not.toBeNull();
             expect(boundary.opened).toBe(3);
+            find.setQuery('missing everywhere');
+            await vi.waitFor(() => expect(find.status).toEqual({ kind: 'results', current: null, total: 0, coverage: 'complete' }));
             await window.__pdfDispose();
             expect(boundary.destroyed).toBe(3);
             expect(disconnected).toBe(true);

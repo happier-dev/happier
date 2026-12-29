@@ -92,35 +92,49 @@ function ChooserList(props: Readonly<{
 }>) {
     const [query, setQuery] = React.useState('');
     const visibility = useSessionRecordingVisibility(!props.readPageAcrossWindow);
-    const [loaded, setLoaded] = React.useState<Readonly<{ page: SessionChooserPage; visibility: SessionRecordingVisibility }> | null>(null);
-    const page = loaded?.visibility === visibility ? loaded.page : EMPTY_PAGE;
-    const [loadingMore, setLoadingMore] = React.useState(false);
-    const latest = React.useRef(0);
     const { readPage } = props;
+    const context = React.useMemo(() => ({ query, readPage, visibility }), [query, readPage, visibility]);
+    const [loaded, setLoaded] = React.useState<Readonly<{ page: SessionChooserPage; context: typeof context }> | null>(null);
+    const page = loaded?.context.visibility === visibility ? loaded.page : EMPTY_PAGE;
+    const [requestState, setRequestState] = React.useState<Readonly<{
+        context: typeof context; offset: number; status: 'pending' | 'failed';
+    }> | null>(null);
+    const currentRequest = requestState?.context === context ? requestState : null;
+    const latest = React.useRef(0);
     const read = React.useCallback(async (offset: number, keep: SessionChooserPage['rows']) => {
         const request = ++latest.current;
-        const next = await readPage({ query, offset, limit: CHOOSER_PAGE_ROWS });
-        if (request === latest.current) setLoaded({ page: { rows: [...keep, ...next.rows], total: next.total }, visibility });
-    }, [query, readPage, visibility]);
-    React.useEffect(() => { void read(0, []); }, [read]);
+        setRequestState({ context, offset, status: 'pending' });
+        try {
+            const next = await context.readPage({ query: context.query, offset, limit: CHOOSER_PAGE_ROWS });
+            if (request !== latest.current) return;
+            setLoaded({ page: { rows: [...keep, ...next.rows], total: next.total }, context });
+            setRequestState(null);
+        } catch {
+            if (request === latest.current) setRequestState({ context, offset, status: 'failed' });
+        }
+    }, [context]);
+    React.useEffect(() => {
+        void read(0, []);
+        return () => { latest.current++; };
+    }, [read]);
     const hints = React.useMemo<readonly SelectionListKeyboardHint[]>(() => [
         { id: 'move', label: '↑↓', description: t('screenCapture.chooser.moveHint') },
         { id: 'choose', label: '↩', description: props.enterHint },
         { id: 'close', label: 'esc', description: t('common.close') },
     ], [props.enterHint]);
+    const readNext = React.useCallback(() => { void read(page.rows.length, page.rows); }, [page, read]);
+    const continuation = currentRequest?.offset ? currentRequest.status : null;
     const pagination = React.useMemo<SelectionListPagination>(() => ({
-        hasMore: page.rows.length < page.total,
-        loadingMore,
+        hasMore: loaded?.context === context && page.rows.length < page.total,
+        loadingMore: continuation === 'pending',
         requestKey: `${query}:${page.rows.length}`,
-        onEndReached: () => {
-            setLoadingMore(true);
-            void read(page.rows.length, page.rows).finally(() => setLoadingMore(false));
-        },
+        onEndReached: readNext,
+        ...(continuation === 'failed' ? { error: t('sessionsList.library.loadFailed'), onRetry: readNext } : {}),
         loadingLabel: t('common.loading'),
         moreLabel: t('common.more'),
         retryLabel: t('common.retry'),
         endReachedLabel: '',
-    }), [loadingMore, page, query, read]);
+    }), [context, continuation, loaded, page, query, readNext]);
     return (
         <SessionSelectionList
             rows={page.rows}
@@ -136,6 +150,11 @@ function ChooserList(props: Readonly<{
             inputValue={query}
             onChangeInputValue={setQuery}
             pagination={pagination}
+            queryStatus={currentRequest?.status === 'failed' && currentRequest.offset === 0 ? {
+                label: t('sessionsList.library.loadFailed'),
+                testID: 'session-chooser-read-error',
+                onRetry: () => { void read(0, []); },
+            } : undefined}
             footerHints={hints}
             inputSuffix={props.searchKey ? <KeyCombinationHint label={props.searchKey} /> : undefined}
             pinnedRow={props.onNewSession ? (

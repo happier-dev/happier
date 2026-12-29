@@ -1,12 +1,17 @@
-import { matchFindText, type FindController, type FindOptions, type FindStatus } from '@happier-dev/plugin-ui/presentation';
+import { matchFindText, type FindController, type FindCoverage, type FindOptions, type FindStatus } from '@happier-dev/plugin-ui/presentation';
 
 export type PdfFindMatch = Readonly<{ page: number; start: number; end: number }>;
 export interface PdfFindDocument {
     readonly numPages: number;
     getPage(page: number): Promise<{ getTextContent(): Promise<{ items: ReadonlyArray<{ str: string; hasEOL?: boolean } | object> }> }>;
 }
+export type PdfIncompleteFindCoverage = Extract<FindCoverage, 'partialErrors' | 'limited'>;
+type PdfFindCoverage = 'complete' | PdfIncompleteFindCoverage;
+type PdfFindStatus = Exclude<FindStatus, { kind: 'results' }>
+    | (Extract<FindStatus, { kind: 'results' }> & Readonly<{ coverage: PdfFindCoverage }>);
+
 export type PdfFindSnapshot = Readonly<{
-    open: boolean; query: string; options: FindOptions; status: FindStatus;
+    open: boolean; query: string; options: FindOptions; status: PdfFindStatus;
     matches: readonly PdfFindMatch[]; current: PdfFindMatch | null;
 }>;
 export type PdfFindSurfaceModel = FindController & Readonly<{
@@ -24,7 +29,7 @@ export function createPdfFindModel(options: Readonly<{ reveal(match: PdfFindMatc
     let search: object | null = null;
     let settled = Promise.resolve();
     let current = -1;
-    let coverage: 'complete' | 'partialErrors' | 'limited' = 'complete';
+    let coverage: PdfFindCoverage = 'complete';
     let activeMatches: PdfFindMatch[] | null = null;
     let publishedCount = 0;
     const listeners = new Set<() => void>();

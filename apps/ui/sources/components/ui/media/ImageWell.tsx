@@ -92,8 +92,23 @@ function ImageWellPicture(
     enabled: props.source.enabled && !heldSvg,
   });
   const svgUri = useSvgTextObjectUrl(heldSvg && Platform.OS === 'web' ? props.svgText! : null);
+  // Held SVG text: web draws it from this well's own pinned Blob, native validates the text itself.
+  const uri = heldSvg
+    ? Platform.OS === 'web'
+      ? svgUri
+      : ''
+    : preview.status === 'loaded'
+      ? preview.uri
+      : null;
+  const svgText = heldSvg ? props.svgText : null;
+  const [pictureSource, setPictureSource] = React.useState(() => ({ kind: props.kind, uri, svgText }));
   const [natural, setNatural] = React.useState<MediaPictureSize | null>(null);
   const [failed, setFailed] = React.useState<string | null>(null);
+  if (pictureSource.kind !== props.kind || pictureSource.uri !== uri || pictureSource.svgText !== svgText) {
+    setPictureSource({ kind: props.kind, uri, svgText });
+    setNatural(null);
+    setFailed(null);
+  }
   const fit =
     natural && props.well
       ? resolveImageWellFit({
@@ -124,14 +139,6 @@ function ImageWellPicture(
       });
   }, [fit?.pixelated, fit?.scale, natural, onImageInfo]);
 
-  // Held SVG text: web draws it from this well's own pinned Blob, native validates the text itself.
-  const uri = heldSvg
-    ? Platform.OS === 'web'
-      ? svgUri
-      : ''
-    : preview.status === 'loaded'
-      ? preview.uri
-      : null;
   if (preview.status === 'error' || failed) {
     // A picture that failed to decode is an unfinished read too: Retry draws it again.
     const card = previewUnavailableCard(preview.status === 'error'

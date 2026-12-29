@@ -7,6 +7,7 @@ import { act } from 'react-test-renderer';
 import {
     MACHINE_LIVE_STREAM_SOCKET_EVENT,
     MachineLiveStreamDecodedEnvelopeV1Schema,
+    MachineLiveStreamRelayEnvelopeV1Schema,
     MachineLiveStreamStartRequestV1Schema,
 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
@@ -166,7 +167,7 @@ function useViewer(target = home) {
     return { socketId: socket?.socketId ?? '', streamId, player: ingestion.playerStatesBySimulatorId.fixture };
 }
 
-async function frame(streamId: string) {
+async function frame(streamId: string, receivingTransports = 1) {
     const viewerSocketId = live.get(streamId);
     if (!viewerSocketId) throw new Error('Expected an admitted live viewer');
     const envelope = MachineLiveStreamDecodedEnvelopeV1Schema.parse({ v: 1,
@@ -178,21 +179,34 @@ async function frame(streamId: string) {
     if (!wire.ok) throw new Error(wire.code);
     const physical = io.sockets.sockets.get(viewerSocketId);
     if (!physical) throw new Error('Expected physical viewer');
-    await act(async () => {
-        const acknowledged = new Promise<void>(resolve => {
-            const receive = (raw: unknown) => {
-                const parsed = MachineLiveStreamDecodedEnvelopeV1Schema.safeParse(raw);
-                if (!parsed.success || parsed.data.message.kind !== 'control'
-                    || parsed.data.message.control.streamId !== streamId || parsed.data.message.control.kind !== 'ack') return;
-                physical.off(MACHINE_LIVE_STREAM_SOCKET_EVENT, receive);
-                resolve();
-            };
-            physical.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, receive);
-        });
-        io.to(viewerSocketId).emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, wire.value);
-        await acknowledged;
+    const wireParse = vi.spyOn(MachineLiveStreamRelayEnvelopeV1Schema, 'safeParse');
+    const decodedParse = vi.spyOn(MachineLiveStreamDecodedEnvelopeV1Schema, 'safeParse');
+    const frames = (calls: ReadonlyArray<readonly [unknown, ...unknown[]]>) => calls.filter(([value]) => {
+        const input = value as { message?: { kind?: string } } | undefined;
+        return input?.message?.kind === 'frame';
     });
-    await flushHookEffects();
+    try {
+        await act(async () => {
+            const acknowledged = new Promise<void>(resolve => {
+                const receive = (raw: unknown) => {
+                    const parsed = MachineLiveStreamDecodedEnvelopeV1Schema.safeParse(raw);
+                    if (!parsed.success || parsed.data.message.kind !== 'control'
+                        || parsed.data.message.control.streamId !== streamId || parsed.data.message.control.kind !== 'ack') return;
+                    physical.off(MACHINE_LIVE_STREAM_SOCKET_EVENT, receive);
+                    resolve();
+                };
+                physical.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, receive);
+            });
+            io.to(viewerSocketId).emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, wire.value);
+            await acknowledged;
+        });
+        await flushHookEffects();
+        expect(frames(wireParse.mock.calls)).toHaveLength(receivingTransports);
+        expect(frames(decodedParse.mock.calls)).toHaveLength(0);
+    } finally {
+        wireParse.mockRestore();
+        decodedParse.mockRestore();
+    }
 }
 
 describe('mounted shared live-stream socket (real reconnect)', () => {
@@ -275,7 +289,9 @@ describe('mounted shared live-stream socket (real reconnect)', () => {
                 await vi.waitFor(() => expect(live.has(retired)).toBe(false));
                 expect(replacement.getCurrent().streamId).not.toBe(retired);
                 expect(live.has(kept)).toBe(true);
-                await frame(kept);
+                // Each scoped transport receives the physical socket event. Only the matching
+                // stream consumes it, and neither receiver parses its decoded frame again.
+                await frame(kept, 2);
                 await vi.waitFor(async () => { await flushHookEffects(); expect(other.getCurrent().player?.phase).toBe('playing'); });
             } finally { await replacement.unmount(); }
         } finally { await other.unmount(); }

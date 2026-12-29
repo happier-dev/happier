@@ -16,7 +16,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { flushHookEffects, renderSettingsView, standardCleanup } from '@/dev/testkit';
-import type { DesktopActivityOverlayWindowStatePayload } from '@/activity/adapters/desktop/runtime/desktopActivityOverlayBridge';
+import type { DesktopActivityOverlayWindowStateEvent, DesktopActivityOverlayWindowStatePayload } from '@/activity/adapters/desktop/runtime/desktopActivityOverlayBridge';
 import { resolveDesktopOverlayPolicy } from '@/activity/adapters/desktop/runtime/resolveDesktopOverlayPolicy';
 import type { DesktopHostAvailability } from '@/utils/platform/desktopHost';
 
@@ -24,7 +24,7 @@ const getDesktopActivityOverlayWindowStateMock = vi.hoisted(
     () => vi.fn<() => Promise<DesktopActivityOverlayWindowStatePayload | null>>(async () => null),
 );
 const listenDesktopActivityOverlayWindowStateMock = vi.hoisted(
-    () => vi.fn<(handler: (payload: DesktopActivityOverlayWindowStatePayload) => void) => Promise<() => void>>(async () => () => {}),
+    () => vi.fn<(handler: (payload: DesktopActivityOverlayWindowStateEvent) => void) => Promise<() => void>>(async () => () => {}),
 );
 /** The overlay window state the section reads for display facts (whether this is a MacBook camera notch). */
 function createDesktopOverlayWindowStatePayload(
@@ -74,7 +74,7 @@ vi.mock('@/utils/web/reactDomCjs', () => ({
 
 vi.mock('@/activity/adapters/desktop/runtime/desktopActivityOverlayBridge', () => ({
     getDesktopActivityOverlayWindowState: () => getDesktopActivityOverlayWindowStateMock(),
-    listenDesktopActivityOverlayWindowState: (handler: (payload: DesktopActivityOverlayWindowStatePayload) => void) =>
+    listenDesktopActivityOverlayWindowState: (handler: (payload: DesktopActivityOverlayWindowStateEvent) => void) =>
         listenDesktopActivityOverlayWindowStateMock(handler),
 }));
 
@@ -220,6 +220,36 @@ describe('DesktopOverlaySettingsSection', () => {
         await act(async () => { displayMenu().props.onSelect('named:lg'); });
         await vi.waitFor(() => expect(storage.getState().localSettings.desktopOverlayDisplayMode).toBe('named:lg'));
         expect(account.settingsWrites).toEqual([]);
+    });
+
+    it('reads the new display after the native overlay moves', async () => {
+        storage.getState().applyLocalSettings({ desktopOverlayDisplayMode: 'named:lg' });
+        const payload = createDesktopOverlayWindowStatePayload('camera_notch');
+        getDesktopActivityOverlayWindowStateMock.mockResolvedValue({
+            ...payload, placementDiagnostics: { ...payload.placementDiagnostics!,
+                display: { storageKey: 'builtin', name: 'Built-in Retina Display', source: 'automatic', fellBack: true, requestedName: 'Previous display name' },
+            },
+        });
+        const screen = await render();
+        const displayMenu = () => screen.findAll(node => node.props.itemTrigger?.title === 'settingsDesktop.overlay.displayTitle'
+            && typeof node.props.onOpenChange === 'function')[0]!;
+        await vi.waitFor(() => expect(displayMenu().props.itemTrigger.subtitle).toBe('settingsDesktop.overlay.displayUnplugged'));
+        const moved = createDesktopOverlayWindowStatePayload('plain');
+        getDesktopActivityOverlayWindowStateMock.mockResolvedValue({
+            ...moved, placementDiagnostics: { ...moved.placementDiagnostics!,
+                display: { storageKey: 'lg', name: 'LG UltraFine', source: 'named', fellBack: false },
+            },
+        });
+        const listener = listenDesktopActivityOverlayWindowStateMock.mock.lastCall?.[0];
+        expect(listener).toBeDefined();
+        await act(async () => {
+            const nativeNotice = { availability: availableHost, displayPlacementChanged: true } as const;
+            listener?.(nativeNotice);
+        });
+        await vi.waitFor(() => {
+            expect(displayMenu().props.itemTrigger.subtitle).toBe('settingsDesktop.overlay.displaySubtitle');
+            expect(displayMenu().props.items).toContainEqual(expect.objectContaining({ id: 'named:lg', title: 'LG UltraFine' }));
+        });
     });
 
     it('hides dependent rows while the desktop overlay is off', async () => {

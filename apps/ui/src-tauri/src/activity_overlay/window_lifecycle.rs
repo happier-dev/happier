@@ -38,14 +38,16 @@ pub(super) fn publish_overlay_state<R: Runtime>(
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-struct MainOverlayAvailabilityPayload {
+struct MainOverlayStateNotice {
     availability: serde_json::Value,
+    #[serde(rename = "displayPlacementChanged", skip_serializing_if = "Option::is_none")]
+    display_placement_changed: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct ProjectionUpdate {
     overlay_state: DesktopActivityOverlayWindowStatePayload,
-    main_availability: Option<MainOverlayAvailabilityPayload>,
+    main_availability: Option<MainOverlayStateNotice>,
 }
 
 fn publish_projection_with<FOverlay, FMain>(
@@ -57,7 +59,7 @@ fn publish_projection_with<FOverlay, FMain>(
 ) -> Result<(), String>
 where
     FOverlay: FnOnce(&DesktopActivityOverlayWindowStatePayload) -> Result<(), String>,
-    FMain: FnOnce(&MainOverlayAvailabilityPayload) -> Result<(), String>,
+    FMain: FnOnce(&MainOverlayStateNotice) -> Result<(), String>,
 {
     let Some(update) = update_projection(state, frame, diagnostics)? else {
         return Ok(());
@@ -116,13 +118,23 @@ fn update_projection(
     if guard.last_window_state.as_ref() == Some(&result) {
         return Ok(None);
     }
+    let previous_placement = guard.last_window_state.as_ref()
+        .and_then(|state| state.placement_diagnostics.as_ref());
+    let placement = result.placement_diagnostics.as_ref();
+    let display_context = |value: Option<&DesktopActivityOverlayPlacementDiagnosticsPayload>| {
+        value.and_then(|diagnostics| diagnostics.display_context.as_ref())
+            .map(|context| (context.has_physical_notch, context.is_builtin_display))
+    };
+    let display_placement_changed = previous_placement.and_then(|value| value.display.as_ref())
+        != placement.and_then(|value| value.display.as_ref())
+        || display_context(previous_placement) != display_context(placement);
     guard.last_window_state = Some(result.clone());
-    // Main window only listens on OVERLAY_STATE_EVENT for `availability` transitions
-    // (desktopHost.ts). Never echo full overlay model/policy/diagnostics back to main.
-    let main_availability = if guard.last_main_host_failure != guard.host_failure {
+    // Main receives changes to host availability and display facts used by Settings.
+    let main_availability = if display_placement_changed || guard.last_main_host_failure != guard.host_failure {
         guard.last_main_host_failure = guard.host_failure.clone();
-        Some(MainOverlayAvailabilityPayload {
+        Some(MainOverlayStateNotice {
             availability: result.availability.clone(),
+            display_placement_changed: display_placement_changed.then_some(true),
         })
     } else {
         None
@@ -675,8 +687,9 @@ mod tests {
         assert!(!failure.overlay_state.visible);
         assert_eq!(
             failure.main_availability,
-            Some(MainOverlayAvailabilityPayload {
+            Some(MainOverlayStateNotice {
                 availability: serde_json::json!({"activity":{"kind":"unavailable","reason":"panel_host_apply_failed"}}),
+                display_placement_changed: None,
             })
         );
         assert!(update_projection(&state, None, None).unwrap().is_none());
@@ -781,6 +794,32 @@ mod tests {
             resolve_overlay_window_background_color(),
             Some(Color(0, 0, 0, 0)),
         );
+    }
+
+    #[test]
+    fn screen_change_notifies_main_without_echoing_movement_on_the_same_screen() {
+        let state = ActivityOverlayState::default();
+        state.0.lock().unwrap().last_sync_payload = Some(payload(true, "tip"));
+        let diagnostics = |key: &str, x: f64| {
+            serde_json::from_value(serde_json::json!({
+                "display": {"storageKey": key, "name": key, "source": "main", "fellBack": false},
+                "monitorSource": "main_window",
+                "effectiveMonitor": {"x": 0.0, "y": 0.0, "width": 1000.0, "height": 800.0},
+                "dock": "top",
+                "surface": "tip",
+                "engaged": false,
+                "computedPosition": {"x": x, "y": 30.0},
+                "nativeHostPath": "window"
+            })).unwrap()
+        };
+        update_projection(&state, None, Some(diagnostics("Built-in", 20.0))).unwrap();
+        let same_display = update_projection(&state, None, Some(diagnostics("Built-in", 50.0)))
+            .unwrap().unwrap();
+        assert!(same_display.main_availability.is_none());
+        let next = update_projection(&state, None, Some(diagnostics("External", 50.0)))
+            .unwrap().unwrap();
+        let notice = serde_json::to_value(next.main_availability.expect("main learns the display changed")).unwrap();
+        assert_eq!(notice["displayPlacementChanged"], true);
     }
 
     #[test]

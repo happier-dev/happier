@@ -96,7 +96,7 @@ function observe(): () => void {
     };
     const initialRead = read();
     void listenDesktopActivityOverlayWindowState(payload => {
-        if (disposed || !payload) return;
+        if (disposed || !payload || !('model' in payload)) return;
         stateEventVersion += 1;
         publish(payload);
     }).then(async dispose => {

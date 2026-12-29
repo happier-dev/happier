@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { Platform } from 'react-native';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 
+import { createMachineLiveStreamSocketTransport } from '@/sync/domains/machines/peer/mediation/stream/socketTransport';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { AvccWebCodecsRenderer } from '@/components/stream/renderers/AvccWebCodecsRenderer.web';
@@ -107,11 +108,11 @@ function imageFrame(
 function createFakeTransport(): {
     transport: SimulatorRelayTransport;
     sent: MachineLiveStreamRelayEnvelopeV1[];
-    deliver: (envelope: unknown) => void;
+    deliver: (envelope: MachineLiveStreamRelayEnvelopeV1) => void;
     listenerCount: () => number;
 } {
     const sent: MachineLiveStreamRelayEnvelopeV1[] = [];
-    const listeners = new Set<(envelope: unknown) => void>();
+    const listeners = new Set<(envelope: MachineLiveStreamRelayEnvelopeV1) => void>();
     return {
         sent,
         deliver: (envelope) => {
@@ -743,9 +744,16 @@ describe('useSimulatorRelayIngestion', () => {
         const fake = createFakeTransport();
         const hook = await renderHook(() => useSimulatorRelayIngestion(baseInput(fake.transport)));
 
+        const transport = createMachineLiveStreamSocketTransport({
+            emit: vi.fn(),
+            deliver: fake.deliver,
+            resolveContent: async () => ({ mode: 'plain' }),
+            isCurrent: () => true,
+            onError: vi.fn(),
+        });
         await act(async () => {
-            fake.deliver({ not: 'a valid envelope' });
-            fake.deliver(null);
+            transport.receive({ not: 'a valid envelope' });
+            transport.receive(null);
         });
 
         const stream = hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID];
