@@ -1,7 +1,7 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -32,6 +32,7 @@ import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protoco
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { databaseAccessRefusalMessageV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
 import { projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -545,7 +546,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
 
         /** Their connection in the encrypted Account, and the questions that computer asks for each change. */
         async function agentAsksFor(statements: readonly string[], { level, rules, ownerAccountId = accountId, inThisSession, shared }: Readonly<{
-            level: string; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; shared?: true; }>) {
+            level: string | null; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; shared?: true; }>) {
             const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
             const contribution = manifest.contributes.accountCollections!.find(({ id }) => id === 'database-connections')!;
             const contract = normalizePluginAccountCollectionContractV1({ pluginId,
@@ -554,6 +555,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 originScope: { kind: 'machine', serverId: serverIdentityId, accountId: ownerAccountId }, originMachine: { machineId, installationId } };
             homes.answer(serverId, `POST ${PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1}`, { body: { access: 'writable', contract } });
             homes.answer(serverId, `POST ${PLUGIN_COLLECTION_GET_HTTP_PATH_V1}`, { select: () => {
+                if (level === null) return { status: 503, body: { error: 'unavailable' } };
                 const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (row): row is typeof value => row !== null, value, encryptionMode: 'e2ee', ...sealing });
                 if (encoded.status === 'failed') throw new Error(encoded.reason);
                 return { body: { row: { rowId: 'shop', revision: 2, content: encoded.content, projection: encoded.projection }, absenceEpoch: 0 } };
@@ -607,11 +609,15 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 const artifactId = await store(index, buildTargetActionApprovalArtifactHeaderV1(ask), JSON.stringify(ask));
                 return { artifactId, ask };
             }));
-            const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
             const sent: unknown[] = [];
             onComputer = data => { sent.push(data); return { ok: true, result: { status: 'executed' } }; };
+            return { questions, sent, storage };
+        }
+
+        async function decideDatabaseAsks(...args: Parameters<typeof agentAsksFor>) {
+            const { questions, sent } = await agentAsksFor(...args);
+            const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
             const results = [];
-            // What the open App does for each question it sees (`observeSavedDataAsks`).
             for (const { artifactId } of questions) results.push(await createLazyDefaultActionExecutor().execute('approval.request.decide',
                 { artifactId, decision: 'approve', bySettings: true }, { surface: 'ui', serverId, expectedAccountId: accountId }));
             return { results, sent };
@@ -645,7 +651,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
         }, 60_000);
 
         it('answers each one by itself with "No approval" and their own Allow', async () => {
-            const { results, sent } = await agentAsksFor(writes, { level: 'readWriteNoApproval', rules: allow });
+            const { results, sent } = await decideDatabaseAsks(writes, { level: 'readWriteNoApproval', rules: allow });
             expect(results, JSON.stringify(results)).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
             expect(sent).toEqual(writes.map(() => ({ pluginId, kv: [], secrets: [{ ref: login, value: 'postgresql://shop' }],
                 rows: [{ collectionId: 'database-connections', rowId: 'shop', entry: { revision: 2, value: expect.objectContaining({ agentAccess: 'readWriteNoApproval' }) } }] })));
@@ -662,12 +668,125 @@ describe("an encrypted person's saved Capture choice on another person's compute
             expect(await choose('happier.database/actions/targets/forget', {})).toBe('ask');
         }, 60_000);
 
+        function observeDatabaseAsk({ artifactId, ask }: Awaited<ReturnType<typeof agentAsksFor>>['questions'][number],
+            storage: Awaited<ReturnType<typeof agentAsksFor>>['storage']) {
+            onTestFinished(observeSavedDataAsks(account));
+            storage.getState().applyArtifacts([{ id: artifactId, ownerAccountId: accountId, isDecrypted: true, title: 'Run SQL',
+                seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1, header: buildTargetActionApprovalArtifactHeaderV1(ask) }]);
+        }
+
         it.each([
-            { level: 'none', refusal: 'database_agent_access_none' },
-            { level: 'read', refusal: 'database_agent_access_read_only' },
-        ])('returns the database refusal for already-open questions with $level', async ({ level, refusal }) => {
-            const { results, sent } = await agentAsksFor(writes, { level, rules: allow });
-            expect(results).toEqual(writes.map(() => expect.objectContaining({ ok: false, errorCode: refusal })));
+            { scenario: 'none', level: 'none', refusal: 'database_agent_access_none', retry: null },
+            { scenario: 'read', level: 'read', refusal: 'database_agent_access_read_only', retry: null },
+            { scenario: 'Send Again after failed delivery', level: 'none', refusal: 'database_agent_access_none', retry: 'person' },
+            { scenario: 'the same settings answer after failed delivery', level: 'none', refusal: 'database_agent_access_none', retry: 'settings' },
+        ] as const)('settles an observed database question with the refusal for $scenario', async ({ level, refusal, retry }) => {
+            const { questions: [question], sent, storage } = await agentAsksFor([writes[0]], { level, rules: allow });
+            const { artifactId } = question;
+            const sessionId = 'their-session';
+            const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+            const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+            const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            const { PENDING_INPUT_PROTOCOL_VERSION_V4 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+            const defaults = createRootLayoutFeaturesResponse();
+            const features = createRootLayoutFeaturesResponse({ capabilities: { ...defaults.capabilities,
+                session: { ...defaults.capabilities.session, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V4 } } } });
+            homes.answer(serverId, '/v1/features', { body: features });
+            homes.answer(serverId, '/v1/features/authenticated', { body: features });
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+            const encryption = await createEncryptionFromAuthCredentials(account.credentials);
+            const sessionKey = new Uint8Array(32).fill(53);
+            const codec = await encryption.openEncryption(sessionKey);
+            const encryptedSessionKey = await encryption.encryptEncryptionKey(sessionKey, { suite: 'legacy', purpose: 'session' });
+            const row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true,
+                metadata: { path: '/shop', host: 'computer', machineId } });
+            if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected Session owner metadata');
+            const [metadata] = await codec.encrypt([JSON.parse(row.metadata)]);
+            const session = { ...row, encryptionMode: 'e2ee', metadata: encodeBase64(metadata!),
+                dataEncryptionKey: encodeBase64(encryptedSessionKey, 'base64'),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata: row.ownerMetadata.v }) };
+            homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session } });
+            const readBatch = createSessionReadBatchFetchBoundary(async url => new URL(String(url)).pathname === `/v2/sessions/${sessionId}`
+                ? Response.json({ session }) : undefined);
+            homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: async (_body, request) => {
+                const response = await readBatch(request.url, request.init);
+                if (!response) throw new Error('Expected a Session read');
+                return { status: response.status, body: await response.json() };
+            } });
+            homes.answer(serverId, '/v1/actions/action.spec.get/execution-authorization', {
+                status: 503, body: { error: 'target_unavailable' },
+            });
+            const told: unknown[] = [];
+            const attempted: string[] = [];
+            let pendingAvailable = retry === null;
+            const pendingPath = `/v2/sessions/${sessionId}/pending`;
+            homes.answer(serverId, `POST ${pendingPath}`, { select: async body => {
+                const pending = body as { localId: string; ciphertext?: string; content?: { t: string; c?: string } };
+                expect(pending.localId).toBe(`approval-result:${artifactId}`);
+                attempted.push(pending.localId);
+                if (!pendingAvailable) return { status: 503, body: { error: 'unavailable' } };
+                const ciphertext = pending.ciphertext ?? pending.content?.c;
+                if (!ciphertext) throw new Error('Expected encrypted Session input');
+                const [opened] = await codec.decrypt([decodeBase64(ciphertext, 'base64')]);
+                told.push(JSON.parse((opened as { content: { text: string } }).content.text));
+                return { body: { requestedAction: { v: 1, kind: 'enqueue' }, pending: { localId: pending.localId } } };
+            } });
+            observeDatabaseAsk(question, storage);
+
+            const execution = { ok: false, effectAttempted: false, errorCode: refusal, error: databaseAccessRefusalMessageV1(refusal) };
+            const readQuestion = async () => {
+                const artifact = await account.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false });
+                return JSON.parse(artifact!.body as string);
+            };
+            const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
+            const replay = createLazyDefaultActionExecutor();
+            const answer = (bySettings: boolean) => replay.execute('approval.request.decide',
+                { artifactId, decision: 'approve', ...(bySettings ? { bySettings } : {}) },
+                { surface: 'ui', serverId, expectedAccountId: accountId });
+            if (retry) {
+                await vi.waitFor(async () => {
+                    expect(await readQuestion()).toMatchObject({ status: 'failed', execution,
+                        delivery: { status: expect.stringMatching(/^(outcomeUnknown|rejected)$/) } });
+                }, { timeout: 10_000 });
+                expect(attempted).toHaveLength(1);
+                expect(told).toEqual([]);
+                pendingAvailable = true;
+                const answerResult = await answer(retry === 'settings');
+                expect(answerResult).toMatchObject(retry === 'settings' ? execution : {
+                    ok: true, result: { status: 'failed', execution, delivery: { status: 'accepted' } },
+                });
+                expect(told, 'The Agent receives the saved refusal after the repeated answer').toHaveLength(1);
+            }
+
+            await vi.waitFor(async () => {
+                expect(await readQuestion(), `Pending requests: ${attempted.length}, decrypted replies: ${told.length}`)
+                    .toMatchObject({ status: 'failed', execution, delivery: { status: 'accepted' } });
+            }, { timeout: 10_000 });
+            const settledVersion = homes.artifacts(serverId).read(artifactId)?.seq;
+            expect(await readQuestion()).not.toHaveProperty('decision');
+            expect(told).toEqual([expect.objectContaining({ artifactId, status: 'failed', execution: expect.objectContaining(execution) })]);
+
+            expect(await answer(true)).toMatchObject(execution);
+            expect(homes.artifacts(serverId).read(artifactId)?.seq).toBe(settledVersion);
+            expect(attempted).toHaveLength(retry ? 2 : 1);
+            expect(told).toHaveLength(1);
+            expect(sent).toEqual([]);
+        }, 60_000);
+
+        it.each([
+            { rule: 'Ask', level: 'readWriteAsk' },
+            { rule: 'unreadable', level: null },
+        ])('leaves an observed database question open when the rule is $rule', async ({ level }) => {
+            const { questions: [question], sent, storage } = await agentAsksFor([writes[0]], { level, rules: allow });
+            observeDatabaseAsk(question, storage);
+            await vi.waitFor(() => expect(homes.requestsFor(PLUGIN_COLLECTION_GET_HTTP_PATH_V1)).toHaveLength(1), { timeout: 10_000 });
+            const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
+            expect(await createLazyDefaultActionExecutor().execute('approval.request.decide',
+                { artifactId: question.artifactId, decision: 'approve', bySettings: true },
+                { surface: 'ui', serverId, expectedAccountId: accountId })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+            expect(homes.artifacts(serverId).read(question.artifactId)?.seq).toBe(1);
             expect(sent).toEqual([]);
         }, 60_000);
 
@@ -678,7 +797,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 inThisSession: { actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, audience: 'agent', mode: 'ask_first' } as const },
             { rule: "somebody else's database", level: 'readWriteNoApproval', rules: allow, ownerAccountId: 'olivia' },
         ])('leaves both questions to the person for $rule', async ({ rule: _rule, ...saved }) => {
-            const { results, sent } = await agentAsksFor(writes, saved);
+            const { results, sent } = await decideDatabaseAsks(writes, saved);
             expect(results).toEqual(writes.map(() => expect.objectContaining({ ok: false, errorCode: 'present_user_required' })));
             expect(sent).toEqual([]);
         }, 60_000);

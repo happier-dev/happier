@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { databaseAccessRefusalMessageV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { ApprovalExecutionOriginV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -7,6 +10,7 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 import { createDeferred } from '@/testkit/async/deferred';
 import { createTargetActionCurrentIntentAdapter } from './targetActionCurrentIntent';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { logger } from '@/ui/logger';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
@@ -23,6 +27,49 @@ function deliverApproved(artifactId: string, request: TargetActionApprovalReques
 }
 
 describe('target action current-intent adapter', () => {
+  it('answers the live Agent with the database refusal read from the approval feed', async () => {
+    const artifactId = 'live-saved-database';
+    const signal = new AbortController();
+    const subscribed = createDeferred<TargetActionApprovalRequestV1>();
+    let onChange: (() => void) | undefined;
+    let stored: TargetActionApprovalRequestV1 | null = null;
+    const adapter = createTargetActionCurrentIntentAdapter({
+      create: async (request, onReady) => {
+        stored = request;
+        onReady?.({ artifactId, request });
+        return { artifactId, request };
+      },
+      read: async () => stored,
+      update: async () => { throw new Error('A database refusal must never claim execution'); },
+      now: () => 1,
+      subscribeChanges: (_artifactId, changed) => {
+        onChange = changed;
+        subscribed.resolve(stored!);
+        return { dispose() {} };
+      },
+    });
+    const pending = adapter({
+      action: { qualifiedId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, pluginId: 'happier.database', localId: 'statement/run',
+        occurrenceId: '7', sourceCustody: developmentCustody, dangerLevel: 'writesRemote',
+        scopes: ['global'], surfaces: ['agent'], hostAccess: [], input: { operation: 'statement.run', mode: 'write' },
+        policyFingerprint: 'b'.repeat(64), confirmation: { title: 'Run SQL' }, askedForSavedData: true },
+      fingerprint: 'a'.repeat(64), surface: 'agent', approvalInputCustody: 'live_only', signal: signal.signal,
+    });
+    const answer = pending.catch((error: unknown) => parseActionExecuteFailure(error));
+    const expected = { ok: false as const, effectAttempted: false, errorCode: 'database_agent_access_none',
+      error: databaseAccessRefusalMessageV1('database_agent_access_none') };
+    const open = await subscribed.promise;
+    const failed = { ...open, status: 'failed' as const, updatedAtMs: 2,
+      execution: { executedAtMs: 2, ...expected } };
+    expect(admitTargetActionApprovalTransition(open, failed)).toEqual({ ok: true, unchanged: false });
+    stored = TargetActionApprovalRequestV1Schema.parse(settleTargetActionApprovalReplayInputs(failed));
+    onChange?.();
+    setImmediate(() => signal.abort());
+    await expect(answer).resolves.toEqual(expected);
+    expect(stored).toMatchObject({ status: 'failed', input: null, execution: expected });
+    expect(stored).not.toHaveProperty('decision');
+  });
+
   it('passes through the Artifact encryption refusal when cancelling a live waiter', async () => {
     const read = vi.fn(async () => null);
     const update = vi.fn(async () => ({ ok: true as const }));

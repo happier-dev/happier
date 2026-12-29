@@ -2,10 +2,11 @@ import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomat
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { ApprovalRequestConflict, decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
-import type { TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
+import { readApprovalExecutionFailure } from '../approvals/approvalExecutionFailure.js';
+import { isSavedDataApprovalRefusal, type TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
 import { targetActionApprovalSubjectsEqual } from '../approvals/targetActionApprovalRequestTransition.js';
 import type { ActionRequiredAuthority } from './metadata.js';
-import type { ActionExecuteResult } from './actionExecutionResult.js';
+import type { ActionExecuteFailure, ActionExecuteResult } from './actionExecutionResult.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import type { ApprovalRequestPublicRead } from '../approvals/approvalRequestPublicRead.js';
 
@@ -24,7 +25,7 @@ export type BlockingApprovalRequest =
   | ApprovalRequest
   | TargetActionApprovalRequestV1;
 
-export type BlockingApprovalWaitDecision =
+type BlockingApprovalConsent =
   | Readonly<{ decision: 'approve'; request: BlockingApprovalRequest; decisionAuthority?: ActionRequiredAuthority;
       requesterApprovalDecision?: RequesterApprovalDecision;
       decisionAuthorization?: DecisionAuthorization;
@@ -32,22 +33,30 @@ export type BlockingApprovalWaitDecision =
   | Readonly<{ decision: 'reject'; request: BlockingApprovalRequest; reason?: string }>
   | Readonly<{ decision: 'canceled'; request: BlockingApprovalRequest; reason?: string }>;
 
+export type BlockingApprovalWaitDecision = BlockingApprovalConsent
+  | Readonly<{ decision: 'failed'; request: TargetActionApprovalRequestV1; failure: ActionExecuteFailure }>;
+
 export type BlockingApprovalChangeSubscription = (
   onChange: () => void,
   onError: (error: unknown) => void,
 ) => Readonly<{ dispose(): void | Promise<void> }>;
 
+type BlockingApprovalWaitArgs<Request extends BlockingApprovalRequest = BlockingApprovalRequest> = Readonly<{
+  artifactId: string;
+  request: Request;
+  serverId?: string | null;
+  signal?: AbortSignal;
+  readRequest?: (() => Promise<BlockingApprovalRequest | null>) | null;
+  subscribeChanges?: BlockingApprovalChangeSubscription;
+  /** A private waiter can receive an admitted decision before its Artifact is observable. */
+  observeAfter?: Promise<void>;
+}>;
+
 export type BlockingApprovalCoordinator = Readonly<{
-  waitForDecision: (args: Readonly<{
-    artifactId: string;
-    request: BlockingApprovalRequest;
-    serverId?: string | null;
-    signal?: AbortSignal;
-    readRequest?: (() => Promise<BlockingApprovalRequest | null>) | null;
-    subscribeChanges?: BlockingApprovalChangeSubscription;
-    /** A private waiter can receive an admitted decision before its Artifact is observable. */
-    observeAfter?: Promise<void>;
-  }>) => Promise<BlockingApprovalWaitDecision>;
+  waitForDecision: {
+    (args: BlockingApprovalWaitArgs<ApprovalRequest>): Promise<BlockingApprovalConsent>;
+    (args: BlockingApprovalWaitArgs): Promise<BlockingApprovalWaitDecision>;
+  };
   notifyApprovalUpdated: (args: Readonly<{
     artifactId: string;
     request: BlockingApprovalRequest;
@@ -147,6 +156,14 @@ export function readRecordedApprovalDecision<Request extends BlockingApprovalReq
   return null;
 }
 
+function readRecordedBlockingApprovalDecision(request: BlockingApprovalRequest): BlockingApprovalWaitDecision | null {
+  if (isTargetApproval(request) && isSavedDataApprovalRefusal(request)) {
+    const failure = readApprovalExecutionFailure(request);
+    if (failure) return { decision: 'failed', request, failure };
+  }
+  return readRecordedApprovalDecision(request);
+}
+
 export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator {
   const waitersByArtifactId = new Map<string, Set<Waiter>>();
   const approvalChangeListeners = new Set<(change: Readonly<{
@@ -172,108 +189,113 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
     }
   };
 
-  return {
-    waitForDecision: ({ artifactId: rawArtifactId, request, signal, readRequest, subscribeChanges, observeAfter }) => {
-      const artifactId = normalizeId(rawArtifactId);
-      if (!artifactId) return Promise.reject(new Error('approval_artifact_id_required'));
-      if (signal?.aborted) {
-        return Promise.reject(createCoordinatorError(signal.reason, 'approval_wait_aborted'));
+  function waitForDecision(args: BlockingApprovalWaitArgs<ApprovalRequest>): Promise<BlockingApprovalConsent>;
+  function waitForDecision(args: BlockingApprovalWaitArgs): Promise<BlockingApprovalWaitDecision>;
+  function waitForDecision({ artifactId: rawArtifactId, request, signal, readRequest, subscribeChanges,
+    observeAfter }: BlockingApprovalWaitArgs): Promise<BlockingApprovalWaitDecision> {
+    const artifactId = normalizeId(rawArtifactId);
+    if (!artifactId) return Promise.reject(new Error('approval_artifact_id_required'));
+    if (signal?.aborted) {
+      return Promise.reject(createCoordinatorError(signal.reason, 'approval_wait_aborted'));
+    }
+
+    return new Promise<BlockingApprovalWaitDecision>((resolve, reject) => {
+      let settled = false;
+      let subscription: ReturnType<BlockingApprovalChangeSubscription> | undefined;
+      const waiter: Waiter = {
+        request,
+        resolve: (value) => {
+          if (settled) { if (value.decision === 'approve') void value.tokenExecution?.dispose(); return; }
+          if (value.decision === 'approve' && value.tokenExecution) {
+            const custody = value.tokenExecution;
+            const retire = () => { void custody.dispose(); };
+            signal?.addEventListener('abort', retire, { once: true });
+            if (signal?.aborted) retire();
+            value = { ...value, tokenExecution: { settled: custody.settled, execute: custody.execute,
+              dispose: async () => { signal?.removeEventListener('abort', retire); await custody.dispose(); } } };
+          }
+          settled = true;
+          removeWaiter(artifactId, waiter);
+          void Promise.resolve().then(() => waiter.cleanup()).then(() => resolve(value), reject);
+        },
+        reject: (error) => {
+          if (settled) return;
+          settled = true;
+          removeWaiter(artifactId, waiter);
+          void Promise.resolve().then(() => waiter.cleanup()).then(() => reject(error), reject);
+        },
+        cleanup: () => {
+          signal?.removeEventListener('abort', abort);
+          const current = subscription;
+          subscription = undefined;
+          return current?.dispose();
+        },
+      };
+      const abort = () => {
+        if (settled) return;
+        waiter.reject(createCoordinatorError(signal?.reason, 'approval_wait_aborted'));
+      };
+      if (signal) {
+        signal.addEventListener('abort', abort, { once: true });
       }
 
-      return new Promise<BlockingApprovalWaitDecision>((resolve, reject) => {
-        let settled = false;
-        let subscription: ReturnType<BlockingApprovalChangeSubscription> | undefined;
-        const waiter: Waiter = {
-          request,
-          resolve: (value) => {
-            if (settled) { if (value.decision === 'approve') void value.tokenExecution?.dispose(); return; }
-            if (value.decision === 'approve' && value.tokenExecution) {
-              const custody = value.tokenExecution;
-              const retire = () => { void custody.dispose(); };
-              signal?.addEventListener('abort', retire, { once: true });
-              if (signal?.aborted) retire();
-              value = { ...value, tokenExecution: { settled: custody.settled, execute: custody.execute,
-                dispose: async () => { signal?.removeEventListener('abort', retire); await custody.dispose(); } } };
-            }
-            settled = true;
-            removeWaiter(artifactId, waiter);
-            void Promise.resolve().then(() => waiter.cleanup()).then(() => resolve(value), reject);
-          },
-          reject: (error) => {
-            if (settled) return;
-            settled = true;
-            removeWaiter(artifactId, waiter);
-            void Promise.resolve().then(() => waiter.cleanup()).then(() => reject(error), reject);
-          },
-          cleanup: () => {
-            signal?.removeEventListener('abort', abort);
-            const current = subscription;
-            subscription = undefined;
-            return current?.dispose();
-          },
-        };
-        const abort = () => {
-          if (settled) return;
-          waiter.reject(createCoordinatorError(signal?.reason, 'approval_wait_aborted'));
-        };
-        if (signal) {
-          signal.addEventListener('abort', abort, { once: true });
-        }
+      const waiters = waitersByArtifactId.get(artifactId) ?? new Set<Waiter>();
+      waiters.add(waiter);
+      waitersByArtifactId.set(artifactId, waiters);
 
-        const waiters = waitersByArtifactId.get(artifactId) ?? new Set<Waiter>();
-        waiters.add(waiter);
-        waitersByArtifactId.set(artifactId, waiters);
-
-        let reading = false;
-        let readRequested = false;
-        const invalidate = () => {
-          if (settled || !readRequest) return;
-          readRequested = true;
-          if (reading) return;
-          reading = true;
-          void (async () => {
-            try {
-              while (!settled && readRequested) {
-                readRequested = false;
-                const latest = await readRequest();
-                if (settled) return;
-                if (latest) {
-                  const decision = readRecordedApprovalDecision(latest);
-                  if (decision) {
-                    waiter.resolve(decision);
-                    return;
-                  }
+      let reading = false;
+      let readRequested = false;
+      const invalidate = () => {
+        if (settled || !readRequest) return;
+        readRequested = true;
+        if (reading) return;
+        reading = true;
+        void (async () => {
+          try {
+            while (!settled && readRequested) {
+              readRequested = false;
+              const latest = await readRequest();
+              if (settled) return;
+              if (latest) {
+                const decision = readRecordedBlockingApprovalDecision(latest);
+                if (decision && (decision.decision !== 'failed' || isTargetApproval(request))) {
+                  waiter.resolve(decision);
+                  return;
                 }
               }
-            } catch (error) {
-              // An unavailable projection is non-decision evidence. Keep the
-              // waiter's existing signal/direct-decision lifetime so the
-              // authenticated command racing the read can still reach it. This
-              // does not retry or treat a persisted approval label as authority.
-              if (isArtifactReadUnavailable(error)) return;
-              waiter.reject(error instanceof Error ? error : createCoordinatorError(error, 'approval_read_failed'));
-            } finally {
-              reading = false;
             }
-          })();
-        };
-        const observationFailed = (error: unknown) => {
-          waiter.reject(error instanceof Error ? error : createCoordinatorError(error, 'approval_feed_failed'));
-        };
-        const observe = () => {
-          if (settled) return;
-          try {
-            subscription = subscribeChanges?.(invalidate, observationFailed);
-            // Subscribe first so changes racing the initial durable read remain pending.
-            invalidate();
           } catch (error) {
-            observationFailed(error);
+            // An unavailable projection is non-decision evidence. Keep the
+            // waiter's existing signal/direct-decision lifetime so the
+            // authenticated command racing the read can still reach it. This
+            // does not retry or treat a persisted approval label as authority.
+            if (isArtifactReadUnavailable(error)) return;
+            waiter.reject(error instanceof Error ? error : createCoordinatorError(error, 'approval_read_failed'));
+          } finally {
+            reading = false;
           }
-        };
-        if (observeAfter) void observeAfter.then(observe, observationFailed);
-        else observe();
-      });
-    },
+        })();
+      };
+      const observationFailed = (error: unknown) => {
+        waiter.reject(error instanceof Error ? error : createCoordinatorError(error, 'approval_feed_failed'));
+      };
+      const observe = () => {
+        if (settled) return;
+        try {
+          subscription = subscribeChanges?.(invalidate, observationFailed);
+          // Subscribe first so changes racing the initial durable read remain pending.
+          invalidate();
+        } catch (error) {
+          observationFailed(error);
+        }
+      };
+      if (observeAfter) void observeAfter.then(observe, observationFailed);
+      else observe();
+    });
+  }
+
+  return {
+    waitForDecision,
     notifyApprovalUpdated: ({ artifactId: rawArtifactId, request, invalidateOnly }) => {
       const artifactId = normalizeId(rawArtifactId);
       if (!artifactId) return;
@@ -286,14 +308,13 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
         }
       }
       if (invalidateOnly) return;
-      const decision = readRecordedApprovalDecision(request);
+      const decision = readRecordedBlockingApprovalDecision(request);
       if (!decision) return;
 
       const waiters = waitersByArtifactId.get(artifactId);
       if (!waiters) return;
-      waitersByArtifactId.delete(artifactId);
       for (const waiter of waiters) {
-        waiter.resolve(decision);
+        if (decision.decision !== 'failed' || isTargetApproval(waiter.request)) waiter.resolve(decision);
       }
     },
     subscribeApprovalChanges: (listener) => {

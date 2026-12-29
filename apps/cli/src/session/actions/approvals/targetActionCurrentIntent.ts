@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { TargetActionApprovalRequestV1Schema, StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
@@ -210,6 +211,9 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
       || !sameStrictJsonValue(settleTargetActionApprovalReplayInputs(decidedRequest.data).input,
         settleTargetActionApprovalReplayInputs(request, decidedRequest.data.status).input)) {
       return { status: 'unavailable', code: 'plugin_action_current_intent_mismatch', mismatch: { field: 'fingerprint_source' } };
+    }
+    if (result.decision === 'failed') {
+      throw createActionExecuteFailureError(result.failure);
     }
     if (result.decision === 'canceled') {
       return { status: 'rejected', code: 'approval_canceled' };

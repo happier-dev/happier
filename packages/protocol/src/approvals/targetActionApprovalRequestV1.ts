@@ -1,3 +1,5 @@
+import { isDatabaseActionIdV1 } from '../actions/actionIdsDatabaseV1.js';
+import { DatabaseAccessRefusalV1Schema } from '../databases/databaseAccessSummaryV1.js';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
@@ -109,7 +111,7 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   if (value.status === 'open' && (value.automaticChecks?.phase === 'passed' || value.automaticChecks?.phase === 'refused')) ctx.addIssue({ code: 'custom', path: ['automaticChecks'], message: 'Open target-action approval cannot be settled' });
   const admitted = isApprovalRequestExecutionApproved(value);
   const machineRefusal = value.status === 'failed' && value.automaticChecks?.phase === 'refused' && value.execution?.effectAttempted === false;
-  if ((value.status === 'approved' || value.status === 'executing' || value.status === 'executed' || value.status === 'failed' || value.status === 'outcome_unknown') && !admitted && !machineRefusal) ctx.addIssue({ code: 'custom', message: `${value.status} target-action approval requires approval admission` });
+  if ((value.status === 'approved' || value.status === 'executing' || value.status === 'executed' || value.status === 'failed' || value.status === 'outcome_unknown') && !admitted && !machineRefusal && !isSavedDataApprovalRefusal(value)) ctx.addIssue({ code: 'custom', message: `${value.status} target-action approval requires approval admission` });
   if (value.status === 'rejected' && value.decision?.kind !== 'reject') ctx.addIssue({ code: 'custom', message: 'rejected target-action approval requires reject' });
   if (value.status === 'canceled' && value.decision) ctx.addIssue({ code: 'custom', message: 'canceled target-action approval cannot contain a decision' });
   if ((value.status === 'executed' || value.status === 'failed' || value.status === 'outcome_unknown') !== Boolean(value.execution)) ctx.addIssue({ code: 'custom', message: 'target-action approval execution/status mismatch' });
@@ -145,6 +147,16 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   }
 })));
 export type TargetActionApprovalRequestV1 = z.infer<typeof TargetActionApprovalRequestV1Schema>;
+/** A saved database can refuse before anyone approves or attempts the effect. */
+export function isSavedDataApprovalRefusal(request: Pick<TargetActionApprovalRequestV1,
+  'status' | 'qualifiedActionId' | 'askedForSavedData' | 'requesterConfirmation' | 'decision' | 'execution'>): boolean {
+  return request.status === 'failed' && request.askedForSavedData === true && !request.requesterConfirmation
+    && !request.decision && isDatabaseActionIdV1(request.qualifiedActionId)
+    && request.execution?.ok === false && request.execution.effectAttempted === false
+    && request.execution.operationCredentialUses === undefined
+    && DatabaseAccessRefusalV1Schema.safeParse(request.execution.errorCode).success;
+}
+
 export function readSavedDataAskSessionId(request: TargetActionApprovalRequestV1): string | undefined {
   const origin = request.executionOriginV1;
   const caller = readInitiatingActionCallerV1(origin?.caller);

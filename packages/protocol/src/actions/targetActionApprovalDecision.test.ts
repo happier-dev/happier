@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ApprovalRequestPublicReadSchema } from '../approvals/approvalRequestPublicRead';
 import { TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1';
 import { buildTargetActionApprovalDecisionResult, createTargetActionApprovalDecision } from './targetActionApprovalDecision';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from './actionIdsDatabaseV1';
+import { databaseAccessRefusalMessageV1 } from '../databases/databaseAccessSummaryV1';
 import { getActionSpec } from './actionSpecs';
 import { admitTargetActionApprovalTransition } from '../approvals/targetActionApprovalRequestTransition';
 import { projectApprovalRequestForPublicRead } from './actionApprovalPresentation';
@@ -83,6 +85,31 @@ describe('target Action approval decision custody', () => {
     stored = ordinary;
     expect(await decide({ artifactId: 'saved-data', decision: 'approve', context: { surface: 'agent', authority: 'account_automation' } })).toMatchObject({ ok: true });
     expect(isApprovalPersonReviewedV1(stored)).toBe(true);
+  });
+
+  it('publishes a stored saved-data refusal on the deferred replay without deciding again', async () => {
+    const { approvalInputCustody: _liveOnly, ...replayable } = accountApproval();
+    const refusal = { ok: false as const, effectAttempted: false, errorCode: 'database_agent_access_none',
+      error: databaseAccessRefusalMessageV1('database_agent_access_none') };
+    let stored = TargetActionApprovalRequestV1Schema.parse({ ...replayable, status: 'failed', askedForSavedData: true,
+      qualifiedActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, execution: { executedAtMs: 2, ...refusal }, updatedAtMs: 2,
+      replayPlacement: { serverId: 'home', machineId: 'machine' } });
+    const decide = createTargetActionApprovalDecision({
+      read: async () => stored,
+      update: async ({ request }) => {
+        const transition = admitTargetActionApprovalTransition(stored, request);
+        if (transition.ok) stored = TargetActionApprovalRequestV1Schema.parse(request);
+        return transition;
+      },
+    });
+    const delivery = { status: 'accepted', localId: 'approval-result:stored-refusal' } as const;
+    expect(await decide({ artifactId: 'stored-refusal', decision: 'approve', publishResult: async ({ request, writeDelivery }) => {
+      expect(request).toMatchObject({ status: 'failed', execution: refusal });
+      expect(request).not.toHaveProperty('decision');
+      await writeDelivery(delivery);
+      return delivery;
+    } })).toMatchObject({ ok: true, result: { status: 'failed', execution: refusal, delivery } });
+    expect(stored.delivery).toEqual(delivery);
   });
 
   it('refuses detached native consent before writing an approval for live-only input', async () => {
