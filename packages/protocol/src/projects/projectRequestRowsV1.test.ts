@@ -93,8 +93,10 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
       organizations: [{ key: key('a'), value: { environmentBindings } }] }, 'machine');
     let reads = 0;
     // The device may know this Home by another name than the rows do.
-    const readConsents = async () => { reads += 1; return ['a', 'b', 'elsewhere'].map(projectId => ({
-      project: { serverId: 'home-by-another-name', projectId }, value: { reviewedEffectDigest: `steps-of-${projectId}` } })); };
+    const readConsents = async () => { reads += 1; return [...['a', 'b', 'elsewhere'].map(projectId => ({
+      project: { serverId: 'home-by-another-name', projectId }, value: { reviewedEffectDigest: `steps-of-${projectId}` } })),
+      // In this Project only a Workflow file was approved, no setup steps.
+      { project: { serverId: 'home-by-another-name', projectId: 'c' } }]; };
     const added = await addProjectSetupConsentsV1('localServices.launcher.start', rows, readConsents);
     expect(ProjectRequestRowsV1Schema.parse(added).setups).toEqual([
       { key: key('a'), value: { environmentBindings, trustedSetup: 'steps-of-a' } },

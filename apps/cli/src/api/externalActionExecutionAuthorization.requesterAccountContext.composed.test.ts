@@ -1,4 +1,4 @@
-import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
@@ -2516,7 +2516,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       return respond(answerOtherComputerSignIn(`http://fixture${request.url}`, await text(request), request)?.data);
     }
     if (options.restrictedProfile && request.url && (request.method === 'GET' || request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
-      || request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read` || request.url === `${PROJECT_TRUST_ROUTE_V1}/list`)) {
+      || request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read` || request.url === PROJECT_TRUST_MIGRATION_LIST_PATH_V1)) {
       const fixture = options.restrictedProfile.read(new URL(request.url, 'http://fixture'), events.includes('dispatch'));
       if (fixture !== undefined) {
         expect(request.headers.authorization).toBe(`Bearer ${token()}`);

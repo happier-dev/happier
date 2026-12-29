@@ -94,14 +94,14 @@ export async function addWorkflowFileConsentV1({ actionId, input, workspaceRefId
 
 /** Adds which setup steps the person agreed to, as their own device saved it. Without it that computer asks them. */
 export async function addProjectSetupConsentsV1(actionId: string, rows: ProjectRequestRowsV1,
-  readConsents: () => Promise<readonly Readonly<{ project: Readonly<{ projectId: string }>; value: Readonly<{ reviewedEffectDigest: string }> }>[]>): Promise<ProjectRequestRowsV1> {
+  readConsents: () => Promise<readonly Readonly<{ project: Readonly<{ projectId: string }>; value?: Readonly<{ reviewedEffectDigest: string }> }>[]>): Promise<ProjectRequestRowsV1> {
   // Terminals and databases are only listed: that starts nothing.
   if (rows.workspaceRefs.length === 0 || actionId === 'machines.terminal.list' || actionId === ACTION_INVOKE_ACTION_ID_V1) return rows;
   const consents = await readConsents().catch(() => []);
   let setups = rows.setups ?? [];
   for (const project of rows.workspaceRefs.map(projectWorkspaceRefV1)) {
     // Both are of one Home, whatever name each has for it.
-    const trustedSetup = consents.find(consent => consent.project.projectId === project.projectKey)?.value.reviewedEffectDigest;
+    const trustedSetup = consents.find(consent => consent.project.projectId === project.projectKey)?.value?.reviewedEffectDigest;
     if (trustedSetup) setups = withSetupValue(setups, project, { trustedSetup });
   }
   return { ...rows, ...(setups.length ? { setups } : {}) };
