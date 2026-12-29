@@ -36,6 +36,7 @@ it('reads a Team Provider source whose Saved Secret catalog an overlapping refre
     controller,
     catalogModels: [{ id: 'openrouter/free', name: 'Free router' }],
     probeCatalog: true,
+    includeBundledDeclarations: true,
   });
   try {
     const connectionId = ProviderConnectionIdSchema.parse('run-gateway');

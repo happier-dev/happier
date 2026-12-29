@@ -357,28 +357,17 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       if (engine.agentId === 'droid') await visibleOnce('Factory is running this turn.');
 
       if (engine.agentId !== 'codex') {
-        const now = Date.now;
-        // Put both reads in the same past cooldown. Restoring the clock then represents
-        // time passing while the person fixes the vendor credentials.
-        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() - 60_000);
-        try {
-          vendor.refuseReading!(401);
-          await observe();
-          const runningTurn = await readTurn();
-          await waitFor(() => expect(readProgress()).toMatchObject({
-            turnId: runningTurn?.turnId, phase: 'retrying', reason: 'authentication_required',
-          }));
-          await working();
-          vendor.refuseReading!(null);
-          await observe();
-          expect(readProgress()).toMatchObject({ phase: 'retrying', reason: 'authentication_required' });
-        } finally {
-          clock.mockRestore();
-        }
-        await waitFor(async () => {
-          await observe();
-          expect(readProgress()).toBeNull();
-        });
+        vendor.refuseReading!(401);
+        await observe();
+        const runningTurn = await readTurn();
+        await waitFor(() => expect(readProgress()).toMatchObject({
+          turnId: runningTurn?.turnId, phase: 'retrying', reason: 'authentication_required',
+        }));
+        await working();
+        vendor.refuseReading!(null);
+        // A person's observation can read immediately with the restored sign-in.
+        await observe();
+        await waitFor(() => expect(readProgress()).toBeNull());
         await working();
       }
 
@@ -388,6 +377,11 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       } else if (engine.agentId === 'kilo') {
         end({ text: CLOUD_REPLY });
         await reply(CLOUD_REPLY);
+        await start();
+        await observe();
+        vendor.refuseReading!(404);
+        expect(await settled()).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: 'cloud_task_gone' } });
+        vendor.refuseReading!(null);
       } else {
         vendor.refuseReading!(404);
         if (engine.agentId === 'cursor') {

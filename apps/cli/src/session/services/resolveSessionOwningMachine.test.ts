@@ -4,6 +4,7 @@ import {
   createPlainSessionOwnerMetadataEnvelopeV1,
   sealSessionOwnerMetadataEnvelopeV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionOwningMachineId } from './resolveSessionOwningMachine';
 
 describe('resolveSessionOwningMachineId', () => {
@@ -18,8 +19,10 @@ describe('resolveSessionOwningMachineId', () => {
       credentials: { token: 'test-token', encryption: accountEncryptionMode === 'plain'
         ? null : { type: 'legacy' as const, secret } },
       accountEncryptionMode,
-      rawSession: { metadataLayoutVersion: 1, encryptionMode: 'plain',
-        metadata: JSON.stringify({ v: 1 }), ownerMetadata: ownerEnvelope },
+      rawSession: { metadataLayoutVersion: 1, encryptionMode: accountEncryptionMode, share: null,
+        metadata: accountEncryptionMode === 'plain' ? JSON.stringify({ v: 1 })
+          : encryptStoredSessionPayload({ mode: 'e2ee', ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, payload: { v: 1 } }),
+        ownerMetadata: ownerEnvelope },
     };
     expect(resolveSessionOwningMachineId(input)).toEqual({ ok: true, machineId: 'session-machine' });
     expect(resolveSessionOwningMachineId({ ...input,

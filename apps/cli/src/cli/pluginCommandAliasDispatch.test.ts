@@ -116,9 +116,9 @@ it('dispatches an admitted Action alias through the simple CLI handler', async (
   expect(execute).toHaveBeenCalledTimes(1);
 });
 
-it.runIf(supportsSessionMcpLocalTransport()).each(['daemon', 'session'] as const)(
-  'cancels a Design update before saving through the %s',
-  async route => {
+it.runIf(supportsSessionMcpLocalTransport())(
+  'cancels a Design update before saving through the Session',
+  async () => {
     home = await createTempDir('happier-design-cli-interrupt-');
     envScope.patch({
       HAPPIER_HOME_DIR: home,
@@ -155,7 +155,7 @@ it.runIf(supportsSessionMcpLocalTransport()).each(['daemon', 'session'] as const
     };
     const save = vi.fn(async () => ({ artifactId: 'work', revision }));
     const hold = async (actionId: string, value: unknown, boundarySignal?: AbortSignal) => {
-      expect(actionId).toBe(route === 'session' ? designActionName(DESIGN_ACTION_IDS.update) : `${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.update}`);
+      expect(actionId).toBe(designActionName(DESIGN_ACTION_IDS.update));
       expect(value).toEqual(input);
       const signal = boundarySignal ?? new AbortController().signal;
       const onAbort = () => cancelled.resolve();
@@ -183,38 +183,34 @@ it.runIf(supportsSessionMcpLocalTransport()).each(['daemon', 'session'] as const
       }
     };
     const execute = vi.spyOn(daemonControl, 'requestDaemonPluginActionExecution')
-      .mockImplementation(async (request, options) => ({
-        matched: true, result: await hold(request.actionId, request.input, options?.signal),
-      }));
-    const boundary = route === 'session' ? await openSessionMcpBoundary(false, {
+      .mockRejectedValue(new Error('Design update escaped the Session'));
+    const boundary = await openSessionMcpBoundary(false, {
       execute: async (id, value, context) => await hold(id, value, context?.signal),
-    }) : null;
+    });
     const previousExitCode = process.exitCode;
     const output = captureStdoutJsonOutput<unknown>();
     const args = [...declaration.cli.path, '--input', JSON.stringify(input), '--json'];
     const invocation = dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
     void invocation.catch(() => undefined);
-    let atBoundary = false;
-    let interrupted = false;
-    void entered.promise.then(() => { atBoundary = true; });
-    void cancelled.promise.then(() => { interrupted = true; });
     try {
-      if (boundary) await vi.waitFor(() => expect(boundary.calls).toContainEqual(expect.objectContaining({
+      await Promise.race([entered.promise, invocation.then(() => {
+        throw new Error('Design update finished before reaching the Session Action');
+      })]);
+      expect(boundary.calls).toContainEqual(expect.objectContaining({
         name: 'action_execute', arguments: expect.objectContaining({ actionId: designActionName(DESIGN_ACTION_IDS.update) }),
-      })));
-      await vi.waitFor(() => expect(atBoundary).toBe(true));
+      }));
       process.emit('SIGINT');
-      await vi.waitFor(() => expect(interrupted).toBe(true));
+      await cancelled.promise;
       await invocation.catch(() => undefined);
       expect(save).not.toHaveBeenCalled();
-      expect(execute).toHaveBeenCalledTimes(route === 'daemon' ? 1 : 0);
+      expect(execute).not.toHaveBeenCalled();
     } finally {
       release.resolve();
       await invocation.catch(() => undefined);
       output.restore();
       process.exitCode = previousExitCode;
-      await boundary?.close();
-      if (boundary) vi.unstubAllEnvs();
+      await boundary.close();
+      vi.unstubAllEnvs();
     }
   },
 );

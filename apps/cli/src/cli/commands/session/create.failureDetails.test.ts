@@ -1,4 +1,5 @@
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { expect, it, vi } from 'vitest';
@@ -17,6 +18,13 @@ import { cmdSessionCreate } from './create';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 
+// These Action HTTP fixtures represent endpoints without token introspection.
+function respondToTokenSelf(request: IncomingMessage, response: ServerResponse): boolean {
+  if (request.method !== 'GET' || request.url !== ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1) return false;
+  response.writeHead(404).end();
+  return true;
+}
+
 it.each(['cs:explicit-account', 'cs:group:explicit-pool'])(
   'launches a Can-use member’s API-token Session with %s on the owner Machine', async auth => {
     const service = 'happier.agent.claude/claude-subscription';
@@ -26,6 +34,7 @@ it.each(['cs:explicit-account', 'cs:group:explicit-pool'])(
     const apiToken = 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43);
     // Public Action HTTP only: real CLI parsing, Action input and auth resolution.
     const server = createServer(async (request, response) => {
+      if (respondToTokenSelf(request, response)) return;
       response.writeHead(200, { 'content-type': 'application/json' });
       if (request.method === 'GET' && request.url === '/v1/machines') {
         response.end(JSON.stringify([
@@ -97,6 +106,7 @@ it('identifies Account purpose catalog unavailability in the exact FIN reload80 
   // Only public Action HTTP is substituted. The canonical refusal producer,
   // auth parser, SDK transport and CLI error presenters remain real.
   const server = createServer(async (request, response) => {
+    if (respondToTokenSelf(request, response)) return;
     requests.push(`${request.method} ${request.url}`);
     response.writeHead(200, { 'content-type': 'application/json' });
     if (request.method === 'GET' && request.url === '/v1/machines') {
@@ -204,6 +214,7 @@ it.each(['opencode', 'installed-agent'])('resolves %s for a token whose Account 
   const requestId = '0b54db2b-c37b-4cc0-9ad3-a8c54aab2616';
   const requests: string[] = [];
   const server = createServer(async (request, response) => {
+    if (respondToTokenSelf(request, response)) return;
     requests.push(`${request.method} ${request.url}`);
     response.setHeader('content-type', 'application/json');
     if (request.method === 'GET' && request.url?.split('?')[0] === machinePath) {
@@ -282,6 +293,7 @@ it.each([
   const requests: string[] = [];
   // Only Home HTTP is substituted; CLI selection, Action placement and output stay real.
   const server = createServer((request, response) => {
+    if (respondToTokenSelf(request, response)) return;
     requests.push(`${request.method} ${request.url}`);
     response.setHeader('content-type', 'application/json');
     const path = request.url?.split('?')[0];
@@ -396,6 +408,7 @@ it.each(['provider', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'ch
   // Only the remote public Action HTTP boundary is substituted. The result uses
   // its canonical schema; the SDK client and CLI strict consumer stay real.
   const server = createServer(async (request, response) => {
+    if (respondToTokenSelf(request, response)) return;
     requests.push(`${request.method} ${request.url}`);
     let body = '';
     for await (const chunk of request) body += String(chunk);

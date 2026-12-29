@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { SESSION_DRAFT_PRESENCE_ROUTE, SessionDraftOwnerPresenceResponseSchema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { RpcHandler } from '@/api/rpc/types';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -182,6 +183,9 @@ describe('requester-qualified live Session network observation', () => {
       if (pathname === '/v2/sessions' || pathname === '/v2/sessions/archived') {
         return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
       }
+      if (pathname === SESSION_DRAFT_PRESENCE_ROUTE.replace(':sessionId', sessionId)) {
+        return { status: 200, data: SessionDraftOwnerPresenceResponseSchema.parse({ present: false, updatedAt: null }) };
+      }
       if (pathname !== `/v2/sessions/${sessionId}`) return { status: 404, data: {} };
       return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify(metadata),
         metadataLayoutVersion: 0, dataEncryptionKey: null, encryptionMode: 'plain', ...serverPending }) } };
@@ -257,7 +261,6 @@ describe('requester-qualified live Session network observation', () => {
   it('refuses an idle stop when Pending committed just after the runner projection was last updated', async () => {
     // The runner has not yet received `pending-changed`; its projection still says empty.
     const fixture = createIdleRunnerFixture(() => ({ pendingCount: 0, pendingVersion: 1 }));
-    vi.spyOn(axios, 'post').mockResolvedValue({ data: { items: [] } });
     expect(await readCurrentSessionEligibility({ access: fixture.input })).toMatchObject({ eligible: true });
     fixture.setServerPending({ pendingCount: 1, pendingVersion: 2 });
     // The stop actuator's fresh decision sees the committed Pending row: no stop, the live runner keeps it.
@@ -267,7 +270,6 @@ describe('requester-qualified live Session network observation', () => {
 
   it('sees a vendor resume id written after spawn on the next Guard tick while activity reads stay record-free', async () => {
     const fixture = createIdleRunnerFixture(() => ({ pendingCount: 0, pendingVersion: 1 }));
-    vi.spyOn(axios, 'post').mockResolvedValue({ data: { items: [] } });
     // At spawn the vendor has not reported its native Session id yet.
     fixture.setMetadata({ machineId: 'machine', path: '/project', flavor: 'codex',
       runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } } });

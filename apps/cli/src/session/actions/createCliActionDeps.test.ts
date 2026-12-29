@@ -1607,6 +1607,11 @@ describe('createCliActionDeps hook dispatch', () => {
     });
     expect(listSessions).toHaveBeenCalledWith({
       credentials,
+      contributionAccountCredentials: credentials,
+      contributionRegistry: undefined,
+      happyHomeDir: undefined,
+      includeResumeStatus: undefined,
+      serverFeaturesSnapshot: undefined,
       query,
       view: 'summary',
       includeSystem: false,

@@ -8,6 +8,7 @@ import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { registerProjectDefinitionHandlers } from '@/rpc/handlers/projectDefinitions';
+import { decodeStoredCredentials } from '@/persistence';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
 const boundary = vi.hoisted(() => ({
@@ -38,7 +39,7 @@ afterEach(() => {
 });
 afterAll(() => pluginReloadController.shutdown());
 
-const terminalSignIn = (accountId: string) => ({
+const terminalSignIn = (accountId: string) => decodeStoredCredentials({
   token: `e30.${Buffer.from(
     JSON.stringify({
       sub: accountId,
@@ -46,7 +47,6 @@ const terminalSignIn = (accountId: string) => ({
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
     }),
   ).toString('base64url')}.signature`,
-  encryption: null,
 });
 
 // Found by BL40-GUEST-NEGATIVE-PROOFS-1125 (2026-11-25): with Home's raw-call context for a
@@ -59,6 +59,7 @@ const terminalSignIn = (accountId: string) => ({
 // (handlers are invoked with Home's admission context) and Home HTTP.
 it("refuses a Use grantee's raw Project definition call without a Home-signed Action, on their own Project and on another person's", async () => {
   const credentials = terminalSignIn('requester');
+  if (!credentials) throw new Error('Missing fixture sign-in');
   const h = await createInstalledProjectAgentDaemonFixture(
     () => boundary.control,
     undefined,

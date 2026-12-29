@@ -91,10 +91,16 @@ it('keeps the keys for history and signals daemon handover when the installed Ac
             const custody = async () => persistence.readAccountE2eeCustody((await persistence.readStoredCredentialsForServerId(serverId))!);
             const homeConnection = connections.createUserScopedSocketConnection;
             const installedSockets: Socket[] = [];
+            const restoreNetwork = Promise.withResolvers<void>();
             vi.spyOn(connections, 'createUserScopedSocketConnection').mockImplementation(options => {
                 const connection = homeConnection(options);
                 installedSockets.push(connection.socket);
-                return connection;
+                if (installedSockets.length === 1) return connection;
+                return { ...connection, transport: { ...connection.transport, connect: async () => {
+                    // Hold the real replacement transport offline until Home has migrated.
+                    await restoreNetwork.promise;
+                    await connection.transport.connect();
+                } } };
             });
             const handover = vi.fn();
             const machine = { id: 'reconnecting-computer', encryptionMode: 'e2ee' as const, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
@@ -111,7 +117,7 @@ it('keeps the keys for history and signals daemon handover when the installed Ac
                 const homePeer = homeSocket.sockets.sockets.get(installedSocket.id!);
                 if (!homePeer) throw new Error('The installed Account socket did not connect to Home');
                 const disconnected = new Promise<void>(resolve => homePeer.once('disconnecting', () => resolve()));
-                installedSocket.disconnect();
+                installedSocket.io.engine.close();
                 await disconnected;
                 expect(homeSocket.sockets.sockets.has(homePeer.id)).toBe(false);
                 expect(peekObservedAccountEncryptionCurrentness({ token, serverBaseUrl: serverUrl })).toBeNull();
@@ -146,11 +152,14 @@ it('keeps the keys for history and signals daemon handover when the installed Ac
                 expect(await custody()).toBe('active');
                 expect(handover).not.toHaveBeenCalled();
 
-                await connect(installedSocket);
+                restoreNetwork.resolve();
                 await vi.waitFor(() => expect(handover).toHaveBeenCalledOnce());
+                expect(installedSockets).toHaveLength(2);
+                expect(installedSockets[1]?.connected).toBe(true);
                 expect(await custody()).toBe('historical');
                 expect(persistence.sameStartedSignIn(started, (await persistence.readStoredCredentialsForServerId(serverId))!)).toBe(true);
             } finally {
+                restoreNetwork.resolve();
                 appSocket.disconnect();
                 await daemon.shutdown();
             }

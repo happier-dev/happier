@@ -357,7 +357,7 @@ function kilo(): CloudVendor {
   const submissions: string[] = [];
   const reads: string[] = [];
   const results = new Map<string, CloudEnd | undefined>();
-  let signedIn = true;
+  let readingRefusal: number | null = null;
   const messageId = () => `msg_${String(submissions.length).padStart(12, '0')}abcdefghijklmn`;
   let running: ReturnType<typeof child> | undefined;
   return {
@@ -383,7 +383,12 @@ function kilo(): CloudVendor {
         const id = args.at(-1);
         if (command === 'result' && id && args.join(' ') === `--pure cloud result --session-id ${kiloId} --message-id ${id}` && results.has(id)) {
           reads.push(id);
-          if (!signedIn) return processResult({ kind: 'exit', exitCode: 1 }, undefined, 'Error: Sign in to Kilo to use hosted sessions\n');
+          if (readingRefusal !== null) {
+            const stderr = readingRefusal === 404
+              ? 'Cloud Agent session or message was not found (HTTP 404): Message not found\n'
+              : 'Error: Sign in to Kilo to use hosted sessions\n';
+            return processResult({ kind: 'exit', exitCode: 1 }, undefined, stderr);
+          }
           const end = results.get(id);
           return processResult({ kind: 'exit', exitCode: end ? 0 : 2 }, bytes({ cloudAgentSessionId: kiloId, messageId: id,
             status: end ? 'completed' : 'running', ...(typeof end === 'object' ? { assistant: { messageId: 'assistant-' + id, text: end.text } } : {}) }));
@@ -391,7 +396,7 @@ function kilo(): CloudVendor {
         throw new Error(`Unexpected Kilo Cloud command ${args.join(' ')}`);
       },
     } },
-    refuseReading(status) { signedIn = status === null; },
+    refuseReading(status) { readingRefusal = status; },
     end(outcome) {
       results.set(messageId(), outcome);
       running?.emit({ streamEventType: 'complete' });

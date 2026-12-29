@@ -34,6 +34,7 @@ type ServerFeaturesSnapshotMock =
       provenance?: 'authenticated' | 'public';
       features: Readonly<{
         capabilities: Readonly<{
+          server: Readonly<{ canonicalServerUrl?: string }>;
           serverIdentity: Readonly<{ serverIdentityId: string }>;
         }>;
         homeConnectionDescriptor?: HomeConnectionDescriptorV1;
@@ -46,7 +47,7 @@ const fetchServerFeaturesSnapshotMock = vi.fn<
   status: 'ready' as const,
   features: {
     capabilities: {
-      ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' },
+      ...CURRENT_HOME_CAPABILITIES, server: {}, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' },
     },
   },
 }));
@@ -317,7 +318,7 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     fetchServerFeaturesSnapshotMock.mockResolvedValue({
       status: 'ready',
       features: {
-        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, server: {}, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
         homeConnectionDescriptor: descriptor,
       },
     });
@@ -450,13 +451,13 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
     fetchServerFeaturesSnapshotMock.mockResolvedValueOnce({
       status: 'ready',
       features: {
-        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, server: {}, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
       },
     }).mockResolvedValueOnce({
       status: 'ready',
       provenance: 'authenticated',
       features: {
-        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, server: {}, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
         homeConnectionDescriptor: descriptor,
       },
     });
@@ -518,13 +519,13 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       status: 'ready',
       provenance: 'public',
       features: {
-        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, server: {}, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
       },
     }).mockResolvedValueOnce({
       status: 'ready',
       provenance: 'public',
       features: {
-        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, server: {}, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
         homeConnectionDescriptor: publicDescriptor,
       },
     });
@@ -576,13 +577,13 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       status: 'ready',
       provenance: 'public',
       features: {
-        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, server: {}, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
       },
     }).mockResolvedValueOnce({
       status: 'ready',
       provenance: 'authenticated',
       features: {
-        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, server: {}, serverIdentity: { serverIdentityId: 'srv_interactive_auth_home' } },
         homeConnectionDescriptor: contradictoryDescriptor,
       },
     });

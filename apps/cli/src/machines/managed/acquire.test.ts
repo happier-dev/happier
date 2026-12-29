@@ -1198,7 +1198,7 @@ esac
                     expect(readSshCommandFailure(terminal.operation.error?.errorCode, terminal.operation.error?.error)).toEqual({
                         code: 'ssh_password_expired',
                         message: formatSshCommandFailure('ssh_password_expired', {
-                            phase: 'ssh.command', exitStatus: 1, stdoutPresent: false, stderrPresent: true,
+                            phase: 'preflight.platform', exitStatus: 1, stdoutPresent: false, stderrPresent: true,
                         }),
                     });
                     expect(JSON.stringify(terminal)).not.toContain('no TTY');

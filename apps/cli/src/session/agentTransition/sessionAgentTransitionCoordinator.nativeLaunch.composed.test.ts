@@ -152,9 +152,11 @@ describe('Agent transition requester identity through target native activation',
         let cutovers = 0;
         let pendingInputs = 0;
         let identityChecks = 0;
+        let admittedActionChecks = 0;
         vi.mocked(axios.post).mockImplementation(async (url, body: unknown, options) => {
             const path = new URL(String(url)).pathname;
             if (path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1('session.agent.transition')) {
+                admittedActionChecks++;
                 return { status: 200, data: { ok: true } };
             }
             if (path === `/v2/sessions/${h.sessionId}/agent-transition/cutover` && body && typeof body === 'object' && 'currentView' in body) {
@@ -337,7 +339,12 @@ describe('Agent transition requester identity through target native activation',
         expect(cutovers, JSON.stringify({ result, targetAdmission })).toBe(1);
         expect(pendingInputs).toBe(1);
         if (isOwner) {
-            expect(identityChecks).toBeGreaterThan(0);
+            if (admittedActor) {
+                expect(admittedActionChecks).toBeGreaterThan(0);
+                expect(identityChecks).toBe(0);
+            } else {
+                expect(identityChecks).toBeGreaterThan(0);
+            }
             expect(result).toMatchObject({ type: 'accepted' });
             expect(launched).toMatchObject({ existingSessionId: h.sessionId,
                 backendTarget: { sourceKind: 'configured', configuredBackendId: 'after' } });

@@ -407,15 +407,15 @@ describe('CLI session pull request binding', () => {
     const http = createPluginHttpFixture({ request: async request => {
       expect(request.method === undefined || request.method === 'GET').toBe(true);
       const path = new URL(request.url).pathname;
-      if (authority === 'comments permission denied' && path === '/repos/acme/widgets/issues/comments') {
+      if (authority === 'comments permission denied' && path === '/repositories/77/issues/comments') {
         return { status: 403, headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(
           JSON.stringify({ message: 'Resource not accessible by personal access token' }),
         ) };
       }
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? { id: 99, login: 'native-user' }
-        : path === '/repos/acme/widgets/issues/comments' ? []
-        : path === '/repos/acme/widgets/issues/42' ? { id: 300, number: 42, title: 'Existing PR', pull_request: {} }
+        : path === '/repositories/77/issues/comments' ? []
+        : path === '/repositories/77/issues/42' ? { id: 300, number: 42, title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] } : undefined;
       if (body === undefined) throw new Error(`Unexpected GitHub read ${path}`);
       return { status: 200, headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(body)) };
