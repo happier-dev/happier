@@ -23,15 +23,7 @@ describe('bundled Inspector canonical UI graph', () => {
         );
         const inspectorArtifacts = inspectorRenderer?.generatedUiArtifactsManifest?.entries ?? [];
 
-        expect(contributions.settings?.filter((entry) => entry.pluginId === INSPECTOR_PLUGIN_ID)).toEqual([
-            expect.objectContaining({
-                definition: expect.objectContaining({
-                    id: 'settings',
-                    target: { kind: 'plugin' },
-                    scope: 'daemon',
-                }),
-            }),
-        ]);
+        expect(contributions.settings?.find((entry) => entry.pluginId === INSPECTOR_PLUGIN_ID)).toBeUndefined();
         expect(contributions.uiViewsV2?.filter((entry) => entry.pluginId === INSPECTOR_PLUGIN_ID)).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 definition: expect.objectContaining({
