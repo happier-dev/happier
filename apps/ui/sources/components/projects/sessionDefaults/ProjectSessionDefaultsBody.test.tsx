@@ -75,6 +75,16 @@ const view = {
 };
 
 describe('Project session defaults', () => {
+    it('offers no Retry for a Project on a Home this App does not know', async () => {
+        const account = await createSecretSettingsTestHarness();
+        onTestFinished(() => account.dispose());
+        const screen = await renderScreen(<ProjectSessionDefaultsBody workspaceRef={{ id: 'checkout', projectKey: 'web',
+            serverId: 'srv_unadopted_project_home', machineId: 'computer', rootPath: '/work/web', createdAtMs: 1 }} />);
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.sessionDefaults.loadFailed')));
+        expect(screen.findByTestId('project-session-defaults.failed-retry')).toBeNull();
+    });
+
     it('shows readable shared defaults while a failed Personal read can be retried', async () => {
         let personalAvailable = false;
         const accountId = 'account-defaults-partial';

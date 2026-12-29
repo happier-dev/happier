@@ -193,8 +193,7 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
               state={{
                 kind: 'failed',
                 reason: t('projects.sessionDefaults.loadFailed'),
-                onRetry: props.onRetry,
-                homeServerIds: [props.serverId],
+                ...(props.status !== 'unavailable' ? { onRetry: props.onRetry, homeServerIds: [props.serverId] } : {}),
               }}
             />
           </ItemGroup>
