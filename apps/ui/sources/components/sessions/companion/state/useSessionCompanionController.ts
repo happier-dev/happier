@@ -15,7 +15,6 @@ import {
     moveSessionCompanionItem,
     normalizeSessionCompanionPreference,
     removeSessionCompanionItem,
-    SESSION_SUMMARY_COMPANION_ITEM,
     sessionCompanionItemKey,
     setSessionCompanionCollapsed,
     setSessionCompanionDensity,
@@ -290,13 +289,10 @@ export function useSessionCompanionController(input: Readonly<{
         preference,
         availability,
         preferenceExists,
-        show: (item?: SessionCompanionItemRefV1) => {
-            const addedItem = item ?? SESSION_SUMMARY_COMPANION_ITEM;
-            return applyMutation(
-                (current) => showSessionCompanion(current, item),
-                { kind: 'added', item: addedItem },
-            );
-        },
+        show: (item?: SessionCompanionItemRefV1) => applyMutation(
+            (current) => showSessionCompanion(current, item),
+            item ? { kind: 'added', item } : undefined,
+        ),
         hide: () => applyMutation(hideSessionCompanion),
         setCollapsed: (collapsed: boolean) => applyMutation((current) => setSessionCompanionCollapsed(current, collapsed)),
         setEdge: (edge: SessionCompanionEdge) => applyMutation((current) => setSessionCompanionEdge(current, edge)),

@@ -21,6 +21,9 @@ vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/r
 // Source graph loading belongs to suite setup, outside the test timeout.
 const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
 const { DeploymentRegistryCredentials } = await import('./DeploymentRegistryCredentials');
+vi.mock('@/components/ui/popover', async importOriginal => (await import('@/dev/testkit/mocks/popover'))
+  .createInlinePopoverModuleMock(importOriginal, { maxHeight: 640, maxWidth: 280, placement: 'bottom' }));
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
 afterEach(() => {
   standardCleanup();
@@ -38,6 +41,51 @@ it('explains the saved secret format in Container registries', async () => {
   try {
     expect(screen.getTextContent()).toContain(t('deploymentRecovery.registrySecretFormat'));
   } finally { await screen.unmount(); }
+});
+
+it('keeps Workers Builds choices and shows a retryable continuation error', async () => {
+  const base = createDeploymentEnvironmentDetailV1();
+  const link = createDeploymentTargetLinkHeaderV1({
+    environmentId: base.environment.id, role: 'runtime', targetKind: 'cloudflare-workers',
+    source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'workers' } },
+    machines: [], members: [],
+  });
+  const detail: DeploymentEnvironmentReadDetailV1 = { ...base, runtimeTargetLink: link,
+    environment: { ...base.environment, runtimeTargetLinkId: link.id },
+    memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  const controller = createDeploymentReadControllerV1({
+    scope: { serverId: detail.environment.serverId, accountId: 'owner', projectSourceId: detail.environment.projectSourceId },
+    transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: detail }),
+      listHistory: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: false, failure: { code: 'not_demanded', retryable: false } }),
+    },
+  });
+  const updateWorkerBuilds = vi.fn<NonNullable<NonNullable<React.ComponentProps<typeof DeploymentEnvironmentSettingsPanel>['editing']>['actions']['updateWorkerBuilds']>>()
+    .mockResolvedValueOnce({ ok: true, workerBuildsOptions: { options: [{ value: 'one', label: 'First Worker' }], nextCursor: 'second' } })
+    .mockRejectedValueOnce(new Error('read unavailable'))
+    .mockResolvedValueOnce({ ok: true, workerBuildsOptions: { options: [{ value: 'two', label: 'Second Worker' }] } });
+  const screen = await renderScreen(<ListPresentationProvider value="page">
+    <DeploymentEnvironmentSettingsPanel detail={detail} controller={controller} definitionDocument={{ document: '', changed: false, change() {} }}
+      lifetime={null} demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
+      editing={{ actions: { updateWorkerBuilds, setController: vi.fn(), updateEnvironment: vi.fn() }, serverId: detail.environment.serverId,
+        review: { pendingId: null, request() {}, open() {} }, onChanged() {} }} />
+  </ListPresentationProvider>);
+  try {
+    const menu = () => screen.findAllByType(DropdownMenu)
+      .find(node => node.props.testID === 'project-deployments.environment.settings.worker-builds')!;
+    await screen.pressByTestIdAsync('project-deployments.environment.settings.worker-builds');
+    await vi.waitFor(() => expect(menu().props.items.map((item: { title: string }) => item.title)).toContain('First Worker'));
+    await screen.pressByTestIdAsync('dropdown-option-more');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('common.error')));
+    expect(screen.getTextContent()).toContain('First Worker');
+    await screen.pressByTestIdAsync('dropdown-option-more');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Second Worker'));
+    expect(screen.getTextContent()).toContain('First Worker');
+    expect(screen.getTextContent()).not.toContain(t('common.error'));
+    expect(updateWorkerBuilds.mock.calls.slice(1).map(([, input]) => input.cursor)).toEqual(['second', 'second']);
+  } finally { await screen.unmount(); controller.retire(); }
 });
 
 it.each([

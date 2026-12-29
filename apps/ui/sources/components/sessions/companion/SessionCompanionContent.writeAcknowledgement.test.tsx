@@ -275,10 +275,14 @@ describe('Companion widget write acknowledgement', () => {
         await screen.pressByTestIdAsync('session-header-companion');
         await vi.waitFor(() => expect(reveal).toHaveBeenCalledOnce());
         expect(companion!.preference).toMatchObject({ visible: true, collapsed: false });
+        const defaults = companion!.preference.items;
+        expect(defaults).toHaveLength(5);
         await act(async () => { readPresentationNotice()!.undo!.run(); });
+        expect(companion!.preference).toMatchObject({ visible: false, items: [] });
         await screen.update(<Probe operation="show_and_open_full" />);
         await screen.pressByTestIdAsync('session-header-companion');
         await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+        expect(companion!.preference.items).toEqual(defaults);
         await screen.pressByTestIdAsync('session-header-companion');
         await flushHookEffects({ cycles: 3 });
         expect(open).toHaveBeenCalledOnce();

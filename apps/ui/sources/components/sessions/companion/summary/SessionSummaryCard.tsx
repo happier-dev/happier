@@ -412,12 +412,7 @@ export const SessionSummaryCard = React.memo(function SessionSummaryCard(props: 
                             permissions={prompts.permissions}
                             userActions={prompts.userActions}
                         />
-                        {ask.moreCount > 0 && props.destinations?.approvals && props.readOnly !== true ? (
-                            <HappierPressable testID={`${testID}-ask-more-waiting`} accessibilityRole="link"
-                                onPress={props.destinations.approvals} style={styles.moreWaiting}>
-                                <Text style={styles.quietLink}>{t('sessionCompanion.ask.moreWaiting', { count: ask.moreCount })}</Text>
-                            </HappierPressable>
-                        ) : ask.moreCount > 0 ? (
+                        {ask.moreCount > 0 ? (
                             <Text testID={`${testID}-ask-more-waiting`} style={[styles.quietLink, styles.moreWaiting]}>
                                 {t('sessionCompanion.ask.moreWaiting', { count: ask.moreCount })}
                             </Text>

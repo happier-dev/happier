@@ -36,3 +36,21 @@ it('says Unavailable rather than inventing records before the check answers', as
   expect(facts.map((fact) => fact.key)).toEqual(['expected', 'answered']);
   expect(facts.some((fact) => fact.tone)).toBe(false);
 });
+
+it.each([
+  [{ A: [], AAAA: null }, ['AAAA']],
+  [{ A: null, AAAA: ['2001:db8::1'] }, ['A ', '2001:db8::1']],
+  [{ A: [], AAAA: [] }, []],
+])('distinguishes unanswered DNS families from successful empty DNS results (%j)', async (answered, fragments) => {
+  const { t } = await import('@/text');
+  const screen = await renderScreen(<DomainDnsComparison mismatch={false} comparison={{ expectedIpv4: '192.0.2.1', answered }} />);
+  try {
+    await act(async () => { expander(screen).props.onExpandedChange(true); });
+    const text = stripFacts(screen).find((fact: { key: string }) => fact.key === 'answered').value;
+    if (fragments.length === 0) expect(text).toBe(t('projects.deployments.editors.domainDnsNoRecords'));
+    else {
+      expect(text).toContain(t('projects.deployments.editors.domainDnsEvidenceUnavailable'));
+      for (const fragment of fragments) expect(text).toContain(fragment);
+    }
+  } finally { await screen.unmount(); }
+});

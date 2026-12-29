@@ -1871,9 +1871,20 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       } }));
       expect(await settle(`${id}.offer.${hostname}`)).not.toBeNull();
       await screen.pressByTestIdAsync(`${id}.offer.${hostname}`);
+      for (const suffix of ['other.example.test', '']) {
+        await act(async () => screen.changeTextByTestId(`${id}.wildcard-suffix`, suffix));
+        expect(screen.findByTestId(`${id}.chosen`)).toBeNull();
+      }
+      const updatedHostname = 'suggested.new.example.test';
+      offerDomainAddress.mockResolvedValueOnce({ status: 'available', audience: 'public',
+        lifetime: 'temporary', choices: [{ hostname: updatedHostname, addressKind: 'wildcardChild' }] });
+      await act(async () => screen.changeTextByTestId(`${id}.wildcard-suffix`, 'new.example.test'));
+      await screen.pressByTestIdAsync(`${id}.offer`);
+      expect(await settle(`${id}.offer.${updatedHostname}`)).not.toBeNull();
+      await screen.pressByTestIdAsync(`${id}.offer.${updatedHostname}`);
       await screen.pressByTestIdAsync(`${id}.save`);
       await vi.waitFor(() => expect(actions.addDomain.mock.calls[0]?.[0]).toMatchObject({ content: {
-        hostname, addressKind: 'wildcardChild', target: { service: 'web', containerPort: 3000 },
+        hostname: updatedHostname, addressKind: 'wildcardChild', target: { service: 'web', containerPort: 3000 },
       } }));
       expect((actions.addDomain.mock.calls[0]?.[0] as { content?: unknown } | undefined)?.content).not.toHaveProperty('wildcardSuffix');
     } finally { await screen.unmount(); controller.retire(); }
@@ -2283,6 +2294,27 @@ describe('Environment → Domains: one Find, then a tunnel Happier can create (r
         content: expect.objectContaining({ ingress: created }),
       })));
     } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('keeps the delayed tunnel results after repeating Find zones', async () => {
+    const { screen, controller, actions } = await findChoices([{ label: 'office', selection: adopted }]);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const first = actions.inspectPlatformTarget.getMockImplementation()!;
+    actions.inspectPlatformTarget.mockImplementation(async (...args) => {
+      if ((args[1] as { zoneId?: string }).zoneId) await pending;
+      const response = await first(...args);
+      return (args[1] as { zoneId?: string }).zoneId
+        ? { ok: true, value: { kind: 'ready', options: [{ label: 'new-office', selection: adopted }] } } as never
+        : response;
+    });
+    try {
+      await vi.waitFor(async () => expect((await tunnelSelect(screen))?.props.selectedId).not.toBeNull());
+      await screen.pressByTestIdAsync(`${id}.ingress.zones.read`);
+      await vi.waitFor(() => expect(actions.inspectPlatformTarget).toHaveBeenCalledTimes(4));
+      await act(async () => { release(); });
+      await vi.waitFor(async () => expect((await tunnelSelect(screen))?.props.items?.map((item: { title: string }) => item.title)).toContain('new-office'));
+    } finally { release(); await screen.unmount(); controller.retire(); }
   });
 
   it('offers no certificate choice for a tunnel Domain (PAGE-ACCEPT R6-D4)', async () => {

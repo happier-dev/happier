@@ -108,7 +108,10 @@ describe('SessionSummaryCard (the Companion hero)', () => {
         const screen = await renderWithSessionTranscriptSource(
             <AppPaneProvider>
                 <SessionSummaryCard
-                    model={model({ needsYou: { request, moreCount: 1 } })}
+                    model={model({ needsYou: { request, moreCount: 1 }, rows: [
+                        { kind: 'approvals', count: 1, destination: 'approvals' },
+                    ] })}
+                    destinations={{ approvals: () => undefined }}
                     density="compact"
                     session={createSessionFixture({ active: true, presence: 'online', serverId: 'home-a' })}
                     serverId="home-a"
@@ -127,6 +130,8 @@ describe('SessionSummaryCard (the Companion hero)', () => {
         expect(screen.findByTestId('session-companion-summary-allow')).toBeNull();
         expect(screen.findByTestId('ask-user-question.option:0:0')?.props.disabled).toBe(false);
         expect(screen.findByTestId('session-companion-summary-ask-more-waiting')).not.toBeNull();
+        expect(screen.findByTestId('session-companion-summary-ask-more-waiting')?.props.onPress).toBeUndefined();
+        expect(screen.findByTestId('session-companion-summary-row-approvals')?.props.onPress).toEqual(expect.any(Function));
         await act(async () => { screen.findByTestId('ask-user-question.option:0:0')?.props.onPress(); });
         await act(async () => { screen.findByTestId('ask-user-question.submit')?.props.onPress(); });
         expect(answerUserAction).toHaveBeenCalledWith({ id: 'question', requestCreatedAt: request.createdAt, answers: { 'Which direction?': ['Keep'] } });

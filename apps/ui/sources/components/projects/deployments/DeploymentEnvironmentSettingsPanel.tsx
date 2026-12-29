@@ -158,6 +158,7 @@ function WorkerBuildsSettings({ environment, link, update, press }: Readonly<{
     }}
     items={cursor ? [...choices, { id: 'more', title: 'More choices', disabled: busy }] : choices}
     emptyLabel={busy ? t('common.loading') : error ?? 'Create a Workers Builds token in Cloudflare, then try again.'}
+    footerNote={choices.length > 0 && error ? { icon: 'warning', text: error } : undefined}
     closeOnSelect={false}
     onSelect={choice => {
       if (choice === 'more') { void load(cursor); return; }

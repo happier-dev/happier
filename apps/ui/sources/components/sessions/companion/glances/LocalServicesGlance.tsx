@@ -14,6 +14,7 @@ import { useLocalServicePresentationFeatures } from '@/components/sessions/local
 import type { FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { SERVICE_STATUS_LABEL_KEYS, ServiceStatusDot } from '@/components/sessions/localServices/ServiceStatusDot';
+import { useLocalServiceActionRunner } from '@/components/sessions/localServices/localServiceActionOutcome';
 import { useServicesOpenInBrowser } from '@/components/sessions/localServices/useServicesOpenInBrowser';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
@@ -343,9 +344,16 @@ function useSessionLocalServicesGlance(input: Readonly<{ sessionId: string; serv
         }
         return { kind: 'ready', rows: resolveLocalServicesGlanceRows(rows), runningCount: selectLocalServiceRunningCount(rows), refreshFailed };
     }, [inventoryRows, inventoryRefreshState, inventoryObserved, feeds.launcherState, localServicesArm, machineId, input.sessionId]);
+    const { run: runBrowserOpen } = useLocalServiceActionRunner();
     const open = React.useCallback((target: LocalServiceLaunchTarget) => {
-        void openInBrowser(target);
-    }, [openInBrowser]);
+        void runBrowserOpen({
+            id: target.id,
+            action: () => openInBrowser(target),
+            failureTitle: target.title,
+            serviceName: target.title,
+            serviceTarget: target,
+        });
+    }, [openInBrowser, runBrowserOpen]);
     const away = machine.reachability === 'unreachable';
     const asOf = away || (state.kind === 'ready' && state.refreshFailed)
         ? feeds.launcherState?.updatedAt ?? feeds.inventoryState.generatedAt

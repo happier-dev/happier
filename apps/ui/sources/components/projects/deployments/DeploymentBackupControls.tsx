@@ -161,7 +161,13 @@ export function useDeploymentBackupOperations(props: Readonly<{
   const deploymentId = props.detail?.runtimeTargetLink?.activeDeploymentId ?? null;
   const run = actions && input ? () => change.press(() => settle('databaseHistoryBackup', async () => {
     const current = props.readCurrentRunInput ? await props.readCurrentRunInput() : input;
-    const capture = await actions.runBackup(current, invocationFor('deployments.backups.run', current.machineId));
+    const capture = await actions.runBackup(current, invocationFor('deployments.backups.run', current.machineId)).catch(error => {
+      const outcome = readDeploymentActionError(error);
+      if (outcome.kind === 'refused' && outcome.code !== 'cancelled' && outcome.failure?.effectAttempted === true) {
+        props.onSettled();
+      }
+      throw error;
+    });
     const missing = capture.missingServices && missingServicesText(capture.missingServices);
     return missing ? joinHappierFacts(t('projects.deployments.databaseHistorySnapshots', { count: capture.manifests.length }), missing)
       : t('projects.deployments.backupCompleted', { count: capture.manifests.length });

@@ -651,10 +651,11 @@ function DomainAddForm(
   const assigned = chosen === 'assigned';
   const [hostname, setHostname] = useInlineAddDraftField(props.draftKey, 'hostname', '');
   const [selectedOffer, setSelectedOffer] = useInlineAddDraftField<DomainAddressChoice | null>(props.draftKey, 'selectedAddressOffer', null);
+  const resetAddress = () => { setHostname(''); setSelectedOffer(null); setCommittedHostname(''); };
   // A name typed for your own domain and a generated one never carry across choices.
   const setChoice = (next: AddressChoice) => {
     if (next === chosen) return;
-    if (generated || next === 'free' || next === 'wildcard') { setHostname(''); setSelectedOffer(null); }
+    if (generated || next === 'free' || next === 'wildcard') resetAddress();
     setChoiceDraft(next);
   };
   const [wildcardSuffix, setWildcardSuffix] = useInlineAddDraftField(props.draftKey, 'wildcardSuffix', '');
@@ -931,7 +932,10 @@ function DomainAddForm(
           {chosen === 'wildcard' ? <FieldItem label={t('projects.deployments.editors.domainWildcardSuffix')}>
             <FieldTextInput testID="project-deployments.environment.domains.add.wildcard-suffix"
               accessibilityLabel={t('projects.deployments.editors.domainWildcardSuffix')} placeholder="preview.example.com"
-              autoCapitalize="none" value={wildcardSuffix} onChangeText={setWildcardSuffix} />
+              autoCapitalize="none" value={wildcardSuffix} onChangeText={next => {
+                if (next.trim() !== suffix) resetAddress();
+                setWildcardSuffix(next);
+              }} />
           </FieldItem> : null}
           {selectedOffer && host === selectedOffer.hostname ? <SurfaceStateCard testID="project-deployments.environment.domains.add.chosen"
             size="line" kind="success" title={host}

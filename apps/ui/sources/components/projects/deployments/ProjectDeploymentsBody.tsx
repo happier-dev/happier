@@ -334,7 +334,15 @@ const ProjectDeploymentsPage = React.memo(
         deploymentService: next.database ?? undefined,
         deploymentDetachTarget: undefined,
         // Another Environment opens on its Overview.
-        ...(sameEnvironment ? {} : { deploymentTab: undefined, deploymentSection: undefined, deploymentServiceEditDraftId: undefined }),
+        ...(sameEnvironment ? {} : {
+          deploymentTab: undefined,
+          deploymentSection: undefined,
+          deploymentServiceEditDraftId: undefined,
+          deploymentPlugin: undefined,
+          deploymentPluginPage: undefined,
+          deploymentPluginPath: undefined,
+          deploymentPluginView: undefined,
+        }),
       });
     }, [routeEnvironmentId, router]);
     const navigateEnvironment = React.useCallback((next: DeploymentEnvironmentDestinationV1) => {

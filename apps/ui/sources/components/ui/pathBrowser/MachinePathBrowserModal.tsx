@@ -49,6 +49,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { joinMachinePath, normalizeAbsolutePath } from '@/utils/path/machinePath';
 import { isAtRoot, splitInputIntoDirectoryAndLeaf } from '@/utils/path/browseSegments';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -177,43 +178,6 @@ const styles = StyleSheet.create((theme) => ({
         ...shadowLevelStyle(theme.colors.shadowLevels[5]),
     },
 }));
-
-function normalizeAbsolutePath(path: string | null | undefined): string | null {
-    const value = path ?? '';
-    if (!value) return null;
-    if (value.startsWith('/')) return value.replace(/\/+$/g, '') || '/';
-    if (/^[A-Za-z]:[\\/]/.test(value)) {
-        return value.replace(/[\\/]+$/g, '') + (/[A-Za-z]:$/.test(value) ? '\\' : '');
-    }
-    return null;
-}
-
-function joinMachinePath(parentDirectoryPath: string, child: string): string {
-    if (!child) return parentDirectoryPath;
-
-    const normalizedAbsolute = normalizeAbsolutePath(child);
-    if (normalizedAbsolute) return normalizedAbsolute;
-
-    const leadingTrimmedChild = child.replace(/^[\\/]+/g, '');
-    const isWindows = /^[A-Za-z]:[\\/]/.test(parentDirectoryPath) || parentDirectoryPath.includes('\\');
-    if (isWindows) {
-        const parentIsDriveRoot = /^[A-Za-z]:[\\/]?$/.test(parentDirectoryPath);
-        if (parentIsDriveRoot) {
-            const root = parentDirectoryPath.endsWith('\\') || parentDirectoryPath.endsWith('/')
-                ? parentDirectoryPath
-                : `${parentDirectoryPath}\\`;
-            return normalizeAbsolutePath(`${root}${leadingTrimmedChild}`) ?? `${root}${leadingTrimmedChild}`;
-        }
-        const base = parentDirectoryPath.replace(/[\\/]+$/g, '');
-        return normalizeAbsolutePath(`${base}\\${leadingTrimmedChild}`) ?? `${base}\\${leadingTrimmedChild}`;
-    }
-
-    if (parentDirectoryPath === '/') {
-        return normalizeAbsolutePath(`/${leadingTrimmedChild}`) ?? `/${leadingTrimmedChild}`;
-    }
-    const base = parentDirectoryPath.replace(/\/+$/g, '');
-    return normalizeAbsolutePath(`${base}/${leadingTrimmedChild}`) ?? `${base}/${leadingTrimmedChild}`;
-}
 
 function buildInitialExpandedPaths(path: string | null): string[] {
     if (!path) return [];

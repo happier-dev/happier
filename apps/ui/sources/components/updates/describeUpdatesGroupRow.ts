@@ -115,10 +115,10 @@ export function describeUpdatesGroupRow(
     const ready = group.items.find((item) => item.state === 'ready');
     if (ready) return { title, status: withSessionNote(namedItemStatus(ready), [ready]), tone: 'info', action: runnableAction(ready) };
 
-    const manualAgents = group.items.filter((item) => item.subject.kind === 'agent-cli' && !item.skipped && isManualUpdateItemAvailable(item));
-    if (manualAgents.length > 0) {
-        const status = manualAgents.length === 1 ? namedItemStatus(manualAgents[0]!)
-            : t('updates.summary.available', { count: manualAgents.length });
+    const manual = group.items.filter((item) => !item.skipped && isManualUpdateItemAvailable(item));
+    if (manual.length > 0) {
+        const status = manual.length === 1 ? namedItemStatus(manual[0]!)
+            : t('updates.summary.available', { count: manual.length });
         return { title, status, tone: 'info', action: null };
     }
 

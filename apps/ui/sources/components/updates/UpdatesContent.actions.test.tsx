@@ -34,6 +34,33 @@ describe('Update all', () => {
         const screen = await renderScreen(<UpdatesContent model={MODEL} presentation="popover" />);
         expect(drawnHeights(screen)).toContain(HAPPIER_PAGE_METRICS.smallControlHeightPx);
     });
+
+    it('names a manual Happier CLI upgrade and only batches the managed Machine', async () => {
+        const { buildThisComputerCliUpdateItem } = await import('@/updates/items/buildMachineUpdateItems');
+        const { buildUpdatesSummary, planUpdateAll } = await import('@/updates/items/buildUpdatesSummary');
+        const { t } = await import('@/text');
+        const groups = [true, false].map(managed => {
+            const machineId = managed ? 'managed' : 'manual';
+            const item = buildThisComputerCliUpdateItem({
+                machineId, title: 'Happier CLI', task: { running: false, step: null, errorMessage: null },
+                facts: { currentVersion: '0.2.10', latestVersion: '0.2.11', managed, updateCommand: managed ? null : 'happier self update' },
+            })!;
+            return { id: machineId, kind: 'machine' as const, machineName: machineId, machineId, online: true, lastSeenAt: null, items: [item] };
+        });
+        const items = groups.flatMap(group => group.items);
+        const screen = await renderScreen(<UpdatesContent model={{ ...MODEL, groups, summary: buildUpdatesSummary(items) }} presentation="popover" />);
+        try {
+            const row = screen.findByTestId('updates.machine.manual');
+            expect(row?.props.accessibilityLabel).toContain('Happier CLI');
+            expect(row?.props.accessibilityLabel).not.toContain(t('updates.settingsSubtitle.upToDate'));
+            expect(screen.findByTestId('updates.machine.manual.action')).toBeNull();
+            expect(screen.findByTestId('updates.machine.managed.action')).not.toBeNull();
+            expect(screen.findByTestId('updates.updateAll')).toBeNull();
+            expect(planUpdateAll(items)).toEqual({
+                total: 1, appItemId: null, machines: [{ machineId: 'managed', itemIds: [items[0]!.id] }],
+            });
+        } finally { await screen.unmount(); }
+    });
 });
 
 describe('a Machine\'s Store items (UPDATES-UNIFY-1113 group.storeItems)', () => {

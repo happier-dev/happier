@@ -277,10 +277,12 @@ export function DeploymentStepLogs(
   const [chosen, setChosen] = React.useState<string | null | undefined>(
     undefined,
   );
-  // With no steps recorded, the first log is the page's content and opens on arrival.
-  const automatic = automaticStepLogRow(rows, props.running, stepless);
-  const openId = chosen === undefined ? (automatic?.id ?? null) : chosen;
-  const open = rows.find((row) => row.id === openId && row.log) ?? null;
+  const failedOnly = filter === 'failed' && hasFailed;
+  const visible = failedOnly ? rows.filter((row) => row.step && isFailedStep(row.step)) : rows;
+  // The chosen log stays selected when it is visible again. While filtered, the toolbar follows a visible step.
+  const selected = chosen === undefined ? undefined : visible.find((row) => row.id === chosen && row.log);
+  const open = chosen === null ? null : selected ?? automaticStepLogRow(visible, props.running && !failedOnly, stepless) ?? null;
+  const openId = open?.id ?? null;
   const openFailed = isFailedStep(open?.step);
   const machineName = facts.placement === 'machine' ? props.machineName : null;
   const logMachineId = machineName !== null && props.readLogs ? open?.log?.machineId : undefined;
@@ -288,10 +290,6 @@ export function DeploymentStepLogs(
   const offlineLogMachine = logMachine?.presenceOnline === false
     ? logMachine.sentenceName ?? (logMachineId ? machineNames[logMachineId] : undefined) ?? machineName
     : null;
-  const visible =
-    filter === 'failed' && hasFailed
-      ? rows.filter((row) => row.step && isFailedStep(row.step))
-      : rows;
   const growing = isGrowingLog(props.running, open);
   const followable = growing && props.followLog !== false;
 
@@ -387,7 +385,7 @@ export function DeploymentStepLogs(
     })),
     execution: Object.fromEntries(visible.flatMap((row) => row.step ? [[row.id, stepExecution(row.step, props.running)]] : [])),
   }), [visible, renderLog, props.running, stepless]);
-  const logLinks = stepless ? NO_ROWS : rows.filter((row) => row.step === null && row.log !== null);
+  const logLinks = stepless ? NO_ROWS : visible.filter((row) => row.step === null && row.log !== null);
   if (!props.readLogs || !rows.some((row) => row.log)) {
     // A receipt that recorded no steps and no log has nothing here: the block is left out (lab d3).
     if (steps.length === 0) return null;
@@ -462,7 +460,7 @@ export function DeploymentStepLogs(
             executionById={checklist.execution}
             expandedIds={open ? [open.id] : NO_IDS}
             onToggleExpanded={(id) => {
-              if (rows.some((row) => row.id === id && row.log)) setChosen(open?.id === id ? null : id);
+              if (visible.some((row) => row.id === id && row.log)) setChosen(open?.id === id ? null : id);
             }}
             footer={logLinks.length > 0 ? (
               <View style={styles.links}>

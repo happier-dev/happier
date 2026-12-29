@@ -308,17 +308,22 @@ export const DeploymentVariablesPanel = React.memo(
       scopeKey: JSON.stringify([props.scope?.serverId, props.scope?.accountId, props.environmentId, 'variables']),
       rows: 'collection', enabled: editable && mode === 'table',
     });
-    const [removalFailure, setRemovalFailure] = React.useState<Readonly<{ rows: readonly VariableRow[]; code: string }> | null>(null);
+    const [editFailure, setEditFailure] = React.useState<Readonly<{
+      operation: 'remove' | 'phase';
+      rows: readonly VariableRow[];
+      code: string;
+    }> | null>(null);
 
     const setPhase = React.useCallback(
       (row: VariableRow, phase: Phase) => {
         if (phase === row.phase) return;
         const phases =
           phase === 'both' ? (['build', 'runtime'] as const) : [phase];
-        editor.putMany(
+        const result = editor.putMany(
           phases.map((p) => ({ ...row.binding, phase: p })),
           row.identities,
         );
+        setEditFailure(result.ok ? null : { operation: 'phase', rows: [row], code: result.error });
       },
       [editor],
     );
@@ -326,7 +331,7 @@ export const DeploymentVariablesPanel = React.memo(
       (targets: readonly VariableRow[]) => {
         // One editor edit preserves its atomic validation and removes both identities of a Both row.
         const result = editor.putMany([], targets.flatMap(row => row.identities));
-        setRemovalFailure(result.ok ? null : { rows: targets, code: result.error });
+        setEditFailure(result.ok ? null : { operation: 'remove', rows: targets, code: result.error });
       },
       [editor],
     );
@@ -841,10 +846,11 @@ export const DeploymentVariablesPanel = React.memo(
             </VariableRowMenuContext.Provider>
           </CoreCollectionScope>
         )}
-        {removalFailure?.rows.map(row => <SurfaceStateCard key={row.key}
-          testID={`project-deployments.environment.variable.${row.name}.remove.failed`}
-          kind="warning" size="line" title={`${row.name} · ${t('common.remove')}`}
-          reason={t('projects.deployments.nothingChanged')} diagnosticCode={removalFailure.code} />)}
+        {editFailure?.rows.map(row => <SurfaceStateCard key={row.key}
+          testID={`project-deployments.environment.variable.${row.name}.${editFailure.operation}.failed`}
+          kind="warning" size="line"
+          title={`${row.name} · ${t(editFailure.operation === 'remove' ? 'common.remove' : 'projects.deployments.columnUsedAt')}`}
+          reason={t('projects.deployments.nothingChanged')} diagnosticCode={editFailure.code} />)}
         {/* Once the draft holds the new revision, Save is the only step left. */}
         {mode === 'table' && !(revisionRefused && variableOnlyRepair && draft.dirty && stale.length === 0) ? <DeploymentSecretBindingsNotice
           serverId={props.scope?.serverId ?? props.controlTarget?.serverId ?? null}

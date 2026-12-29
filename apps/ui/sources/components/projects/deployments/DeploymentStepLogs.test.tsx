@@ -112,6 +112,49 @@ it('a failed step opens its log on the line that says what stopped it and tells 
   }
 });
 
+it.each([true, false])('keeps the toolbar on the visible failed step (log available: %s)', async failureHasLog => {
+  const serverId = await homes.addHome({ name: 'Steps filter', serverUrl: 'https://steps-filter.test',
+    accountId: 'alice', serverIdentityId: `srv_${'c'.repeat(32)}`, currentAccount: true });
+  const receipt = createDeploymentReceiptDetailV1();
+  const steps = [{ id: 'build', label: 'Build', state: 'succeeded' as const },
+    { id: 'health', label: 'Health', state: 'failed' as const }];
+  const facts = { ...projectDeploymentReceiptFactsV1(receipt), logs: [], steps: steps.map(step => ({
+    ...step, logs: [], stageLogs: step.state === 'failed' && !failureHasLog ? [] : [{
+      ref: step.id, range: { start: 0, end: null }, reference: {
+        kind: 'build' as const, ref: step.id, environmentId: receipt.deployment.environmentId,
+        deploymentId: receipt.deployment.id, targetLinkId: receipt.deployment.targetLinkId,
+      },
+    }],
+  })) };
+  const readLogs: NonNullable<React.ComponentProps<typeof DeploymentStepLogs>['readLogs']> = async input => ({
+    ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+      sourceRevision: 'filter', text: input.ref === 'build' ? 'Successful build output' : 'Health check refused',
+      truncated: false, nextCursor: null,
+    } },
+  });
+  const screen = await renderScreen(<DeploymentStepLogs testID="filter-steps" title="Deploy"
+    machineName="—" machineNames={{}} machineId={undefined} steps={steps} facts={facts}
+    running={false} serverId={serverId} readLogs={readLogs} fileStem="deploy" />);
+  try {
+    const lines = () => screen.findByType(NativeLogLines)?.props.lines.map((line: { plainText: string }) => line.plainText);
+    await screen.pressByTestIdAsync('project-deployments.receipt.step-row-build-details-toggle');
+    await vi.waitFor(() => expect(lines()).toEqual(['Successful build output']));
+    await screen.pressByTestIdAsync('filter-steps.filter:failed');
+    expect(screen.findByTestId('project-deployments.receipt.step-row-build')).toBeNull();
+    const { NativeLogToolbar } = await import('@/components/machines/services/NativeLogToolbar');
+    const toolbar = () => screen.findByType(NativeLogToolbar).props;
+    if (failureHasLog) {
+      await vi.waitFor(() => expect(lines()).toEqual(['Health check refused']));
+    } else {
+      expect(screen.findAllByType(NativeLogLines)).toHaveLength(0);
+    }
+    expect(toolbar().copyDisabled).toBe(!failureHasLog);
+    expect(toolbar().saveDisabled).toBe(!failureHasLog);
+    await screen.pressByTestIdAsync('filter-steps.filter:all');
+    await vi.waitFor(() => expect(lines()).toEqual(['Successful build output']));
+  } finally { await screen.unmount(); await homes.reset(); }
+});
+
 it('the settled band says a repeated error once, however often the service restarted', async () => {
   const repeated = 'Error: superuser password is not specified';
   const lines = [repeated, 'restarting', repeated, 'restarting', 'Error: gave up', repeated].map((text, index) => ({

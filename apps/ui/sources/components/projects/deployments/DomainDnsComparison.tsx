@@ -33,8 +33,8 @@ export function DomainDnsComparisonFacts(props: DomainDnsComparisonInput) {
     const answered = comparison?.answered;
     // A family the resolver did not answer is unread (null); an answered family with no records is said as such.
     const records = !answered || (answered.A === null && answered.AAAA === null) ? unavailable : [
-      answered.A && answered.A.length > 0 ? `A ${answered.A.join(', ')}` : null,
-      answered.AAAA && answered.AAAA.length > 0 ? `AAAA ${answered.AAAA.join(', ')}` : null,
+      answered.A === null ? `A ${unavailable}` : answered.A.length > 0 ? `A ${answered.A.join(', ')}` : null,
+      answered.AAAA === null ? `AAAA ${unavailable}` : answered.AAAA.length > 0 ? `AAAA ${answered.AAAA.join(', ')}` : null,
     ].filter((part): part is string => part !== null).join(' · ') || t('projects.deployments.editors.domainDnsNoRecords');
     return [
       { key: 'expected', testID: 'deployment-domain-dns-comparison.expected', label: t('projects.deployments.editors.domainDnsExpected'),

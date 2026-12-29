@@ -103,6 +103,47 @@ it.each(['allowed', 'managed'] as const)('removes selected variables through the
   }
 });
 
+it('shows a phase collision without replacing either value and allows a retry', async () => {
+  const serverId = await homes.addHome({ name: 'Variable phases', serverUrl: 'https://variable-phases.test',
+    serverIdentityId: `srv_${'f'.repeat(32)}`, accountId: 'owner', currentAccount: true });
+  const base = createDeploymentEnvironmentDetailV1();
+  const bindings = (['build', 'runtime'] as const).map(phase => ({ purpose: 'variable' as const, name: 'MODE', phase,
+    source: { kind: 'value' as const, value: phase } }));
+  const detail = { ...base, environment: { ...base.environment, serverId }, content: { ...base.content, bindings } };
+  const lifetime = { scope: { serverId, accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  let draft!: ReturnType<typeof useEnvironmentSecretBindingsDraft>;
+  function Page() {
+    draft = useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id, lifetime,
+      snapshot: { status: 'ready', value: detail, failure: null }, setBindings: null });
+    return <DeploymentVariablesPanel draft={draft} phone={false} environmentName={() => null} sealedOn={null}
+      review={{ pendingId: null, request() {}, open() {} }} environmentId={detail.environment.id}
+      scope={lifetime.scope} lifetime={lifetime} />;
+  }
+  const screen = await renderScreen(<ListPresentationProvider value="page"><Page /></ListPresentationProvider>);
+  const id = 'project-deployments.environment.variable.MODE.phase';
+  const { t } = await import('@/text');
+  const tryBoth = async () => {
+    const build = screen.findAllHostsByTestId(id).find(node => node.props.accessibilityLabel.endsWith(t('projects.deployments.phaseBuild')))!;
+    await act(async () => { build.props.onPress(); });
+    await vi.waitFor(() => expect(screen.findByTestId(`${id}.both`)).not.toBeNull());
+    await screen.pressByTestIdAsync(`${id}.both`);
+    await vi.waitFor(() => expect(screen.findByTestId(`${id}.both`)).toBeNull());
+  };
+  try {
+    await measureMountedCollections(screen);
+    await tryBoth();
+    expect(draft.editor.rows.map(row => row.binding)).toEqual(bindings);
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const card = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === `${id}.failed`);
+    await vi.waitFor(() => expect(card()?.props.diagnosticCode).toBe('duplicate_identity'));
+    await act(async () => { draft.editor.putMany([], [environmentSecretBindingIdentityV1(bindings[1]!)]); });
+    await tryBoth();
+    await vi.waitFor(() => expect(draft.editor.rows.map(({ binding }) => ({ phase: binding.phase, source: binding.source })))
+      .toEqual(bindings.map(({ phase }) => ({ phase, source: bindings[0]!.source }))));
+    expect(card()).toBeUndefined();
+  } finally { await screen.unmount(); }
+});
+
 it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choice: 'keepTheirs' },
   { settlement: 'storage conflict', choice: 'useOurs' }, { settlement: 'custody refused', choice: 'useOurs' }] as const)('reads masked provider metadata and saves $choice with $settlement visible through the public Variables owner', async ({ settlement, choice }) => {
   const serverId = await homes.addHome({ name: 'App Home', serverUrl: `https://variables-${settlement.replace(' ', '-')}-${choice.toLowerCase()}.test`,

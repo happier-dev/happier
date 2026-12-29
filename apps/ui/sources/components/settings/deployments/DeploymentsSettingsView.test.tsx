@@ -11,6 +11,7 @@ const runnerMountSpy = vi.fn();
 const push = vi.fn();
 let currentBinding: { scope: { serverId: string; accountId: string }; isCurrent: () => boolean } | null = null;
 let addressedHome: string | undefined;
+let resolveActualBinding = false;
 
 vi.mock('@/components/appShell/workspace/destinationRoute', () => ({
     useIsFocused: () => true,
@@ -22,9 +23,12 @@ vi.mock('@/sync/store/hooks', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/sync/store/hooks')>();
     return { ...actual, useAccountSettingsScope: () => ({ serverId: 'srv-1', accountId: 'acc-1' }) };
 });
-vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
-    useServerCredentialAccountScopeBinding: () => ({ binding: currentBinding }),
-}));
+vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/domains/scope/useServerCredentialAccountScopes')>();
+    return { ...actual, useServerCredentialAccountScopeBinding: (serverId: string | null) => resolveActualBinding
+        ? actual.useServerCredentialAccountScopeBinding(serverId)
+        : { binding: currentBinding, resolution: { kind: currentBinding ? 'bound' : 'resolving' } } };
+});
 vi.mock('@/components/approvals/useMountedActionExecution', () => ({
     useMountedActionExecution: () => ({
         ready: Boolean(currentBinding),
@@ -65,6 +69,7 @@ describe('DeploymentsSettingsView', () => {
         push.mockReset();
         currentBinding = null;
         addressedHome = undefined;
+        resolveActualBinding = false;
     });
 
     it('mounts DeploySuggestionRunnerSetting once when scope binding resolves (no unbound-to-bound remount)', async () => {
@@ -74,6 +79,21 @@ describe('DeploymentsSettingsView', () => {
         currentBinding = { scope: { serverId: 'srv-1', accountId: 'acc-1' }, isCurrent: () => true };
         await screen.update(<DeploymentsSettingsView />);
         expect(runnerMountSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('settles a removed Home as unavailable without reading defaults', async () => {
+        const requested: string[] = [];
+        const homes = await serveActionHomes({
+            homes: [{ key: 'active', serverUrl: 'https://defaults-missing-home.example', accountId: 'acc-1', currentAccount: true }],
+            route: request => { requested.push(request.path); return undefined; },
+        });
+        addressedHome = 'removed-deployments-home';
+        resolveActualBinding = true;
+        const screen = await renderScreen(<DeploymentsSettingsView />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('settings-deployments-unknown-home')).not.toBeNull());
+            expect(requested).not.toContain('/v2/account/settings');
+        } finally { await screen.unmount(); await homes.dispose(); }
     });
 
     it('links the Account-wide places deployments use: Connected Accounts, Saved Secrets, app catalogs, backup storage and notification channels', async () => {

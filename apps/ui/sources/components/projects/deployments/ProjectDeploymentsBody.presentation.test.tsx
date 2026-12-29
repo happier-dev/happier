@@ -90,6 +90,49 @@ describe('Environment detail in a split pane', () => {
         }
     });
 
+    it('clears Workbench routing on a different Environment and keeps it on reselection', async () => {
+        const first = createDeploymentEnvironmentDetailV1();
+        const second = createDeploymentEnvironmentDetailV1({ environment: { ...first.environment, id: 'environment-production' } });
+        const items = [first, second].map((detail, index) => ({ environment: detail.environment, title: index ? 'Production' : 'Staging' }));
+        const scope = { serverId: 'home', accountId: 'account-owner', projectSourceId: 'source-app' };
+        const controller = createDeploymentReadControllerV1({ scope, transport: {
+            listEnvironments: async () => ({ ok: true, value: { items, nextCursor: null } }),
+            readEnvironment: async (_scope, id) => ({ ok: true, value: id === first.environment.id ? first : second }),
+            readReceipt: async () => ({ ok: false, failure: { code: 'not_demanded', retryable: false } }),
+            listHistory: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        } });
+        const plugin = { deploymentPlugin: 'app.plugin', deploymentPluginPage: 'jobs',
+            deploymentPluginPath: '/recent', deploymentPluginView: 'detail' };
+        let currentParams: Record<string, string | undefined> = {};
+        function RoutedPage() {
+            const [params, setParams] = React.useState<Record<string, string | undefined>>({
+                deploymentEnvironment: first.environment.id, ...plugin,
+            });
+            React.useLayoutEffect(() => { currentParams = params; }, [params]);
+            const navigation = React.useMemo(() => ({ push() {}, replace() {}, back() {},
+                setParams: (patch: Record<string, string | undefined>) => setParams(current => ({ ...current, ...patch })),
+            }), []);
+            return <AccountNoticeInvestigationBoundary>
+                <AppShellColumnContext.Provider value={{ present: true, columnVisible: false }}>
+                    <DestinationInstanceContext.Provider value={{ tabId: 'pane-a', ref: { kind: 'route', params } as never,
+                        pathname: '/deployments/source-app', focused: true, visible: true, isFocused: () => true, navigation }}>
+                        <Page controller={controller} />
+                    </DestinationInstanceContext.Provider>
+                </AppShellColumnContext.Provider>
+            </AccountNoticeInvestigationBoundary>;
+        }
+        const screen = await renderScreen(<RoutedPage />);
+        try {
+            const row = (id: string) => `project-deployments.rail.row.${id}`;
+            await vi.waitFor(() => expect(screen.findByTestId(row(second.environment.id))).not.toBeNull());
+            await screen.pressByTestIdAsync(row(first.environment.id));
+            expect(currentParams).toMatchObject({ deploymentEnvironment: first.environment.id, ...plugin });
+            await screen.pressByTestIdAsync(row(second.environment.id));
+            expect(currentParams.deploymentEnvironment).toBe(second.environment.id);
+            for (const key of Object.keys(plugin)) expect(currentParams[key], key).toBeUndefined();
+        } finally { await screen.unmount(); controller.retire(); }
+    });
+
     it('shows the Project Environments when its Services route replaces an open Environment', async () => {
         const detail = createDeploymentEnvironmentDetailV1();
         const receipt = createDeploymentReceiptDetailV1();

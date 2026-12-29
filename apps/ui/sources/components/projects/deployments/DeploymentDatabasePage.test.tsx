@@ -131,6 +131,7 @@ afterEach(async () => {
 const shown = { mounted: true, visible: true, focused: true };
 const noReview = { pendingId: null, request: () => {}, open: () => {} };
 const page = 'project-deployments.database';
+const previousBackupCompletedAt = Date.parse('2026-11-06T09:30:00Z');
 let homeCount = 0;
 const snapshotId = 'c'.repeat(64);
 
@@ -164,6 +165,7 @@ type Answers = Readonly<{
   backupSchedulesUnavailable?: boolean;
   backupConfigRevision?: () => number;
   backupRunBusy?: boolean;
+  backupRunFailure?: 'backup_source_not_running' | 'approval_canceled';
   /** The computer's running backup, held open; it answers whether its own Stop ended it. */
   backupRunning?: (requestId: string) => Promise<'cancelled' | null>;
   restoreSafetyCopy?: () => boolean;
@@ -201,6 +203,7 @@ async function answerConnectDestination(account: Awaited<ReturnType<typeof captu
 async function renderDatabase(
   input: Readonly<{
     answers?: Answers;
+    backupSurface?: 'settings';
     workbenchDiscoveryRefused?: boolean | (() => 'deployment_content_unavailable' | 'plugin_service_unavailable' | null);
     deferWorkbenchDiscovery?: Promise<void>;
     redactedEnvironment?: boolean;
@@ -223,6 +226,7 @@ async function renderDatabase(
     database?: string;
     retainedBackup?: boolean;
     noBackup?: boolean;
+    backupForAnotherService?: boolean;
     /** The Environment's Compose file is stored in Happier (shareable from Settings), not in its repository. */
     storedDefinition?: boolean;
     databaseOnly?: boolean;
@@ -361,7 +365,7 @@ async function renderDatabase(
       {
         kind: 'dump' as const,
         sourceId: 'database',
-        service: 'postgres',
+        service: input.backupForAnotherService ? 'another-postgres' : 'postgres',
         consistency: 'logical' as const,
       },
       ...(input.keepLastWithVolume ? [{ kind: 'volume' as const, sourceId: 'postgres-data', service: 'postgres', volume: 'postgres-data', consistency: 'stopDuringCopy' as const }] : []),
@@ -651,6 +655,10 @@ async function renderDatabase(
     }], nextCursor: null });
     homes.answer(serverId, 'POST /v3/automations/query', { body: response });
   }
+  const previousBackup = { operationId: 'previous-backup', completedAt: previousBackupCompletedAt,
+    configRevision: 1, snapshotIds: ['e'.repeat(64)] };
+  const failedRunHistory = { kind: 'history', environmentId, configRevision: 1, lastSuccessfulBackup: previousBackup,
+    history: { entries: [{ ...previousBackup, action: 'backup', state: 'succeeded', startedAt: previousBackupCompletedAt - 60_000 }] } };
   for (const actionId of [
     'deployments.backups.history',
     'deployments.backups.run',
@@ -662,7 +670,9 @@ async function renderDatabase(
       installationId: 'installation-a',
       actionId,
       tokenEpoch: 0,
-      failure: result => result === 'effect_in_progress' || result === 'repository_password_incorrect' || result === 'stale_input' || result === 'cancelled' ? {
+      failure: result => result === 'backup_source_not_running' || result === 'approval_canceled'
+        ? { errorCode: result, error: result, effectAttempted: result === 'backup_source_not_running' }
+        : result === 'effect_in_progress' || result === 'repository_password_incorrect' || result === 'stale_input' || result === 'cancelled' ? {
         errorCode: result, error: result,
         details: projectDeploymentFailureRecoveryV1(input.answers?.backupRunBusy && actionId === 'deployments.backups.run'
           ? { blockingOperationKind: 'deployments.backups.restore' } : {}, result),
@@ -672,6 +682,7 @@ async function renderDatabase(
         effects.push({ actionId, input: parsedOperand });
         if (actionId === 'deployments.backups.history' && input.answers?.backupHistoryUnavailable) return 'repository_password_incorrect';
         if (actionId === 'deployments.backups.run') {
+          if (input.answers?.backupRunFailure) return input.answers.backupRunFailure;
           if (input.answers?.backupRunBusy) return 'effect_in_progress';
           if (await input.answers?.backupRunning?.(context.requestId!)) return 'cancelled';
           if (input.answers?.backupConfigRevision && parsedOperand.configRevision !== input.answers.backupConfigRevision()) return 'stale_input';
@@ -708,6 +719,14 @@ async function renderDatabase(
                   ),
                 ],
               }
+            : input.answers?.backupRunFailure
+            ? effects.some((effect) => effect.actionId === 'deployments.backups.run') && input.answers.backupRunFailure !== 'approval_canceled'
+              ? { ...failedRunHistory, history: { entries: [
+                { operationId: 'failed-backup', action: 'backup', state: 'failed',
+                  startedAt: Date.parse('2026-11-07T10:00:00Z'), completedAt: Date.parse('2026-11-07T10:01:00Z'),
+                  configRevision: 1, snapshotIds: [], code: input.answers.backupRunFailure, step: 'dump' },
+                ...failedRunHistory.history.entries,
+              ] } } : failedRunHistory
             : (effects.some((effect) => effect.actionId === 'deployments.backups.run') ? {
                 kind: 'history', environmentId, configRevision: 1,
                 lastSuccessfulBackup: { operationId: 'manual-backup', completedAt: Date.parse('2026-11-07T10:01:00Z'),
@@ -981,6 +1000,8 @@ async function renderDatabase(
     }, input.deferConnectConsumer);
   }
   const readRetainedReceipt = vi.fn(async () => ({ ok: true as const, value: receipt }));
+  const settingsDetail: DeploymentEnvironmentReadDetailV1 = { ...detail,
+    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail), builtInUrls: null, memberVersions: {}, secretRevisions: [] };
   const projectOwner = input.redactedEnvironment ? (await import('./useDeploymentProject'))
     .readDeploymentProjectOwner(account.accountLifetime, detail.environment.projectSourceId) : null;
   const controller = projectOwner?.controller ?? createDeploymentReadControllerV1({
@@ -999,7 +1020,7 @@ async function renderDatabase(
         if (publicReadTransport && ((id !== environmentId && input.moveDestination) || (id === environmentId && input.countEnvironmentAcquisitions))) {
           return publicReadTransport.readEnvironment(scope, id, options);
         }
-        return { ok: true, value: detail };
+        return { ok: true, value: input.backupSurface === 'settings' ? settingsDetail : detail };
       },
       listHistory: async () => ({
         ok: true,
@@ -1030,6 +1051,9 @@ async function renderDatabase(
     warmLease.release();
   }
   const ProjectDeploymentsView = input.linkWorkflow ? (await import('./ProjectDeploymentsBody')).ProjectDeploymentsView : null;
+  const Settings = input.backupSurface === 'settings'
+    ? (await import('./DeploymentEnvironmentSettingsPanel')).DeploymentEnvironmentSettingsPanel : null;
+  const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
   const reviewedWorkflowAudiences: unknown[] = [];
   if (input.linkWorkflow) {
     const { ProjectSourcesReadOutputV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
@@ -1055,7 +1079,12 @@ async function renderDatabase(
       phase: 'current', interactionEnabled: true, machineId, serverId, platform: 'web', accountLifetime: account.accountLifetime,
       reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} }}>
       {ProjectDeploymentsView ? <ProjectDeploymentsView controller={controller} sourceId={detail.environment.projectSourceId}
-        demand={shown} lifetime={account.accountLifetime} serverId={serverId} accountId={account.accountId} /> : <DeploymentDatabasePage
+        demand={shown} lifetime={account.accountLifetime} serverId={serverId} accountId={account.accountId} />
+        : Settings ? <ListPresentationProvider value="page">
+          <Settings controller={controller} detail={settingsDetail} demand={shown} lifetime={account.accountLifetime}
+            review={noReview} definitionDocument={{ document: '', changed: false, change() {} }}
+            machineName={id => id} environmentTitle={() => null} />
+        </ListPresentationProvider> : <DeploymentDatabasePage
         controller={controller}
         environmentId={environmentId}
         database={input.database ?? (input.managed ? 'managed-database' : 'postgres')}
@@ -1776,6 +1805,18 @@ describe('Environment → Database → Move', () => {
       expect(routerMock.spies.push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({
         deploymentEnvironment: view.environmentId, deploymentTab: 'settings', deploymentSection: 'backups' }) }));
       expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(false);
+    } finally { await view.dispose(); }
+  });
+
+  it('asks for this service’s dump before choosing a Move destination', async () => {
+    const view = await renderDatabase({ backupForAnotherService: true, storedDefinition: true, moveDestination: true });
+    try {
+      expect(await view.settle(`${page}.menu.trigger`)).not.toBeNull();
+      await chooseMoveFromHeaderMenu(view);
+      expect(view.screen.findByTestId('project-deployments.move.destination:database-dedicated')).toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.move.source.setUpBackups');
+      expect(routerMock.spies.push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({
+        deploymentEnvironment: view.environmentId, deploymentTab: 'settings', deploymentSection: 'backups' }) }));
     } finally { await view.dispose(); }
   });
 
@@ -2736,6 +2777,32 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(await view.settle('project-deployments.database')).not.toBeNull();
       expect(view.screen.getTextContent()).toContain('MySQL');
       expect(view.screen.getTextContent()).toContain('3306');
+    } finally { await view.dispose(); }
+  });
+
+  it.each([
+    { surface: 'database', backupRunFailure: 'backup_source_not_running' },
+    { surface: 'settings', backupRunFailure: 'backup_source_not_running' },
+    { surface: 'database', backupRunFailure: 'approval_canceled' },
+  ] as const)('settles $surface backup history after $backupRunFailure', async ({ surface, backupRunFailure }) => {
+    const settings = surface === 'settings';
+    const prefix = settings ? 'project-deployments.environment.settings.backups' : page;
+    const view = await renderDatabase({ answers: { backupRunFailure }, ...(settings ? { backupSurface: 'settings' } : {}) });
+    const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
+    const { Item } = await import('@/components/ui/lists/Item');
+    const lastBackup = () => settings
+      ? view.screen.findAllByType(Item).find(node => node.props.testID === `${prefix}.status`)?.props.detail
+      : view.screen.findAllByProps({ testID: `${prefix}.facts.strip` })[0]?.props.facts
+        .find((fact: { key: string }) => fact.key === 'lastBackup')?.value;
+    try {
+      expect(await view.settle(`${prefix}.history.previous-backup`)).not.toBeNull();
+      expect(lastBackup()).toBe(formatAsOfTime(previousBackupCompletedAt));
+      await view.screen.pressByTestIdAsync(settings ? `${prefix}.operations.run` : `${prefix}.run`);
+      const failed = backupRunFailure === 'backup_source_not_running';
+      if (failed) expect(await view.settle(`${prefix}.history.failed-backup`)).not.toBeNull();
+      else await vi.waitFor(() => expect(view.effects.filter(effect => effect.actionId === 'deployments.backups.run')).toHaveLength(1));
+      expect(lastBackup()).toBe(formatAsOfTime(previousBackupCompletedAt));
+      expect(view.effects.filter(effect => effect.actionId === 'deployments.backups.history')).toHaveLength(failed ? 2 : 1);
     } finally { await view.dispose(); }
   });
 
