@@ -3010,6 +3010,141 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it.each(['after readout', 'while waiting'] as const)('admits Session sends from one request %s', async order => {
+    const { openHostedVoiceCall, settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { DELIVERY_MUTE_HTTP_PATHS_V1 } = await import('@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1');
+    const { voiceHooks } = await import('@/voice/context/voiceHooks');
+    const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
+    const { getActionSpec, SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+    const { serverId, serverUrl } = getActiveServerSnapshot();
+    const heldReply = createDeferred<void>();
+    const requests: unknown[] = [];
+    const scope = { serverUrl, serverIdentityId: 'srv_realtime_send', accountId: 'openai-composed-account',
+      machineId: OPENAI_CREDENTIAL_MACHINE_ID, tokenEpoch: 0 };
+    const describeSend = await createExternalActionAccountHttpBoundary({ ...scope, actionId: 'action.spec.get',
+      execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
+        { surface: 'ui', includeOutputSchema: true }) }) });
+    const send = await createExternalActionAccountHttpBoundary({ ...scope, actionId: 'session.message.send',
+      async execute(input, { requestId }) {
+        const message = SessionSendMessageInputSchema.parse(input);
+        requests.push(message);
+        const localId = message.localId ?? requestId;
+        if (order === 'after readout') return { status: 'accepted', localId };
+        await heldReply.promise;
+        const sessionId = message.sessionId;
+        return { status: 'replied', localId, outcome: { kind: 'answer',
+          text: sessionId === 'willow-plan' ? 'Build passed' : 'Tests passed',
+          messageRef: { kind: 'session', session: { serverId, sessionId }, messageId: `${sessionId}-answer` } } };
+      },
+    });
+    const machine = { ...send.machine, operationProtocolCapabilitiesRevision: 1,
+      operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } } };
+    for (const [id, title] of [['cedar-plan', 'Cedar Plan'], ['willow-plan', 'Willow Plan']] as const) {
+      const metadata = { path: '/tmp/project', host: 'happier.test', machineId: machine.id,
+        summary: { text: title, updatedAt: 1 } };
+      sessionHttp.replaceSession(id, createPlainSessionCurrentProjectionRecordFixture({
+        id, active: true, activeAt: Date.now(), metadata,
+      }));
+      storage.getState().applySessions([createSessionFixture({ id, serverId, active: true, presence: 'online',
+        encryptionMode: 'plain', metadata })]);
+    }
+    voiceRequest.mockImplementation(async (path, init) => {
+      if (path === '/v1/features' || path === '/v1/features/authenticated') {
+        return Response.json(createRootLayoutFeaturesResponse({ features: { voice: { enabled: true, happierVoice: { enabled: true } } } }));
+      }
+      if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-test-token',
+        leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
+        endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
+      if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+      if (path === DELIVERY_MUTE_HTTP_PATHS_V1.account) return Response.json({ scopes: [] });
+      if (path === '/v1/machines') return Response.json([machine]);
+      if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? machine : null);
+      const url = new URL(path, serverUrl);
+      return await send.handle(url, init) ?? await describeSend.handle(url, init);
+    });
+    const call = await openHostedVoiceCall(environment);
+    const previousTarget = useVoiceTargetStore.getState().primaryActionSessionAddress;
+    try {
+      const { settings } = storage.getState();
+      storage.setState({ settings: { ...settings, voice: { ...settings.voice,
+        spokenReplies: 'always', privacy: { ...settings.voice.privacy, shareSessionSummary: true, shareRecentMessages: true } } } });
+      const wait = order === 'while waiting';
+      const replyRequests = call.replyRequests();
+      const words = wait
+        ? 'Ask Willow Plan for the build status and Cedar Plan for the test status.'
+        : 'Tell Cedar Plan to check the build and Willow Plan to check the tests.';
+      call.emit({ type: 'input_audio_buffer.speech_started', item_id: 'person_audio' });
+      call.emit({ type: 'input_audio_buffer.committed', item_id: 'person_audio' });
+      call.emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'person_audio', transcript: words });
+      call.emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'person_audio' });
+      await vi.waitFor(() => expect(call.replyRequests()).toBe(replyRequests + 1));
+      const first = { sessionTitle: wait ? 'Willow Plan' : 'Cedar Plan', message: wait ? 'What is the build status?' : 'Check the build', ...(wait ? { reply: 'wait' } : {}) };
+      const second = { sessionTitle: wait ? 'Cedar Plan' : 'Willow Plan', message: wait ? 'What is the test status?' : 'Check the tests', ...(wait ? { reply: 'wait' } : {}) };
+      const tool = (id: string, input: typeof first) => ({
+        type: 'function_call', id: id + '_item', call_id: id, name: 'sendSessionMessage', arguments: JSON.stringify(input),
+      });
+      const finish = (id: string, tools: readonly ReturnType<typeof tool>[]) => {
+        for (const [output_index, item] of tools.entries()) {
+          call.emit({ ...item, type: 'response.function_call_arguments.done', response_id: id, item_id: item.id, output_index });
+        }
+        call.endReply(id, tools);
+      };
+      const result = (id: string) => {
+        const output = call.sent().find(event => event.item?.call_id === id)?.item.output;
+        return output === undefined ? undefined : JSON.parse(output);
+      };
+      call.beginReply('person_turn');
+      finish('person_turn', wait ? [tool('first', first), tool('second', second)] : [tool('first', first)]);
+      if (wait) {
+        await vi.waitFor(() => expect(call.forcedWords()).toContainEqual(expect.stringContaining('Willow Plan')));
+        await call.playForcedWords();
+        await vi.waitFor(() => expect(requests).toEqual([
+          expect.objectContaining({ sessionId: 'willow-plan', message: first.message, reply: 'wait' }),
+          expect.objectContaining({ sessionId: 'cedar-plan', message: second.message, reply: 'wait' }),
+        ]));
+        heldReply.resolve();
+        await vi.waitFor(() => {
+          expect(JSON.stringify(result('first'))).toContain('Build passed');
+          expect(JSON.stringify(result('second'))).toContain('Tests passed');
+        });
+        return;
+      }
+      await vi.waitFor(() => expect(call.forcedWords()).toEqual(['Sent to Cedar Plan']));
+      // Sync reports the first Agent's answer before the app finishes speaking its receipt.
+      const address = { serverId, sessionId: 'cedar-plan' };
+      useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
+      await voiceHooks.onReady(address, [{ kind: 'agent-text', id: 'cedar-answer', localId: null,
+        text: 'The build is clean.', createdAt: Date.now() }]);
+      expect(call.replyRequests()).toBe(replyRequests + 1);
+      await call.playForcedWords();
+      await vi.waitFor(() => expect(call.replyRequests()).toBe(replyRequests + 2));
+      call.beginReply('continued_turn');
+      finish('continued_turn', [tool('second', second)]);
+      await vi.waitFor(() => expect(result('second'), JSON.stringify(result('second')))
+        .toMatchObject({ ok: true, status: 'accepted', title: 'Willow Plan' }));
+      await vi.waitFor(() => expect(call.forcedWords()).toEqual(['Sent to Cedar Plan', 'Sent to Willow Plan']));
+      await call.playForcedWords();
+      await vi.waitFor(() => expect(call.replyRequests()).toBe(replyRequests + 3));
+      call.beginReply('final_reply');
+      call.endReply('final_reply');
+      await settleHostedVoiceEvents();
+      await vi.waitFor(() => expect(call.replyRequests()).toBe(replyRequests + 4));
+      expect(call.spokenTexts().at(-1)).toContain('The build is clean.');
+      call.beginReply('unrequested_reply');
+      finish('unrequested_reply', [tool('unrequested', second)]);
+      await vi.waitFor(() => expect(result('unrequested')).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' }));
+      // Nobody asked for it, so nothing is announced either.
+      expect(call.forcedWords()).toHaveLength(2);
+      expect(requests).toHaveLength(2);
+    } finally {
+      useVoiceTargetStore.getState().setPrimaryActionSessionAddress(previousTarget);
+      heldReply.resolve();
+      await call.close();
+    }
+  });
+
   it(ACCOUNT_RETIREMENT_CASE, async () => {
     const browser = installVoiceWebRtcBrowserBoundary();
     // The real web Home mutation owner also reaches the browser Web Locks API.

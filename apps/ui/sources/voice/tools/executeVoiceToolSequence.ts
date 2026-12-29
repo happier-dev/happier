@@ -1,4 +1,4 @@
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 
 type VoiceToolSettlement<Result> = Readonly<{
@@ -9,7 +9,7 @@ type VoiceToolSettlement<Result> = Readonly<{
 type VoiceToolStep<Result> = Readonly<{
   readOnly: boolean;
   actionId?: ActionId;
-  run: (endInReply: boolean) => VoiceToolSettlement<Result> | Promise<VoiceToolSettlement<Result>>;
+  run: (endInReply: boolean, onSessionReplyAwaited?: () => void) => VoiceToolSettlement<Result> | Promise<VoiceToolSettlement<Result>>;
 }>;
 
 /** Validate a whole response, then overlap reads between ordered effects. */
@@ -34,8 +34,14 @@ export async function executeVoiceToolSequence<Call, Result>(
   const ordered = [...indexed.filter(({ step }) => !isEnd(step)), ...indexed.filter(({ step }) => isEnd(step))];
   const results: VoiceToolSettlement<Result>[] = [];
   let reads: Promise<VoiceToolSettlement<Result>>[] = [];
-  for (const { step, index } of ordered) {
+  let awaitedSends: Promise<VoiceToolSettlement<Result>>[] = [];
+  for (const [position, { step, index }] of ordered.entries()) {
     if (signal?.aborted) break;
+    if (step.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 && awaitedSends.length) {
+      const sent = await Promise.all(awaitedSends);
+      awaitedSends = [];
+      if (sent.some(result => !result.permitsNextEffect) || signal?.aborted) break;
+    }
     if (step.readOnly) {
       reads.push(Promise.resolve(step.run(false)).then(settlement => {
         results[index] = settlement;
@@ -49,11 +55,24 @@ export async function executeVoiceToolSequence<Call, Result>(
       if (settledReads.some(read => !read.permitsNextEffect)) break;
     }
     if (signal?.aborted) break;
-    const effect = await step.run(endIndex >= 0 && isWatch(step));
-    results[index] = effect;
-    if (!effect.permitsNextEffect) break;
+    if (step.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+      && ordered[position + 1]?.step.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+      // Recipient and approval have settled once delivery starts waiting for an Agent.
+      let replyAwaited!: () => void;
+      const issued = new Promise<true>(resolve => { replyAwaited = () => resolve(true); });
+      const effect = Promise.resolve(step.run(false, replyAwaited)).then(settlement => {
+        results[index] = settlement;
+        return settlement;
+      });
+      awaitedSends.push(effect);
+      if (!await Promise.race([issued, effect.then(result => result.permitsNextEffect)])) break;
+    } else {
+      const effect = await step.run(endIndex >= 0 && isWatch(step));
+      results[index] = effect;
+      if (!effect.permitsNextEffect) break;
+    }
   }
-  await Promise.all(reads);
+  await Promise.all([...reads, ...awaitedSends]);
   return calls.map((call, index) => {
     const settlement = results[index];
     return settlement ? settlement.result : cancelUnstarted(call);

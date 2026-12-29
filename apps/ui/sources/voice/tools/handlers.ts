@@ -113,6 +113,7 @@ export type VoiceToolInvocationContext = Readonly<{
   /** This result can be delivered, but the prepared answer cannot start further effects. */
   stopFurtherEffects?: () => void;
   endInReply?: boolean;
+  onSessionReplyAwaited?: () => void;
   attachImage?: AttachImage;
   /** The caller shows and settles an approval itself, so it does not wait with the call. */
   approvalStaysWithCaller?: true;
@@ -825,7 +826,15 @@ export function createVoiceToolHandlers(
     const runOnAnotherHome = serverId && runScope && !areServerProfileIdentifiersEquivalent(serverId, runScope.serverId)
       && opensOrSends && handle?.actionInvocation?.caller.kind === 'host';
     const expectedAccountId = approvalScope?.accountId ?? (runOnAnotherHome ? undefined : runScope?.accountId);
-    const invoke = (sendExecute = invocationExecute, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
+    const onSessionReplyAwaited = ctx?.onSessionReplyAwaited;
+    const executeWithReply = onSessionReplyAwaited ? createFrontDoorActionExecute(undefined, {
+      ...actionExecuteOptions,
+      onSessionReplyAwaited(target, signal) {
+        onSessionReplyAwaited();
+        actionExecuteOptions.onSessionReplyAwaited?.(target, signal);
+      },
+    }) : invocationExecute;
+    const invoke = (sendExecute = executeWithReply, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
       ? allRunsInput : actionInput, {
         surface: 'voice',
         voiceActionTransport: 'mounted_client',

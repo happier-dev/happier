@@ -2177,7 +2177,10 @@ export function createBundledRealtimeProviderRuntime(
       // Some providers need their last sound to end before a tool's reply begins.
       ? !(speaking && config.beforeToolContinuation) && runtime!.isTurnQuiet(inputClosed, followUp.responseId)
       : !speaking && runtime!.isTurnQuiet(inputClosed);
-    for (let next = waitingRequests.find(isReady); next; next = waitingRequests.find(isReady)) {
+    // The rest of what the person asked for goes before a Session update that arrived in between.
+    const nextReady = () => waitingRequests.find(waiting => waiting.followUp && isReady(waiting))
+      ?? waitingRequests.find(isReady);
+    for (let next = nextReady(); next; next = nextReady()) {
       if (next.followUp) {
         const { responseId, turnOrigin, personTurnSeq, toolNames, result, afterReadout } = next.followUp;
         if (next.admit?.() === false) {

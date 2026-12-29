@@ -10,7 +10,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
-import { createSessionFixture } from '@/dev/testkit';
+import { createDeferred, createSessionFixture } from '@/dev/testkit';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { ExecutionRunTurnStreamStartV2RequestSchema, ExecutionRunTurnStreamStartResponseSchema,
   ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamReadResponseSchema,
@@ -631,6 +631,40 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     expect(result.toolResultBatches[0]?.[0]?.result).toMatchObject(
       route === 'named' ? { ok: true, ...receipt } : { ok: true, result: receipt });
     expect(targetPendingRequests()).toHaveLength(rejected ? 1 : 2);
+  });
+
+  it('sends both Local messages before the first awaited reply settles', async () => {
+    await prepareSession();
+    const storage = await getStorage();
+    const { machines } = storage.getState();
+    storage.__setState({ machines: { ...machines, 'machine-1': { ...machines['machine-1']!,
+      operationProtocolCapabilitiesRevision: 1,
+      operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } },
+    } } });
+    const first = createDeferred<void>();
+    localVoicePendingEnqueue.mockImplementation(async request => {
+      if (request.sessionId === 's1' && targetPendingRequests().length === 1) await first.promise;
+      return acknowledgeLocalVoicePendingEnqueue(request);
+    });
+    turns.push(streamId => [
+      ...['Review the build', 'Check the logs'].map((message, seq): ExecutionRunTurnStreamEvent => ({
+        t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq, effectId: 'wait-send-' + seq,
+          action: { t: 'sendSessionMessage', args: { message, reply: 'wait' } } },
+      })),
+      finalEvent(streamId, 2),
+    ]);
+    queueFinal();
+    const result = run('Send both messages and wait for the answers.');
+    try {
+      await vi.waitFor(() => expect(targetPendingRequests()).toHaveLength(2));
+    } finally {
+      first.resolve();
+      await result;
+    }
+    expect((await result).toolResultBatches[0]?.map(entry => entry.result)).toEqual([
+      expect.objectContaining({ ok: true, status: 'accepted' }),
+      expect.objectContaining({ ok: true, status: 'accepted' }),
+    ]);
   });
 
   it.each(['approve', 'reject'] as const)('leaves later Local writes behind a pending question answer (%s)', async decision => {

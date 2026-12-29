@@ -227,12 +227,12 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
 
   const retainedEffectOutcomes = getRetainedLocalVoiceEffectOutcomes(params.sessionId);
 
-  const invokeTool = async (handler: VoiceToolHandler, args: unknown, turnOrigin: SpokenActionTurnOrigin, effectId: string | null, endInReply: boolean) => {
+  const invokeTool = async (handler: VoiceToolHandler, args: unknown, turnOrigin: SpokenActionTurnOrigin, effectId: string | null, endInReply: boolean, onSessionReplyAwaited?: () => void) => {
     let allowsEffects = true;
     const value = await handler(args, {
       ...(params.signal ? { signal: params.signal } : {}),
       ...(effectId ? { effectId } : {}),
-      turnOrigin, personTurnSeq, endInReply, stopFurtherEffects: () => { allowsEffects = false; },
+      turnOrigin, personTurnSeq, endInReply, onSessionReplyAwaited, stopFurtherEffects: () => { allowsEffects = false; },
     });
     const result = parseToolResult(value);
     return { result, permitsNextEffect: allowsEffects && permitsNextEffect(result) };
@@ -244,6 +244,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     args: unknown;
     handler: VoiceToolHandler;
     endInReply: boolean;
+    onSessionReplyAwaited?: () => void;
     turnOrigin: SpokenActionTurnOrigin;
   }>): Promise<Readonly<{
     result: LocalVoiceAgentToolResultEntry;
@@ -266,7 +267,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     const outcome: RetainedLocalVoiceEffectOutcome['outcome'] = (async () => {
       try {
         const { result: parsedResult, permitsNextEffect: permitsEffect } = await invokeTool(
-          input.handler, input.args, input.turnOrigin, input.effectId, input.endInReply,
+          input.handler, input.args, input.turnOrigin, input.effectId, input.endInReply, input.onSessionReplyAwaited,
         );
         const result = readToolResultErrorCode(parsedResult) === 'action_failed'
           ? createLocalToolErrorResult(input.toolName, input.args, 'outcome_unknown')
@@ -303,9 +304,9 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         return {
           actionId: resolveVoiceExecutionSpec(toolName, args)?.id,
           readOnly,
-          async run(endInReply) {
+          async run(endInReply, onSessionReplyAwaited) {
             if (!readOnly && effectId) {
-              const retained = await runRetainedEffect({ effectId, toolName, args, handler, turnOrigin, endInReply });
+              const retained = await runRetainedEffect({ effectId, toolName, args, handler, turnOrigin, endInReply, onSessionReplyAwaited });
               interruptedAfterRetainedOutcome = retained.completedOrReused && isAbortRequested(params.signal);
               return retained;
             }

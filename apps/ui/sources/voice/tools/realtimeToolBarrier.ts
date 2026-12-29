@@ -72,7 +72,7 @@ type RealtimeToolBarrierDeps = Readonly<{
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
   canSubmitImage?: () => boolean;
   executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal,
-    personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal, stopFurtherEffects?: () => void, endInReply?: boolean) => Promise<unknown>;
+    personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal, stopFurtherEffects?: () => void, endInReply?: boolean, onSessionReplyAwaited?: () => void) => Promise<unknown>;
   /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
   readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
@@ -339,6 +339,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     attachImage?: AttachImage,
     stopSignal?: AbortSignal,
     endInReply?: boolean,
+    onSessionReplyAwaited?: () => void,
   ): Promise<RetainedToolResult> => {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -348,7 +349,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
         try {
           let allowsEffects = true;
           const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin, responseSignal,
-            personTurnSeq, attachImage, stopSignal, () => { allowsEffects = false; }, endInReply);
+            personTurnSeq, attachImage, stopSignal, () => { allowsEffects = false; }, endInReply, onSessionReplyAwaited);
           try {
             if (rawResult !== null && typeof rawResult === 'object' && Reflect.get(rawResult, 'ok') === false) {
               const errorCode: unknown = Reflect.get(rawResult, 'errorCode');
@@ -449,12 +450,12 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       return {
         actionId: resolveVoiceExecutionSpec(prepared.admittedCall.toolName, prepared.admittedCall.arguments)?.id,
         readOnly: prepared.effectClass === 'read_only',
-        run: async (endInReply) => {
+        run: async (endInReply, onSessionReplyAwaited) => {
           if (record.stopSignal?.aborted) return { result: cancelUnstarted(call), permitsNextEffect: false };
           const result = await executeOne(call, prepared.admittedCall, prepared.effectClass, controller.signal, record.turnOrigin, record.personTurnSeq,
             images && ((image, sourceSignal, isCurrent) => {
               if (!controller.signal.aborted) images.set(call.callId, { image, sourceSignal, isCurrent });
-            }), record.stopSignal, endInReply);
+            }), record.stopSignal, endInReply, onSessionReplyAwaited);
           return { result, permitsNextEffect: result.result.status === 'success' && result.awaitingApproval !== true && result.permitsNextEffect !== false };
         },
       };
