@@ -29,6 +29,7 @@ export type {
 import type {
     VoiceRealtimeJsonValue,
     VoiceRealtimeToolCallV1 as VoiceRealtimeToolCall,
+    VoiceRealtimeToolDelivery,
     VoiceRealtimeToolResultV1 as VoiceRealtimeToolResult,
     VoiceTranscriptCanonicalEventV1 as VoiceTranscriptCanonicalEvent,
     VoiceTranscriptLadderMapper,
@@ -593,7 +594,7 @@ export type RealtimeVoiceProviderRuntime = Readonly<{
         /** Notify immediately before provider-owned greeting or host-readback input opens a response. */
         onSyntheticResponseRequested?: () => void;
     }>): Promise<VoiceRealtimeConnection>;
-    encodeToolResults(results: readonly VoiceRealtimeToolResult[]): readonly VoiceRealtimeJsonValue[];
+    encodeToolResults(results: readonly VoiceRealtimeToolDelivery[]): readonly VoiceRealtimeJsonValue[];
     encodeToolContinuation(responseId: string): VoiceRealtimeJsonValue;
     beforeToolContinuation?(responseId: string, signal: AbortSignal): Promise<void>;
     /** Verbatim host text; completed means this utterance actually finished playing. */

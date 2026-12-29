@@ -4,6 +4,7 @@ import {
   resolvePartialDownloadRemoveRow,
 } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
 import * as React from 'react';
+import { resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { useVoiceSttPurpose, useVoiceSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 
@@ -31,6 +32,7 @@ export function LocalNeuralSttSettings(props: {
   popoverBoundaryRef?: React.RefObject<any> | null;
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
   hideLanguage?: boolean;
+  recognitionLanguage?: string | null;
   onInstalledChange?: (packId: string, installed: boolean | null) => void;
 }) {
   const settings = useVoiceSttSettingRefs();
@@ -119,7 +121,7 @@ export function LocalNeuralSttSettings(props: {
 
       {usesDaemonExecution ? (
         <SelectedDaemonModelPackRow
-          packId={effectivePackId}
+          packId={resolveSttModelPackId(effectivePackId, props.recognitionLanguage ?? null, false) ?? effectivePackId}
           kind="stt_sherpa"
           setting={settings.sttPrepareModel}
         />

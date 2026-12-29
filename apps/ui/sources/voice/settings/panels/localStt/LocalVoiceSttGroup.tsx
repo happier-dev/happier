@@ -94,7 +94,10 @@ export function LocalVoiceSttGroup(props: {
       {providerSpecs.filter((spec) => spec.id !== providerSpec?.id).map((spec) => (
         searchPrerequisite({ settings: [
             ...getVoiceSpeechStageSettingRefs(declarations, spec.id, normalized.provider, props.otherSpeechProviderId),
-            ...(spec.id === 'local_neural' ? getVoiceLocalNeuralSttSettingRefs(VOICE_CONVERSATIONS_SETTINGS.settings) : []),
+            ...(spec.id === 'local_neural'
+              ? getVoiceLocalNeuralSttSettingRefs(VOICE_CONVERSATIONS_SETTINGS.settings)
+                .filter(setting => normalized.provider !== 'device' || setting !== VOICE_CONVERSATIONS_SETTINGS.settings.sttLanguage)
+              : []),
           ], reason: t('settingsVoice.pages.search.select', { choice: spec.title, control: t('settingsVoice.pages.conversations.speechRecognitionTitle') }) })
       ))}
       {props.children}

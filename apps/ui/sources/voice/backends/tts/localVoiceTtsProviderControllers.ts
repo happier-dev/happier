@@ -135,7 +135,11 @@ async function speakWithDeviceSpeech(ctx: LocalVoiceTtsRequest): Promise<void> {
         });
         try {
             // `onSpeaking` fires from Expo Speech's actual playback-start event.
-            await speakDeviceText(ctx.text, ctx.onSpeaking, { signal: abortController.signal, onPlaybackCancelled: ctx.onPlaybackCancelled });
+            await speakDeviceText(ctx.text, ctx.onSpeaking, {
+                language: ctx.settings.voice.assistantLanguage,
+                signal: abortController.signal,
+                onPlaybackCancelled: ctx.onPlaybackCancelled,
+            });
         } catch (error) {
             reportTtsFailure(ctx, error);
         }

@@ -26,6 +26,7 @@ function useSelectedSpeechModels(voice: VoiceSettings, purpose: VoiceReadinessPu
     const daemonModels = resolveLocalVoiceDaemonSpeechModels(dictation?.settings.voice ?? voice, {
       recognition: dictation?.source !== 'hosted',
       synthesis: purpose === 'conversation',
+      capturePurpose: purpose,
     });
     const nativeModels = purpose === 'conversation' ? resolveNativeConversationModels(voice, Platform.OS) : null;
     return { ...daemonModels, nativeModels };

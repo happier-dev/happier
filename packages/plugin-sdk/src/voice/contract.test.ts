@@ -18,6 +18,7 @@ import {
   type VoiceRealtimeJsonValue as CanonicalVoiceRealtimeJsonValue,
   type VoiceRealtimeToolCallV1,
   type VoiceRealtimeToolResultV1 as CanonicalVoiceRealtimeToolResultV1,
+  type VoiceRealtimeToolDelivery,
   type VoiceRuntimePlatform as CanonicalVoiceRuntimePlatform,
   type VoiceTranscriptCanonicalEventV1,
   type VoiceTranscriptLadderMapper as CanonicalVoiceTranscriptLadderMapper,
@@ -430,8 +431,7 @@ describe('Voice author source contract', () => {
       .toEqualTypeOf<keyof ProjectedToolCall>();
     expectTypeOf<ProjectedToolCall['arguments']>().toEqualTypeOf<VoiceRealtimeJsonValue>();
     type ProjectedToolResult = Parameters<RealtimeVoiceProviderRuntime['encodeToolResults']>[0][number];
-    expectTypeOf<keyof CanonicalVoiceRealtimeToolResultV1>()
-      .toEqualTypeOf<keyof ProjectedToolResult>();
+    expectTypeOf<ProjectedToolResult>().toEqualTypeOf<VoiceRealtimeToolDelivery>();
     expectTypeOf<ProjectedToolResult['status']>()
       .toEqualTypeOf<CanonicalVoiceRealtimeToolResultV1['status']>();
     expectTypeOf<ProjectedToolResult['output']>()

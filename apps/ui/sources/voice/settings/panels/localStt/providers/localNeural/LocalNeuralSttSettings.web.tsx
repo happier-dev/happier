@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 
 import type { VoiceLocalSttSettings } from '@/sync/domains/settings/voiceLocalSttSettings';
 import type { VoiceDaemonRouteDiagnosticReason } from '@/voice/settings/voiceProviderLocalAvailability';
@@ -18,6 +19,7 @@ export function LocalNeuralSttSettings(props: {
   popoverBoundaryRef?: React.RefObject<any> | null;
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
   hideLanguage?: boolean;
+  recognitionLanguage?: string | null;
   onInstalledChange?: (packId: string, installed: boolean | null) => void;
 }) {
   const settings = useVoiceSttSettingRefs();
@@ -81,7 +83,7 @@ export function LocalNeuralSttSettings(props: {
         })}
       />}
       {executionPolicy.preferredExecution === 'daemon' ? <SelectedDaemonModelPackRow
-        packId={props.cfg.localNeural.assetId}
+        packId={resolveSttModelPackId(props.cfg.localNeural.assetId, props.recognitionLanguage ?? null, false) ?? props.cfg.localNeural.assetId}
         kind="stt_sherpa"
         setting={settings.sttAssetId}
       /> : null}

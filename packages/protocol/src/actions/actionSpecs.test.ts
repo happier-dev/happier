@@ -193,7 +193,7 @@ it('advertises the distinction between returning an answer later and waiting in 
   expect(parameters.properties).toMatchObject({
     reply: {
       enum: ['none', 'wait', 'return'],
-      description: expect.stringMatching(/return.+later.+wait.+Voice/s),
+      description: expect.stringMatching(/later.+return.+wait/s),
     },
   });
   const accepts = new Ajv2020({ strict: false, validateFormats: false }).compile(parameters);

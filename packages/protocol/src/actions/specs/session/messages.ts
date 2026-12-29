@@ -28,7 +28,7 @@ import { SESSION_SEND_CLI_PROJECTION } from './sendCli.js';
 import { asProtocolZod } from '../../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionUserMessageSendMetaSchema } from '../../../sessions/userMessageRpc.js';
 import { SessionMessageModelSelectionV1Schema } from '../../../providers/selection/v1.js';
-import { VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE, VOICE_SEND_RETURN_REPLY_GUIDANCE } from '../../actionInputVoiceGuidance.js';
+import { VOICE_SEND_BOUND_SESSION_GUIDANCE, VOICE_SEND_HEARD_SESSION_NAME_GUIDANCE, VOICE_SEND_RETURN_REPLY_GUIDANCE } from '../../actionInputVoiceGuidance.js';
 
 
 export function validateAgentIdAndBackendTargetKeySelection(
@@ -220,7 +220,7 @@ const sessionSendMessageVoiceInputFieldsSchema = lazyZodSchema(() => z.extend(z.
   )),
   heldItem: z.optional(VoiceHeldItemV1Schema).check(z.describe(VOICE_HELD_ITEM_DESCRIPTION)),
   sessionTitle: z.nullable(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
-    'The Session name exactly as spoken. Use null only when no name was spoken and the person means the open Session.',
+    `The Session name exactly as spoken. ${VOICE_SEND_BOUND_SESSION_GUIDANCE}`,
   )),
   serverId: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
     'With sessionTitle, the ID of the Home the person named.',

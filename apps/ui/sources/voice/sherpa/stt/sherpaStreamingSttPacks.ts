@@ -21,13 +21,13 @@ export function supportsNativeSherpaStreamingStt(entry: ModelPackCatalogEntry): 
   return entry.kind === 'stt_sherpa' && entry.streamingCapable && entry.runtimeFamily === 'sherpa_zipformer_streaming';
 }
 
-export function readNativeSherpaSttPackRefusal(packId: string, language: string | null): 'model_incompatible' | 'runtime_unavailable' | null {
+export function readNativeSherpaSttPackRefusal(packId: string, language: string | null): 'model_incompatible' | null {
   const entry = getModelPackCatalogEntry(packId);
   // Custom packs have no language or runtime facts in the built-in catalog.
   if (!entry) return null;
   if (!supportsNativeSherpaStreamingStt(entry)) return 'model_incompatible';
   const requestedLanguage = normalizeModelPackRecognitionLanguage(language);
-  return requestedLanguage && !modelPackSupportsRecognitionLanguage(entry, requestedLanguage) ? 'runtime_unavailable' : null;
+  return requestedLanguage && !modelPackSupportsRecognitionLanguage(entry, requestedLanguage) ? 'model_incompatible' : null;
 }
 
 /** A model that hears a whole recorded utterance at once. Only the computer runs these. */

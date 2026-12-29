@@ -423,6 +423,7 @@ test('settles the exact packed Voice invoke call from the canonical provider-red
       toolName: readCall.toolName,
       order: readCall.order,
       status: 'success',
+      image: { kind: 'image', mimeType: 'image/png', bytes: Uint8Array.of(9, 8, 7) },
       output: {
         navigation: CANONICAL_PLUGIN_PAGE_CURRENT_UI_CONTEXT.navigation,
         commands: [{
@@ -430,8 +431,13 @@ test('settles the exact packed Voice invoke call from the canonical provider-red
           title: 'Inspect packed provider context',
         }],
       },
-    } as const satisfies VoiceRealtimeToolResult;
-    for (const control of runtime.encodeToolResults([readResult])) {
+    } as const satisfies Parameters<typeof runtime.encodeToolResults>[0][number];
+    const encodedReadResult = runtime.encodeToolResults([readResult]);
+    assert.deepEqual(encodedReadResult, [{
+      kind: 'packed_tool_results',
+      results: [{ ...readResult, image: { mimeType: 'image/png', bytes: [9, 8, 7] } }],
+    }]);
+    for (const control of encodedReadResult) {
       await connection.sendControl(control);
     }
 

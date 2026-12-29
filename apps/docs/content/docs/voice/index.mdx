@@ -182,7 +182,13 @@ A few settings apply whichever conversation mode you chose:
 ### Language
 
 Recognition language, reply language and the output voice are different choices.
-Dictation has its own language setting. A conversation service may couple recognition
+Dictation has its own language setting. In 0.3 development, Local conversations
+use **Language** in **Hear** when you choose the device recognizer. The system
+voice uses **Reply in** for spoken replies. A speech model on the Voice computer
+can fall back to a model that supports the selected language. A fallback that
+needs a whole recording uses push-to-talk.
+
+A conversation service may couple recognition
 and replies rather than support an independent reply preference; choose only the
 controls that service actually offers. An attached Codex conversation keeps its
 session-owned language policy.

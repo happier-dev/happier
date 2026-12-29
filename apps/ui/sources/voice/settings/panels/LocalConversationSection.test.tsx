@@ -25,6 +25,7 @@ import { createDeferred, flushHookEffects, renderSettingsView as renderSettingsV
   standardCleanup, waitForTestEvent, type SettingsViewHarness } from '@/dev/testkit';
 import { sync } from '@/sync/sync';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
+import { resolveLocalVoiceRecognitionLanguage } from '@/voice/local/localVoiceSettings';
 import { t } from '@/text';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -970,7 +971,6 @@ describe('LocalConversationSection', () => {
     { id: 'commitModelId', overrides: { conversationMode: 'agent', agent: { agentSource: 'agent', commitModelSource: 'chat' } } },
     { id: 'transcriptDelivery', overrides: { conversationMode: 'agent', agent: { agentSource: 'agent' } } },
     { id: 'silenceMs', overrides: { handsFree: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).handsFree, enabled: false } } },
-    { id: 'sttLanguage', overrides: { stt: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).stt, provider: 'device' } } },
     { id: 'ttsVoiceId', overrides: { tts: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).tts, provider: 'device' } } },
   ] satisfies readonly { id: keyof typeof VOICE_CONVERSATIONS_SETTINGS.settings; overrides: LocalConversationAdapterOverrides }[])(
     'explains a hidden $id at its rendered owner when search requests it', async ({ id, overrides }) => {
@@ -984,6 +984,25 @@ describe('LocalConversationSection', () => {
       expect(screen.findAll((node) => typeof node.type === 'string' && node.props.nativeID === `setting-${setting.anchor}`)).toHaveLength(1);
     },
   );
+
+  it('reveals the device recognition language and hears in that language after reopening', async () => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const setVoice = vi.fn();
+    const settings = VOICE_CONVERSATIONS_SETTINGS.settings;
+    routeParams.value = { setting: settings.sttLanguage.anchor };
+    const voice = createLocalConversationVoice({ stt: {
+      ...readLocalConversationVoiceSettings(voiceSettingsDefaults).stt, provider: 'device',
+    } });
+    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
+    const languagePicker = screen.findAll((node) => node.type === DropdownMenu
+      && node.props.itemTrigger?.title === t(settings.sttLanguage.titleKey))[0];
+    expect(languagePicker?.props.items).toContainEqual(expect.objectContaining({ id: 'fr' }));
+    act(() => languagePicker?.props.onSelect('fr'));
+    const reopened = voiceSettingsParse(JSON.parse(JSON.stringify(setVoice.mock.calls[0]![0])));
+    expect(resolveLocalVoiceRecognitionLanguage({ voice: reopened }, 'conversation')).toBe('fr');
+    expect(resolveLocalVoiceRecognitionLanguage({ voice: reopened }, 'dictation')).toBeNull();
+    expect(reopened.assistantLanguage).toBe(voice.assistantLanguage);
+  });
 
   it('reveals the requested custom Agent editor without changing the selected Agent, and commits exact facts', async () => {
     const LocalConversationSection = await loadLocalConversationSection();

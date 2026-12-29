@@ -4,7 +4,7 @@ import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import type {
   VoiceRealtimeCanonicalEvent,
   VoiceRealtimeJsonValue,
-  VoiceRealtimeToolResult,
+  RealtimeVoiceProviderRuntime,
 } from '@happier-dev/plugin-sdk/voice/client';
 
 type VoiceProviderRuntime = Parameters<PluginApi['voiceProviders']['register']>[1];
@@ -187,7 +187,7 @@ function readPackedCurrentUiToolCatalog(
   return names as readonly string[];
 }
 
-function encodeToolResult(result: VoiceRealtimeToolResult): VoiceRealtimeJsonValue {
+function encodeToolResult(result: Parameters<RealtimeVoiceProviderRuntime['encodeToolResults']>[0][number]): VoiceRealtimeJsonValue {
   const encoded: Record<string, VoiceRealtimeJsonValue> = {
     v: result.v,
     responseId: result.responseId,
@@ -198,6 +198,9 @@ function encodeToolResult(result: VoiceRealtimeToolResult): VoiceRealtimeJsonVal
   };
   if (result.output !== undefined) encoded.output = result.output;
   if (result.errorCode !== undefined) encoded.errorCode = result.errorCode;
+  if (result.image) {
+    encoded.image = { mimeType: result.image.mimeType, bytes: [...result.image.bytes] };
+  }
   return encoded;
 }
 

@@ -310,6 +310,11 @@ only start with a literal should wait for the user and declare
 `immediateRequiresLiteral: true` on its curated `welcome` field so the host
 explains that limitation.
 
+A realtime runtime's `encodeToolResults` receives an optional `image` alongside a
+tool result. Its `mimeType` and `bytes` describe the pixels prepared by the host
+for disclosure. Encode those bytes in the provider's media format alongside the
+tool response. When `image` is absent, encode the ordinary tool result alone.
+
 Speech can describe a permission request only within the person's context-sharing
 policy. In **0.3 development**, **Voice agent can approve requests** defaults on for
 Local Voice and realtime modes exposing host decision tools: the Voice agent can

@@ -293,6 +293,23 @@ export function listModelPackCatalogEntries(kind?: ModelPackKind): readonly Mode
   return kind ? CATALOG_ENTRIES.filter((entry) => entry.kind === kind) : CATALOG_ENTRIES;
 }
 
+/** Choose a catalog pack for a requested language, preserving independently contributed packs. */
+export function resolveSttModelPackId(
+  selectedPackId: string | null,
+  language: string | null,
+  streamingOnly: boolean,
+): string | null {
+  const requestedLanguage = normalizeModelPackRecognitionLanguage(language);
+  const selected = selectedPackId ? getModelPackCatalogEntry(selectedPackId) : null;
+  if (!requestedLanguage || !selected) return selectedPackId;
+
+  const matches = (entry: ModelPackCatalogEntry) => entry.kind === 'stt_sherpa'
+    && (!streamingOnly || entry.streamingCapable)
+    && modelPackSupportsRecognitionLanguage(entry, requestedLanguage);
+  if (matches(selected)) return selectedPackId;
+  return CATALOG_ENTRIES.find(entry => isPublishedModelPackCatalogEntry(entry) && matches(entry))?.packId ?? null;
+}
+
 export function getDefaultModelPackId(kind: ModelPackKind, mode: 'streaming' | 'batch' = 'streaming'): string | null {
   if (mode === 'batch') {
     const batchDefault = CATALOG_ENTRIES.find(entry => entry.batchDefaultFor === kind);
