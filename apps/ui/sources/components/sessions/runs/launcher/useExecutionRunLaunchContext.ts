@@ -2,7 +2,7 @@ import * as React from 'react';
 import { sessionExecutionRunStart, type SharedSessionRunDraftStart } from '@/sync/ops/sessionExecutionRuns';
 import { readReviewLauncherReviewers, readReviewLauncherEngineIds } from './reviewLauncherSelection';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, PersistedBackendTargetRefV2Schema, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
 import { resolveReviewEngineTarget } from '@/sync/domains/reviews/reviewEngineCatalog';
@@ -220,9 +220,8 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
             usesSessionSelection: true, serverId, scope: accountLifetime?.scope,
             signal: executor.getSignal(),
         });
-        return 'ok' in result
-            ? { ...result, errorCode: result.errorCode ?? 'action_failed' }
-            : { ok: true, result };
+        return parseActionExecuteFailure('ok' in result ? { ...result, errorCode: result.errorCode ?? 'action_failed' } : null)
+            ?? { ok: true, result };
     }, [accountLifetime, admitExactTarget, executor.getSignal, serverId, sessionId]);
     return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
         backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, bringsOwnAgents, admitExactTarget, prepareStartInput, startAction, startSharedSessionDraft,
