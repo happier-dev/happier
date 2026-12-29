@@ -8,7 +8,8 @@ import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@hap
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
+import { prepareSourceCliPluginUiArtifacts } from '../../../scripts/prepareSourcePluginUiArtifacts.mjs';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, defineProtocolLiteral, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { createWorkflowAccountRunActionOwner, createWorkflowActionExecutor } from '@happier-dev/protocol/actions';
@@ -72,6 +73,14 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+
+beforeAll(async () => {
+    const prepared = await prepareSourceCliPluginUiArtifacts({
+        repoRoot: resolve(import.meta.dirname, '../../../../..'),
+        workspaceNames: ['plugins-triage'],
+    });
+    expect(prepared?.pluginFailures).toEqual([]);
+});
 
 it('arms an after-Action trigger for an installed Account Action from the retained CLI executor', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'account-action-trigger-'));

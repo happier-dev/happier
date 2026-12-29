@@ -7,6 +7,7 @@ import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '@/daemon/co
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { readWorkflowSessionStartupError } from '@/daemon/workflows/workflowSessionStartupFailure';
+import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -2316,7 +2317,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const actualIo = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
     storage.io.mockImplementation(actualIo.io);
     storage.credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'df38-owner', tokenEpoch: 1,
-      provenance: { v: 1, kind: 'terminal', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
+      provenance: { v: 1, kind: 'terminal', authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal } })).toString('base64url')}.signature`, encryption: null };
     storage.persistedToken = storage.credentials.token;
     await writeStoredCredentialsForServerId('df38-home', storage.credentials);
     storage.ordinaryStoredCredentials = true;
@@ -2560,7 +2561,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       // credential, just as the incumbent signed-Action fixture does. The CLI
       // login stores a terminal credential; a stored Account bearer is refused.
       storage.credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'df38-owner', tokenEpoch: 1,
-        provenance: { v: 1, kind: 'terminal', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
+        provenance: { v: 1, kind: 'terminal', authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal } })).toString('base64url')}.signature`, encryption: null };
       storage.persistedToken = storage.credentials.token;
       const account = getActiveAccountSettingsSnapshot();
       if (account) setActiveAccountSettingsSnapshot({ ...account, scopeKey: resolveAccountSettingsScopeKey(storage.credentials) });
@@ -4967,7 +4968,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     onTestFinished(restoreRequest);
     const requesterAccountId = 'df38-secret-requester';
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: requesterAccountId,
-      tokenEpoch: 0, provenance: { v: 1, kind: 'terminal', authority: 'present_user' },
+      tokenEpoch: 0, provenance: { v: 1, kind: 'terminal', authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal },
     })).toString('base64url')}.signature`, encryption: null };
     // The source terminal signed into the same Home as a different person.
     // Read its real stored credential from a separate configuration directory.
