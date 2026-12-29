@@ -90,7 +90,7 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     poolSelectionStatus?: MachinePoolSelectionStatus;
     /** The Pool a host holds itself (a Run's place), marked instead of a Machine. */
     selectedPool?: Readonly<{ serverId: string; poolId: string }> | null;
-    onRefreshMachines?: () => void;
+    onRefreshMachines?: (serverId: string) => void;
     onRefreshPools?: (serverId: string) => void;
     onOpenPoolSettings?: (target: Readonly<{ serverId: string; poolId: string }>) => void;
     onDismissPoolSelection?: () => void;

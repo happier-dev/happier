@@ -59,7 +59,7 @@ export function useNewSessionMachineRefreshState(params: Readonly<{
     prefetchCandidateMachines?: boolean;
     refreshMachineEnvPresence: () => void;
 }>): Readonly<{
-    refreshMachineData: () => void;
+    refreshMachineData: (serverId?: string) => void;
     recentMachines: ReadonlyArray<Machine>;
     favoriteMachineItems: ReadonlyArray<Machine>;
     recentPaths: ReadonlyArray<string>;
@@ -100,9 +100,10 @@ export function useNewSessionMachineRefreshState(params: Readonly<{
         const controller = manualRefreshLifetime.controller;
         return () => controller.abort();
     }, [manualRefreshLifetime, params.focused]);
-    const refreshMachineData = React.useCallback(() => {
+    const refreshMachineData = React.useCallback((serverId?: string) => {
         if (manualRefreshLifetime.controller.signal.aborted) return;
-        fireAndForget(sync.refreshMachinesThrottled({ staleMs: 0, force: true }), { tag: 'NewSessionScreenModel.refreshMachinesThrottled.manual' });
+        fireAndForget(sync.refreshMachines({ serverId: serverId ?? params.capabilityServerId }), { tag: 'NewSessionScreenModel.refreshMachines.manual' });
+        if (serverId !== undefined) return;
         params.refreshMachineEnvPresence();
 
         if (params.selectedMachineId) {

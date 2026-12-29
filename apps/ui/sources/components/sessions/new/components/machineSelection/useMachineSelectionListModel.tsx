@@ -228,7 +228,7 @@ export type BuildMachineSelectionListModelParams<TMachine extends MachineDisplay
     onSelectPool?: (selection: ServerScopedMachinePoolSelection) => void;
     poolSelectionStatus?: MachinePoolSelectionStatus;
     /** Re-reads the canonical Machine/Home projection after that projection failed. */
-    onRefreshMachines?: () => void;
+    onRefreshMachines?: (serverId: string) => void;
     /** The Pool a host holds itself (a Run's place), marked instead of a Machine. */
     selectedPool?: Readonly<{ serverId: string; poolId: string }> | null;
     /** Re-reads this Home's Pool projection through the canonical refresh owner. */
@@ -673,8 +673,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
     const selectPool = React.useCallback((selection: ServerScopedMachinePoolSelection) => {
         handlersRef.current.onSelectPool?.(selection);
     }, []);
-    const refreshMachines = React.useCallback(() => {
-        handlersRef.current.onRefreshMachines?.();
+    const refreshMachines = React.useCallback((serverId: string) => {
+        handlersRef.current.onRefreshMachines?.(serverId);
     }, []);
     const refreshPools = React.useCallback((serverId: string) => {
         handlersRef.current.onRefreshPools?.(serverId);
@@ -921,7 +921,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     } : {}),
                     icon: <Icon name={refreshFailed ? 'desktop' : 'arrow-clockwise'} size={iconSize} color={theme.colors.text.secondary} />,
                     onSelect: refreshOwner === 'machines'
-                        ? refreshMachines
+                        ? () => refreshMachines(poolGroup.serverId)
                         : () => refreshPools(poolGroup.serverId),
                 });
             } else if (readFailedWithNoPools) {

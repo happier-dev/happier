@@ -200,6 +200,70 @@ describe('useMachinePoolSelection', () => {
         await hook.unmount();
     });
 
+    it('keeps Cloud on its controller step and leaves it only for a resolved Pool on the destination list', async () => {
+        const selection = poolSelection();
+        const poolId = selection.pool.pool.id;
+        const result = (machineId: string) => async () => Response.json({
+            kind: 'resolved', poolId, machineId, priorityTier: 0,
+        });
+        boundary.responders.push(result('controller'), async () => new Response(null, { status: 503 }), result('destination'));
+        const { useNewSessionInputPopovers } = await import('../screenModel/useNewSessionInputPopovers');
+        const { NewSessionMachineSelectionContent } = await import('../../components/NewSessionMachineSelectionContent');
+        const leaveCloud = vi.fn();
+        const commit = vi.fn();
+        const close = vi.fn();
+        function Picker() {
+            const { machinePopover } = useNewSessionInputPopovers({
+                selectedMachine: null, selectedMachineId: null, selectedServerId: boundary.serverId,
+                targetServerId: boundary.serverId, selectedPath: '', setSelectedPath: vi.fn(), setDraftSelectedPath: vi.fn(),
+                recentPaths: [], favoriteDirectories: [], setFavoriteDirectories: vi.fn(), machineGroups: [],
+                recentMachines: [], favoriteMachineItems: [], selectMachineTarget: vi.fn(), toggleFavoriteMachine: vi.fn(),
+                useMachinePickerSearch: false, executionTarget: null,
+                machinePoolRequestKey: 'cloud-draft', selectMachinePoolTarget: commit,
+                machinePoolGroups: [{
+                    serverId: selection.serverId, accountId: selection.accountId,
+                    serverName: 'Home', pools: [selection.pool],
+                }],
+                temporaryComputerAvailability: { status: 'unavailable', reason: 'feature_disabled', retry: vi.fn() },
+                temporaryComputerLaunchBlock: null, selectTemporaryComputer: vi.fn(),
+                onRefreshMachines: vi.fn(), onRefreshMachinePools: vi.fn(), onOpenMachinePoolSettings: vi.fn(),
+                externalSessionsFeatureEnabled: false, resumeSessionId: '', setResumeSessionId: vi.fn(),
+                agentType: 'codex', agentLabel: 'Codex', agentOptionState: null, pluginProjectionV2: null,
+                cloudWhere: {
+                    selected: true, label: 'In Codex Cloud', title: 'Codex Cloud', listSubtitle: 'Runs on Codex’s servers',
+                    controllerName: 'MacBook Pro', readiness: null, environment: null, payerLabel: null, content: null,
+                    onSelect: vi.fn(), onSelectMachine: leaveCloud,
+                },
+            });
+            return <>{typeof machinePopover.renderContent === 'function'
+                ? machinePopover.renderContent({ maxHeight: 420, requestClose: close }) : null}</>;
+        }
+        const screen = await renderScreen(<Picker />);
+        const selectPool = async () => {
+            await act(async () => { await screen.findByType(NewSessionMachineSelectionContent).props.onSelectPool(selection); });
+        };
+        try {
+            await screen.pressByTestIdAsync('new-session-where-cloud-controller');
+            await selectPool();
+            expect(commit).toHaveBeenCalledExactlyOnceWith({ serverId: boundary.serverId, poolId, machineId: 'controller' });
+            expect(leaveCloud).not.toHaveBeenCalled();
+            expect(screen.findByTestId('new-session-where-cloud-step')).not.toBeNull();
+
+            await screen.pressByTestIdAsync('new-session-where-cloud-back');
+            await selectPool();
+            expect(commit).toHaveBeenCalledTimes(1);
+            expect(leaveCloud).not.toHaveBeenCalled();
+            expect(close).not.toHaveBeenCalled();
+
+            await selectPool();
+            expect(commit).toHaveBeenLastCalledWith({ serverId: boundary.serverId, poolId, machineId: 'destination' });
+            expect(leaveCloud).toHaveBeenCalledOnce();
+            expect(close).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('re-resolves a changed Code repository and commits only the latest Machine', async () => {
         const selection = poolSelection();
         const onResolved = vi.fn();

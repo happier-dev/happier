@@ -156,11 +156,12 @@ export type SessionMachineChoiceParams = Readonly<{
   executionTarget?: SessionAuthoringExecutionTargetV2 | null;
   repository?: ScmHostingRepositoryIdentityV1 | null;
   /** Existing canonical Machine refresh, used when the Home Machine projection failed. */
-  onRefreshMachines?: () => void;
+  onRefreshMachines?: (serverId: string) => void;
   machinePoolGroups?: ReadonlyArray<ServerScopedMachinePoolGroup>;
   machinePoolRequestKey?: string;
   machinePoolPurpose?: MachinePoolPressPurposeV1;
   selectMachinePoolTarget?: (target: ResolvedMachinePoolTarget) => void | false | Promise<void | false>;
+  onMachinePoolSelected?: () => void;
   /** Instead of resolving the Pool to a Machine now, for a host that keeps the Pool itself. `selectedMachinePool` marks its row. */
   onChooseMachinePool?: (pool: Readonly<{ serverId: string; poolId: string }>) => void;
   selectedMachinePool?: Readonly<{ serverId: string; poolId: string }> | null;
@@ -232,6 +233,7 @@ type MachinePopoverRenderParams = Readonly<{
   machinePoolGroups: ReadonlyArray<ServerScopedMachinePoolGroup>;
   machinePoolSelection: ReturnType<typeof useMachinePoolSelection>;
   takesMachinePools: boolean;
+  onMachinePoolSelected: SessionMachineChoiceParams['onMachinePoolSelected'];
   onChooseMachinePool: SessionMachineChoiceParams['onChooseMachinePool'];
   selectedMachinePool: SessionMachineChoiceParams['selectedMachinePool'];
   onRefreshMachines: SessionMachineChoiceParams['onRefreshMachines'];
@@ -400,8 +402,10 @@ function SubscribedMachineSelectionContent(props: Readonly<{
           requestClose();
           return;
         }
-        if (await renderParams.machinePoolSelection.selectPool(selection))
+        if (await renderParams.machinePoolSelection.selectPool(selection)) {
+          renderParams.onMachinePoolSelected?.();
           requestClose();
+        }
       } : undefined}
       onRefreshMachines={renderParams.onRefreshMachines}
       onRefreshPools={renderParams.onRefreshMachinePools}
@@ -523,6 +527,7 @@ export function useSessionMachineChoicePopover(
     machinePoolGroups,
     machinePoolSelection,
     takesMachinePools: params.onChooseMachinePool !== undefined || params.selectMachinePoolTarget !== undefined,
+    onMachinePoolSelected: params.onMachinePoolSelected,
     onChooseMachinePool: params.onChooseMachinePool,
     selectedMachinePool: params.selectedMachinePool,
     onRefreshMachines: params.onRefreshMachines,

@@ -8,6 +8,7 @@ import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephe
 import { EPHEMERAL_RUNNER_ACTIVATION_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { TemporaryComputerActivationRefV1 } from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
 
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import type { RunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
 import { RunnerActivationClientError } from '@/sync/api/ephemeralRunner/runnerActivationClient';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -237,7 +238,7 @@ export function useTemporaryComputerLaunch(input: Readonly<{
     const [closureCleanupFailedIdsRef] = React.useState(() => ({ current: new Set<string>() }));
     const [materializingActivationIdsRef] = React.useState(() => ({ current: new Set<string>() }));
     const refreshAbortControllerRef = React.useRef<AbortController | null>(null);
-    const mountedRef = React.useRef(true);
+    const mountedRef = useMountedRef();
     const lifecycleCallbacksRef = React.useRef({
         prepareReview: input.prepareReview,
         materialize: input.materialize,
@@ -251,7 +252,6 @@ export function useTemporaryComputerLaunch(input: Readonly<{
         onClosed: input.onClosed,
     };
     React.useEffect(() => () => {
-        mountedRef.current = false;
         refreshAbortControllerRef.current?.abort(new Error('runner_activation_projection_read_unmounted'));
         refreshAbortControllerRef.current = null;
     }, []);
@@ -752,6 +752,7 @@ export function useTemporaryComputerLaunch(input: Readonly<{
             closedActivationIdsRef.current.delete(projection.activationId);
             acceptProjection(projection);
         } else if (projection?.state === 'materialized') completeMaterialized(projection);
+        else if (status === 'cancel_failed' && projection && projection.state !== 'closed') await cancel();
         else if (projection) await refresh();
         else if (preparationCanceledRef.current) await cancel();
         else await start();

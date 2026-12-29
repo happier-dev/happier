@@ -272,16 +272,14 @@ export function useMachinePickerScreenModel() {
         const controller = refreshLifetime.controller;
         return () => controller.abort();
     }, [isFocused, refreshLifetime]);
-    const handleRefresh = React.useCallback(async (refreshPools: boolean) => {
+    const handleRefresh = React.useCallback(async () => {
         if (isRefreshing || refreshLifetime.controller.signal.aborted) return;
         const controller = refreshLifetime.controller;
         setIsRefreshing(true);
         try {
             await Promise.allSettled([
-                sync.refreshMachinesThrottled({ staleMs: 0, force: true }),
-                ...(refreshPools
-                    ? destinationServerIds.map((serverId) => invalidateMachinePoolProjection(serverId, { forceFeatures: true }))
-                    : []),
+                sync.refreshMachines({ serverId: selectedServerId ?? undefined }),
+                ...destinationServerIds.map((serverId) => invalidateMachinePoolProjection(serverId, { forceFeatures: true })),
             ]);
 
             if (controller.signal.aborted) return;
@@ -317,11 +315,11 @@ export function useMachinePickerScreenModel() {
         router.push(machineFleetPageHref('presets'));
     }, [router]);
     const handleRefreshPress = React.useCallback(() => {
-        fireAndForget(handleRefresh(true), { tag: 'MachinePickerScreen.refreshMachinesAndCapabilities' });
+        fireAndForget(handleRefresh(), { tag: 'MachinePickerScreen.refreshMachinesAndCapabilities' });
     }, [handleRefresh]);
-    const handleRefreshMachinesPress = React.useCallback(() => {
-        fireAndForget(handleRefresh(false), { tag: 'MachinePickerScreen.refreshMachines' });
-    }, [handleRefresh]);
+    const handleRefreshMachinesPress = React.useCallback((serverId: string) => {
+        fireAndForget(sync.refreshMachines({ serverId }), { tag: 'MachinePickerScreen.refreshMachines' });
+    }, []);
 
     const commitExactMachine = React.useCallback((
         machineId: string,

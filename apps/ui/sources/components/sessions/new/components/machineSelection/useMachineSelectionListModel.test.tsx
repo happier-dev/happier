@@ -1723,15 +1723,17 @@ describe('useMachineSelectionListModel', () => {
 
     it('offers a failed Home an explicit retry into the canonical Machine refresh owner', async () => {
         const fixture = createFixture();
-        const failedGroups = fixture.groups.map((group) => ({ ...group, error: true }));
+        const failedGroups = [...fixture.groups, {
+            serverId: 'server-b', serverName: 'Server B', loading: false, signedOut: false, error: true, machines: [],
+        }];
         const onRefreshMachines = vi.fn();
         const onRefreshPools = vi.fn();
         const rendered = await renderHook(() => useMachineSelectionListModel({
             ...buildParams({ ...fixture, groups: failedGroups }, makeHandlers()),
             poolGroups: [{
-                serverId: 'server-a',
-                accountId: 'account-a',
-                serverName: 'Server A',
+                serverId: 'server-b',
+                accountId: 'account-b',
+                serverName: 'Server B',
                 status: 'idle',
                 projectionReady: true,
                 pools: [{
@@ -1749,14 +1751,14 @@ describe('useMachineSelectionListModel', () => {
 
         const section = poolSectionOf(rendered.getCurrent());
         if (section?.kind !== 'static') throw new Error('expected the Pool section');
-        const retry = section.options.find((option) => option.id === 'pool-refresh:server-a');
+        const retry = section.options.find((option) => option.id === 'pool-refresh:server-b');
         // One cause, one row: the failure in words and its Retry at the row's end, never a second row.
         expect(retry?.label).toBe('machinePools.refreshFailed');
         expect(retry?.accessibilityLabel).toContain('common.retry');
         expect(retry?.rightAccessory).toBeTruthy();
         expect(retry?.disabled).toBeFalsy();
         retry?.onSelect?.();
-        expect(onRefreshMachines).toHaveBeenCalledOnce();
+        expect(onRefreshMachines).toHaveBeenCalledExactlyOnceWith('server-b');
         expect(onRefreshPools).not.toHaveBeenCalled();
         await rendered.unmount();
     });
