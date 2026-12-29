@@ -65,7 +65,14 @@ export async function captureAccountTeamSignInRemovalInTx(tx: Tx, input: Readonl
             identityEligibility: "identity_presence",
         });
     const currentAccountFacts = accountFactsWithout(null);
-    const captures = [];
+    const captures: Array<Readonly<{
+        decisions: HomeLoginDecisions["running"];
+        policies: ReadonlyArray<Readonly<{
+            team: (typeof teams)[number];
+            policy: Awaited<ReturnType<typeof captureTeamAuthenticationPolicyFactsBatchInTx>>[number];
+            before: ReturnType<typeof evaluateCapturedTeamAuthenticationPolicy>["resolution"];
+        }>>;
+    }>> = [];
     // Each Home view reads policy facts in batched sets. No reads run while evaluating a removal.
     for (const homeAvailability of views) {
         if (homeAvailability.effectiveHome.status !== "ready") continue;
