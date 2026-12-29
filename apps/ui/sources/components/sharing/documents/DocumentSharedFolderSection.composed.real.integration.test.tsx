@@ -371,6 +371,70 @@ describe('Document shared-folder Actions through the real folder route and SQLit
     }
   });
 
+  it.each(['hidden', 'outside'] as const)('offers placement Undo only for a known origin: %s', async origin => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const colleague = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const hidden = await db.artifactSharedFolder.create({ data: { accountId: colleague.id, name: 'Private origin' } });
+    const destination = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Destination' } });
+    const plain = (value: unknown) => decodeBase64(encodePlainArtifactStoredContent(value));
+    const artifact = await db.artifact.create({ data: {
+      id: randomUUID(), accountId: owner.id, sharedFolderId: origin === 'hidden' ? hidden.id : null,
+      kind: deriveArtifactStoredKindV1({ kind: 'markdown' }),
+      header: plain({ title: 'Document', kind: 'markdown' }), body: plain({ body: 'Document' }),
+      dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1,
+    } });
+    const headers = (id: string) => ({
+      'x-test-user-id': id,
+      'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
+    });
+    const itemPath = `/v1/artifacts/${artifact.id}`;
+    const app = createAuthenticatedTestApp();
+    artifactsRoutes(app);
+    await app.ready();
+    const previews: unknown[] = [];
+    const home = await serveActionHomes({
+      homes: [{ key: 'owner', serverUrl: 'https://document-folder-origin.test', accountId: owner.id, currentAccount: true }],
+      route: async request => {
+        if (!request.path.startsWith('/v1/artifact-folders') && !request.path.startsWith('/v1/artifacts/')) return undefined;
+        const response = await app.inject({ method: request.method, url: request.url.pathname + request.url.search,
+          headers: headers(request.accountId ?? ''), ...(request.body === undefined ? {} : { payload: request.body }) });
+        if (request.path === `${itemPath}/folder/preview`) previews.push(response.json());
+        return new Response(response.body || null, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
+      },
+    });
+    try {
+      const colleagueAccess = () => app.inject({ url: itemPath, headers: headers(colleague.id) });
+      const placement = async () => (await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId;
+      expect((await colleagueAccess()).statusCode).toBe(origin === 'hidden' ? 200 : 404);
+      const screen = await renderScreen(<SharedFolderSection
+        scope={{ serverId: home.homes.owner!.id, accountId: owner.id }} artifactId={artifact.id} editable />);
+      try {
+        const option = `document-shared-folder.option.${destination.id}`;
+        await vi.waitFor(() => expect(screen.findByTestId(option)).not.toBeNull());
+        await screen.pressByTestIdAsync(option);
+        await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice')).not.toBeNull());
+        expect(await placement()).toBe(destination.id);
+        expect((await colleagueAccess()).statusCode).toBe(404);
+        expect(previews).toHaveLength(1);
+        expect(JSON.stringify(previews)).not.toContain(hidden.id);
+        expect(JSON.stringify(previews)).not.toContain(hidden.name);
+        const undo = 'current-session-presentation-notice-undo';
+        if (origin === 'hidden') {
+          expect(screen.findByTestId(undo)).toBeNull();
+        } else {
+          await screen.pressByTestIdAsync(undo);
+          await vi.waitFor(async () => expect(await placement()).toBeNull());
+          expect((await colleagueAccess()).statusCode).toBe(404);
+        }
+      } finally { await screen.unmount(); }
+    } finally {
+      modal.confirm = true;
+      await home.dispose();
+      await app.close();
+      await standardCleanup();
+    }
+  });
+
   it('moves as the addressed requester and refuses cross-person Undo after its admin grant is withdrawn', async () => {
     const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
     const installed = await db.account.create({ data: { encryptionMode: 'plain' } });

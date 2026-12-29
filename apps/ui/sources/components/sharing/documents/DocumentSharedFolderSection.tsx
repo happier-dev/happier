@@ -143,7 +143,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
         const gained = preview.value.accessGained ?? [];
         const lost = preview.value.accessLost;
         const previousFolderId = preview.value.currentFolderId;
-        const previousFolderName = currentFolder?.id === previousFolderId
+        const previousFolderName = currentFolder && currentFolder.id === previousFolderId
           ? currentFolder.name
           : folders?.items.find(folder => folder.id === previousFolderId)?.name;
         if (!await confirmSharedFolderAccessChange(previousFolderName, preview.value)) return;
@@ -165,7 +165,9 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
           name,
           movedInto: destination !== null,
           gained,
-          undo: () => void move(previousFolderId, { restores: lost.map((person) => person.accountId) }),
+          ...(previousFolderId === undefined ? {} : {
+            undo: () => void move(previousFolderId, { restores: lost.map((person) => person.accountId) }),
+          }),
         });
       } finally {
         setBusy(false);

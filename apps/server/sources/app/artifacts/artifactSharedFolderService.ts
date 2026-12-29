@@ -690,8 +690,9 @@ export async function previewArtifactSharedFolderPlacementInTx(tx: Tx, input: Fo
     const { before, after } = decision.value;
     const { losesAccess, ...change } = await projectFolderAccessChangeInTx(tx,
         placementAccessChange(decision.value, input.actorAccountId), input.includeAccessDowngrade === true);
+    const currentFolderId = before.sharedFolderId === null ? null : projectPlacement(before, input.actorAccountId).folder?.id;
     return { ok: true as const, value: {
-        currentFolderId: projectPlacement(before, input.actorAccountId).folder?.id ?? null,
+        ...(currentFolderId === undefined ? {} : { currentFolderId }),
         ...change,
         ...(input.includeAccessDowngrade ? { losesAccess, ...tellOthersFolder(after.folderPath, input.actorAccountId) } : {}),
     } };

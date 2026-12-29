@@ -391,7 +391,8 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
                 return ArtifactSharedFolderPlacementPreviewV1Schema.parse(response.json());
             };
             const hidden = await preview(admin!);
-            expect(hidden).toMatchObject({ currentFolderId: null, losesAccess: true, accessLost: [] });
+            expect(hidden).toMatchObject({ losesAccess: true, accessLost: [] });
+            expect(hidden).not.toHaveProperty('currentFolderId');
             expect(JSON.stringify(hidden)).not.toContain(reader!.id);
             const named = { losesAccess: true, accessLost: [{ accountId: reader!.id, displayName: null }] };
             expect(await preview(owner!)).toMatchObject(named);

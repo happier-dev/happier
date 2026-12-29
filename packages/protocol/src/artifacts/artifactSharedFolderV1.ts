@@ -96,7 +96,8 @@ export const ArtifactSharedFolderPlacementPreviewQueryV1Schema = lazyZodSchema((
   includeAccessDowngrade: z.optional(z.literal('1')),
 }));
 export const ArtifactSharedFolderPlacementPreviewV1Schema = lazyZodSchema(() => z.strictObject({
-  currentFolderId: z.nullable(id),
+  /** Omitted when the current folder is hidden. Null means outside all folders. */
+  currentFolderId: z.optional(z.nullable(id)),
   accessGained,
   accessWaiting,
   insideOthersFolder,
@@ -111,7 +112,6 @@ export const ArtifactSharedFolderPlacementPreviewV1Schema = lazyZodSchema(() => 
 }));
 
 export const ArtifactSharedFolderReparentPreviewV1Schema = lazyZodSchema(() => z.extend(ArtifactSharedFolderPlacementPreviewV1Schema, {
-  currentFolderId: z.optional(z.nullable(id)),
   losesAccess: z.boolean(),
 }));
 
