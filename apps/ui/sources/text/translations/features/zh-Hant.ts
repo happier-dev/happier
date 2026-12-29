@@ -14955,6 +14955,8 @@ const nativePasswordTranslations = { 'zh-Hant': {
         linkExpired: '此連結已過期或已被使用。請重新取得。',
         requestNewLink: "要求新連結",
         revisionConflict: '你的密碼已在其他地方變更。請重新載入後再試。',
+        approvalPasswordNotSet: '此帳戶尚未設定密碼。你可以在「帳戶 > 安全性」中設定密碼。',
+        approvalPasswordAlreadySet: '此帳戶已設定密碼。',
         serverUnavailable: '該Home無法完成此請求。請稍後再試。',
         emailNotSetUp: '該Home目前還不能傳送郵件。Home管理員可以設定郵件伺服器和Home的位址。',
         offline: '無法連線到該Home。請檢查網路後重試。',

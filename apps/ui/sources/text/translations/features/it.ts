@@ -15047,6 +15047,8 @@ const nativePasswordTranslations = { it: {
         linkExpired: 'Questo link è scaduto o è già stato usato. Richiedine uno nuovo.',
         requestNewLink: "Richiedi un nuovo link",
         revisionConflict: 'La tua password è cambiata altrove. Ricarica e riprova.',
+        approvalPasswordNotSet: 'Questo account non ha ancora una password. Puoi impostarne una in Account > Sicurezza.',
+        approvalPasswordAlreadySet: 'Questo account ha già una password.',
         serverUnavailable: 'Questo Home non ha potuto completare la richiesta. Riprova tra poco.',
         emailNotSetUp: 'Questo Home non può ancora inviare email. Chi lo amministra può configurare un server di posta e l’indirizzo del Home.',
         offline: 'Nessuna connessione a questo Home. Controlla la rete e riprova.',

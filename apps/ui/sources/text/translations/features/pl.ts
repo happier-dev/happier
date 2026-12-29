@@ -15074,6 +15074,8 @@ const nativePasswordTranslations = { pl: {
         linkExpired: 'Ten link wygasł lub został już użyty. Poproś o nowy.',
         requestNewLink: "Poproś o nowy link",
         revisionConflict: 'Twoje hasło zmieniło się w innym miejscu. Odśwież i spróbuj ponownie.',
+        approvalPasswordNotSet: 'To konto nie ma jeszcze hasła. Możesz je ustawić w sekcji Konto > Bezpieczeństwo.',
+        approvalPasswordAlreadySet: 'To konto ma już hasło.',
         serverUnavailable: 'Ten Home nie mógł zrealizować żądania. Spróbuj ponownie za chwilę.',
         emailNotSetUp: 'Ten Home nie może jeszcze wysyłać e-maili. Osoba, która nim administruje, może skonfigurować serwer poczty i adres Home.',
         offline: 'Brak połączenia z tym Home. Sprawdź sieć i spróbuj ponownie.',

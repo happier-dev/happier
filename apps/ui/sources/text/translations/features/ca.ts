@@ -15039,6 +15039,8 @@ const nativePasswordTranslations = { ca: {
         linkExpired: 'Aquest enllaç ha caducat o ja s’ha fet servir. Demana’n un de nou.',
         requestNewLink: "Demana un enllaç nou",
         revisionConflict: 'La teva contrasenya ha canviat en un altre lloc. Torna a carregar i prova-ho de nou.',
+        approvalPasswordNotSet: 'Aquest compte encara no té contrasenya. En pots configurar una a Compte > Seguretat.',
+        approvalPasswordAlreadySet: 'Aquest compte ja té una contrasenya.',
         serverUnavailable: 'Aquest Home no ha pogut completar la sol·licitud. Torna-ho a provar aviat.',
         emailNotSetUp: 'Aquest Home encara no pot enviar correus. Qui l’administra pot configurar un servidor de correu i l’adreça del Home.',
         offline: 'Sense connexió amb aquest Home. Comprova la xarxa i torna-ho a provar.',

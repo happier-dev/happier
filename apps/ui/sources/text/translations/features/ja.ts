@@ -14994,6 +14994,8 @@ const nativePasswordTranslations = { ja: {
         linkExpired: 'このリンクは期限切れか、すでに使用されています。新しいリンクをリクエストしてください。',
         requestNewLink: "新しいリンクをリクエスト",
         revisionConflict: 'パスワードが別の場所で変更されました。再読み込みしてやり直してください。',
+        approvalPasswordNotSet: 'このアカウントにはまだパスワードが設定されていません。「アカウント」>「セキュリティ」で設定できます。',
+        approvalPasswordAlreadySet: 'このアカウントにはすでにパスワードが設定されています。',
         serverUnavailable: 'このHomeはリクエストを完了できませんでした。しばらくしてからお試しください。',
         emailNotSetUp: 'このHomeはまだメールを送信できません。Homeの管理者がメールサーバーとHomeのアドレスを設定できます。',
         offline: 'このHomeに接続できません。ネットワークを確認してからお試しください。',

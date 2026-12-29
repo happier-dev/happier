@@ -14934,6 +14934,8 @@ const nativePasswordTranslations = { 'zh-Hans': {
         linkExpired: '该链接已过期或已被使用。请重新获取。',
         requestNewLink: "请求新链接",
         revisionConflict: '你的密码已在别处更改。请重新加载后再试。',
+        approvalPasswordNotSet: '此账户还没有设置密码。你可以在“账户 > 安全”中设置密码。',
+        approvalPasswordAlreadySet: '此账户已设置密码。',
         serverUnavailable: '该Home无法完成此请求。请稍后再试。',
         emailNotSetUp: '该Home目前还不能发送邮件。Home管理员可以设置邮件服务器和Home的地址。',
         offline: '无法连接到该Home。请检查网络后重试。',

@@ -15048,6 +15048,8 @@ const nativePasswordTranslations = { de: {
         linkExpired: 'Dieser Link ist abgelaufen oder wurde bereits verwendet. Fordere einen neuen an.',
         requestNewLink: "Neuen Link anfordern",
         revisionConflict: 'Dein Passwort wurde an anderer Stelle geändert. Lade neu und versuche es erneut.',
+        approvalPasswordNotSet: 'Für dieses Konto ist noch kein Passwort eingerichtet. Du kannst unter Konto > Sicherheit eines festlegen.',
+        approvalPasswordAlreadySet: 'Für dieses Konto ist bereits ein Passwort eingerichtet.',
         serverUnavailable: 'Dieses Home konnte die Anfrage nicht abschließen. Versuche es gleich noch einmal.',
         emailNotSetUp: 'Dieses Home kann noch keine E-Mails senden. Wer es verwaltet, kann einen Mailserver und die Adresse des Homes einrichten.',
         offline: 'Keine Verbindung zu diesem Home. Prüfe dein Netzwerk und versuche es erneut.',

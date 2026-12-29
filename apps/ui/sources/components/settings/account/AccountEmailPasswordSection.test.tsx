@@ -214,6 +214,26 @@ it('loads the canonical projection and opens the enrolled Plain password form', 
     expect(screen?.findByTestId('settings-account-current-password')).not.toBeNull();
 });
 
+it.each([
+    { operation: 'change', enrolled: false, message: 'This Account has no password yet. You can set one in Account > Security.' },
+    { operation: 'remove', enrolled: false, message: 'This Account has no password yet. You can set one in Account > Security.' },
+    { operation: 'enroll', enrolled: true, message: 'This Account already has a password.' },
+] as const)('explains why a password $operation request is unavailable', async ({ operation, enrolled, message }) => {
+    await setupHome('plain', enrolled);
+    const onUnavailable = vi.fn();
+    const approval = await renderSection({
+        passwordApproval: { operation, onUnavailable, onCancel: vi.fn(), onComplete: vi.fn() },
+    });
+
+    await vi.waitFor(() => expect(approval.getTextContent()).toContain('Close'));
+    const presented = approval.getTextContent();
+    const close = approval.findAll(node => typeof node.props.onPress === 'function' && approval.getTextContent(node) === 'Close').at(-1);
+    expect(close).toBeDefined();
+    await act(async () => { close?.props.onPress(); });
+    expect(onUnavailable).toHaveBeenCalledOnce();
+    expect(presented).toContain(message);
+});
+
 it('retires old Account work and never renders or republishes its projection after a Home switch', async () => {
     await setupHome();
     const pending = deferred<void>();

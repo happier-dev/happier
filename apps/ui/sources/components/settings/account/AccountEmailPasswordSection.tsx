@@ -1331,9 +1331,9 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         if (requestedEnrollment === enrolled) {
             return (
                 <View style={styles.body}>
-                    <FormError message={resolveEmailPasswordProblemMessage(describeEmailPasswordFailure(
-                        new HappyError('credential_revision_conflict', false, { code: 'credential_revision_conflict' }),
-                    ))} />
+                    <FormError message={requestedEnrollment
+                        ? t('settingsAccount.nativePassword.approvalPasswordAlreadySet')
+                        : t('settingsAccount.nativePassword.approvalPasswordNotSet')} />
                     <RoundButton
                         size="small"
                         display="inverted"

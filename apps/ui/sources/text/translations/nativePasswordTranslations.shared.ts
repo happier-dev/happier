@@ -28,6 +28,8 @@ export const nativePasswordTranslationsEnglish = { en: {
         linkExpired: 'This link has expired or was already used. Request a new one.',
         requestNewLink: "Request a new link",
         revisionConflict: 'Your password changed somewhere else. Reload and try again.',
+        approvalPasswordNotSet: 'This Account has no password yet. You can set one in Account > Security.',
+        approvalPasswordAlreadySet: 'This Account already has a password.',
         serverUnavailable: 'This Home could not complete the request. Try again shortly.',
         emailNotSetUp: 'This Home can’t send email yet. Whoever manages it can set up a mail server and the Home’s address.',
         offline: 'No connection to this Home. Check your network and try again.',
