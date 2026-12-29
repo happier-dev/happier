@@ -513,7 +513,7 @@ describe('Collection sharing database contract', () => {
             await setCollectionGrant(owner.id, { ...address, principal: { kind: 'team', teamId: team.id }, accessLevel: 'edit', expectedRevision: revision,
                 ...(ownerWrap ? { promotion: { expectedRevision: revision, content: resourceContent, ownerKeyEnvelope: ownerWrap, recipientKeyEnvelopes: [] } } : {}) }, authentication);
             if (ownerWrap) revision++;
-            const read = (actor: typeof owner) => readSharedCollectionResource(actor.id, { ...address, readerContext: ref });
+            const read = (actor: { id: string }) => readSharedCollectionResource(actor.id, { ...address, readerContext: ref });
             await expect(read(owner)).resolves.toMatchObject({ encryptedDataKey: ownCopy });
             await expect(read(teamGuest)).rejects.toMatchObject({ code: 'collection_unavailable' });
             const explicit: readonly { principal: PrincipalRefV1; actor: typeof owner }[] = [
