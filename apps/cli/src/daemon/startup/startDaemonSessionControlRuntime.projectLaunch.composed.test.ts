@@ -482,7 +482,6 @@ it.each(['qualification', 'currentness'] as const)('detaches a cancelled launch 
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
   });
   const invocationId = 'f11-shared-identity';
-  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(invocationId) })).toMatchObject({ ok: true });
   const services = boundary.control?.agentRuntimeDaemonServices;
   if (!services) throw new Error('Missing registered daemon services');
   const get = vi.mocked(axios.get).getMockImplementation();
@@ -498,6 +497,8 @@ it.each(['qualification', 'currentness'] as const)('detaches a cancelled launch 
     }
     return await get(...args);
   });
+  // Preparing the invocation starts qualification before the first launch.
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(invocationId) })).toMatchObject({ ok: true });
   const launch = async (signal: AbortSignal) => await services.dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
     v: 1, context: { token: 'a'.repeat(43), sessionId: h.sessionId }, operation: {
       kind: 'host_scm.run_v1', ...h.operationBase(invocationId), command: { bin: 'git', args: ['--version'], cwd: h.cwd },
@@ -510,21 +511,18 @@ it.each(['qualification', 'currentness'] as const)('detaches a cancelled launch 
   }
   const cancelled = new AbortController();
   const childStarts = observeGrantChildren(h.cwd);
-  let detached = false;
-  const first = launch(cancelled.signal).finally(() => { detached = true; });
+  const first = launch(cancelled.signal);
   const second = launch(h.signal);
   // Attach observers before cancellation so a typed rejection is never unhandled.
   const settled = Promise.allSettled([first, second]);
   try {
-    await entered.promise;
+    await Promise.race([entered.promise, first.then(() => {
+      throw new Error('Launch settled before it reached the held identity read');
+    })]);
     cancelled.abort(new DOMException('Launch cancelled', 'AbortError'));
-    // One event-loop turn proves detachment while the HTTP read is still held;
-    // this is not a wall-clock threshold or a production deadline.
-    await new Promise<void>(resolve => setImmediate(resolve));
-    expect(detached, 'cancelled launch must settle before the shared read is released').toBe(true);
+    expect(await first, 'cancelled launch settles while the shared read is held').toMatchObject({ ok: false });
     expect(identityReads).toBe(1);
     expect(childStarts()).toBe(0);
-    expect(await first).toMatchObject({ ok: false });
     if (phase === 'currentness') expect(currentnessSignals.some(signal => signal?.aborted)).toBe(true);
     release.resolve();
     const surviving = await second;

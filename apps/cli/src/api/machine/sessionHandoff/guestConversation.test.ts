@@ -55,6 +55,15 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     await rm(activeServerDir, { recursive: true, force: true });
   });
 
+  async function installOpenCode() {
+    const windows = process.platform === 'win32';
+    vi.stubEnv('HAPPIER_OPENCODE_PATH', await writeExecutableShim({
+      dir: activeServerDir,
+      fileName: windows ? 'opencode.cmd' : 'opencode',
+      contents: windows ? '@echo off\r\necho opencode v2.6.7\r\n' : '#!/bin/sh\necho opencode v2.6.7\n',
+    }));
+  }
+
   const contextOf = (actorAccountId: string, role: 'use' | 'manage', binding?: unknown): RpcHandlerContext => ({
     signal: new AbortController().signal,
     machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'here', installationId: 'installation', role, encryptionMode: 'plain' },
@@ -125,6 +134,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     { actor: 'guest', role: 'manage', placement: 'daemon', refused: false },
     { actor: 'owner', role: 'manage', placement: 'daemon', refused: false },
   ] as const)('from it: $actor ($role, $placement) refused before the Session stops: $refused', async ({ actor, role, placement, refused }) => {
+    await installOpenCode();
     const { call, stop } = computer(placement);
     const result = await call(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, { sessionId: SESSION, sourceMachineId: 'here', targetMachineId: 'there',
       sessionStorageMode: 'persisted', preferredTransportStrategies: ['server_routed_stream'], negotiatedTransportStrategy: 'server_routed_stream',
@@ -161,14 +171,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     { actor: 'guest', role: 'manage', placement: 'daemon', installed: false, expected: { ok: false, errorCode: 'agent_cli_missing' } },
     { actor: 'owner', role: 'manage', placement: 'member', installed: false, expected: { ok: false, errorCode: 'agent_cli_missing' } },
   ] as const)('to it: $actor ($role, $placement) checks the receiver before the source starts (installed: $installed)', async ({ actor, role, placement, installed, expected }) => {
-    if (installed) {
-      const windows = process.platform === 'win32';
-      vi.stubEnv('HAPPIER_OPENCODE_PATH', await writeExecutableShim({
-        dir: activeServerDir,
-        fileName: windows ? 'opencode.cmd' : 'opencode',
-        contents: windows ? '@echo off\r\necho opencode v2.6.7\r\n' : '#!/bin/sh\necho opencode v2.6.7\n',
-      }));
-    }
+    if (installed) await installOpenCode();
     const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };
     const result = await computer(placement).call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
       { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted', agentBundle: { agentId: 'opencode', format: 'v2' } },
