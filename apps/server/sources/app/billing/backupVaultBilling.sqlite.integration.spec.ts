@@ -164,7 +164,8 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             const changed = init?.method === "PATCH" ? subscriptions.find(item => url.pathname === `/v1/subscriptions/${item.id}`) : undefined;
             if (changed) {
                 const change = JSON.parse(String(init?.body));
-                if (change.proration_behavior !== "next_period") changed.product_id = change.product_id;
+                if (change.product_id && change.proration_behavior !== "next_period") changed.product_id = change.product_id;
+                if (typeof change.cancel_at_period_end === "boolean") changed.cancel_at_period_end = change.cancel_at_period_end;
                 return Response.json({});
             }
             if (url.pathname === "/v1/orders/" && failOrderRead) return new Response("{}", { status: 503 });
@@ -309,6 +310,39 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
                 backupVaultSubscription: { storageBytes: 100 * GB, renews: false, endsAt: Date.parse("2027-01-15T00:00:00Z") },
                 limits: { artifactStorageBytes: BASE_STORAGE_BYTES },
             });
+            const keepVault = (shown: Awaited<ReturnType<typeof readPlan>>) => {
+                const subscriptionId = shown.backupVaultSubscription?.subscriptionId;
+                return app.inject({
+                    method: "POST", url: "/v1/billing/plan-switch", headers,
+                    payload: { offerId: "backup_vault:vault_100gb", renewalShown: true,
+                        ...(typeof subscriptionId === "string" ? { vaultSubscriptionId: subscriptionId } : {}) },
+                });
+            };
+            const shown = await readPlan();
+            const replacement = { ...vault100, id: "sub_vault_replacement" };
+            subscriptions[0] = replacement;
+            const providerWrites = () => fetchImpl.mock.calls
+                .filter(([, init]) => init?.method === "PATCH" || init?.method === "POST")
+                .map(([input]) => new URL(String(input)).pathname);
+            const before = providerWrites();
+            const callStart = fetchImpl.mock.calls.length;
+            const stale = await keepVault(shown);
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toEqual({ error: "plan_changed" });
+            expect(providerWrites()).toEqual(before);
+            expect(fetchImpl.mock.calls.slice(callStart).map(([input]) => new URL(String(input)).pathname).sort())
+                .toEqual(["/v1/orders/", "/v1/subscriptions/", "/v1/subscriptions/"]);
+
+            expect((await readPlan()).backupVaultSubscription).toMatchObject({ subscriptionId: replacement.id, renews: false });
+            subscriptions[0] = vault100;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            const current = await keepVault(await readPlan());
+            expect(current.statusCode, current.body).toBe(200);
+            expect(current.json()).toEqual({ status: "changed", vaultChange: "resumed" });
+            expect(providerWrites().slice(before.length)).toEqual([`/v1/subscriptions/${vault100.id}`]);
+            Object.assign(vault100, { cancel_at_period_end: true });
+            expect((await deliverWebhook()).statusCode).toBe(200);
+
             const artifactOverBase = await inTx(tx => checkArtifactStorageBudgetInTx(tx, {
                 accountId: account.id, nextKind: "backup.snapshot", freshCreate: true, nextHeaderBytes: 0, nextBodyBytes: 10 * GB,
             }));

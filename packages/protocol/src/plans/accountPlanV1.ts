@@ -75,6 +75,7 @@ export const BillingPlanChangeInputV1Schema = lazyZodSchema(() => z.strictObject
   /** Keep clears a pending interval change. Reviewed confirms the price of changing periods. */
   intervalChange: z.optional(z.enum(['keep', 'reviewed'])),
   reviewedSource: z.optional(BillingPlanChangeSourceV1Schema),
+  vaultSubscriptionId: z.optional(z.string().check(z.minLength(1))),
   /** The confirmation explicitly said the ending plan would renew again. */
   renewalShown: z.optional(z.boolean()),
 }));
@@ -685,6 +686,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   walletAvailable: z.optional(z.object({ apple: z.boolean(), google: z.boolean() })),
   /** The Account's verified Polar Backup Vault subscription, independent of its effective plan and available offers. */
   backupVaultSubscription: z.optional(z.object({
+    subscriptionId: z.optional(z.string().check(z.minLength(1))),
     storageBytes: z.int().check(z.positive()),
     renews: z.optional(z.boolean()),
     endsAt: z.optional(z.nullable(z.int())),

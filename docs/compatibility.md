@@ -1130,13 +1130,20 @@ keeps the same input through approval replay. The Account read's optional interv
 on personal subscriptions is additive.
 
 A changed payer or term returns `409 plan_changed`. When the approved payer is
-still ending, `renewalShown: true` is required to renew it. Backup Vault keeps its
-existing renewal confirmation. `intervalChange: keep` can clear a pending interval
+still ending, `renewalShown: true` is required to renew it. `intervalChange: keep` can clear a pending interval
 change for the currently billed offer. An older App can still clear a pending switch
 or receive an unchanged result. An older request without the payer binding cannot
 change paid terms. An unmarked request that would switch periods receives
 `404 plan_change_unavailable`. During the yearly notice window, the daily Home
 sweep still verifies the pending switch with Polar before sending the notice.
+
+For Backup Vault, `GET /v1/account/plan` includes the optional
+`backupVaultSubscription.subscriptionId` when known. The App copies it into
+`vaultSubscriptionId` on confirmation. When supplied, the Home requires that
+subscription to match before changing it, using `409 plan_changed` and the
+existing refresh flow if it differs or is gone. Older Apps omit the field and
+retain the previous behavior. The App omits it when the Home does not send an ID,
+so older strict Homes still accept the request.
 
 Home Billing uses `endsAt` (including null) for grants and `effectiveAt` with
 `reviewedSource` for a paid change. A stale grant form and a stale paid confirmation

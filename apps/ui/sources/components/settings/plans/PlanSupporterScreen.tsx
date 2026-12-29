@@ -825,7 +825,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 );
                                 if (!confirmed || !scope.isCurrent()) return;
                                 // The note above says that a subscription set to end renews again.
-                                const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId, renewalShown: true }, context);
+                                const vaultSubscriptionId = data.backupVaultSubscription?.subscriptionId;
+                                const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
+                                    offerId, renewalShown: true, ...(vaultSubscriptionId && { vaultSubscriptionId }),
+                                }, context);
                                 if (!scope.isCurrent()) return;
                                 if (!result.ok) {
                                     setInlineError(formatPlanCheckoutActionError(result.errorCode));

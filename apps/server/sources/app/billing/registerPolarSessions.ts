@@ -299,10 +299,10 @@ export function registerPolarSessions(
         if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
         const unavailable = () => reply.code(404).send({ error: "plan_change_unavailable" });
         const requestEnv = env ?? await readRequestHomeEnv(request);
-        const { offerId, interval = "month", intervalChange, renewalShown, reviewedSource } = request.body;
-        const ending = async () => {
+        const { offerId, interval = "month", intervalChange, renewalShown, reviewedSource, vaultSubscriptionId } = request.body;
+        const changedPlan = async (error: "plan_changed" | "plan_ending") => {
             await reconcilePlanChange(request.userId, request);
-            return reply.code(409).send({ error: "plan_ending" });
+            return reply.code(409).send({ error });
         };
         // Polar holds the change; a failed re-read is logged there, settled by the next one, and never reported as a failed change.
         const settled = async (status: "changed" | "unchanged", vaultChange?: "resumed" | "scheduled") => {
@@ -318,9 +318,12 @@ export function registerPolarSessions(
                 if (vault.status === "none") return unavailable();
                 const existing = await readBackupVaultSubscription(polar, request.userId, vault.config);
                 if (existing.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
+                if (vaultSubscriptionId !== undefined && (existing.status === "none" || existing.subscription.id !== vaultSubscriptionId)) {
+                    return await changedPlan("plan_changed");
+                }
                 if (existing.status === "none") return unavailable();
                 // Every change of an ending subscription renews it again, so nothing is written without that yes.
-                if (existing.subscription.cancel_at_period_end === true && renewalShown !== true) return await ending();
+                if (existing.subscription.cancel_at_period_end === true && renewalShown !== true) return await changedPlan("plan_ending");
                 if (existing.tier.id === vault.tier.id) {
                     if (existing.subscription.cancel_at_period_end !== true) return await settled("unchanged");
                     await polar.resumeSubscription(existing.subscription.id);
@@ -346,10 +349,8 @@ export function registerPolarSessions(
                 case "interval_review_required":
                     await reconcilePlanChange(request.userId, request);
                     return unavailable();
-                case "plan_changed":
-                    await reconcilePlanChange(request.userId, request);
-                    return reply.code(409).send({ error: "plan_changed" });
-                case "renewal_not_agreed": return await ending();
+                case "plan_changed": return await changedPlan("plan_changed");
+                case "renewal_not_agreed": return await changedPlan("plan_ending");
                 case "ambiguous": return reply.code(503).send({ error: "provider_unavailable" });
                 case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });
                 case "capacity_reached": return reply.code(409).send({ error: "plan_capacity_reached" });

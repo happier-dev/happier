@@ -772,16 +772,25 @@ describe('PlanSupporterScreen', () => {
         homes.answer(serverId, '/v1/features', { body: features });
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         const free = freeOnCloud([]);
-        homes.answer(serverId, '/v1/account/plan', { body: {
+        const replacesSubscription = 'vaultChange' in answer && answer.vaultChange === 'resumed';
+        let subscriptionId = 'vaultChange' in answer ? 'sub_vault_shown' : undefined;
+        homes.answer(serverId, '/v1/account/plan', { select: () => ({ body: {
             ...free,
-            backupVaultSubscription: { storageBytes: 500_000_000_000, endsAt: Date.now() + 86_400_000, renews: false },
+            backupVaultSubscription: { storageBytes: 500_000_000_000, endsAt: Date.now() + 86_400_000, renews: false,
+                ...(subscriptionId && { subscriptionId }) },
             offers: { ...free.offers!, billingReference: 'account',
                 backupVault: [{ offerId, storageBytes: 100_000_000_000, amountMinor: 600, currency: 'usd', region: 'eu-central-003' }] },
-        } });
+        } }) });
         const portal = 'https://billing.example.test/personal-portal';
         homes.answer(serverId, 'POST /v1/billing/portal', { body: { url: portal } });
         homes.answer(serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
-        homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { body: answer });
+        homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { select: () => {
+            if (replacesSubscription && subscriptionId === 'sub_vault_shown') {
+                subscriptionId = 'sub_vault_replacement';
+                return { status: 409, body: { error: 'plan_changed' } };
+            }
+            return { body: answer };
+        } });
         const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
         try {
             await vi.waitFor(() => expect(screen.findByTestId('plan-manage-vault')).toBeTruthy());
@@ -792,12 +801,22 @@ describe('PlanSupporterScreen', () => {
             modal.confirm!.mockResolvedValueOnce(true);
             modal.alert!.mockClear();
             await screen.pressByTestIdAsync(`plan-add-on-${offerId}`);
+            if (replacesSubscription) {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('planInterval.planChanged')));
+                expect(modal.alert).not.toHaveBeenCalled();
+                expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1)).toHaveLength(1);
+                modal.confirm!.mockResolvedValueOnce(true);
+                await screen.pressByTestIdAsync(`plan-add-on-${offerId}`);
+            }
             await vi.waitFor(() => expect(modal.alert!.mock.calls)
                 .toEqual([[t('planSurface.addOnVaultTitle'), t(`planSurface.${copy}`)]]));
             // The confirmation says that an ending subscription renews again; the Home gets that yes.
             expect(modal.confirm!.mock.lastCall?.[1]).toContain(t('planSurface.vaultChangeNote'));
             expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1).map(({ input }) => input))
-                .toEqual([{ offerId, renewalShown: true }]);
+                .toEqual([
+                    { offerId, renewalShown: true, ...('vaultChange' in answer ? { vaultSubscriptionId: 'sub_vault_shown' } : {}) },
+                    ...(replacesSubscription ? [{ offerId, renewalShown: true, vaultSubscriptionId: 'sub_vault_replacement' }] : []),
+                ]);
         } finally {
             await screen.unmount();
             binding.dispose();

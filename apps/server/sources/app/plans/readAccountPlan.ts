@@ -247,7 +247,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         contributor: contributor ? toContributorPass(contributor) : null,
         walletAvailable: { apple: wallet.apple !== null, google: wallet.google !== null },
         ...(paidVault && { backupVaultSubscription: {
-            storageBytes: paidVault.storageBytes, renews: paidVault.renews, endsAt: paidVault.endsAt,
+            subscriptionId: paidVault.subscriptionId, storageBytes: paidVault.storageBytes, renews: paidVault.renews, endsAt: paidVault.endsAt,
         } }),
         ...(backupVaultReplacement && { backupVaultReplacement }),
         offers: {
