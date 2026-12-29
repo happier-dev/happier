@@ -3470,7 +3470,7 @@ export {
   McpServerCatalogMutationV1Schema, applyMcpServerCatalogMutationV1, type McpServerCatalogMutationV1,
   listMcpServerCatalogSavedSecretRefsV1, rewriteMcpServerCatalogSavedSecretRefsV1,
   remapMcpServerCatalogSavedSecretReferencesV1,
-  McpServerCatalogSnapshotV1Schema, type McpServerCatalogSnapshotV1, type McpServerCatalogSourceTransferV1,
+  McpServerCatalogSnapshotV1Schema, type McpServerCatalogSnapshotV1,
   type McpServerCatalogSourceCleanupV1, type McpServerCatalogUnavailableReasonV1,
 } from './mcp/servers/serverCatalogV1.js';
 export {

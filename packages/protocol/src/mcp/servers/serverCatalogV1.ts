@@ -5,7 +5,6 @@ export { McpServerCatalogMutationV1Schema, McpServerCatalogSnapshotV1Schema } fr
 export type { McpServerCatalogMutationV1, McpServerCatalogSnapshotV1, McpServerCatalogUnavailableReasonV1, McpServerCatalogSourceCleanupV1,
   McpServerCatalogScopeV1, McpServerCatalogMutationResponseV1 } from "./catalogSchemasV1.js";
 import { openAccountScopedStoredContentWithHistory, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
-import { resolveCatalogRowInitializationV1 } from '../../account/settings/catalogRowInitialization.js';
 import { projectStoredMcpServerCatalogV1, openMcpServerCatalogContentV1, MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, type McpServerCatalogV1, type McpServerCatalogRowReadResponseV1, type McpServerCatalogRowMutationResponseV1, McpServerCatalogV1Schema } from './serverRowsV1.js';
 import { canWatchMcpServerEventsOnMachineV1, isMcpPluginItemIdV1, McpServerCatalogEntryV1Schema, type McpServersSettingsV1 } from './settingsV1.js';
 import { applyReachRulesChangeV1, resolveCreateReachV1, type ReachRulesWriteContextV1 } from '../../reach/reachRulesChangeV1.js';
@@ -184,28 +183,9 @@ export async function commitMcpServerCatalogMutationV1<Revision extends number |
   return result.status === 'updated' && items ? { ...result, items } : result;
 }
 
-/** The same readiness contract crosses UI, CLI and typed Actions. */
-export type McpServerCatalogSourceTransferV1 = Readonly<{
-  readSourceSnapshot(): Promise<Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>>;
-  initializeCatalog(input: Readonly<{ catalog: McpServerCatalogV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>):
-    Promise<McpServerCatalogRowMutationResponseV1>;
-  replaceSource?(input: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number }>): Promise<
-    Readonly<{ status: 'applied'; settingsVersion: number }> | Readonly<{ status: 'conflict'; currentSettingsVersion: number }>
-    | Readonly<{ status: 'outcomeUnknown'; lastKnownSettingsVersion: number }> | Readonly<{ status: 'rejected' }>
-    | Readonly<{ status: 'invalid'; reason: 'invalidPreparedMutation' }>>;
-  normalizeHistory?(input: Readonly<{ activeTransferredRoots: readonly string[] }>): Promise<
-    Readonly<{ status: 'complete' }> | Readonly<{ status: 'cleanup-pending'; versions: readonly number[] }>>;
-}>;
 type LoadInput = Readonly<{
   mode: 'plain' | 'e2ee'; material: AccountScopedContentCryptoMaterial | null; readPredecessorHistory?: ReadAccountScopedPredecessorHistory; signal?: AbortSignal;
   readRow(): Promise<McpServerCatalogRowReadResponseV1>;
-  transfer?: McpServerCatalogSourceTransferV1;
-  onReadyBeforeCleanup?: (catalog: Extract<McpServerCatalogSnapshotV1, { catalog: unknown }>) => Promise<void>;
-  hasPendingCleanup?: () => boolean;
-  deferEmptyInitialization?: true;
-  onConfirmedEmptySource?: (sourceSettingsVersion: number) => void;
-  /** Finite reads activate absent destinations but leave retained-source maintenance to hydration. */
-  maintainSource?: false;
 }>;
 export function emptyMcpServerCatalogV1(): McpServerCatalogV1 { return { v: 1, servers: [], bindings: [] }; }
 
@@ -243,7 +223,8 @@ function transportFailureReason(error: unknown, signal?: AbortSignal): McpServer
   return reason?.success ? reason.data : 'unreachable';
 }
 
-async function readDestination(input: LoadInput): Promise<McpServerCatalogSnapshotV1 | Readonly<{ status: 'absent' }>> {
+/** Read the destination row. Account Settings upgrade owns retained-source transfer. */
+export async function loadMcpServerCatalogV1(input: LoadInput): Promise<McpServerCatalogSnapshotV1> {
   if (input.mode === 'e2ee' && !input.material) return { status: 'unavailable', reason: 'encryption-material-unavailable' };
   if (input.mode === 'plain' && input.material !== null) return { status: 'unavailable', reason: 'account-mode-mismatch' };
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
@@ -251,7 +232,7 @@ async function readDestination(input: LoadInput): Promise<McpServerCatalogSnapsh
   try { row = await input.readRow(); }
   catch (error) { return { status: 'unavailable', reason: transportFailureReason(error, input.signal) }; }
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-  if (row.status === 'absent') return row;
+  if (row.status === 'absent') return { status: 'ready', catalog: emptyMcpServerCatalogV1(), revision: 'absent', authority: 'active', diagnostics: [] };
   if (row.status === 'deleted') return { status: 'ready', catalog: emptyMcpServerCatalogV1(), revision: row.revision, authority: 'active', diagnostics: [] };
   if (row.status !== 'present') return { status: 'unavailable', reason: row.status };
   const opened = await openAccountScopedStoredContentWithHistory({ ...input, kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, content: row.content },
@@ -260,89 +241,6 @@ async function readDestination(input: LoadInput): Promise<McpServerCatalogSnapsh
   if (opened.status === 'unavailable') return opened;
   return { status: opened.status === 'opened' ? 'ready' : 'partial', catalog: opened.catalog,
     revision: row.revision, authority: 'active', diagnostics: opened.status === 'partial' ? opened.diagnostics : [] };
-}
-
-/** Sole-row presence/deletion is authority; legacy source is only consulted while absent. */
-export async function loadMcpServerCatalogV1(input: LoadInput): Promise<McpServerCatalogSnapshotV1> {
-  let catalog = await readDestination(input);
-  if (catalog.status === 'loading' || catalog.status === 'unavailable' || catalog.status === 'partial') return catalog;
-  const transfer = input.transfer;
-  if (catalog.status === 'ready' && (!transfer || catalog.authority !== 'active')) return catalog;
-  if (!transfer) return catalog.status === 'absent'
-    ? { status: 'ready', catalog: emptyMcpServerCatalogV1(), revision: 'absent', authority: 'active', diagnostics: [] }
-    : catalog;
-  if (catalog.status === 'ready') {
-    await input.onReadyBeforeCleanup?.(catalog);
-    if (input.maintainSource === false || input.hasPendingCleanup?.()) return catalog;
-  }
-  let source: Awaited<ReturnType<McpServerCatalogSourceTransferV1['readSourceSnapshot']>>;
-  try { source = await transfer.readSourceSnapshot(); }
-  catch {
-    return catalog.status === 'ready' ? { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-unavailable' } }
-      : { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' };
-  }
-  if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-  if (catalog.status === 'absent') {
-    let retained = readRetainedMcpServerCatalogSourceV1(source.raw);
-    if (retained.status === 'unavailable') return retained;
-    if (retained.status === 'partial') return { ...retained, status: 'partial', revision: 'absent', authority: 'inactive' };
-    const policy = extractRetainedMcpServerCatalogPolicyV1(source.raw);
-    if (policy.status === 'unavailable') return policy;
-    if (input.deferEmptyInitialization && !Object.hasOwn(source.raw, 'mcpServersSettingsV1')) {
-      const empty = { status: 'ready', catalog: retained.catalog, revision: 'absent', authority: 'active', diagnostics: [] } as const;
-      input.onConfirmedEmptySource?.(source.version);
-      await input.onReadyBeforeCleanup?.(empty);
-      return empty;
-    }
-    if (Object.hasOwn(source.raw, 'mcpServersSettingsV1') && source.raw.mcpServersStrictMode === undefined) {
-      if (!transfer.replaceSource) return { status: 'ready', catalog: retained.catalog, authority: 'inactive', revision: 'absent', diagnostics: [] };
-      let result: Awaited<ReturnType<NonNullable<McpServerCatalogSourceTransferV1['replaceSource']>>>;
-      try { result = await transfer.replaceSource({ raw: policy.raw, expectedVersion: source.version }); }
-      catch { return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }; }
-      if (result.status !== 'applied') return { status: 'unavailable', reason: result.status === 'conflict' ? 'source-version-conflict' : 'authority-not-confirmed' };
-      try { source = await transfer.readSourceSnapshot(); }
-      catch { return { status: 'unavailable', reason: 'unreachable' }; }
-      retained = readRetainedMcpServerCatalogSourceV1(source.raw);
-      if (retained.status === 'unavailable') return retained;
-      if (retained.status === 'partial') return { ...retained, status: 'partial', revision: 'absent', authority: 'inactive' };
-      if (typeof source.raw.mcpServersStrictMode !== 'boolean') return { status: 'unavailable', reason: 'source-version-conflict' };
-    }
-    if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    const initialized = await resolveCatalogRowInitializationV1({
-      initialize: () => transfer.initializeCatalog({ catalog: retained.catalog, expectedRevision: 'absent', sourceSettingsVersion: source.version }),
-      onUpdated: revision => ({ status: 'ready' as const, catalog: retained.catalog, authority: 'active' as const, revision, diagnostics: [] as const }),
-      reread: () => readDestination(input),
-      isAborted: () => Boolean(input.signal?.aborted),
-      onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
-    });
-    catalog = initialized.value;
-    const receipt = initialized.receipt;
-    if (catalog.status === 'absent') return { status: 'unavailable', reason: receipt?.status === 'settings-conflict' ? 'source-version-conflict' : 'authority-not-confirmed' };
-    if (catalog.status !== 'ready') return catalog;
-    await input.onReadyBeforeCleanup?.(catalog);
-    if (input.maintainSource === false || input.hasPendingCleanup?.()) return catalog;
-  }
-  if (!transfer.replaceSource) return catalog;
-  const policy = extractRetainedMcpServerCatalogPolicyV1(source.raw);
-  if (policy.status === 'unavailable') {
-    return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-unavailable' } };
-  }
-  const raw = { ...policy.raw };
-  delete raw.mcpServersSettingsV1;
-  if (input.signal?.aborted) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'cancelled' } };
-  if (!Object.hasOwn(source.raw, 'mcpServersSettingsV1')) return { ...catalog, cleanup: { status: 'complete' } };
-  try {
-    const result = await transfer.replaceSource({ raw, expectedVersion: source.version });
-    if (result.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: result.status === 'conflict' ? 'source-conflict' : 'source-unavailable' } };
-  } catch { return { ...catalog, cleanup: { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' } }; }
-  // This runs after source cleanup so its newly-created previous snapshot is
-  // sanitized too. The shared history owner rechecks typed destination proof.
-  if (!transfer.normalizeHistory) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } };
-  try {
-    const result = await transfer.normalizeHistory({ activeTransferredRoots: ['mcpServersSettingsV1'] });
-    return { ...catalog, cleanup: result.status === 'complete' ? { status: 'complete' }
-      : { status: 'cleanup-pending', reason: 'history-incomplete' } };
-  } catch { return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } }; }
 }
 
 /** Runtime policy stays in the incumbent MCP decision owner, separate from entities. */

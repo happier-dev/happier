@@ -227,24 +227,17 @@ describe('MCP catalog Actions', () => {
         approvalWaivedSurfaces: { [actionId]: ['ui'] } }) }).required, actionId).toBe(false);
     }
   });
-  it('does not claim authoritative absence from an inactive retained-source snapshot', async () => {
+  it('reports an absent destination row as not found', async () => {
     const executor = createActionExecutor({
       mcpServerAction: createMcpServerActionExecuteV1({
-        // Replace the row/source persistence boundary, retaining the real loader
-        // and Action projection beneath it.
         readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
-          readRow: async () => ({ status: 'absent' }), transfer: {
-            readSourceSnapshot: async () => ({ version: 1, raw: { mcpServersSettingsV1: { v: 1,
-              strictMode: false, servers: [], bindings: [] } } }),
-            initializeCatalog: async () => { throw new Error('Inactive source cannot initialize'); },
-          } }),
+          readRow: async () => ({ status: 'absent' }) }),
         mutate: async () => { throw new Error('Read cannot mutate'); },
         machine: async () => { throw new Error('Read cannot execute on a Machine'); },
       }) });
     expect(await executor.execute('mcp.servers.read', { serverId: 'missing' },
       { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } })).toEqual({ ok: true,
-      result: { status: 'ready', authority: 'inactive', revision: 'absent', diagnostics: [],
-        catalog: { v: 1, servers: [], bindings: [] } } });
+      result: { status: 'not-found', revision: 'absent', serverId: 'missing' } });
   });
   it('lists metadata without disclosing executable configuration or literal credentials', async () => {
     const executor = createActionExecutor({
