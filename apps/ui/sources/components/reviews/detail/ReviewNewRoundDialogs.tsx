@@ -45,7 +45,7 @@ type RoundScopeChoice = Readonly<{
     scope?: ReviewNewRoundScopeV1;
     onRangeRefusal?: (refusal: ReviewNewRoundRefusalV1) => void;
 }>;
-import { reviewRoundReviewerIdentity, type reviewRosterOf } from '../reviewRoundReviewers';
+import { reviewRoundReviewerIdentity, type ReviewRoundCrew, type reviewRosterOf } from '../reviewRoundReviewers';
 import { readReviewerRoleEngine, readReviewerSessionModelSelection, useReviewerEngineChanges } from './reviewerEngineChange';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 type PreviewFailure = Readonly<{ message: string; code?: string }>;
@@ -137,6 +137,9 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
     retried?: readonly ReviewRetriedReviewer[];
     /** The retried reviewers are the round's whole roster. */
     retriedEveryone?: boolean;
+    /** Who the whole round has, and who is retried. */
+    crew?: ReviewRoundCrew;
+    retriedCrew?: ReviewRoundCrew;
 }>) {
     const [preview, setPreview] = React.useState<WorkflowPreview>({ kind: 'loading' });
     // A Review started before reviewer retry existed refuses it; the same dialog then offers the ordinary New round.
@@ -212,6 +215,7 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
     const refusal = preview.kind === 'failed' ? preview.failure
         : preview.kind === 'ready' && engines.changed.size === 0 ? preview.refusal : undefined;
     return <ReviewNewRoundDialog {...props} reviewers={[...reviewers, ...props.people]} retrying={retriedReviewers?.map(reviewer => reviewer.name)}
+        crew={retriedReviewers ? props.retriedCrew : props.crew}
         retryingEveryone={Boolean(retriedReviewers && props.retriedEveryone)} ready={preview.kind === 'ready' && !refusal} loading={preview.kind === 'loading'}
         reason={refusal?.message ?? null} reasonCode={refusal?.code}
         onRetry={refusal ? retry : undefined}

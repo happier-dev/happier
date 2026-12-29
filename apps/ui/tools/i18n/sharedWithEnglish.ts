@@ -83,6 +83,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'deployment',
         'labels',
         'builds', 'trivial',
+        'tester',
     ]),
     es: new Set([
         'app', 'audio', 'aurora', 'auto', 'avatar', 'backend', 'bio', 'bot', 'bots', 'bucket', 'bytes', 'chat',
@@ -147,6 +148,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'stream', 'swap', 'system', 'tablet', 'tag', 'team', 'token', 'trackpad', 'triage', 'trigger', 'tunnel',
         'upload', 'video', 'volume', 'widget', 'wired', 'workflow', 'workspace', 'worktree', 'zoom',
         'deployment',
+        'tester',
     ]),
     ja: new Set([
         'no',
@@ -159,6 +161,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'radar', 'reasoner', 'rebase', 'region', 'replay', 'request', 'restart', 'robot', 'status', 'steal', 'swap',
         'system', 'tablet', 'tag', 'terminal', 'token', 'transport', 'trend', 'upstream', 'worktree',
         'bucket',
+        'tester',
     ]),
     pt: new Set([
         'app', 'aurora', 'auto', 'avatar', 'backend', 'backup', 'backups', 'bio', 'bot', 'bots', 'branch', 'branches',

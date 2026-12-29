@@ -7,7 +7,7 @@ import { hasAgentIconMark, isBundledAgentId } from '@/agents/catalog/catalog';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
-import { reviewRoundReviewerStateLabel } from '../reviewRoundReviewers';
+import { REVIEW_CREW_WORDS, reviewRoundReviewerStateLabel } from '../reviewRoundReviewers';
 import { reviewFindingDecisionLabel } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import {
   presentSharePrincipal,
@@ -197,7 +197,7 @@ function eventSentence(event: ReviewActivityEvent) {
             round: event.round,
           })
         : event.state === 'partial'
-          ? t('reviewWalkthrough.detail.eventRoundPartial', {
+          ? t(REVIEW_CREW_WORDS.roundPartial[event.crew], {
               round: event.round,
             })
           : t('reviewWalkthrough.detail.eventRoundFailed', {

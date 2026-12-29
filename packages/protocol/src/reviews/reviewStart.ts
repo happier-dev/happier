@@ -198,6 +198,11 @@ export function reviewTranscriptReviewerIdsForStartV1(input: Pick<ReviewStartInp
   return reviewExecutableRosterForStartV1(input).flatMap(({ reviewer, id }) => reviewer.includeSessionTranscript === true ? [id] : []);
 }
 
+/** The reviewers that try the running app instead of reading the changes. */
+export function reviewTryItReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>): string[] {
+  return reviewReviewerIdsForStartV1(input).filter(id => input.steps?.[readReviewReviewerSlotV1(id)!.stepIndex]?.kind === 'try');
+}
+
 /** Projects the admitted roster with display facts from the Session and Agent catalog owners. */
 export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>,
   readEngineLabel?: (reviewer: ReviewEngineReviewerSelectionV1, id: string) => string | undefined,

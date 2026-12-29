@@ -16,7 +16,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import { Modal } from '@/modal';
 import { resolveFilesComparisonLabel } from '@/components/sessions/files/comparison/filesComparison';
-import { reviewRosterOf, type ReviewRoundReviewer } from '../reviewRoundReviewers';
+import { reviewRosterOf, reviewRoundCrew, type ReviewRoundReviewer } from '../reviewRoundReviewers';
 import type { ReviewNewRoundPullRequest, ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
 
 type Round = ReviewArtifactV1['rounds'][number];
@@ -131,7 +131,7 @@ export function useReviewNewRound(input: Readonly<{
             ? (refusal: ReviewNewRoundRefusalV1) => setStartAttempt({ ...attempt, outcome: { refusal } }) : undefined;
         if (workflow && execution.binding) {
             const { WorkflowReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
-            Modal.show({ component: WorkflowReviewNewRoundDialog, props: { previousRound: previous.ordinal,
+            Modal.show({ component: WorkflowReviewNewRoundDialog, props: { previousRound: previous.ordinal, crew: reviewRoundCrew(previous),
                 roster: reviewRosterOf(input.record.rounds), people: input.people, ...rangeOption, onRangeRefusal, pullRequest,
                 onWorkflowStarted: attempt ? runId => setStartAttempt({ ...attempt, outcome: { runId } }) : undefined,
                 reviewId: input.record.reviewId, runId: workflow.runId, lifetime: execution.binding, execute: execution.execute } });
@@ -159,6 +159,7 @@ export function useReviewNewRound(input: Readonly<{
         const attempt = { lifetime: execution.binding, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal };
         const { WorkflowReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
         Modal.show({ component: WorkflowReviewNewRoundDialog, props: { previousRound: previous.ordinal, reviewId: input.record.reviewId, runId: workflow.runId,
+            crew: reviewRoundCrew(previous), retriedCrew: reviewRoundCrew(previous, reviewers.map(reviewer => reviewer.reviewerId)),
             roster: reviewRosterOf(input.record.rounds), people: input.people,
             lifetime: execution.binding, execute: execution.execute, retried: reviewers,
             onWorkflowStarted: runId => setStartAttempt({ ...attempt, outcome: { runId } }),

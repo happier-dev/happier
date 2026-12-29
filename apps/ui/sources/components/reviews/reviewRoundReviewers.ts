@@ -2,7 +2,7 @@ import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identit
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { projectExecutionRunAttentionKinds, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { collectReviewRoundOutcomes } from '@happier-dev/protocol/actions/executor/review/settlement';
-import { projectReviewRoundReviewerOutcomeV1, type ReviewArtifactV1, type ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { projectReviewRoundReviewerOutcomeV1, type ReviewArtifactV1, type ReviewRoundReviewerOutcomeV1, type ReviewSubjectKindV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { isTerminalWorkflowInvocationLifecycleV1, type WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -22,6 +22,70 @@ import { t } from '@/text';
 import { reviewStateLabel } from './list/reviewStateLabel';
 
 type ReviewRound = ReviewArtifactV1['rounds'][number];
+
+/** Who works on a round, or on one of its steps: reviewers read the changes, testers try the running app. */
+export type ReviewRoundCrew = 'reviewers' | 'testers' | 'everyone';
+type CrewRound = Pick<ReviewRound, 'reviewerIds' | 'tryItReviewerIds' | 'reviewerOutcomes'>;
+
+/** The round names its testers when it starts; an older round knows a tester only once it reported what it tried. */
+function roundTesterIds(round: CrewRound): string[] {
+  return round.tryItReviewerIds ?? (round.reviewerOutcomes ?? []).flatMap(outcome => outcome.tryIt ? [outcome.reviewerId] : []);
+}
+
+export function reviewRoundCrew(round: CrewRound, reviewerIds: readonly string[] = round.reviewerIds): ReviewRoundCrew {
+  const testerIds = roundTesterIds(round);
+  const testers = reviewerIds.filter(id => testerIds.includes(id)).length;
+  return testers === 0 ? 'reviewers' : testers === reviewerIds.length ? 'testers' : 'everyone';
+}
+
+/** How many of the round's reviewers can score the changes: a tester only counts once it gave a score. */
+export function reviewRoundScorerCount(round: CrewRound & Pick<ReviewRound, 'reviewerQuality'>): number {
+  const testerIds = roundTesterIds(round);
+  return round.reviewerIds.filter(id => !testerIds.includes(id) || round.reviewerQuality?.some(quality => quality.reviewerId === id)).length;
+}
+
+/** Every phrase that says who works on a round. A step holds one kind, so only a whole round reads "everyone". */
+export const REVIEW_CREW_WORDS = {
+  count: { reviewers: 'reviewWalkthrough.detail.reviewersCount', testers: 'reviewWalkthrough.detail.testers.count',
+    everyone: 'reviewWalkthrough.detail.everyone.count' },
+  step: { reviewers: 'reviewWalkthrough.detail.stepReviewers', testers: 'reviewWalkthrough.detail.testers.step',
+    everyone: 'reviewWalkthrough.detail.stepReviewers' },
+  running: { reviewers: 'reviewWalkthrough.detail.glanceRunning', testers: 'reviewWalkthrough.detail.testers.running',
+    everyone: 'reviewWalkthrough.detail.glanceRunning' },
+  runningProgress: { reviewers: 'reviewWalkthrough.detail.glanceRunningProgress', testers: 'reviewWalkthrough.detail.testers.runningProgress',
+    everyone: 'reviewWalkthrough.detail.everyone.runningProgress' },
+  stop: { reviewers: 'workflows.transcriptCard.stopReviewing', testers: 'reviewWalkthrough.detail.testers.stop',
+    everyone: 'workflows.transcriptCard.stopReviewing' },
+  title: { reviewers: 'reviewWalkthrough.detail.reviewers', testers: 'reviewWalkthrough.detail.testers.title',
+    everyone: 'reviewWalkthrough.detail.everyone.title' },
+  retry: { reviewers: 'reviewWalkthrough.detail.retryUnfinished', testers: 'reviewWalkthrough.detail.testers.retry',
+    everyone: 'reviewWalkthrough.detail.everyone.retry' },
+  retryOneDescription: { reviewers: 'reviewWalkthrough.detail.retryRoundDescription', testers: 'reviewWalkthrough.detail.testers.retryOneDescription',
+    everyone: 'reviewWalkthrough.detail.retryRoundDescription' },
+  retryManyDescription: { reviewers: 'reviewWalkthrough.detail.retryRoundDescriptionMany', testers: 'reviewWalkthrough.detail.testers.retryManyDescription',
+    everyone: 'reviewWalkthrough.detail.everyone.retryManyDescription' },
+  retryAllDescription: { reviewers: 'reviewWalkthrough.detail.retryRoundDescriptionAll', testers: 'reviewWalkthrough.detail.testers.retryAllDescription',
+    everyone: 'reviewWalkthrough.detail.everyone.retryAllDescription' },
+  newRoundDescription: { reviewers: 'reviewWalkthrough.detail.newRoundDescription', testers: 'reviewWalkthrough.detail.testers.newRoundDescription',
+    everyone: 'reviewWalkthrough.detail.everyone.newRoundDescription' },
+  roundPartial: { reviewers: 'reviewWalkthrough.detail.eventRoundPartial', testers: 'reviewWalkthrough.detail.testers.roundPartial',
+    everyone: 'reviewWalkthrough.detail.everyone.roundPartial' },
+  finishedOf: { reviewers: 'reviewWalkthrough.detail.reviewersFinishedOf', testers: 'reviewWalkthrough.detail.testers.finishedOf',
+    everyone: 'reviewWalkthrough.detail.everyone.finishedOf' },
+} as const satisfies Record<string, Record<ReviewRoundCrew, string>>;
+
+const REVIEWERS_READ_KEYS = {
+  repository: 'reviewWalkthrough.detail.reviewersReadRepository',
+  comparison: 'reviewWalkthrough.detail.reviewersReadComparison',
+  pull_request: 'reviewWalkthrough.detail.reviewersReadPullRequest',
+} as const satisfies Record<ReviewSubjectKindV1, string>;
+
+/** What the round's agents did, in one line ("Each read the same changes."). */
+export function reviewCrewWorkLabel(crew: ReviewRoundCrew, subjectKind: ReviewSubjectKindV1 | null | undefined): string | undefined {
+  if (crew === 'testers') return t('reviewWalkthrough.detail.testers.tried');
+  if (crew === 'everyone') return t('reviewWalkthrough.detail.everyone.did');
+  return subjectKind ? t(REVIEWERS_READ_KEYS[subjectKind]) : undefined;
+}
 
 /** How one reviewer of a round ended, as the page says it beside its name. */
 export type ReviewRoundReviewerOutcome =
@@ -108,7 +172,7 @@ export function reviewRoundReviewerShortStateLabel(reviewer: Pick<ReviewRoundRev
   return refusal && reviewer.reason === t(refusal.descriptionKey) ? t(refusal.titleKey) : reviewRoundReviewerStateLabel(reviewer);
 }
 
-type NamedRound = Pick<ReviewRound, 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'>;
+type NamedRound = Pick<ReviewRound, 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds' | 'tryItReviewerIds'>;
 type ReviewerReason = ReviewRoundReviewerOutcomeV1['reason'];
 
 function readReviewerRuntimeIssue(reason: ReviewerReason | undefined, agentId?: AgentId | null): SessionRuntimeIssueV1 | undefined {
@@ -322,7 +386,8 @@ export function reviewRoundReviewerIdentity(round: NamedRound, reviewerId: strin
     : (rosterIndex.recordedById.get(reviewerId) ?? recordedReviewer(roster, reviewerId));
   if (!base) {
     const index = round.reviewerIds.indexOf(reviewerId);
-    return { name: t('reviewWalkthrough.detail.reviewerRun', { count: index >= 0 ? index + 1 : 1 }), named: false, agentId };
+    return { name: t(reviewRoundCrew(round, [reviewerId]) === 'testers' ? 'reviewWalkthrough.detail.testers.place'
+      : 'reviewWalkthrough.detail.reviewerRun', { count: index >= 0 ? index + 1 : 1 }), named: false, agentId };
   }
   // Namesakes across the whole Review, so a reviewer retried alone in a later round keeps its step.
   const group = rosterIndex.namesakeGroupsByBase.get(base);
@@ -443,9 +508,9 @@ export function projectReviewRoundReviewers(
       reviewerId, ...reviewRoundReviewerIdentity(round, reviewerId, roster), outcome: null, reason: null, findingsCount: null, run: null,
     }));
     // A settled result keeps its own recorded name and facts; a continued execution's later state never overrides them.
-    const named = reviewRosterOf([{ reviewerIds: round.reviewerOutcomes.map(reviewer => reviewer.reviewerId),
+    const named = { ...reviewRosterOf([{ reviewerIds: round.reviewerOutcomes.map(reviewer => reviewer.reviewerId),
       reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds,
-      reviewerEngineIds: round.reviewerEngineIds, reviewerOutcomes: round.reviewerOutcomes }]);
+      reviewerEngineIds: round.reviewerEngineIds, reviewerOutcomes: round.reviewerOutcomes }]), tryItReviewerIds: roundTesterIds(round) };
     return round.reviewerOutcomes.map(reviewer =>
       endedReviewer(reviewer, reviewRoundReviewerIdentity(named, reviewer.reviewerId, roster ?? named)));
   }

@@ -9,7 +9,7 @@ import { isPersonOnlyReviewRoundV1, readReviewRoundRangeV1, type ReviewArtifactV
 import type { ReviewEarlierFindingV1, ReviewPrepareRoundInputV1, ReviewPreparedRoundV1 } from './reviewRoundActionsV1.js';
 import { ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1 } from './comments/actions.js';
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
-import { reviewReviewerIdentitiesForStartV1, reviewReviewerIdsForStartV1, type ReviewBase, type ReviewStartInput } from './reviewStart.js';
+import { reviewReviewerIdentitiesForStartV1, reviewReviewerIdsForStartV1, reviewTryItReviewerIdsForStartV1, type ReviewBase, type ReviewStartInput } from './reviewStart.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import type { ScmWorkingSnapshot } from '../scm/workingSnapshot.js';
 import { resolveCapturedReviewScmScopeV1, type ReviewScmScopeBaseRefV1 } from './scope.js';
@@ -360,11 +360,12 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   if (newCommits && !scmReviewScope?.selectedPaths.length) refuseNewCommits('no_changes_in_scope');
   const { projection: _projection, ...retainedCaptureInput } = comparisonCapture ?? {};
   const roster = reviewReviewerIdsForStartV1(input.reviewInput);
+  const tryItReviewerIds = reviewTryItReviewerIdsForStartV1(input.reviewInput);
   const retried = isNewRound ? readRetriedReviewerIds(input.previousRoundContext, roster) : undefined;
   const retryWorkflowRunId = retried ? readRecord(input.previousRoundContext).runId : undefined;
   const title = preparedReviewTitleV1(input.reviewInput, comparison, comparisonCapture?.source, comparisonCapture?.cwd ?? deps.cwd);
   const started = 'reviewStart' in input ? await deps.reviewRecords.start({ ...input.reviewStart,
-    title,
+    title, tryItReviewerIds,
     subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : input.reviewStart.subjectKind,
     reviewedHead: readReviewedHead(comparison),
     startedAt: deps.startedAt, signal: deps.signal,
@@ -374,7 +375,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     subjectKind: (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request' : comparison ? 'comparison' : 'repository',
     sourceKind: deps.sourceKind ?? 'workflow', reviewedHead: readReviewedHead(comparison),
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
-    reviewerIds: retried ?? roster, replayOfRoundOrdinal: input.reviewRound.roundOrdinal,
+    reviewerIds: retried ?? roster, tryItReviewerIds, replayOfRoundOrdinal: input.reviewRound.roundOrdinal,
     ...(typeof retryWorkflowRunId === 'string' ? { retryWorkflowRunId } : {}),
     ...(await deps.readReviewerIdentities?.(input.reviewInput) ?? reviewReviewerIdentitiesForStartV1(input.reviewInput)),
     ...(comparison ? { comparisonId: comparison.id } : {}),

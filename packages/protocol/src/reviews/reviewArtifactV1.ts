@@ -141,6 +141,8 @@ export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), roun
   state: ReviewRoundStateV1Schema, startedAt: z.number(), finishedAt: z.nullable(z.number()),
   reviewerIds: z.array(z.string()), runs: z.array(ReviewRunReferenceV1Schema),
   partialTranscriptReviewerIds: z.optional(z.array(z.string())),
+  /** The reviewers that try the running app; absent when the round has none. */
+  tryItReviewerIds: z.optional(z.array(z.string())),
   reviewerDisplayNames: z.optional(z.record(z.string(), z.string().check(z.minLength(1)))),
   reviewerAgentIds: z.optional(z.record(z.string(), ReviewerAgentIdSchema)),
   reviewerEngineIds: z.optional(z.record(z.string(), ReviewEngineIdSchema)),
@@ -249,6 +251,7 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   reviewerAgentIds?: Readonly<Record<string, string>>; reviewerEngineIds?: Readonly<Record<string, ReviewEngineId>>;
   startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
   partialTranscriptReviewerIds?: readonly string[];
+  tryItReviewerIds?: readonly string[];
   replayOfRoundOrdinal?: number;
   retryWorkflowRunId?: string; signal?: AbortSignal }>;
 export type ReviewRoundSettlementV1 = Readonly<ReviewRoundBindingV1 & {
@@ -355,6 +358,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           : previous?.rounds.find(round => round.ordinal === input.replayOfRoundOrdinal);
         const partialTranscriptReviewerIds = (input.partialTranscriptReviewerIds ?? replaySource?.partialTranscriptReviewerIds)
           ?.filter(id => input.reviewerIds.includes(id));
+        const tryItReviewerIds = input.tryItReviewerIds?.filter(id => input.reviewerIds.includes(id));
         const lastOrdinal = previous?.rounds.at(-1)?.ordinal ?? 0;
         const ordinal = lastOrdinal + 1;
         // A selected retry omits other slots; their admitted identities still belong to
@@ -409,6 +413,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: reviewMetadata.state, startedAt: input.startedAt,
             finishedAt: reviewMetadata.finishedAt, reviewerIds: [...input.reviewerIds],
             ...(partialTranscriptReviewerIds?.length ? { partialTranscriptReviewerIds } : {}),
+            ...(tryItReviewerIds?.length ? { tryItReviewerIds } : {}),
             runs: workflowRunId ? [{ kind: 'workflow', runId: workflowRunId }] : [],
             ...(Object.keys(reviewerDisplayNames).length ? { reviewerDisplayNames } : {}),
             ...(Object.keys(reviewerAgentIds).length ? { reviewerAgentIds } : {}),

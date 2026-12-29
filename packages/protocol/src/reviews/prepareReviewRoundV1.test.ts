@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { prepareReviewHumanRoundV1, prepareReviewRoundV1, preparedReviewTitleV1 } from './prepareReviewRoundV1.js';
 import { createInMemoryReviewRecordPortV1 } from './reviewArtifactV1.testkit.js';
-import { ReviewStartInputSchema } from './reviewStart.js';
+import { reviewReviewerIdsForStartV1, ReviewStartInputSchema, type ReviewStartInput } from './reviewStart.js';
 import type { ScmComparison, ScmComparisonSource } from '../scm/comparison.js';
 
 const oid = (digit: string) => digit.repeat(40);
@@ -77,6 +77,25 @@ it('says how to continue a Review that Agents took part in', async () => {
   await expect(prepareReviewHumanRoundV1((await records.read('agents'))!, { reviewRecords: records, startedAt: 2,
     captureComparison: async () => { throw new Error('No comparison here'); } }))
     .rejects.toMatchObject({ rpcErrorCode: 'invalid_parameters', message: expect.stringContaining('runId') });
+});
+
+it('names the testers of each round that has some', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const agent = (sessionId: string) => ({ kind: 'session', session: { serverId: 'home', sessionId } });
+  const review = { kind: 'review', instructions: 'Review.', reviewers: [agent('reads')] };
+  const tried = start({ scope: 'repository', steps: [review, { kind: 'try', instructions: 'Rename a filter.', reviewers: [agent('tries')],
+    tryIt: { app: { url: 'http://localhost:5173' }, targets: [{ targetId: 'desktop', kind: 'browser' }] } }] });
+  const deps = { reviewRecords: records, startedAt: 1, captureComparison: async () => { throw new Error('No comparison here'); } };
+  const open = (reviewId: string, reviewInput: ReviewStartInput) => prepareReviewRoundV1({ reviewInput,
+    reviewStart: { reviewId, subjectKind: 'repository', sourceKind: 'direct', reviewerIds: reviewReviewerIdsForStartV1(reviewInput) } }, deps);
+  const { reviewRound } = await open('tried', tried);
+  await prepareReviewRoundV1({ reviewInput: tried, reviewRound, previousRoundContext: {} }, deps);
+  await prepareReviewRoundV1({ reviewInput: tried, reviewRound, previousRoundContext: { reviewerIds: ['step-1-reviewer-1'] } }, deps);
+  const rounds = (await records.read('tried'))!.rounds;
+  expect(rounds.map(round => round.tryItReviewerIds)).toEqual([['step-2-reviewer-1'], ['step-2-reviewer-1'], undefined]);
+
+  await open('read', start({ scope: 'repository', steps: [review] }));
+  expect((await records.read('read'))!.rounds[0]).not.toHaveProperty('tryItReviewerIds');
 });
 
 describe('preparedReviewTitleV1', () => {

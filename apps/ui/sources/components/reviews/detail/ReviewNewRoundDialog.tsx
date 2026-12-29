@@ -24,6 +24,7 @@ import { scmStatusSync } from '@/scm/scmStatusSync';
 import { useSessionProjectScmSummarySnapshot, useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { REVIEW_CREW_WORDS, type ReviewRoundCrew } from '../reviewRoundReviewers';
 import { ExecutionRunProfileOptionFields, ExecutionRunProfileOptionsDisclosure } from '@/components/sessions/runs/launcher/ExecutionRunLauncherOptions';
 
 /** A reviewer of the round being repeated, with what happens to it in the new round (from the round owner). */
@@ -93,6 +94,8 @@ type ReviewNewRoundDialogProps = CustomModalInjectedProps &
     retrying?: readonly string[];
     /** The retry runs every reviewer of the round, so no "others" keep their results ("Retry both"). */
     retryingEveryone?: boolean;
+    /** Who runs in the new round: reviewers, testers or both. */
+    crew?: ReviewRoundCrew;
     pullRequest?: ReviewNewRoundPullRequest;
   }>;
 
@@ -132,12 +135,13 @@ export function ReviewNewRoundDialog(
   const { onStart, onClose } = props;
   const retried = props.retrying && props.retrying.length > 0 ? props.retrying : null;
   // Strings, so a caller's new array of the same names does not publish new chrome.
+  const crew = props.crew ?? 'reviewers';
   const title = !retried ? t('reviewWalkthrough.detail.newRound') : retried.length === 1
-    ? t('reviewWalkthrough.detail.retryReviewer', { name: retried[0]! }) : t('reviewWalkthrough.detail.retryUnfinished', { count: retried.length });
+    ? t('reviewWalkthrough.detail.retryReviewer', { name: retried[0]! }) : t(REVIEW_CREW_WORDS.retry[crew], { count: retried.length });
   const unavailable = Boolean(props.reason);
-  const subtitle = t(!retried ? props.pullRequest ? 'reviewWalkthrough.detail.newRoundPullRequestDescription' : 'reviewWalkthrough.detail.newRoundDescription'
-    : props.retryingEveryone && retried.length > 1 ? 'reviewWalkthrough.detail.retryRoundDescriptionAll'
-      : retried.length === 1 ? 'reviewWalkthrough.detail.retryRoundDescription' : 'reviewWalkthrough.detail.retryRoundDescriptionMany');
+  const subtitle = t(!retried ? props.pullRequest && crew === 'reviewers' ? 'reviewWalkthrough.detail.newRoundPullRequestDescription' : REVIEW_CREW_WORDS.newRoundDescription[crew]
+    : REVIEW_CREW_WORDS[props.retryingEveryone && retried.length > 1 ? 'retryAllDescription'
+      : retried.length === 1 ? 'retryOneDescription' : 'retryManyDescription'][crew]);
   const start = React.useCallback(async () => {
     setBusy(true);
     setFailure(null);

@@ -5,6 +5,7 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { projectHappierReviewGlance } from '@happier-dev/plugin-ui/components';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { t } from '@/text';
+import { REVIEW_CREW_WORDS, reviewRoundCrew } from '../reviewRoundReviewers';
 import type { ReviewDetailGlance } from './ReviewDetailView';
 
 /**
@@ -24,8 +25,9 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
     waiting?: string | null }>): ReviewDetailGlance | null {
   const progress = options?.reviewersDone && options.reviewersDone.total > 1 ? options.reviewersDone : null;
   if (round?.state === 'running' && options?.waiting) return { sentence: options.waiting, tone: 'attention', facts: [] };
+  const crew = round ? reviewRoundCrew(round) : 'reviewers';
   const glance = projectHappierReviewGlance(round, review ? { ...review, needsYou: options?.needsYou } : null, {
-    running: progress ? t('reviewWalkthrough.detail.glanceRunningProgress', progress) : t('reviewWalkthrough.detail.glanceRunning'),
+    running: progress ? t(REVIEW_CREW_WORDS.runningProgress[crew], progress) : t(REVIEW_CREW_WORDS.running[crew]),
     // The sentence says what happened to the review; its one cause follows on the facts line (J5 N2, lab detail-failed).
     failed: presentSessionStartupFailureCause(options?.workflowFailureCode) ?? (
       options?.workflowTranscript && review

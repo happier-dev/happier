@@ -417,6 +417,38 @@ export type ReviewWalkthroughTranslations = {
         fixedCount: (params: Count) => string;
         reviewersDidntFinish: (params: Readonly<{ names: string; count: number }>) => string;
         reviewersFinishedOf: (params: Readonly<{ count: number; total: number }>) => string;
+        /** The same words for a round, or a step, whose agents try the running app ("Try it"). */
+        testers: {
+            count: (params: Count) => string;
+            step: (params: Readonly<{ step: number; count: number }>) => string;
+            /** A tester the round recorded no name for: its place. */
+            place: (params: Count) => string;
+            running: string;
+            runningProgress: (params: Readonly<{ done: number; total: number }>) => string;
+            stop: string;
+            title: string;
+            tried: string;
+            retry: (params: Count) => string;
+            retryOneDescription: string;
+            retryManyDescription: string;
+            retryAllDescription: string;
+            newRoundDescription: string;
+            roundPartial: (params: Readonly<{ round: number }>) => string;
+            finishedOf: (params: Readonly<{ count: number; total: number }>) => string;
+        };
+        /** The same words for reviewers and testers together. */
+        everyone: {
+            count: (params: Count) => string;
+            runningProgress: (params: Readonly<{ done: number; total: number }>) => string;
+            title: string;
+            did: string;
+            retry: (params: Count) => string;
+            retryManyDescription: string;
+            retryAllDescription: string;
+            newRoundDescription: string;
+            roundPartial: (params: Readonly<{ round: number }>) => string;
+            finishedOf: (params: Readonly<{ count: number; total: number }>) => string;
+        };
         reviewerCoverageUnavailable: string;
         eventDecided: (params: Readonly<{ decision: string; title: string }>) => string;
         eventFixed: (params: Readonly<{ title: string }>) => string;
@@ -758,7 +790,7 @@ export const en: ReviewWalkthroughTranslations = {
         stepReviewers: ({ step, count }) => count === 1 ? `Step ${step} · 1 reviewer` : `Step ${step} · ${count} reviewers`,
         peopleNone: 'No one was asked to review',
         askPeople: 'Ask people',
-        assumptionsDescription: 'What the reviewers took as given',
+        assumptionsDescription: 'What was taken as given',
         decidedByYou: ({ time }) => `by you, ${time}`,
         decidedBy: ({ name, time }) => `by ${name}, ${time}`,
         decidedAt: ({ time }) => `Decided ${time}`,
@@ -837,7 +869,7 @@ export const en: ReviewWalkthroughTranslations = {
         retryReviewer: ({ name }) => `Retry ${name}`,
         chooseAnotherModel: 'Choose another model',
         startAgain: 'Start again',
-        retryReviewerUnavailable: 'This Review can’t retry one reviewer. Start a new round with every reviewer instead.',
+        retryReviewerUnavailable: 'This Review can’t retry just one of them. Start a new round with everyone instead.',
         retryRoundDescription: 'Only this reviewer reads the code again, in a new round. The others’ results stay as they are.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} on ${runner}`,
         reviewerInStep: ({ name, step }) => `${name} · step ${step}`,
@@ -876,6 +908,35 @@ export const en: ReviewWalkthroughTranslations = {
         fixedCount: ({ count }) => `${count} fixed`,
         reviewersDidntFinish: ({ names }) => `${names} didn’t finish`,
         reviewersFinishedOf: ({ count, total }) => `${count} of ${total} reviewers finished`,
+        testers: {
+            count: ({ count }) => count === 1 ? '1 tester' : `${count} testers`,
+            step: ({ step, count }) => count === 1 ? `Step ${step} · 1 tester` : `Step ${step} · ${count} testers`,
+            place: ({ count }) => `Tester ${count}`,
+            running: 'Trying it…',
+            runningProgress: ({ done, total }) => `Trying it · ${done} of ${total} testers done`,
+            stop: 'Stop QA',
+            title: 'Testers',
+            tried: 'Each tried the running app.',
+            retry: ({ count }) => count === 2 ? 'Retry both' : `Retry ${count} testers`,
+            retryOneDescription: 'Only this tester tries the app again, in a new round. The others’ results stay as they are.',
+            retryManyDescription: 'Only these testers try the app again, in a new round. The others’ results stay as they are.',
+            retryAllDescription: 'These testers try the app again, in a new round.',
+            newRoundDescription: 'The testers try the updated app in this review.',
+            roundPartial: ({ round }) => `Round ${round} finished without every tester`,
+            finishedOf: ({ count, total }) => `${count} of ${total} testers finished`,
+        },
+        everyone: {
+            count: ({ count }) => `${count} agents`,
+            runningProgress: ({ done, total }) => `Reviewing · ${done} of ${total} agents done`,
+            title: 'Reviewers and testers',
+            did: 'Reviewers read the changes, testers tried the running app.',
+            retry: ({ count }) => count === 2 ? 'Retry both' : `Retry ${count} agents`,
+            retryManyDescription: 'Only these agents work again, in a new round. The others’ results stay as they are.',
+            retryAllDescription: 'These agents work again, in a new round.',
+            newRoundDescription: 'The reviewers read the updated code and the testers try the updated app in this review.',
+            roundPartial: ({ round }) => `Round ${round} finished without every agent`,
+            finishedOf: ({ count, total }) => `${count} of ${total} agents finished`,
+        },
         reviewerCoverageUnavailable: 'Couldn’t read which reviewers finished',
         eventDecided: ({ decision, title }) => `chose ${decision} for “${title}”`,
         eventFixed: ({ title }) => `marked “${title}” fixed`,

@@ -68,7 +68,7 @@ import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { projectReviewRoundReviewers, reviewCommentEngineName, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
+import { projectReviewRoundReviewers, REVIEW_CREW_WORDS, reviewCommentEngineName, reviewCrewWorkLabel, reviewRoundCrew, reviewRoundScorerCount, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
   reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers, reviewerProgressFacts, type ReviewerProgress, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 import { joinList } from '@/utils/text/joinList';
@@ -225,7 +225,7 @@ export function projectRound(
   if (steps.size > 1) return { ordinal: round.ordinal, state: round.state,
     groups: [...steps.entries()].sort(([a], [b]) => a - b).map(([step, members]) => ({
       id: `step:${step + 1}`,
-      title: t('reviewWalkthrough.detail.stepReviewers', { step: step + 1, count: members.length }),
+      title: t(REVIEW_CREW_WORDS.step[reviewRoundCrew(round, members.map(reviewer => reviewer.reviewerId))], { step: step + 1, count: members.length }),
       status: members.some(reviewer => reviewer.outcome === 'running' || (reviewer.outcome === null && round.state === 'running')) ? 'running'
         : endedAs(members),
       participants: members.map(reviewer => participantOf(reviewer, true)),
@@ -236,7 +236,7 @@ export function projectRound(
     groups: [
       {
         id: 'reviewers',
-        title: t('reviewWalkthrough.detail.reviewersCount', {
+        title: t(REVIEW_CREW_WORDS.count[reviewRoundCrew(round)], {
           count: round.reviewerIds.length,
         }),
         status:
@@ -811,6 +811,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     [round?.state, selectedRoundProjection],
   );
   // A reviewer its usage limit, sign-in or model stopped goes on with another Agent or model, in the latest round only.
+  const retriedCrew = round ? reviewRoundCrew(round, unfinishedReviewers.map(reviewer => reviewer.reviewerId)) : 'reviewers';
+  const stopTitle = t(REVIEW_CREW_WORDS.stop[round ? reviewRoundCrew(round) : 'reviewers']);
   const stoppedEngines = round?.ordinal === lastOrdinal ? selectedRoundProjection?.reviewers.filter(reviewer => reviewer.engineStopped) ?? [] : [];
   // The reason above names the first reviewer's cause, so its sign-in stands beside that reason.
   const failedSignInRoute = round?.state === 'failed'
@@ -1345,7 +1347,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(newRound.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
       {roundQuality.quality || roundQuality.unavailableReason === 'partial' ? <ReviewQualityLines quality={roundQuality.quality ?? null}
         range={round ? readReviewRoundRangeV1(round) : undefined}
-        reviewers={qualityReviewers} total={round?.reviewerIds.length ?? 0} /> : null}
+        reviewers={qualityReviewers} total={round ? reviewRoundScorerCount(round) : 0} /> : null}
       {canEdit && scope && openFinding != null ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
       {findingsBody}
     </View>;
@@ -1402,13 +1404,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           : item.id === 'copy-fix-prompt' ? [{ ...item, disabled: count === 0 || findings.implement.destinationDisabled }]
           : item.id === 'new-round' && selectedPrimary === newRoundAction ? [] : [item]) };
       } }}
-      qualityReviewerCount={round?.reviewerIds.length ?? 0}
+      qualityReviewerCount={round ? reviewRoundScorerCount(round) : 0}
       qualityAction={retryReviewers && unfinishedReviewers.length > 0 ? <TextLinkButton size="meta"
         testID="review-detail:partial:retry"
         // The same Agent and model would stop again on its limit or sign-in; the press opens the round where another one is picked.
         label={stoppedEngines.length > 0 && stoppedEngines.length === unfinishedReviewers.length ? t('reviewWalkthrough.detail.chooseAnotherModel')
           : unfinishedReviewers.length === 1 ? t('reviewWalkthrough.detail.retryReviewer', { name: unfinishedReviewers[0]!.name })
-          : t('reviewWalkthrough.detail.retryUnfinished', { count: unfinishedReviewers.length })}
+          : t(REVIEW_CREW_WORDS.retry[retriedCrew], { count: unfinishedReviewers.length })}
         onPress={() => retryReviewers(unfinishedReviewers)} /> : null}
       notice={<>
         {homeNotice}
@@ -1419,14 +1421,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(newRound.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
         {peopleApprovalNotice}
         {stopTargetKey && runningWorkflowRunId
-          ? <ReviewRunStop key={stopTargetKey} runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction}
+          ? <ReviewRunStop key={stopTargetKey} runId={runningWorkflowRunId} title={stopTitle} sourceServerId={artifact.sourceServerId} onAction={setStopAction}
             // Only the first round is surely its requester's own, so only there does an unknown Workflow run mean there is none.
             ownRun={round?.ordinal === 1 && requesterAccountId !== null && requesterAccountId === scope?.accountId}
             round={record && round?.ordinal === lastOrdinal ? { reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs } : null} />
           : stopTargetKey && stoppableDirectRun && binding
-            ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} lifetime={binding} onAction={setStopAction} />
+            ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} title={stopTitle} lifetime={binding} onAction={setStopAction} />
             : stopTargetKey && roundAbandoned && binding && record && round
-              ? <ReviewRoundClose key={stopTargetKey} round={{ reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs }}
+              ? <ReviewRoundClose key={stopTargetKey} title={stopTitle} round={{ reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs }}
                 scope={binding.scope} onAction={setStopAction} />
               : null}</>}
       menu={headerMenu}
@@ -1558,12 +1560,6 @@ function ReviewFindingBulkBar(props: Readonly<{
   </>;
 }
 
-const REVIEWERS_READ_KEYS = {
-  repository: 'reviewWalkthrough.detail.reviewersReadRepository',
-  comparison: 'reviewWalkthrough.detail.reviewersReadComparison',
-  pull_request: 'reviewWalkthrough.detail.reviewersReadPullRequest',
-} as const satisfies Record<ReviewSubjectKindV1, string>;
-
 /**
  * The round's reviewers (lab `detail-runs`): a "Reviewers" section, each row its mark, name and (once its run was read)
  * model, how it ended (rose when it didn't finish), its findings and duration in the meta column, and Retry on one that
@@ -1630,6 +1626,7 @@ export function ReviewRoundRuns(props: Readonly<{
   const workflowRunId = reviewRoundWorkflowRunId(props.round, props.workflowRunId);
   const workflowHref = scope && workflowRunId ? createWorkflowRunRoute(workflowRunId, scope.serverId) : null;
   const rowCount = reviewRoundReviewerRowCount(props.round);
+  const crew = reviewRoundCrew(props.round);
   if (rowCount === 0) {
     return (
       <SurfaceStateCard
@@ -1653,8 +1650,8 @@ export function ReviewRoundRuns(props: Readonly<{
       machineId: reference.machineId, runId: reference.runId }); } : null;
   return (
     // The short link stays on the title row on phones too (section-header action anatomy, U8 R5 P9).
-    <ItemGroup testID="review-detail:runs" title={t('reviewWalkthrough.detail.reviewers')} actionLayout="trailing"
-      description={props.subjectKind ? t(REVIEWERS_READ_KEYS[props.subjectKind]) : undefined}
+    <ItemGroup testID="review-detail:runs" title={t(REVIEW_CREW_WORDS.title[crew])} actionLayout="trailing"
+      description={reviewCrewWorkLabel(crew, props.subjectKind)}
       // The Workflow run they ran in, as a verb so it reads as a way there wherever the header places it.
       action={workflowHref ? <TextLinkButton testID="review-detail:runs:workflow" label={t('runs.openRun')}
         onPress={() => router.push(workflowHref as never)} /> : undefined}>
@@ -1750,7 +1747,7 @@ function ReviewerSignInLink(props: Readonly<{ testID: string; route: string }>) 
  * A running Review's Stop: its Workflow run's own Stop through the inline run controls owner (as "Stop reviewing" on a
  * Session's run fold), lifted to the page as its primary. It reads the run once when the store doesn't hold it yet.
  */
-function ReviewRunStop(props: Readonly<{ runId: string; sourceServerId: string | undefined; ownRun: boolean;
+function ReviewRunStop(props: Readonly<{ runId: string; title: string; sourceServerId: string | undefined; ownRun: boolean;
   round: ClosableReviewRound | null; onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
   const { binding: lifetime } = useServerCredentialAccountScopeBinding(props.sourceServerId);
   const run = useWorkflowRun(props.runId, { scope: lifetime?.scope ?? null, enabled: Boolean(lifetime) })?.summary ?? null;
@@ -1766,16 +1763,16 @@ function ReviewRunStop(props: Readonly<{ runId: string; sourceServerId: string |
   React.useEffect(() => () => props.onAction(null), [props.onAction]);
   // An ended run whose computer still has to finish it is not over yet; a read without an answer says nothing.
   const over = run ? isTerminalAutomationRunStateV3(run.state) && run.workflowCustodyState !== 'pending' : answered && props.ownRun;
-  if (over && lifetime && props.round) return <ReviewRoundClose round={props.round} scope={lifetime.scope} onAction={props.onAction} />;
-  return run && lifetime ? <ReviewRunStopControl run={run} lifetime={lifetime} onAction={props.onAction} /> : null;
+  if (over && lifetime && props.round) return <ReviewRoundClose title={props.title} round={props.round} scope={lifetime.scope} onAction={props.onAction} />;
+  return run && lifetime ? <ReviewRunStopControl title={props.title} run={run} lifetime={lifetime} onAction={props.onAction} /> : null;
 }
 
 type ClosableReviewRound = Parameters<typeof closeReviewRound>[1];
 
 /** Stop for a round nothing works on any more: there is no run to stop, so it ends the round itself. */
-function ReviewRoundClose(props: Readonly<{ round: ClosableReviewRound; scope: ServerAccountScope;
+function ReviewRoundClose(props: Readonly<{ title: string; round: ClosableReviewRound; scope: ServerAccountScope;
   onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
-  const { onAction, scope } = props;
+  const { onAction, scope, title } = props;
   const { reviewId, roundOrdinal, runs } = props.round;
   const [pending, setPending] = React.useState(false);
   const close = React.useCallback(async () => {
@@ -1787,26 +1784,26 @@ function ReviewRoundClose(props: Readonly<{ round: ClosableReviewRound; scope: S
     }
   }, [reviewId, roundOrdinal, runs, scope]);
   React.useEffect(() => {
-    onAction({ title: t('workflows.transcriptCard.stopReviewing'), icon: 'stop', presentation: 'secondary',
+    onAction({ title, icon: 'stop', presentation: 'secondary',
       testID: 'review-detail:stop', loading: pending, disabled: pending, onPress: () => { void close(); } });
-  }, [close, onAction, pending]);
+  }, [close, onAction, pending, title]);
   React.useEffect(() => () => onAction(null), [onAction]);
   return null;
 }
 
-function ReviewRunStopControl(props: Readonly<{ run: WorkflowRunSummaryV1; lifetime: ServerAccountScopeLifetime;
+function ReviewRunStopControl(props: Readonly<{ title: string; run: WorkflowRunSummaryV1; lifetime: ServerAccountScopeLifetime;
   onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
   const controls = useWorkflowInlineRunControls({ run: props.run, definition: null, acceptedContext: null,
     accountLifetime: props.lifetime, canEdit: true, onStarted: noStart });
-  const { onAction } = props;
+  const { onAction, title } = props;
   const stoppable = props.run.availability.cancel && !controls.cancelRequested;
   const pending = controls.pendingControl;
   const submit = controls.submitControl;
   React.useEffect(() => {
-    onAction(stoppable ? { title: t('workflows.transcriptCard.stopReviewing'), icon: 'stop', presentation: 'secondary',
+    onAction(stoppable ? { title, icon: 'stop', presentation: 'secondary',
       testID: 'review-detail:stop', loading: pending === 'cancel', disabled: pending !== null,
       onPress: () => { void submit('cancel'); } } : null);
-  }, [onAction, pending, stoppable, submit]);
+  }, [onAction, pending, stoppable, submit, title]);
   return controls.controlError ? <SurfaceStateCard
     testID="review-detail:stop-control-error" size="line" kind="error"
     accessibilitySemantics={controls.controlError.accessibilitySemantics}
@@ -1815,11 +1812,12 @@ function ReviewRunStopControl(props: Readonly<{ run: WorkflowRunSummaryV1; lifet
 }
 
 function ReviewExecutionRunStop(props: Readonly<{
+  title: string;
   run: Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
   lifetime: ServerAccountScopeLifetime;
   onAction: (action: PageHeaderPrimaryAction | null) => void;
 }>) {
-  const { run, lifetime, onAction } = props;
+  const { run, lifetime, onAction, title } = props;
   const { executeForPresentation, ready } = useMountedActionExecution(lifetime.scope, { accountLifetime: lifetime });
   const [pending, setPending] = React.useState(false);
   const stop = React.useCallback(async () => {
@@ -1833,10 +1831,10 @@ function ReviewExecutionRunStop(props: Readonly<{
     }
   }, [executeForPresentation, run.machineId, run.runId, run.sessionId]);
   React.useEffect(() => {
-    onAction(ready ? { title: t('workflows.transcriptCard.stopReviewing'), icon: 'stop', presentation: 'secondary',
+    onAction(ready ? { title, icon: 'stop', presentation: 'secondary',
       testID: 'review-detail:stop', loading: pending, disabled: pending,
       onPress: () => { void stop(); } } : null);
-  }, [onAction, pending, ready, stop]);
+  }, [onAction, pending, ready, stop, title]);
   React.useEffect(() => () => onAction(null), [onAction]);
   return null;
 }

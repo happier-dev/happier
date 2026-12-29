@@ -5,11 +5,11 @@ import {
   readReviewFindingDecisionV1,
   type ReviewFindingDecisionV1,
 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
-import { projectReviewRoundReviewers, reviewRosterOf, type ReviewRoundReviewerOutcome, type ReviewRoundReviewerRead } from '../reviewRoundReviewers';
+import { projectReviewRoundReviewers, reviewRosterOf, reviewRoundCrew, type ReviewRoundCrew, type ReviewRoundReviewerOutcome, type ReviewRoundReviewerRead } from '../reviewRoundReviewers';
 
 type Round = Pick<
   ReviewArtifactV1['rounds'][number],
-  'ordinal' | 'state' | 'startedAt' | 'finishedAt' | 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds' | 'reviewerOutcomes' | 'runs'
+  'ordinal' | 'state' | 'startedAt' | 'finishedAt' | 'reviewerIds' | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds' | 'tryItReviewerIds' | 'reviewerOutcomes' | 'runs'
 >;
 
 /** Who did it: a person (the viewer reads "You"), an Agent acting in a session, or a reviewer run. */
@@ -42,6 +42,7 @@ export type ReviewActivityEvent = Readonly<{
     | Readonly<{
         kind: 'roundStarted' | 'roundFinished';
         round: number;
+        crew: ReviewRoundCrew;
         state: Round['state'];
       }>
   );
@@ -108,6 +109,7 @@ export function projectReviewActivity(
       actor: null,
       kind: 'roundStarted',
       round: round.ordinal,
+      crew: reviewRoundCrew(round),
       state: round.state,
     });
     if (round.finishedAt !== null)
@@ -117,6 +119,7 @@ export function projectReviewActivity(
         actor: null,
         kind: 'roundFinished',
         round: round.ordinal,
+        crew: reviewRoundCrew(round),
         state: round.state,
       });
     for (const reviewer of projectReviewRoundReviewers(round, input.runReads, roster)) {

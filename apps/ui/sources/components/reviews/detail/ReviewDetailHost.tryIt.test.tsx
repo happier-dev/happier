@@ -24,7 +24,7 @@ afterEach(async () => { await standardCleanup(); await fixture?.dispose(); fixtu
 const stepOf = (reviewId: string): ReviewTryItStepRefV1 => ({ reviewId, roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-5',
   targetId: 'desktop', occurrence: 1, attempt: 1 });
 
-async function open(reviewId: string, options: Readonly<{ tester?: boolean; step?: string; focusThreadId?: string }>) {
+async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; step?: string; focusThreadId?: string }>) {
   const root = buildReviewCommentFixture({ id: 'qa-finding', threadId: 'qa-finding', reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1,
     findingIdentity: 'a'.repeat(64), evidence: [{ kind: 'tryIt', ...stepOf(reviewId) }],
     finding: { id: 'qa-finding', title: 'Renaming shows every transaction', summary: 'The filter is lost', severity: 'high', category: 'correctness' } });
@@ -33,8 +33,9 @@ async function open(reviewId: string, options: Readonly<{ tester?: boolean; step
       : Response.json({}, { status: 404 }) });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Add saved filters', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Add saved filters' },
-    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['qa'], reviewerDisplayNames: { qa: 'QA' }, runs: [],
-      reviewerOutcomes: [{ reviewerId: 'qa', outcome: 'completed', ...(options.tester === false ? {} : { tryIt: buildReviewTryItReportFixture({ recording: 'unavailable' }) }) }] }] }),
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: options.failed ? 'failed' : 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['qa'], reviewerDisplayNames: { qa: 'QA' }, runs: [],
+      ...(options.failed ? { tryItReviewerIds: ['qa'] } : {}),
+      reviewerOutcomes: [{ reviewerId: 'qa', outcome: options.failed ? 'failed' : 'completed', ...(options.failed || options.tester === false ? {} : { tryIt: buildReviewTryItReportFixture({ recording: 'unavailable' }) }) }] }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   return await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} step={options.step} focusThreadId={options.focusThreadId} />);
@@ -55,6 +56,17 @@ it('leaves the step out of the address once the person goes to another tab, so t
     await screen.pressByTestIdAsync('review-detail:tab:findings');
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:panel:findings')).not.toBeNull());
     expect(vi.mocked(router.setParams)).toHaveBeenLastCalledWith({ step: undefined });
+  } finally { await screen.unmount(); }
+});
+
+it('calls a tester that could not start a tester', async () => {
+  const screen = await open('tester-failed', { failed: true });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:runs')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:runs');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:runs')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Testers');
+    expect(screen.getTextContent()).not.toMatch(/reviewer|read the/i);
   } finally { await screen.unmount(); }
 });
 
