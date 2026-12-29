@@ -3,7 +3,7 @@ import { normalizePluginAccountStorageJsonValueV1 } from '@happier-dev/protocol/
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readdir, rename, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, rename, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -22,7 +22,7 @@ import {
 
 vi.mock('node:fs/promises', async importOriginal => {
     const fs = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...fs, readdir: vi.fn(fs.readdir) };
+    return { ...fs, readdir: vi.fn(fs.readdir), lstat: vi.fn(fs.lstat) };
 });
 
 const pluginId = 'happier.machine.services';
@@ -362,8 +362,8 @@ describe('settled machine-local folder file-arrival observer', () => {
             });
             expect(arrival.observations).toHaveLength(2);
             expect(arrival.observations.map(observation => observation.payload)).toEqual(expect.arrayContaining([
-                expect.objectContaining({ relativePath: 'receipt.pdf', sizeBytes: Buffer.byteLength('pdf-bytes-12345') }),
-                expect.objectContaining({ relativePath: 'invoice.pdf', sizeBytes: Buffer.byteLength('invoice-bytes') }),
+                expect.objectContaining({ relativePath: 'receipt.pdf', sizeBytes: Buffer.byteLength('pdf-bytes-12345'), settleMs: 60 }),
+                expect.objectContaining({ relativePath: 'invoice.pdf', sizeBytes: Buffer.byteLength('invoice-bytes'), settleMs: 60 }),
             ]));
             for (const observation of arrival.observations) {
                 expect(observation.eventRef).toEqual({ pluginId, localId: FOLDER_FILE_ARRIVED_EVENT });
@@ -379,6 +379,179 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect(readExecutionRouting).toHaveBeenCalledTimes(1);
         } finally {
             sub.dispose();
+        }
+    });
+
+    it('reads only the newest twenty pending files across selected folders on the Machine', async () => {
+        const folders = await Promise.all([makeTempWatchDir(), makeTempWatchDir()]);
+        const { context } = createMemoryStorageContext();
+        const reader = { ...context, chosenMachine: { machineId: 'machine-1', installationId: 'host-installation' } };
+        const definitions = folders.map(path => makeDefinition(path, 10_000));
+        const watchers = new Map<string, EventEmitter>();
+        const watchAtBoundary = ((path: string, callback: (event: string, filename: string) => void) => {
+            const watcher = Object.assign(new EventEmitter(), { close() {} });
+            watchers.set(path, watcher);
+            watcher.on('change', callback);
+            return watcher;
+        }) as unknown as typeof watch;
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchAtBoundary);
+        const observer = adapter.subscribeWake!(async () => {});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            for (const definition of definitions) {
+                const args = { context, definition, definitions, source: adapter.decode(definition)!, isCurrent: async () => true };
+                const baseline = await adapter.observe(args);
+                await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+            }
+            const checkpointReads = vi.spyOn(context.services.storage.daemon, 'get');
+            for (let index = 0; index < 1000; index += 1) {
+                const folder = folders[index % folders.length]!;
+                const name = `arrival-${index}.pdf`;
+                await writeFile(join(folder, name), 'transfer');
+                watchers.get(folder)!.emit('change', 'change', name);
+            }
+            vi.mocked(lstat).mockClear();
+            const result = await adapter.readPending(reader, definitions);
+            expect.soft(vi.mocked(lstat)).toHaveBeenCalledTimes(20);
+            expect.soft(checkpointReads).not.toHaveBeenCalled();
+            expect(result).toMatchObject({
+                files: Array.from({ length: 20 }, (_, offset) => ({ relativePath: `arrival-${999 - offset}.pdf` })),
+                remainingCount: 980,
+            });
+        } finally {
+            observer.dispose();
+            vi.useRealTimers();
+        }
+    });
+
+    it('refreshes immediately at both ends of settling and coalesces additional writes by folder', async () => {
+        const path = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const reader = { ...context, chosenMachine: { machineId: 'machine-1', installationId: 'host-installation' } };
+        const definitions = [makeDefinition(path, 5_000), makeDefinition(path, 6_000)];
+        const watchers: EventEmitter[] = [];
+        const watchAtBoundary = ((_path: string, callback: (event: string, filename: string) => void) => {
+            const watcher = Object.assign(new EventEmitter(), { close() {} });
+            watchers.push(watcher);
+            watcher.on('change', callback);
+            return watcher;
+        }) as unknown as typeof watch;
+        const write = (filename: string) => {
+            for (const watcher of watchers) watcher.emit('change', 'change', filename);
+        };
+        let clock = 0;
+        const adapter = createFolderArrivalEventSourceAdapter(() => clock, watchAtBoundary);
+        const settlingWake = Promise.withResolvers<void>();
+        const finishedWake = Promise.withResolvers<void>();
+        const observer = adapter.subscribeWake!(async () => { settlingWake.resolve(); await finishedWake.promise; });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            for (const definition of definitions) {
+                const args = { context, definition, definitions, source: adapter.decode(definition)!, isCurrent: async () => true };
+                const baseline = await adapter.observe(args);
+                await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+            }
+            const read = vi.fn(async () => adapter.readPending(reader, definitions));
+            const subscription = adapter.observePending(reader, definitions, () => { void read(); });
+            try {
+                for (const file of ['first.pdf', 'second.pdf']) {
+                    await writeFile(join(path, file), 'transfer');
+                    write(file);
+                }
+                expect(read).toHaveBeenCalledTimes(4);
+                for (let index = 0; index < 100; index += 1) {
+                    clock = index;
+                    write(index % 2 === 0 ? 'first.pdf' : 'second.pdf');
+                }
+                expect.soft(read).toHaveBeenCalledTimes(5);
+                clock = 1000;
+                write('first.pdf');
+                expect.soft(read).toHaveBeenCalledTimes(6);
+                await vi.advanceTimersByTimeAsync(6_000);
+                await settlingWake.promise;
+                await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(10));
+                await expect(adapter.readPending(reader, definitions)).resolves.toEqual({ files: [], remainingCount: 0 });
+            } finally {
+                finishedWake.resolve();
+                await Promise.allSettled(read.mock.results.map(result => result.value));
+                subscription.dispose();
+            }
+        } finally {
+            observer.dispose();
+            vi.useRealTimers();
+        }
+    });
+
+    it('shows only files still settling for the admitted source, then removes the preview when it emits the arrival', async () => {
+        const directoryPath = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(directoryPath);
+        const otherSource = { ...definition, sourceInstanceId: 'other-folder' };
+        const reader = { ...context, chosenMachine: { machineId: 'machine-1', installationId: 'host-installation' } };
+        const otherContext = { ...reader, chosenMachine: { ...reader.chosenMachine, machineId: 'other-machine' } };
+        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        const watchAtBoundary = ((_path: string, callback: (event: string, filename: string | null) => void) => {
+            watcher.on('change', callback);
+            return watcher;
+        }) as unknown as typeof watch;
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchAtBoundary);
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        let settle!: () => void;
+        const settled = new Promise<void>(resolve => { settle = resolve; });
+        const wake = vi.fn(async () => { settle(); });
+        const observer = adapter.subscribeWake!(wake);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+            const invalidated = vi.fn();
+            const preview = adapter.observePending(reader, [definition], invalidated);
+            try {
+                await expect(adapter.readPending(reader, [definition])).resolves.toEqual({ files: [], remainingCount: 0 });
+                await writeFile(join(directoryPath, 'scanned-invoice.pdf'), 'partial');
+                watcher.emit('change', 'change', 'scanned-invoice.pdf');
+
+                expect(invalidated).toHaveBeenCalledTimes(1);
+                expect(wake).not.toHaveBeenCalled();
+
+                const { createFolderPendingReadAction } = await import('./folderArrivalEvents.js');
+                const action = createFolderPendingReadAction(adapter);
+                const denied = new PluginError({ code: 'forbidden', message: 'Machine access unavailable' });
+                // The daemon host binds its catalog service to the authenticated requester.
+                const invoke = (accountId: string): Parameters<typeof action.run>[1] => ({
+                    ...reader, plugin: { id: pluginId }, requesterAccount: { accountId },
+                    services: { ...reader.services, actions: {
+                        async execute() {
+                            if (accountId !== 'guest-account') throw denied;
+                            return { kind: 'page', revision: '1', definitions: [definition], nextCursor: null };
+                        },
+                    } },
+                } as unknown as Parameters<typeof action.run>[1]);
+                await expect(action.run({}, invoke('guest-account'))).resolves.toMatchObject({
+                    files: [{ relativePath: 'scanned-invoice.pdf', sizeBytes: 7 }],
+                });
+                await expect(action.run({}, invoke('other-account'))).rejects.toBe(denied);
+                await expect(adapter.readPending(reader, [definition])).resolves.toMatchObject({ remainingCount: 0, files: [{
+                    sourceInstanceId: definition.sourceInstanceId, directoryPath,
+                    relativePath: 'scanned-invoice.pdf', sizeBytes: 7, lastWriteAt: expect.any(Number), settleMs: 60,
+                }] });
+                await expect(adapter.readPending(reader, [otherSource])).resolves.toEqual({ files: [], remainingCount: 0 });
+                await expect(adapter.readPending(otherContext, [definition])).resolves.toEqual({ files: [], remainingCount: 0 });
+                expect((await adapter.observe(args)).observations).toEqual([]);
+
+                await vi.advanceTimersByTimeAsync(60);
+                await settled;
+                await expect(adapter.readPending(reader, [definition])).resolves.toEqual({ files: [], remainingCount: 0 });
+                expect(invalidated).toHaveBeenCalledTimes(2);
+                const arrival = await adapter.observe(args);
+                expect(arrival.observations).toHaveLength(1);
+                expect(arrival.observations[0]?.payload).toMatchObject({ relativePath: 'scanned-invoice.pdf', sizeBytes: 7 });
+            } finally {
+                preview.dispose();
+            }
+        } finally {
+            observer.dispose();
+            vi.useRealTimers();
         }
     });
 

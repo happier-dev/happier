@@ -25661,6 +25661,8 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         carries: 'Что оно несёт',
         startedFromIt: 'Запущено отсюда',
         noTrigger: 'Процессы пока не могут запускаться от такого события.',
+        folderArriving: ({ file }: { file: string }) => `Поступает ${file}`,
+        folderPendingLastWrite: "Последняя запись",
         session: 'Сессия',
         machine: 'Машина',
         folder: 'Папка',

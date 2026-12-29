@@ -25558,6 +25558,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         carries: '含まれる情報',
         startedFromIt: 'ここから開始',
         noTrigger: 'この種類のイベントからはまだワークフローを開始できません。',
+        folderArriving: ({ file }: { file: string }) => `${file} を受信中`,
+        folderPendingLastWrite: "最終書き込み",
         session: 'セッション',
         machine: 'マシン',
         folder: 'フォルダ',

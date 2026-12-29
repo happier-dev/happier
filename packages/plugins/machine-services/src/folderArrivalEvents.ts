@@ -8,8 +8,17 @@ import {
     type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
+import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
+import { parsePlainJsonValue } from '@happier-dev/plugin-sdk/validation';
 import {
     createPluginEventAutomationSetupResultV1JsonSchema,
+    FOLDER_FILE_ARRIVED_EVENT_REF_V1,
+    FOLDER_PENDING_READ_ACTION_REF_V1,
+    FOLDER_PENDING_RESOURCE_REF_V1,
+    FolderPendingReadResultV1ProtocolSchema,
+    isFolderFileArrivedEventRefV1,
+    type FolderPendingReadResultV1,
     type PluginEventObservationV1,
 } from '@happier-dev/plugin-sdk/events';
 import {
@@ -20,6 +29,7 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import {
+    readCheckpointedPluginEventSourcesV1,
     runCheckpointedPluginEventObserverV1,
     type BackgroundServiceContext,
     type PluginCheckpointedEventAttemptResultV1,
@@ -28,7 +38,7 @@ import {
 } from '@happier-dev/plugin-sdk/background-services';
 import { MACHINE_SERVICES_PLUGIN_ID } from './healthSetup.js';
 
-export const FOLDER_FILE_ARRIVED_EVENT = 'folder-file-arrived' as const;
+export const FOLDER_FILE_ARRIVED_EVENT = FOLDER_FILE_ARRIVED_EVENT_REF_V1.localId;
 export const FOLDER_WATCH_SETUP_ACTION_ID = 'folder-watch/setup' as const;
 export const DEFAULT_FOLDER_SETTLE_MS = 5_000;
 
@@ -148,9 +158,18 @@ export const FolderFileArrivedPayloadV1Schema = defineProtocolObject({
     sizeBytes: nonNegIntSchema,
     arrivedAt: nonNegIntSchema,
     sourceInstanceId: idSchema,
+    settleMs: settleMsSchema.optional(),
 }, { policy: 'closed' });
 
 type FileSnapshot = Readonly<{ sizeBytes: number; mtimeMs: number; fileIdentity?: string }>;
+
+type FolderWatchDefinitions = readonly PluginCheckpointedEventSourceDefinitionV1[];
+type FolderReadContext = Pick<PluginInvocationContext, 'chosenMachine' | 'signal'>;
+type FolderWatcherRef = NonNullable<BackgroundServiceContext['materialization']>;
+type FolderArrivalAdapter = PluginCheckpointedEventSourceAdapterV1<FolderArrivalSourceConfigV1, FolderCheckpointCandidate> & Readonly<{
+    readPending(context: FolderReadContext, definitions: FolderWatchDefinitions): Promise<FolderPendingReadResultV1>;
+    observePending(context: FolderReadContext, definitions: FolderWatchDefinitions, invalidate: () => void): { dispose(): void };
+}>;
 
 type FolderCheckpointV1 = Readonly<{
     v: 1;
@@ -265,7 +284,9 @@ function isStoredCheckpoint(value: unknown): value is FolderCheckpointV1 {
 export function createFolderArrivalEventSourceAdapter(
     now: () => number = Date.now,
     watchDirectory: typeof watch = watch,
-): PluginCheckpointedEventSourceAdapterV1<FolderArrivalSourceConfigV1, FolderCheckpointCandidate> {
+): FolderArrivalAdapter {
+    type PendingFile = { timer: ReturnType<typeof setTimeout>; writeOrder: number; renamed: boolean };
+    type FolderRefresh = { lastAt: number; watchKeys: Set<string> };
     type LiveWatchState = {
         basis: string;
         directoryPath: string;
@@ -276,15 +297,25 @@ export function createFolderArrivalEventSourceAdapter(
         observationGap: boolean;
         /** Retry the observation and its matching baseline together until the checkpoint is saved. */
         pendingCheckpoint: PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate> | null;
-        settleTimers: Map<string, ReturnType<typeof setTimeout>>;
+        baselineFiles?: FolderCheckpointV1['files'];
+        settleTimers: Map<string, PendingFile>;
+        folderRefresh: FolderRefresh;
         settledQueue: Map<string, PendingSettledChange>;
     };
 
     const liveWatchers = new Map<string, LiveWatchState>();
+    const pendingListeners = new Map<string, Set<() => void>>();
+    const folderRefreshes = new Map<string, FolderRefresh>();
+    let writeOrder = 0;
     let wakeCallback: ((sourceInstanceId?: string) => Promise<void>) | null = null;
 
+    function invalidatePending(state: LiveWatchState): void {
+        for (const listener of pendingListeners.get(state.basis) ?? []) listener();
+    }
+
     function disposeWatchState(state: LiveWatchState): void {
-        for (const timer of state.settleTimers.values()) clearTimeout(timer);
+        const hadPending = state.settleTimers.size > 0;
+        for (const pending of state.settleTimers.values()) clearTimeout(pending.timer);
         state.settleTimers.clear();
         // The next watcher starts from a directory scan, which replaces what this one had settled.
         state.settledQueue.clear();
@@ -295,16 +326,17 @@ export function createFolderArrivalEventSourceAdapter(
         } catch {
             // Best-effort close on teardown.
         }
+        if (hadPending) invalidatePending(state);
     }
 
-    function scheduleSettleCheck(sourceInstanceId: string, state: LiveWatchState, filename: string): void {
-        const existingTimer = state.settleTimers.get(filename);
-        if (existingTimer) clearTimeout(existingTimer);
+    function scheduleSettleCheck(sourceInstanceId: string, state: LiveWatchState, filename: string, renamed: boolean): void {
+        const existing = state.settleTimers.get(filename);
+        if (existing) clearTimeout(existing.timer);
         state.settledQueue.delete(filename);
 
         const timer = setTimeout(() => {
             void (async () => {
-                const isCurrent = () => liveWatchers.get(state.basis) === state && state.settleTimers.get(filename) === timer;
+                const isCurrent = () => liveWatchers.get(state.basis) === state && state.settleTimers.get(filename)?.timer === timer;
                 try {
                     if (!isCurrent()) return;
                     const settled = await readFolderFileInfo(state.directoryPath, filename).then(
@@ -325,21 +357,42 @@ export function createFolderArrivalEventSourceAdapter(
                             arrivedAt: now(),
                         } : { file: null });
                     }
+                    invalidatePending(state);
                     await wakeCallback?.(sourceInstanceId);
                 } finally {
-                    if (state.settleTimers.get(filename) === timer) state.settleTimers.delete(filename);
+                    if (state.settleTimers.get(filename)?.timer === timer) {
+                        state.settleTimers.delete(filename);
+                        invalidatePending(state);
+                    }
                 }
             })().catch(() => {});
         }, state.settleMs);
         // Node timers can be unref'd; the browser build types setTimeout as a number.
         const handle: unknown = timer;
         if (typeof handle === 'object' && handle !== null && 'unref' in handle && typeof handle.unref === 'function') handle.unref();
-        state.settleTimers.set(filename, timer);
+        if (!existing) {
+            state.settleTimers.set(filename, { timer, writeOrder: ++writeOrder, renamed });
+            invalidatePending(state);
+            return;
+        }
+        existing.timer = timer;
+        existing.writeOrder = ++writeOrder;
+        existing.renamed ||= renamed;
+        const writtenAt = now();
+        const folder = state.folderRefresh;
+        if (writtenAt - folder.lastAt >= 1_000) {
+            folder.lastAt = writtenAt;
+            const listeners = new Set<() => void>();
+            for (const key of folder.watchKeys) {
+                for (const listener of pendingListeners.get(key) ?? []) listeners.add(listener);
+            }
+            for (const listener of listeners) listener();
+        }
     }
 
     function attachWatcher(sourceInstanceId: string, state: LiveWatchState): boolean {
         try {
-            const watcher = watchDirectory(state.directoryPath, (_eventType, rawFilename) => {
+            const watcher = watchDirectory(state.directoryPath, (eventType, rawFilename) => {
                 if (rawFilename === null) {
                     if (!state.observationGap) {
                         state.observationGap = true;
@@ -348,7 +401,7 @@ export function createFolderArrivalEventSourceAdapter(
                     return;
                 }
                 if (typeof rawFilename !== 'string' || !rawFilename || basename(rawFilename) !== rawFilename) return;
-                scheduleSettleCheck(sourceInstanceId, state, rawFilename);
+                scheduleSettleCheck(sourceInstanceId, state, rawFilename, eventType === 'rename');
             });
             const watcherStopped = () => {
                 if (state.watcher !== watcher) return;
@@ -374,6 +427,9 @@ export function createFolderArrivalEventSourceAdapter(
         watcherDegraded: boolean;
     }> {
         const directory = await stat(source.directoryPath, { bigint: true }).catch(() => null);
+        const folderRefresh = folderRefreshes.get(source.directoryPath) ?? { lastAt: -Infinity, watchKeys: new Set<string>() };
+        folderRefresh.watchKeys.add(stateKey);
+        folderRefreshes.set(source.directoryPath, folderRefresh);
         const state: LiveWatchState = liveWatchers.get(stateKey) ?? {
             basis: stateKey,
             directoryPath: source.directoryPath,
@@ -383,6 +439,7 @@ export function createFolderArrivalEventSourceAdapter(
             observationGap: false,
             pendingCheckpoint: null,
             settleTimers: new Map(),
+            folderRefresh,
             settledQueue: new Map(),
         };
         liveWatchers.set(stateKey, state);
@@ -409,7 +466,7 @@ export function createFolderArrivalEventSourceAdapter(
     }
 
     function decodeDefinition(definition: PluginCheckpointedEventSourceDefinitionV1): FolderArrivalSourceConfigV1 | null {
-        if (definition.eventRef.localId !== FOLDER_FILE_ARRIVED_EVENT) return null;
+        if (!isFolderFileArrivedEventRefV1(definition.eventRef)) return null;
         const parsed = FolderArrivalSourceConfigV1Schema.safeParse(definition.sourceConfig);
         if (!parsed.success) return null;
         const validated = validateFolderWatchPathV1(parsed.data.directoryPath);
@@ -420,6 +477,17 @@ export function createFolderArrivalEventSourceAdapter(
         };
     }
 
+    function watchKeys(definitions: FolderWatchDefinitions, includes: (ref: FolderWatcherRef) => boolean): Map<string, string> {
+        const keys = new Map<string, string>();
+        for (const definition of definitions) {
+            if (definition.observationTransport.kind !== 'checkpointedPull') continue;
+            if (!includes(definition.observationTransport.watcherMaterializationRef)) continue;
+            const source = decodeDefinition(definition);
+            if (source) keys.set(watchStateKey(definition.sourceInstanceId, source), definition.sourceInstanceId);
+        }
+        return keys;
+    }
+
     return {
         decode: decodeDefinition,
         sourceConfigKey(definition) {
@@ -427,21 +495,73 @@ export function createFolderArrivalEventSourceAdapter(
             if (decoded) return watchStateKey(definition.sourceInstanceId, decoded);
         },
 
-        async retire({ context, definitions }) {
-            const own = context.materialization;
-            const activeKeys = new Set<string>();
-            if (own !== undefined) {
-                for (const definition of definitions) {
-                    if (definition.observationTransport.kind !== 'checkpointedPull') continue;
-                    if (!arePluginMachineMaterializationRefsEqual(own, definition.observationTransport.watcherMaterializationRef)) continue;
-                    const decoded = decodeDefinition(definition);
-                    if (decoded) activeKeys.add(watchStateKey(definition.sourceInstanceId, decoded));
+        async readPending(context, definitions) {
+            const limit = 20;
+            const newest: Array<{
+                state: LiveWatchState;
+                key: string;
+                sourceInstanceId: string;
+                relativePath: string;
+                pending: PendingFile;
+                previous: FileSnapshot | undefined;
+            }> = [];
+            let total = 0;
+            for (const [key, sourceInstanceId] of watchKeys(definitions, ref => ref.machineId === context.chosenMachine?.machineId)) {
+                const state = liveWatchers.get(key);
+                const baseline = state?.baselineFiles;
+                if (!baseline) continue;
+                for (const [relativePath, pending] of state.settleTimers) {
+                    const previous = Object.hasOwn(baseline, relativePath) ? baseline[relativePath] : undefined;
+                    // A change to a known name is an edit. A rename can replace that name with a new file.
+                    if (previous && !pending.renamed) continue;
+                    total += 1;
+                    if (newest.length === limit && pending.writeOrder <= newest[limit - 1]!.pending.writeOrder) continue;
+                    const position = newest.findIndex(file => file.pending.writeOrder < pending.writeOrder);
+                    newest.splice(position < 0 ? newest.length : position, 0,
+                        { state, key, sourceInstanceId, relativePath, pending, previous });
+                    if (newest.length > limit) newest.pop();
                 }
             }
+
+            context.signal.throwIfAborted();
+            const previews = await Promise.all(newest.map(async ({ state, key, sourceInstanceId, relativePath, pending, previous }) => {
+                const info = await readFolderFileInfo(state.directoryPath, relativePath).catch(() => null);
+                if (info === null || state.settleTimers.get(relativePath) !== pending) return null;
+                const file = snapshotFile(info);
+                if (!isNewFolderFile(previous, file)) return null;
+                const previewId = computeCanonicalDomainSeparatedDigest('happier.machine.folder.arrival.preview.v1', [key, relativePath]);
+                return { previewId, sourceInstanceId, directoryPath: state.directoryPath, relativePath,
+                    sizeBytes: file.sizeBytes, lastWriteAt: file.mtimeMs, settleMs: state.settleMs };
+            }));
+            context.signal.throwIfAborted();
+            return { files: previews.filter(file => file !== null), remainingCount: total - newest.length };
+        },
+
+        observePending(context, definitions, invalidate) {
+            const listener = () => invalidate();
+            const keys = [...watchKeys(definitions, ref => ref.machineId === context.chosenMachine?.machineId).keys()];
+            for (const key of keys) {
+                const listeners = pendingListeners.get(key) ?? new Set<() => void>();
+                listeners.add(listener);
+                pendingListeners.set(key, listeners);
+            }
+            return { dispose() {
+                for (const key of keys) {
+                    const listeners = pendingListeners.get(key);
+                    if (listeners?.delete(listener) && listeners.size === 0) pendingListeners.delete(key);
+                }
+            } };
+        },
+
+        async retire({ context, definitions }) {
+            const own = context.materialization;
+            const activeKeys = watchKeys(definitions, ref => own !== undefined && arePluginMachineMaterializationRefsEqual(own, ref));
             for (const [key, state] of liveWatchers.entries()) {
                 if (!activeKeys.has(key)) {
                     disposeWatchState(state);
                     liveWatchers.delete(key);
+                    state.folderRefresh.watchKeys.delete(key);
+                    if (state.folderRefresh.watchKeys.size === 0) folderRefreshes.delete(state.directoryPath);
                 }
             }
             return { complete: true };
@@ -451,9 +571,11 @@ export function createFolderArrivalEventSourceAdapter(
             wakeCallback = wake;
             return {
                 dispose() {
-                    if (wakeCallback === wake) wakeCallback = null;
+                    if (wakeCallback !== wake) return;
+                    wakeCallback = null;
                     for (const state of liveWatchers.values()) disposeWatchState(state);
                     liveWatchers.clear();
+                    folderRefreshes.clear();
                 },
             };
         },
@@ -483,6 +605,7 @@ export function createFolderArrivalEventSourceAdapter(
 
             const { state, newlyAttached, watcherDegraded } = await ensureNativeWatcher(basis, definition.sourceInstanceId, source);
             const observedAt = now();
+            if (stored?.basis === basis) state.baselineFiles = stored.files;
 
             if (state.watcher === null) {
                 return {
@@ -607,6 +730,7 @@ export function createFolderArrivalEventSourceAdapter(
                         sizeBytes: file.sizeBytes,
                         arrivedAt: settled.arrivedAt,
                         sourceInstanceId: definition.sourceInstanceId,
+                        settleMs: state.settleMs,
                     },
                 });
             }
@@ -651,6 +775,7 @@ export function createFolderArrivalEventSourceAdapter(
             await context.services.storage.daemon.set(checkpoint.key, checkpoint.value, { signal: context.signal });
             const state = liveWatchers.get(checkpoint.stateKey ?? watchStateKey(definition.sourceInstanceId, source));
             if (!state) return;
+            state.baselineFiles = checkpoint.value.files;
             const wasPending = state.pendingCheckpoint?.checkpoint === checkpoint;
             if (wasPending) state.pendingCheckpoint = null;
             for (const [relativePath, committed] of checkpoint.committedSettled ?? []) {
@@ -670,10 +795,12 @@ export function createFolderArrivalEventSourceAdapter(
     };
 }
 
+const folderArrivalAdapter = createFolderArrivalEventSourceAdapter();
+
 export async function runFolderArrivalObserver(context: BackgroundServiceContext): Promise<void> {
     await runCheckpointedPluginEventObserverV1({
         context,
-        source: createFolderArrivalEventSourceAdapter(),
+        source: folderArrivalAdapter,
     });
 }
 
@@ -683,7 +810,92 @@ function labelForDirectory(directoryPath: string): string {
     return characters.length > 256 ? `…${characters.slice(-255).join('')}` : characters.join('');
 }
 
+export function createFolderPendingReadAction(adapter: Pick<FolderArrivalAdapter, 'readPending' | 'observePending'>) {
+    async function readDefinitions(context: PluginInvocationContext): Promise<FolderWatchDefinitions> {
+        if (!context.requesterAccount) {
+            throw new PluginError({ code: 'automation_event_requester_unavailable', message: 'Folder Watch requires an authenticated Account.' });
+        }
+        const catalog = await readCheckpointedPluginEventSourcesV1(context, { preservePluginErrors: true });
+        if (catalog === null) {
+            throw new PluginError({ code: 'automation_event_adopted_definitions_unavailable', message: 'Folder Watch sources are unavailable.' });
+        }
+        return catalog.definitions;
+    }
+
+    const observeRead: PluginActionReadObserver = async (_input, invalidate, context) => {
+        const catalogChanges = context.services.events.host.subscribe({
+            eventId: '@happier/automation/event-sources-invalidated', scope: { kind: 'account' },
+        }, event => {
+            if (event.payload.definitionsChanged !== false && (!event.payload.pluginIds || event.payload.pluginIds.includes(context.plugin.id))) {
+                invalidate.retire();
+            }
+        });
+        try {
+            const definitions = await readDefinitions(context);
+            const observation = adapter.observePending(context, definitions, invalidate);
+            return { async dispose() {
+                observation.dispose();
+                await catalogChanges.dispose();
+            } };
+        } catch (error) {
+            try { await catalogChanges.dispose(); }
+            catch { context.services.logger.warn('Folder Watch read subscription cleanup did not complete'); }
+            throw error;
+        }
+    };
+
+    return {
+        title: 'Read files settling in watched folders',
+        execution: { target: 'daemon' as const },
+        scopes: ['global'] as const,
+        surfaces: ['plugin'] as const,
+        dangerLevel: 'safe' as const,
+        readOnly: true,
+        inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+        resultSchema: FolderPendingReadResultV1ProtocolSchema,
+        async run(_input: unknown, context: PluginInvocationContext): Promise<FolderPendingReadResultV1> {
+            return adapter.readPending(context, await readDefinitions(context));
+        },
+        observeRead,
+    };
+}
+
+function pendingResourceContextUnavailable(): never {
+    throw new PluginError({ code: 'plugin_resource_context_unavailable', message: 'Folder Watch requires an admitted Machine resource context.' });
+}
+
+const pendingResourceRuntime: PluginDynamicResourceRuntime = {
+    // Both operations use the originating Account's context captured by this producer.
+    read: pendingResourceContextUnavailable,
+    observe: pendingResourceContextUnavailable,
+    createProducer({ readAction, observeAction }) {
+        return {
+            async read({ signal }) {
+                const result = await readAction(FOLDER_PENDING_READ_ACTION_REF_V1, {}, { signal });
+                if (!result.ok) throw new PluginError({
+                    code: result.errorCode,
+                    message: result.error,
+                    details: parsePlainJsonValue(result.details),
+                });
+                return JSON.stringify(result.result);
+            },
+            observe(invalidate, { signal }) {
+                return observeAction(FOLDER_PENDING_READ_ACTION_REF_V1, {}, invalidate, { signal });
+            },
+            dispose() {},
+        };
+    },
+};
+
+export const folderArrivalEventResources = {
+    [FOLDER_PENDING_RESOURCE_REF_V1.localId]: {
+        source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface',
+        execution: { target: 'daemon' }, runtime: pendingResourceRuntime,
+    },
+} as const;
+
 export const folderArrivalEventActions = {
+    [FOLDER_PENDING_READ_ACTION_REF_V1.localId]: createFolderPendingReadAction(folderArrivalAdapter),
     [FOLDER_WATCH_SETUP_ACTION_ID]: {
         title: { key: 'plugins.machineServices.text.watchLocalFolderForArrivedFiles', fallback: 'Watch local folder for arrived files' },
         execution: { target: 'daemon' as const },

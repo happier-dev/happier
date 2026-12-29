@@ -25607,6 +25607,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         carries: 'O que ele traz',
         startedFromIt: 'Iniciado a partir daqui',
         noTrigger: 'Fluxos de trabalho ainda não podem começar a partir deste tipo de evento.',
+        folderArriving: ({ file }: { file: string }) => `${file} chegando`,
+        folderPendingLastWrite: "Última gravação",
         session: 'Sessão',
         machine: 'Máquina',
         folder: 'Pasta',

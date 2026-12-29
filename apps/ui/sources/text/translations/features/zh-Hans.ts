@@ -25498,6 +25498,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         carries: '携带的信息',
         startedFromIt: '由此启动',
         noTrigger: '工作流暂时无法从此类事件启动。',
+        folderArriving: ({ file }: { file: string }) => `正在接收 ${file}`,
+        folderPendingLastWrite: "上次写入",
         session: '会话',
         machine: '机器',
         folder: '文件夹',

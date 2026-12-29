@@ -25650,6 +25650,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         carries: 'Co niesie',
         startedFromIt: 'Uruchomione z tego',
         noTrigger: 'Przepływy pracy nie mogą jeszcze startować od tego rodzaju zdarzenia.',
+        folderArriving: ({ file }: { file: string }) => `Nadchodzi plik ${file}`,
+        folderPendingLastWrite: "Ostatni zapis",
         session: 'Sesja',
         machine: 'Maszyna',
         folder: 'Folder',

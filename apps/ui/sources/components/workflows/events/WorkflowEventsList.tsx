@@ -6,6 +6,7 @@ import { HAPPIER_COLLECTION_LIST_METRICS, joinHappierFacts } from '@happier-dev/
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { EmptyState, type EmptyStatePrimaryAction } from '@/components/ui/empty/EmptyState';
 import { WorkflowEventMark } from './WorkflowEventMark';
+import { WorkflowPendingFolderEvents } from './WorkflowPendingFolderEvents';
 import {
   CollectionNavigationRow,
   CollectionListGroupLabel,
@@ -305,32 +306,24 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
       />
     </View>
   ) : null;
-  if (events.length === 0) {
-    const vacancy = readWorkflowEventsVacancy(feed);
-    if (vacancy === 'unreachable') return null;
-    if (vacancy === 'loading') return <CollectionSkeletonRows count={5} />;
-    return (
-      <>
-        <View style={collectionListStyles.stateLine}>
-          <EmptyState
-            testID={`${props.testID}:empty`}
-            layout="line"
-            title={
-              feed.keys.length === 0
-                ? t('workflows.events.empty')
-                : t('workflows.events.emptyFiltered')
-            }
-            primaryAction={feed.keys.length === 0 ? props.emptyAction : undefined}
-          />
-        </View>
-        {continuation}
-      </>
-    );
-  }
+  const vacancy = events.length === 0 ? readWorkflowEventsVacancy(feed) : null;
+  const empty = vacancy === 'loading' ? <CollectionSkeletonRows count={5} /> : vacancy === 'empty' ? (
+    <View style={collectionListStyles.stateLine}>
+      <EmptyState
+        testID={`${props.testID}:empty`}
+        layout="line"
+        title={feed.keys.length === 0 ? t('workflows.events.empty') : t('workflows.events.emptyFiltered')}
+        primaryAction={feed.keys.length === 0 ? props.emptyAction : undefined}
+      />
+    </View>
+  ) : null;
+  const pending = active && lifetime && areServerAccountScopesEqual(scope, lifetime.scope)
+    && filter === 'all';
   return (
     <>
+      {pending ? <WorkflowPendingFolderEvents lifetime={lifetime} empty={empty} /> : empty}
       {windows}
-      {continuation}
+      {vacancy !== 'unreachable' && vacancy !== 'loading' ? continuation : null}
     </>
   );
 });

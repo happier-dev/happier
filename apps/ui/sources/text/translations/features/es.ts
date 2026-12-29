@@ -25561,6 +25561,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
         carries: 'Lo que trae',
         startedFromIt: 'Iniciado a partir de esto',
         noTrigger: 'Los flujos de trabajo aún no pueden empezar con este tipo de evento.',
+        folderArriving: ({ file }: { file: string }) => `Llegando: ${file}`,
+        folderPendingLastWrite: "Última escritura",
         session: 'Sesión',
         machine: 'Máquina',
         folder: 'Carpeta',

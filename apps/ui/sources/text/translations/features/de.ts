@@ -25131,6 +25131,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
         carries: 'Was es mitbringt',
         startedFromIt: 'Davon gestartet',
         noTrigger: 'Workflows können bei dieser Art Ereignis noch nicht starten.',
+        folderArriving: ({ file }: { file: string }) => `${file} kommt an`,
+        folderPendingLastWrite: "Zuletzt geschrieben",
         session: 'Session',
         machine: 'Rechner',
         folder: 'Ordner',

@@ -25639,6 +25639,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         carries: 'Què porta',
         startedFromIt: 'Iniciat a partir d’aquí',
         noTrigger: 'Els fluxos de treball encara no poden començar amb aquest tipus d’esdeveniment.',
+        folderArriving: ({ file }: { file: string }) => `Arribant: ${file}`,
+        folderPendingLastWrite: "Darrera escriptura",
         session: 'Sessió',
         machine: 'Màquina',
         folder: 'Carpeta',

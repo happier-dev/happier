@@ -24,6 +24,17 @@ export const MachineWorktreeRemovedHostEventV1Schema = lazyZodSchema(() => z.str
 export type MachineWorktreeRemovedHostEventV1 = z.infer<typeof MachineWorktreeRemovedHostEventV1Schema>;
 const id = () => z.string().check(z.minLength(1));
 const timestamp = () => z.number().check(z.int(), z.nonnegative());
+export const FOLDER_PENDING_READ_ACTION_REF_V1 = { pluginId: FOLDER_FILE_ARRIVED_EVENT_REF_V1.pluginId, localId: 'folder-watch/pending' } as const;
+export const FOLDER_PENDING_RESOURCE_REF_V1 = { pluginId: FOLDER_FILE_ARRIVED_EVENT_REF_V1.pluginId, localId: 'folder-watch-pending' } as const;
+export const FolderPendingReadResultV1Schema = lazyZodSchema(() => z.strictObject({
+  remainingCount: timestamp(),
+  files: z.array(z.strictObject({
+    previewId: id(), sourceInstanceId: id(), directoryPath: id(), relativePath: id(),
+    sizeBytes: timestamp(), lastWriteAt: z.number().check(z.int()), settleMs: timestamp(),
+  })),
+}));
+export type FolderPendingReadResultV1 = z.infer<typeof FolderPendingReadResultV1Schema>;
+export const FolderPendingReadResultV1ProtocolSchema = projectZodProtocolSchema(FolderPendingReadResultV1Schema);
 /** Closed producer facts; native output and credentials never enter this bridge. */
 export const BackupOutcomeEventV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('backup'), serverId: id(), machineId: id(), environmentId: id(), operationId: id(),

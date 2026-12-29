@@ -25699,6 +25699,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         carries: 'Ce qu’il transporte',
         startedFromIt: 'Démarré à partir de là',
         noTrigger: 'Aucun flux de travail ne peut encore démarrer sur ce type d’événement.',
+        folderArriving: ({ file }: { file: string }) => `Arrivée de ${file}`,
+        folderPendingLastWrite: "Dernière écriture",
         session: 'Session',
         machine: 'Machine',
         folder: 'Dossier',

@@ -1256,7 +1256,11 @@ Machine, open its **Services** and choose **Watch a folder** in the automations
 section. The **Summarize an arrived file** starter watches the selected folder. Files
 already there establish the starting point. While the watch is active, a new
 file or an editor save that replaces an existing file can start the Workflow
-once the file settles. An in-place edit to the same file does not start it.
+once the file settles. While a new file is arriving, **Events** shows its name,
+folder, current size, and last write. Events lists up to 20 files per Machine
+and shows a count when more are settling. **Automate this event** becomes
+available on the completed Event, whose details show the configured quiet
+period. An in-place edit to the same file does not start the Workflow.
 Files added while the observing daemon is stopped do not create Events. On the
 next start, Folder Watch compares the directory once with its retained checkpoint.
 If it finds newly arrived files, the trigger’s **History** retains a dated

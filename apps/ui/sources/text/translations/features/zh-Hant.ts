@@ -25519,6 +25519,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         carries: '攜帶的資訊',
         startedFromIt: '由此啟動',
         noTrigger: '工作流程暫時無法從此類事件啟動。',
+        folderArriving: ({ file }: { file: string }) => `正在接收 ${file}`,
+        folderPendingLastWrite: "上次寫入",
         session: '工作階段',
         machine: '機器',
         folder: '資料夾',

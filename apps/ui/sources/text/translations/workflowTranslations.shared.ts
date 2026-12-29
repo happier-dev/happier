@@ -531,6 +531,8 @@ export const en = {
         carries: 'What it carries',
         startedFromIt: 'Started from it',
         noTrigger: 'Workflows can’t start from this kind of event yet.',
+        folderArriving: ({ file }: { file: string }) => `${file} is arriving`,
+        folderPendingLastWrite: 'Last write',
         session: 'Session',
         machine: 'Machine',
         folder: 'Folder',

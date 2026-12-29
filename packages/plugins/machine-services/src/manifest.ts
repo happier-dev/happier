@@ -26,7 +26,7 @@ import { deploymentEvents, deploymentEventActions, deploymentEventBackgroundServ
 import { managedSetupEvents, managedSetupEventActions, managedSetupEventBackgroundServices } from './managedSetupEvents.js';
 import { mcpUpdateEvents, mcpUpdateEventActions, mcpUpdateEventBackgroundServices } from './mcpUpdateEvents.js';
 import { machinePresenceEvents, machinePresenceEventActions } from './machinePresenceEvents.js';
-import { folderArrivalEvents, folderArrivalEventActions, folderArrivalEventBackgroundServices } from './folderArrivalEvents.js';
+import { folderArrivalEvents, folderArrivalEventActions, folderArrivalEventBackgroundServices, folderArrivalEventResources } from './folderArrivalEvents.js';
 import { createHealthCheckSourceInstanceIdV1, HEALTH_SETUP_OPEN_ACTION_ID, MACHINE_SERVICES_PLUGIN_ID,
     MachineServiceHealthSetupOpenInputV1Schema } from './healthSetup.js';
 
@@ -42,8 +42,11 @@ const locales = ['en', 'de', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans'
 export const plugin = definePlugin({
     id: MACHINE_SERVICES_PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.machineServices.name', fallback: 'Machine services' },
     description: { key: 'plugin.machineServices.description', fallback: 'Observe and control existing native services on the selected Machine.' },
-    resources: Object.fromEntries(locales.map(locale => [`i18n-${locale.toLowerCase()}`,
-        { kind: 'asset' as const, path: `assets/i18n/${locale}.json`, contentType: 'application/json' }])),
+    resources: {
+        ...Object.fromEntries(locales.map(locale => [`i18n-${locale.toLowerCase()}`,
+            { kind: 'asset' as const, path: `assets/i18n/${locale}.json`, contentType: 'application/json' }])),
+        ...folderArrivalEventResources,
+    },
     ui: { renderers: [{ id: 'health-setup', kind: 'reactNative', artifact: 'health-setup',
         requiredHostMethods: ['settleEphemeralInput', 'executeAction', 'writeClipboard'] }],
         translations: locales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` })) },

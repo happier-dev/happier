@@ -1166,7 +1166,11 @@ scripts, configuration, registry URLs and private evidence remain outside Events
 
 Folder Watch keeps its directory checkpoint in the daemon storage of the Machine
 that watches. It reads a checkpoint from Account storage once, when daemon
-storage has none.
+storage has none. The watcher's settle timers also drive an on-demand Machine
+surface resource. It uses the requesting Account's admitted folder definitions
+and publishes up to the 20 most recently written pending files per Machine. A completed
+`folder-file-arrived` occurrence may include the configured quiet window in
+`settleMs`. Previous occurrences can omit the field.
 
 `machine-offline` and `machine-online` consume the existing presence owner's
 committed timeout and recovery decisions. The nullable `Machine.presenceTransitions`
