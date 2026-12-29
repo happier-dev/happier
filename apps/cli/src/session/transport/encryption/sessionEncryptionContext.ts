@@ -506,7 +506,6 @@ export function tryOpenSessionOwnerMetadata(params: SessionOwnerMetadataInput, c
 export function tryOpenSealedSessionOwnerMetadata(params: Omit<SessionOwnerMetadataInput, 'rawSession' | 'accountEncryptionMode'> & Readonly<{
   rawSession: SessionMetadataSource;
 }>): SessionOwnerMetadataV1 | null {
-  if (readSessionAccessProjectionRoleV1(params.rawSession) !== 'owner') return null;
   const envelope = parseSessionOwnerEnvelope(params.rawSession);
   if (envelope?.t !== 'encrypted') return null;
   const rawSession = { ...params.rawSession, encryptionMode: undefined };

@@ -102,6 +102,7 @@ export type MemoryHintRun = Readonly<{
 
 export type MemoryHintCommit = Readonly<{
   sessionId: string;
+  sessionEncryptionMode: 'plain' | 'e2ee';
   shardPayload: SessionSummaryShardV1;
   synopsisPayload: SessionSynopsisV1 | null;
 }>;
@@ -143,7 +144,8 @@ export type MemoryIndexerHost = Readonly<{
   readRetainedIndexPage(request: Omit<Parameters<typeof readIndexTranscriptPage>[0], 'token' | 'crypto' | 'signal'>,
     signal?: AbortSignal): ReturnType<typeof readIndexTranscriptPage>;
   readRetainedSemanticPage(request: Omit<Parameters<typeof fetchMemorySemanticTranscriptPage>[0], 'token' | 'contentContext' | 'signal' | 'fetchPage'>,
-    signal?: AbortSignal): ReturnType<typeof fetchMemorySemanticTranscriptPage>;
+    signal?: AbortSignal): Promise<Awaited<ReturnType<typeof fetchMemorySemanticTranscriptPage>> &
+      Pick<MemoryHintCommit, 'sessionEncryptionMode'>>;
   runHint(request: MemoryHintRun, signal?: AbortSignal): Promise<string>;
   commitHint(request: MemoryHintCommit, signal?: AbortSignal): Promise<void>;
 }>;

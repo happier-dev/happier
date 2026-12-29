@@ -133,6 +133,7 @@ async function resolveSpawnAgentRouting(identity: AgentExecutionTargetV1['identi
 export async function resolveSpawnBackendIdentity(params: Readonly<{
   existingSessionId: string;
   resume: string;
+  sessionEncryptionMode?: SpawnSessionOptions['sessionEncryptionMode'];
   observedRespawnVendorResumeId?: SpawnSessionOptions['observedRespawnVendorResumeId'];
   agentTarget: AgentExecutionTargetV1 | undefined;
   backendTarget: BackendTargetRefV2 | undefined;
@@ -197,6 +198,7 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
       token: tokenForFetch,
       sessionId: normalizedExistingSessionId,
       credentials: effectiveCredentials,
+      admittedE2ee: params.sessionEncryptionMode === 'e2ee',
       ...(params.admittedExistingSessionDetail?.id === normalizedExistingSessionId
         ? { rawSession: params.admittedExistingSessionDetail } : {}),
     });

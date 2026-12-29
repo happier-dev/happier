@@ -607,6 +607,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   machineId: string;
   agentTargetKey: string;
   session: ApiSessionClient;
+  admittedE2ee?: boolean;
   transcriptSession: TranscriptSessionPort;
   /** The logical Session's presentation survives native runtime replacement. */
   currentSessionPresentation: () => HostCurrentSessionPresentationService;
@@ -3703,6 +3704,7 @@ async function runHostedSessionRuntime(
     machineId,
     agentTargetKey: modelTargetKey,
     session: currentLifecycleSession,
+    get admittedE2ee() { return currentLifecycleSession.getStoredContentEncryptionContext().mode === 'e2ee'; },
     transcriptSession,
     currentSessionPresentation: presentationHost.bindCurrentSession,
     messageQueue,

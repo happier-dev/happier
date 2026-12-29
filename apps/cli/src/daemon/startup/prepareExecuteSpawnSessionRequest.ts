@@ -220,6 +220,7 @@ export async function prepareExecuteSpawnSessionRequest(
         existingSessionId: typeof existingSessionId === 'string' ? existingSessionId : '',
         resume: normalizedResume,
         observedRespawnVendorResumeId: options.observedRespawnVendorResumeId,
+        sessionEncryptionMode: options.sessionEncryptionMode,
         agentTarget,
         backendTarget,
         credentials: params.request.credentials,

@@ -273,8 +273,10 @@ export async function prepareMemoryWorker(params: Readonly<{
     },
     readRetainedIndexPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, (crypto, rollbackRanges) =>
       readIndexTranscriptPage({ ...request, token: params.credentials.token, crypto, rollbackRanges, signal })),
-    readRetainedSemanticPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, (contentContext, rollbackRanges) =>
-      fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext, rollbackRanges, signal })),
+    readRetainedSemanticPage: (request, signal) => withRetainedTranscript(request.sessionId, signal, async (contentContext, rollbackRanges) => ({
+      ...await fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext, rollbackRanges, signal }),
+      sessionEncryptionMode: contentContext.mode,
+    })),
     readExternalSources: async (refresh, signal) => {
       if (refresh || externalNeedsRefresh) {
         externalNeedsRefresh = false;
@@ -289,7 +291,7 @@ export async function prepareMemoryWorker(params: Readonly<{
       const raw = await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId: request.sessionId, signal });
       signal?.throwIfAborted();
       if (!raw) return;
-      const mode = resolveSessionStoredContentEncryptionMode(raw, false, { credentials: params.credentials });
+      const mode = resolveSessionStoredContentEncryptionMode(raw, request.sessionEncryptionMode === 'e2ee', { credentials: params.credentials });
       let ctx = mode === 'plain' ? null : resolveSessionEncryptionContextFromCredentials(params.credentials, raw);
       if (mode === 'e2ee' && !ctx) {
         const refreshed = await resolveSessionTransportContext({

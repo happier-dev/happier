@@ -315,7 +315,7 @@ describe('fetchAndApplySessionById', () => {
 
     it('refuses a Home-reported plain Session this device admitted as E2EE, or whose row carries an E2EE envelope', async () => {
       // Persisted Session mode never transitions, so neither case may select plaintext writes.
-      const read = (row: Readonly<{ dataEncryptionKey: string | null }>, existing?: Session) => fetchAndApplySessionById({
+      const read = (row: Readonly<{ dataEncryptionKey: string | null }>, existing?: Session, editor = false) => fetchAndApplySessionById({
         sessionId: 'flipped', contentDemand: 'encryption-context', credentials: { token: 't' },
         accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
         encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map(),
@@ -323,13 +323,16 @@ describe('fetchAndApplySessionById', () => {
         request: async () => Response.json({ session: {
           id: 'flipped', createdAt: 1, updatedAt: 1, seq: 0, active: false, activeAt: 0,
           encryptionMode: 'plain', dataEncryptionKey: row.dataEncryptionKey, metadataLayoutVersion: 0,
-          metadataVersion: 1, metadata: 'not-json', agentStateVersion: 1, agentState: 'not-json', share: null,
+          metadataVersion: 1, metadata: 'not-json', agentStateVersion: 1, agentState: 'not-json',
+          share: editor ? { accessLevel: 'edit', canApprovePermissions: false } : null,
         } }),
         applySessions: vi.fn(), log: { log: () => {} },
       });
       await expect(read({ dataEncryptionKey: 'c2Vzc2lvbi1lbnZlbG9wZQ==' })).resolves.toMatchObject({
         ok: false, session: null, errorCode: 'account_mode_downgrade_unverified' });
       await expect(read({ dataEncryptionKey: null }, createSessionFixture({ id: 'flipped', encryptionMode: 'e2ee' }))).resolves.toMatchObject({
+        ok: false, session: null, errorCode: 'account_mode_downgrade_unverified' });
+      await expect(read({ dataEncryptionKey: null }, createSessionFixture({ id: 'flipped', encryptionMode: 'e2ee' }), true)).resolves.toMatchObject({
         ok: false, session: null, errorCode: 'account_mode_downgrade_unverified' });
       await expect(read({ dataEncryptionKey: null })).resolves.toMatchObject({ ok: true, encryptionMode: 'plain' });
     });

@@ -29,7 +29,8 @@ import {
 export type InactiveSessionResumeRuntimeOptions = Partial<Pick<SpawnSessionOptions,
   'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection' | 'resume' | 'environmentVariables'
   | 'profileId' | 'terminal' | 'windowsRemoteSessionLaunchMode' | 'windowsRemoteSessionConsole' | 'windowsTerminalWindowName'
-  | 'agentModeId' | 'capabilitySelection' | 'connectedServices' | 'transcriptStorage' | 'runtimeDescriptorV1' | 'sessionConfigOptionOverrides'>>;
+  | 'agentModeId' | 'capabilitySelection' | 'connectedServices' | 'transcriptStorage' | 'runtimeDescriptorV1'
+  | 'sessionConfigOptionOverrides' | 'sessionEncryptionMode'>>;
 
 export type BuildInactiveSessionResumeSpawnOptionsParams = Readonly<{
   fallbackMachineId?: string | null;

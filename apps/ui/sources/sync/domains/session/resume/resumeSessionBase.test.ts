@@ -11,6 +11,7 @@ import { MetadataSchema } from '@happier-dev/session-core/state';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
 import { buildResumeSessionBaseOptionsFromSession } from './resumeSessionBase';
+import { buildResumeHappySessionRpcParams } from './resumeSessionPayload';
 
 const CODEX_AGENT_TARGET = {
     kind: 'agent',
@@ -174,9 +175,24 @@ describe('buildResumeSessionBaseOptionsFromSession', () => {
                 sessionId: 's1',
                 machineId: 'm1',
                 directory: '/tmp',
+                sessionEncryptionMode: 'plain',
                 backendTarget: { kind: 'configuredAcpBackend', backendId },
             });
         }
+    });
+
+    it('carries the displayed Session mode through the resume wire schema', () => {
+        const session = createSessionFixture({ encryptionMode: 'e2ee',
+            metadata: { path: '/tmp', host: 'host.local', machineId: 'm1', flavor: 'claude', claudeSessionId: 'previous' } });
+        const base = buildResumeSessionBaseOptionsFromSession({
+            sessionId: 's1', session, resumeCapabilityOptions: { accountSettings: {} },
+        });
+        expect(base).not.toBeNull();
+        if (!base) return;
+        expect(buildResumeHappySessionRpcParams({ sessionId: base.sessionId, machineId: 'm1', directory: '/tmp',
+            agentTarget: base.agentTarget, backendTarget: base.backendTarget, sessionEncryptionMode: base.sessionEncryptionMode })).toMatchObject({
+            type: 'resume-session', sessionId: 's1', sessionEncryptionMode: 'e2ee',
+        });
     });
 
     it('returns null when session metadata is missing', () => {

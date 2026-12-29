@@ -46,6 +46,7 @@ type RouteSessionGoalControlParams = Readonly<{
     request?: SessionGoalSetRequestV1;
     resumeInactiveWithInitialGoal: boolean;
   }>) => Promise<unknown>;
+  sessionEncryptionMode?: Parameters<typeof requestInactiveSessionResume>[0]['sessionEncryptionMode'];
   machineResumeTransport?: Parameters<typeof requestInactiveSessionResume>[0]['machineRpcTransport'];
   callLiveSessionRpc: () => Promise<unknown>;
   resolveAdapter?: ResolveSessionGoalControlAdapter;
@@ -274,7 +275,8 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   // An inactive facet that cannot write must enter the same live RPC after
   // readiness; neither metadata nor the spawn receipt applies its Goal.
   const resumed = await requestInactiveSessionResume({ credentials: params.credentials!,
-    sessionId: params.sessionId, rawSession: inactiveSession, metadata: readMetadataResult(result) ?? metadata,
+    sessionId: params.sessionId, rawSession: inactiveSession, sessionEncryptionMode: params.sessionEncryptionMode,
+    metadata: readMetadataResult(result) ?? metadata,
     requestId: params.actionRequestId ?? randomUUID(), executionAuthority: params.executionAuthority,
     ...(needsLiveGoal ? { waitForReady: true } : {}),
     ...(params.signal ? { signal: params.signal } : {}),

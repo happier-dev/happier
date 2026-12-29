@@ -143,6 +143,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
   credentials: StoredCredentials;
   readCredentials?: () => Promise<StoredCredentials | null>;
   identity: PluginSubagentHostIdentity;
+  admittedE2ee?: boolean;
 }>): PluginSubagentDurableCustody {
   const scope = Object.freeze({
     pluginId: params.identity.pluginId,
@@ -222,7 +223,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
     if (rawSession.id !== params.identity.parentSessionId) {
       throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
     }
-    const mode = resolveSessionStoredContentEncryptionMode(rawSession, false, { credentials });
+    const mode = resolveSessionStoredContentEncryptionMode(rawSession, params.admittedE2ee === true, { credentials });
     if (mode === 'plain') return { mode, ctx: null };
     const ctx = usage === 'read'
       ? await awaitWithAbort(openSessionReadEncryptionContext(credentials, rawSession), signal)

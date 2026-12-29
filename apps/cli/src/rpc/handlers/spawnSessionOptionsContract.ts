@@ -13,6 +13,7 @@ import { SessionAuthoringCheckoutCreationDraftV1Schema } from '@happier-dev/prot
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionInitialTriggerAdmissionV1Schema } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
+import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionCreateOriginFieldsV1Schema, refineSessionCreateOriginFieldsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreateOriginV1';
 import { SessionAttachMetadataIdentityPolicySchema } from '@happier-dev/protocol/sessions/attach/metadataIdentityPolicy';
@@ -228,6 +229,7 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   accountSettingsVersionHint: z.optional(z.number().check(z.int(), z.minimum(0))),
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   existingSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  sessionEncryptionMode: SessionResumeRequestV1Schema.shape.sessionEncryptionMode,
   initialTranscriptAfterSeq: z.optional(z.number().check(z.int(), z.minimum(0))),
   initialGoal: z.optional(SessionInitialGoalRequestV1Schema),
   executionAuthorization: z.optional(SpawnSessionExecutionAuthorizationSchema),
@@ -487,6 +489,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'connectedServiceMaterializationIdentityV1',
   'capabilitySelection',
   'transcriptStorage',
+  'sessionEncryptionMode',
 ] as const satisfies readonly (keyof SpawnSessionOptions)[];
 
 type SpawnSessionOptionKey = (typeof SPAWN_SESSION_OPTION_KEYS)[number];

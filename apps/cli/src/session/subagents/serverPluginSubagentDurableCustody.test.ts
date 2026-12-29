@@ -167,6 +167,32 @@ describe('server-backed plugin subagent custody', () => {
     expect(outcome).toMatchObject({ code: 'account_mode_downgrade_unverified' });
   });
 
+  it('keeps content encrypted when a live Session is later reported as plain', async () => {
+    let mode: 'plain' | 'e2ee' = 'e2ee';
+    vi.spyOn(axios, 'get').mockImplementation(async url => ({
+      status: 200, data: String(url).endsWith('/capability') ? capability : { session: rawSession(mode) },
+    }));
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const input = SessionSubagentCustodyMutationRequestV1Schema.parse(body);
+      return { status: 200, data: { replayed: false, record: {
+        subagentId: input.subagentId, groupId: input.groupId, status: input.status,
+        revision: (input.expectedRevision ?? -1) + 1, updatedAt: 300,
+      } } };
+    });
+    const admitted = { credentials, identity, admittedE2ee: true };
+    const running = createPluginSubagentsService({
+      store: createHostSubagentStore(), identity, isCurrent: () => true,
+      durableCustody: createServerPluginSubagentDurableCustody(admitted),
+    });
+    await running.observe({ observationId: 'child', status: 'running' });
+    expect(post).toHaveBeenCalledTimes(1);
+
+    mode = 'plain';
+    await expect.soft(running.observe({ observationId: 'child', status: 'completed', detail: 'done' }))
+      .rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it('follows scoped summary pages and refuses the complete read when a later page fails', async () => {
     const first = { subagentId: 'earlier-child', groupId: null, status: 'completed', revision: 1, updatedAt: 200 };
     const next = { ...first, subagentId: 'later-child' };

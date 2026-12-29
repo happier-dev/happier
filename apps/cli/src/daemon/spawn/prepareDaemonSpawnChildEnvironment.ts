@@ -327,6 +327,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     } = omitLaunchScopedSpawnOptions(input.options);
     const trackedSpawnOptions: SpawnSessionOptions = {
         ...trackedSpawnOptionsBase,
+        sessionEncryptionMode: input.sessionAttachPayload?.encryptionMode,
         // A respawn needs the model's account too, not only those the Agent signs in with.
         ...(retainedConnectedServices ? { connectedServices: retainedConnectedServices } : {}),
         // The protected attach is the accepted source, not the caller's old

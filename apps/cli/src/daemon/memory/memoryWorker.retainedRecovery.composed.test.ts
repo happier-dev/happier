@@ -113,7 +113,7 @@ describe('memory on a Machine paired again after two recovery-key replacements',
       await d.store('retained', d.original);
       const shard = { v: 1 as const, seqFrom: 1, seqTo: 2, createdAtFromMs: 1, createdAtToMs: 2,
         summary: 'Retained transcript summary', keywords: [], entities: [], decisions: [] };
-      await d.commitHint({ sessionId: 'retained', shardPayload: shard, synopsisPayload: null });
+      await d.commitHint({ sessionId: 'retained', sessionEncryptionMode: 'e2ee', shardPayload: shard, synopsisPayload: null });
       expect(d.home.state.sessionKeyRefreshes.map(row => row.sessionId)).toEqual(['retained']);
       const { resolveSessionEncryptionContextFromCredentials, openSessionStoredContent } = await import('@/session/transport/encryption/sessionEncryptionContext');
       const ctx = resolveSessionEncryptionContextFromCredentials(d.credentials, d.home.state.sessions.get('retained')!);

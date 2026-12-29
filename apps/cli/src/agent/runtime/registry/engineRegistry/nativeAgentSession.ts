@@ -2987,6 +2987,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             };
             const nativeSessionServiceParams = {
                 permissionHandler: livePermissionHandler,
+                admittedE2ee: hostRuntimeParams.admittedE2ee,
                 credentials: params.sessionInput.credentials,
                 readCredentials: hostRuntimeParams.readCredentials ?? readStoredCredentials,
                 ...(params.resolveServerFeaturesSnapshot

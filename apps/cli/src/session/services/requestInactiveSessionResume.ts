@@ -150,6 +150,7 @@ export function buildMachineResumeRequest(
       ? { connectedServicesUpdatedAt: options.connectedServicesUpdatedAt }
       : {}),
     ...(options.transcriptStorage ? { transcriptStorage: options.transcriptStorage } : {}),
+    ...(options.sessionEncryptionMode ? { sessionEncryptionMode: options.sessionEncryptionMode } : {}),
     ...(options.attachMetadataIdentityPolicy
       ? { attachMetadataIdentityPolicy: options.attachMetadataIdentityPolicy }
       : {}),
@@ -227,6 +228,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
   metadata: Record<string, unknown>;
   /** Existing Stop recorded by the computer holding this requester's Session. */
   localPersonStopAt?: number;
+  sessionEncryptionMode?: SpawnSessionOptions['sessionEncryptionMode'];
   incomingOptions?: InactiveSessionResumeRuntimeOptions;
   selectedWorkspaceDirectory?: string;
   timeoutMs?: number;
@@ -365,10 +367,13 @@ export async function requestInactiveSessionResume(params: Readonly<{
   };
 
   try {
+    const sessionEncryptionMode = params.sessionEncryptionMode === 'e2ee' ? 'e2ee'
+      : params.incomingOptions?.sessionEncryptionMode ?? params.sessionEncryptionMode;
     const buildOptions = (source: Pick<Parameters<typeof buildInactiveSessionResumeSpawnOptions>[0],
       'rawSession' | 'metadata' | 'fallbackMachineId' | 'incomingOptions'>) => buildInactiveSessionResumeSpawnOptions({
       sessionId: params.sessionId,
       ...source,
+      ...(sessionEncryptionMode ? { incomingOptions: { ...source.incomingOptions, sessionEncryptionMode } } : {}),
       ...(params.selectedWorkspaceDirectory ? { selectedWorkspaceDirectory: params.selectedWorkspaceDirectory } : {}),
       ...(typeof params.rawSession.seq === 'number' ? { initialTranscriptAfterSeq: params.rawSession.seq } : {}),
       executionAuthorization,

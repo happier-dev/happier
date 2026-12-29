@@ -2347,6 +2347,7 @@ export async function sendSessionMessage(
     sessionId,
     localId,
     rawSession: sessionTarget.rawSession,
+    sessionEncryptionMode: sessionTarget.mode,
     // Automatic admission unless this send crosses a stopped Session's hold.
     executionAuthority: beforeInput ? params.executionAuthority : 'account_automation',
     crossesStopHold,

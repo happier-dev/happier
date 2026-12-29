@@ -171,8 +171,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
     if (params.requireOwnBoundKey && session.encryptionMode !== 'e2ee') return { encryptionMode: 'unknown', sessionDataKey: null };
 
     const access = normalizeSessionAccessProjection(session, { allowLegacy: true });
-    const ownerMetadata = session.encryptionMode === 'plain' && access?.role === 'owner'
-      && session.metadataLayoutVersion === 1 && session.ownerMetadata?.t === 'encrypted'
+    const ownerMetadata = session.encryptionMode === 'plain' && session.metadataLayoutVersion === 1 && session.ownerMetadata?.t === 'encrypted'
       ? await openOwnSessionOwnerMetadata({ envelope: session.ownerMetadata, credentials: params.credentials,
         encryption: params.encryption ?? null, signal: params.signal })
       : null;

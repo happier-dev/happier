@@ -1800,7 +1800,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
           if (params.step.inputMode !== 'none' && isSessionNamedByHeldWorkflowStart(credentials, requestedSessionId)) return prepared.existing;
           const resumed = await requestInactiveSessionResume({ credentials,
             sessionId: prepared.existing.sessionId, requestId: `workflow:${params.runId}:${params.invocationRecordId ?? params.invocation.logicalInvocationRecordId}:session-ready`,
-            rawSession: authorized.target.rawSession, metadata: authorized.metadata,
+            rawSession: authorized.target.rawSession, sessionEncryptionMode: authorized.target.mode, metadata: authorized.metadata,
             executionAuthority: 'account_automation',
             incomingOptions: workflowSessionResumeOptions(params.execution), waitForReady: true,
             machineRpcTransport: async (method, request, options) => await callExactMachineRpc({

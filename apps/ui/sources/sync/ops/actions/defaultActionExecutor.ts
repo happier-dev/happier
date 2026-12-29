@@ -1967,7 +1967,9 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     // Admitted Resume outlives its caller; Account retirement still fences it.
     const resumed = await resumeSession({
-      ...base, ...(resumeRequest ? resumeRequest : {}), ...(waitForReady ? { waitForReady, spawnNonce: randomUUID() } : {}), serverId: account.serverId, accountLifetime: account.accountOnlyLifetime,
+      ...base, ...(resumeRequest ? resumeRequest : {}),
+      sessionEncryptionMode: base.sessionEncryptionMode === 'e2ee' ? 'e2ee' : resumeRequest?.sessionEncryptionMode ?? base.sessionEncryptionMode,
+      ...(waitForReady ? { waitForReady, spawnNonce: randomUUID() } : {}), serverId: account.serverId, accountLifetime: account.accountOnlyLifetime,
       actionContext: context,
       executionAuthority: heldOriginal ? 'present_user' : context?.authority ?? 'account_automation',
       executionAuthorization: { provenance: 'user_request', requestId: actionRequestId ?? randomUUID(),

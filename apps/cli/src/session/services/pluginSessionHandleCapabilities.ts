@@ -55,6 +55,7 @@ type CreateCapabilitiesParams = Readonly<{
   caller: PluginSessionCapabilityCaller;
   signal: AbortSignal;
   isCurrent: () => boolean;
+  admittedE2ee?: boolean;
   readAgentId: (sessionId: string, signal?: AbortSignal) => Promise<string | null>;
   resolveLiveCapabilities: (sessionId: string) => PluginSessionLiveCapabilities | null;
 }>;
@@ -431,6 +432,7 @@ export function createPluginSessionHandleCapabilitiesFactory(
       isCurrent: isCallerCurrent,
       durableCustody: createServerPluginSubagentDurableCustody({
         credentials: params.credentials,
+        admittedE2ee: params.admittedE2ee,
         ...(params.readCredentials ? { readCredentials: params.readCredentials } : {}),
         identity: {
           pluginId: params.caller.pluginId,

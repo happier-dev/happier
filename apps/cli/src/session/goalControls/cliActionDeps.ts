@@ -128,6 +128,7 @@ export function createCliGoalActionDeps(
       credentials: params.credentials,
       sessionId: transport.sessionId,
       rawSession: transport.rawSession,
+      sessionEncryptionMode: transport.mode,
       metadata,
       currentMachineId: currentMachineIdentity.machineId,
       currentMachineHost: currentMachineIdentity.host,

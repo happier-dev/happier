@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { describe, expect, it } from 'vitest';
 import {
   createPlainSessionOwnerMetadataEnvelopeV1,
+  nameSessionInOwnerMetadataV1,
   SessionOwnerMetadataV1Schema,
   sealSessionOwnerMetadataEnvelopeV1,
 } from '@happier-dev/protocol';
@@ -116,6 +117,25 @@ describe('decryptStoredSessionPayload (plaintext)', () => {
     expect(() => resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: 'c2Vzc2lvbi1lbnZlbG9wZQ==' }, false, { noOwnerEvidence: 'session-principal' }))
       .toThrow(expect.objectContaining({ code: 'account_mode_downgrade_unverified', canTryAgain: false }));
     expect(resolveSessionStoredContentEncryptionMode({ encryptionMode: 'plain', dataEncryptionKey: null }, false, { noOwnerEvidence: 'session-principal' })).toBe('plain');
+  });
+
+  it('uses an authenticated owner record as mode evidence independent of the access projection', () => {
+    const id = 'editor-session';
+    const encryption = { type: 'legacy', secret: new Uint8Array(32).fill(15) } as const;
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: encryption,
+      ownerMetadata: { v: 1, ...nameSessionInOwnerMetadataV1(id, new Uint8Array(32).fill(16)) },
+      randomBytes: length => new Uint8Array(length).fill(17),
+    });
+    const row = { id, encryptionMode: 'plain', metadataLayoutVersion: 1, ownerMetadata,
+      share: { accessLevel: 'edit', canApprovePermissions: false } };
+    expect(() => resolveSessionStoredContentEncryptionMode(row, false, {
+      credentials: { token: 'owner', encryption },
+    })).toThrow(expect.objectContaining({ code: 'account_mode_downgrade_unverified' }));
+    expect(resolveSessionStoredContentEncryptionMode(row, false, {
+      credentials: { token: 'editor', encryption: { ...encryption, secret: new Uint8Array(32).fill(18) } },
+    })).toBe('plain');
   });
 
   it('parses JSON when mode is plain', () => {

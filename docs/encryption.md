@@ -1351,8 +1351,11 @@ encrypted receipt. A CLI rejoin by a known plain Session ID or an App rejoin by 
 fixed hosted system Session tag can keep its historical plain mode. A plain
 request can still rejoin an encrypted Session. A known encrypted Session stays
 locked when a later read reports it as plain. An opened sealed owner record with
-a key digest also establishes that mode on a new device. Sessions shared by someone
-else and never-converted 0.2 Sessions can lack that owner evidence.
+a key digest also establishes that mode on a new device. On first contact without
+prior mode evidence, a Session reported as plain with no key envelope or openable
+owner record is indistinguishable from a genuine plaintext Session from 0.2, so the
+client accepts it as plain. This also applies to shared Sessions whose owner record
+the recipient cannot open.
 
 In unreleased 0.3, the unrestricted Account Sync socket receives an initial
 `update-account.encryptionCurrentness` snapshot after registering for committed

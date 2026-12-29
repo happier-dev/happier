@@ -718,6 +718,7 @@ async function completeCommittedTransition(params: Readonly<{
       sessionId,
       localId,
       rawSession: targetSession.rawSession,
+      sessionEncryptionMode: targetSession.mode,
       metadata: targetMetadata,
       ...(params.signal ? { signal: params.signal } : {}),
       ...(params.activatePinnedLeg && !params.runtimeRecovery?.resumeAfterTransition ? { crossesStopHold: true } : {}),
@@ -1404,7 +1405,7 @@ export async function runSessionAgentTransition(
       accountEncryptionMode: source.accountEncryptionCurrentness.mode });
     if (!metadata || resolveCurrentAgentId(metadata) !== sourceAgentId || !matchesPoolSource(metadata)) return;
     const restored = await deps.requestInactiveSessionResume({
-      credentials, sessionId, requestId: localId, rawSession: source.rawSession, metadata,
+      credentials, sessionId, requestId: localId, rawSession: source.rawSession, sessionEncryptionMode: source.mode, metadata,
       ...(params.runtimeRecovery.spawnSession ? { spawnSession: params.runtimeRecovery.spawnSession } : {}),
     }).catch(() => null);
     if (!restored?.ok) logger.debug('[SessionAgentTransition] Could not restore the source after cutover refusal');

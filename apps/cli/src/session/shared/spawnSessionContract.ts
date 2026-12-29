@@ -252,6 +252,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   /** Existing Happier session id to reconnect to instead of creating a new session. */
   existingSessionId?: string;
+  /** Mode already known for this exact Session. */
+  sessionEncryptionMode?: 'plain' | 'e2ee';
   /** Attach cursor used when a wake prompt was committed before the runner resumed. */
   initialTranscriptAfterSeq?: number;
   /** One-shot goal intent delivered to the resumed runtime after it opens. */

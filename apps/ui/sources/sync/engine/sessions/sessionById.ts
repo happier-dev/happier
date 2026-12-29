@@ -668,8 +668,7 @@ async function fetchAndApplySessionByIdWithHistory(
   params.onSessionObservation?.({ session: row, observationCursor: observation.data });
   if (!isCurrent()) return staleResult();
 
-  const openedOwnerMetadata = row.encryptionMode === 'plain' && access?.role === 'owner'
-    && readSessionMetadataLayoutVersion(row.metadataLayoutVersion) === 1 && row.ownerMetadata?.t === 'encrypted'
+  const openedOwnerMetadata = row.encryptionMode === 'plain' && readSessionMetadataLayoutVersion(row.metadataLayoutVersion) === 1 && row.ownerMetadata?.t === 'encrypted'
     ? await openOwnSessionOwnerMetadata({ envelope: row.ownerMetadata, credentials: params.credentials,
       encryption: params.encryption, signal: params.signal })
     : null;

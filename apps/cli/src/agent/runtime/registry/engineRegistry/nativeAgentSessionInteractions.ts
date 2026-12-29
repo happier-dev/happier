@@ -97,6 +97,7 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     contributionId: string;
     runtimeId: string;
     sessionId: string;
+    admittedE2ee?: boolean;
     runSidechainId?: string;
     occurrenceId: string;
     immutableGenerationId?: string;
@@ -127,7 +128,7 @@ export type NativeAgentSessionInteractionParams = Readonly<{
 
 export type NativeAgentExecutionRunInteractionParams = Omit<
     NativeAgentSessionInteractionParams,
-    'sessionId' | 'credentials' | 'readCredentials' | 'readPermissionMode' | 'media' | 'sourceCustody'
+    'sessionId' | 'admittedE2ee' | 'credentials' | 'readCredentials' | 'readPermissionMode' | 'media' | 'sourceCustody'
 > & Readonly<{
     executionRunId: string;
 }>;
@@ -603,6 +604,7 @@ export function createNativeAgentSessionServices(params: NativeAgentSessionInter
                             },
                             signal: params.signal ?? new AbortController().signal,
                             isCurrent: params.isCurrent!,
+                            admittedE2ee: sessionId === params.sessionId && params.admittedE2ee === true,
                             readAgentId: async (_boundSessionId, signal) => (
                                 sessionId === params.sessionId
                                     ? params.runtimeId

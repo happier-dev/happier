@@ -17,12 +17,14 @@ function syncMemoryHintsForSessionsOnce({
 }): Promise<void> {
   return syncMemoryHints({
     ...params,
-    fetchRecentIndexableItems: async (sessionId, signal, afterSeq) =>
-      (await fetchRecentDecryptedRows(sessionId, signal, afterSeq))
+    fetchRecentIndexableItems: async (sessionId, signal, afterSeq) => ({
+      sessionEncryptionMode: 'e2ee',
+      items: (await fetchRecentDecryptedRows(sessionId, signal, afterSeq))
         .map((row, index) => extractMemoryIndexableTranscriptItemFromDecryptedRow({
           row, index, sessionId, contentPolicy: params.settings.contentPolicy,
         }))
         .filter(item => item !== null),
+    }),
   });
 }
 

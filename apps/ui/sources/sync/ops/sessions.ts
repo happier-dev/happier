@@ -240,6 +240,8 @@ export type PendingInputRuntimeEnsureResult = ResumeSessionResult | Readonly<{ t
 export interface ResumeSessionOptions {
     /** The Happy session ID to resume */
     sessionId: string;
+    /** The mode already observed for this Session. */
+    sessionEncryptionMode?: ResumeHappySessionRpcParams['sessionEncryptionMode'];
     /** The machine ID where the session was running */
     machineId: string;
     /** The directory where the session was running */
@@ -380,6 +382,7 @@ async function runResumeSession(
 
         const {
             sessionId,
+            sessionEncryptionMode: requestedSessionEncryptionMode,
             machineId: rawMachineId,
             directory: rawDirectory,
             agentTarget,
@@ -446,11 +449,18 @@ async function runResumeSession(
         const terminalSettings = exactAccountLifetime
             ? readAccountSettingsForScope({ scope: exactAccountLifetime.scope, focusedScope: state.settingsScope, focusedSettings: state.settings })
             : state.settings;
+        const activeServerId = getActiveServerSnapshot().serverId;
+        const knownSession = !exactAccountLifetime || canProjectResumePresentation()
+            ? selectHomeQualifiedSession(state, sessionId, serverId || activeServerId, activeServerId)
+            : null;
+        const sessionEncryptionMode = knownSession?.encryptionMode === 'e2ee' ? 'e2ee'
+            : requestedSessionEncryptionMode ?? knownSession?.encryptionMode;
         const terminal = resolveTerminalSpawnOptions({ settings: terminalSettings, machineId });
         const params: ResumeHappySessionRpcParams = buildResumeHappySessionRpcParams({
             sessionId,
             machineId,
             directory,
+            ...(sessionEncryptionMode ? { sessionEncryptionMode } : {}),
             ...(terminal ? { terminal } : {}),
             ...(agentTarget ? { agentTarget } : {}),
             backendTarget,

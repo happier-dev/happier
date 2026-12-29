@@ -689,8 +689,9 @@ export async function createMemoryIndexer(params: Readonly<{
     afterSeq?: number,
     contentPolicy = settings.contentPolicy,
     includeAssistantAcpMessage = true,
-  ): Promise<MemoryIndexableTranscriptItem[]> => {
+  ): Promise<{ items: MemoryIndexableTranscriptItem[]; sessionEncryptionMode: 'plain' | 'e2ee' }> => {
     const cryptoContext = await resolveSessionCryptoContext(sessionId, signal);
+    let sessionEncryptionMode: 'plain' | 'e2ee' = cryptoContext?.mode ?? 'plain';
     const rawPageLimit = Math.max(1, Math.trunc(configuration.memoryMaxTranscriptWindowMessages));
     const items: MemoryIndexableTranscriptItem[] = [];
     const direction = afterSeq === undefined ? 'before' : 'after';
@@ -716,7 +717,10 @@ export async function createMemoryIndexer(params: Readonly<{
       } as const;
       const page = await (cryptoContext
         ? fetchMemorySemanticTranscriptPage({ ...request, token: params.credentials.token, contentContext: cryptoContext, rollbackRanges: cryptoContext.rollbackRanges, signal })
-        : params.host.readRetainedSemanticPage(request, signal)).catch((error: unknown) => {
+        : params.host.readRetainedSemanticPage(request, signal).then(page => {
+          if (page.sessionEncryptionMode === 'e2ee') sessionEncryptionMode = 'e2ee';
+          return page;
+        })).catch((error: unknown) => {
         signal?.throwIfAborted();
         logMemoryWorkerServerEndpointFailure('selected transcript rows', error);
         throw error;
@@ -735,7 +739,7 @@ export async function createMemoryIndexer(params: Readonly<{
       }
       cursor = nextCursor;
     }
-    return items.sort((a, b) => a.seq - b.seq);
+    return { items: items.sort((a, b) => a.seq - b.seq), sessionEncryptionMode };
   };
 
   const syncHintsForSessions = async (
@@ -846,8 +850,8 @@ export async function createMemoryIndexer(params: Readonly<{
         return await deps.fetchDecryptedTranscriptPageAfterSeq({ ...args, roles,
           ...(contentPolicy.includeToolOutputs ? { includeToolOutput: true } : {}) });
       },
-      fetchRecentIndexableItems: (sessionId, signal) =>
-        fetchRecentIndexableItems(sessionId, signal, undefined, contentPolicy, settings.deep.includeAssistantAcpMessage),
+      fetchRecentIndexableItems: async (sessionId, signal) =>
+        (await fetchRecentIndexableItems(sessionId, signal, undefined, contentPolicy, settings.deep.includeAssistantAcpMessage)).items,
       observedSnapshotSeqBySessionId,
       ...(embeddings ? { embeddings } : {}),
       ...(signal ? { signal } : {}),

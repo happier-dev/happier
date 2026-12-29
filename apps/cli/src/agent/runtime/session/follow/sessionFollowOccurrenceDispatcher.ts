@@ -187,7 +187,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
       && isSessionFollowFrontierEqualV1(candidate.observed, observation.observed));
     if (!pending || !await current() || await input.isSessionAlreadyRunning(sessionId)) return;
     const started = await requestInactiveSessionResume({ credentials: input.credentials, sessionId, rawSession: receiver.rawSession,
-      metadata: receiver.metadata, requestId: randomUUID(), executionAuthority: 'account_automation',
+      metadata: receiver.metadata, sessionEncryptionMode: receiver.mode, requestId: randomUUID(), executionAuthority: 'account_automation',
       unattendedStart: { accountEncryptionMode: receiver.accountEncryptionCurrentness.mode },
       spawnSession: input.spawnSession, signal: input.signal });
     // The edge keeps its undelivered worker update: the next start of this Session reads it.
