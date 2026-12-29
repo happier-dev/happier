@@ -402,6 +402,7 @@ type RepoImport = Readonly<{
     frameStyles: (styles: DesignStylesV1) => void;
     automaticLayerIds?: 'fresh';
     authoredText?: (id: string, text: string, source: string) => void;
+    compactFrame?: () => void;
 }>;
 
 /** The importer names an unmarked layer after its place in the file, so after a change in front of it the name means another layer. */
@@ -479,7 +480,7 @@ function repoCssKeyword(value: string): string {
     return (FAST_CSS_IMPORTANT_PATTERN.exec(value)?.[1]?.trim() ?? value).toLowerCase();
 }
 
-function repoPreservesBreaks(value: string | undefined, inherited: boolean, pre = false): boolean {
+export function repoPreservesBreaks(value: string | undefined, inherited: boolean, pre = false): boolean {
     const whiteSpace = value === undefined ? undefined : repoCssKeyword(value);
     if (whiteSpace === 'inherit' || whiteSpace === 'unset') return inherited;
     if (whiteSpace === undefined || whiteSpace === 'revert' || whiteSpace === 'revert-layer') return pre || inherited;
@@ -507,6 +508,8 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
         for (let suffix = 2; Object.hasOwn(tree.nodes, candidate); suffix++) candidate = `${id}-${suffix}`;
         return candidate;
     };
+    const repoSourceText = (node: { startIndex: number | null; endIndex: number | null }) =>
+        html.slice(node.startIndex!, node.endIndex! + 1);
     let roots = svgIssue ? [readDesignSvgRoot(document)] : document.children;
     let framePreservesBreaks = false;
     if (repoDocument && repo) {
@@ -522,10 +525,12 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
             repo.frameStyles(styles);
             framePreservesBreaks = repoPreservesBreaks(styles['white-space'], false);
             roots = wrapper.children;
+            const first = roots[0];
+            if (repo.compactFrame && first && !(first.type === 'text' && /^\r?\n[\t ]*$/u.test(repoSourceText(first)))) {
+                repo.compactFrame();
+            }
         }
     }
-    const repoSourceText = (node: { startIndex: number | null; endIndex: number | null }) =>
-        html.slice(node.startIndex!, node.endIndex! + 1);
     const repoLinePrefix = (offset: number | null) => html.slice(html.lastIndexOf('\n', offset! - 1) + 1, offset!);
     const recordAuthoredText = (id: string, text: string, source: string) => {
         if (repo?.authoredText && /[\r\n]/u.test(source)) repo.authoredText(id, text, source);

@@ -556,6 +556,55 @@ it.each([
     expect(Object.keys(reopened.work.frames.Frame!.layerTree.nodes)).toHaveLength(8);
 });
 
+it.each(['pre', 'pre-wrap'])('opens a fresh checkout copy with frame white-space:%s without adding a root', async whiteSpace => {
+    const { port } = await checkout();
+    const frame = work.frames.Frame!;
+    const layerTree = { roots: ['title'], nodes: { title: frame.layerTree.nodes.title! } };
+    await seed(port, { ...work, frames: { ...work.frames, Frame: {
+        ...frame, layerTree, styles: { 'white-space': whiteSpace },
+    } } });
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([]);
+    expect(opened.work.frames.Frame?.layerTree).toEqual(layerTree);
+});
+
+it.each([
+    { mode: 'pre', style: ' style="white-space:pre"', after: '<!--design-text:"B"-->B', gap: '' },
+    { mode: 'pre-wrap', style: ' style="white-space:pre-wrap"', after: '<span data-node-id="second"><!--design-text:"B"-->B</span>', gap: '' },
+    { mode: 'stylesheet pre', className: ' class="code"', stylesheet: '.code { white-space: pre; }', after: '<!--design-text:"B"-->B', gap: '<!--design-text:"gap"-->' },
+    { mode: 'stylesheet pre-wrap', className: ' class="code"', stylesheet: '.code { white-space: pre-wrap; }', after: '<span data-node-id="second"><!--design-text:"B"-->B</span>', gap: '<!--design-text:"gap"-->' },
+])('keeps compact $mode text and layer identities across three unrelated checkout saves', async ({ className, style, stylesheet, after, gap }) => {
+    const { port } = await checkout();
+    const { file, stylesheetFile } = (await seed(port)).frames.Frame!;
+    if (stylesheet) await writeFile(join(root, folder, stylesheetFile!), stylesheet);
+    const framePath = join(root, folder, file);
+    const code = `<div${className ?? ''} data-node-id="code"${style ?? ''}><span data-node-id="first"><!--design-text:"A"-->A</span>`;
+    const end = `\n${after}</div><p data-node-id="body"><!--design-text:"title"-->`;
+    const markup = (title: string, marker: string) => `<div data-design-repo-frame="">${code}${marker}${end}${title}</p></div>\n`;
+    await writeFile(framePath, markup('hello', gap));
+
+    let opened = await openDesignRepoWork(port, ref);
+    const original = opened.work.frames.Frame!.layerTree;
+    const nodes = original.nodes;
+    const codeLayer = nodes.code!;
+    if (codeLayer.kind !== 'element') throw new Error('Expected the code layer');
+    const gapId = codeLayer.children[1]!;
+    expect(nodes[gapId]).toEqual({ kind: 'text', text: '\n' });
+    expect(opened.diagnostics).toEqual([]);
+    for (const title of ['First change', 'Second change', 'Third change']) {
+        await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
+            frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
+            operations: [{ op: 'set_text', nodeId: 'title', text: title }],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+        opened = await openDesignRepoWork(port, ref);
+        expect.soft(opened.diagnostics).toEqual([]);
+        expect.soft(opened.work.frames.Frame!.layerTree).toEqual({
+            ...original, nodes: { ...nodes, title: { kind: 'text', text: title } },
+        });
+        expect.soft(await readFile(framePath, 'utf8')).toBe(markup(title, `<!--design-text:"${gapId.replaceAll('-', '\\u002d')}"-->`));
+    }
+});
+
 it.each([false, true])('reports disagreeing picture bindings before replacing the file (src first: %s)', async srcFirst => {
     const { port } = await checkout();
     const second = createDesignPackageAssetV1('image/png', Uint8Array.of(42));

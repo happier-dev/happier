@@ -600,7 +600,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
             }
         }
         const decoded = entry && oldHtml ? decodeDesignRepoFrame(entry, oldHtml, oldCss, html) : undefined;
-        const encoded = encodeDesignRepoFrame(next, decoded?.eol ?? { html: eol, css: eol }, decoded?.authoredText);
+        const encoded = encodeDesignRepoFrame(next, decoded?.eol ?? { html: eol, css: eol }, decoded?.layout);
         if (html && !sameBytes(oldHtml, encoded.html)) {
             writes.push({ frame, field: 'file', bytes: encoded.html, replace: entry !== undefined });
         }
