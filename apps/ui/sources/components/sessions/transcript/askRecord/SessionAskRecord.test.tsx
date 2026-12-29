@@ -172,6 +172,35 @@ describe('Ask record row', () => {
         await screen.unmount();
     });
 
+    it.each([{ kind: 'one Session', selector: null }, { kind: 'a group', selector: { selector: 'siblings' as const } }])(
+        'says the computer is off under an Ask to $kind that still waits, and stops when it is back', async ({ selector }) => {
+        const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createMachineFixture, createSessionFixture } = await import('@/dev/testkit');
+        const machine = (id: string, active: boolean) => createMachineFixture({ id, active, activeAt: Date.now(), presenceProtocolVersion: 1,
+            metadata: { host: `${id}.local`, displayName: `${id} desk` } as never });
+        const session = (id: string, machineId: string) => createSessionFixture({ id, serverId, metadata: { machineId, path: '/repo', host: 'host' } });
+        const apply = (machines: ReturnType<typeof machine>[]) => act(async () =>
+            storage.getState().applyMachines(machines, true, { sourceServerId: serverId, sourceAccountId: 'alice' }));
+        storage.setState({ sessions: { a: session('a', 'off'), b: session('b', 'off'), c: session('c', 'on') } });
+        await apply([machine('off', false), machine('on', true)]);
+        answerReplies(serverId, { b: 'answer' });
+        const message = selector ? composerEntry(serverId, selector, [['a', accepted], ['b', accepted], ['c', accepted]])
+            : composerEntry(serverId, 'a', [['a', accepted]]);
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>);
+        await flushHookEffects({ cycles: 20 });
+        const reason = t('session.transcriptNavigation.machineOffline', { machine: 'off desk' });
+        // Only the Session that still waits on that computer says so: not the answered one, not one whose computer is on.
+        expect(screen.getTextContent().split(reason).length - 1).toBe(1);
+        expect(label(screen, selector ? 'session-ask-record-target-state:a' : `session-ask-record-state:${message.id}`)).toBe('No answer yet');
+        await apply([machine('off', true), machine('on', true)]);
+        expect(screen.getTextContent()).not.toContain(reason);
+        await screen.unmount();
+    });
+
     it('shows each composer Ask refusal beside the Session that was refused', async () => {
         const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
         await activateHome(serverId);

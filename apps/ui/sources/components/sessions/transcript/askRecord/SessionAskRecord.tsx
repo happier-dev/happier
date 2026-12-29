@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, type ViewStyle } from 'react-native';
+import { View, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { Message } from '@happier-dev/session-core/messages';
 
@@ -18,6 +18,8 @@ import {
 } from '@/components/sessions/transcript/references/useSessionMessageInvocation';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
+import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
+import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionReturnedAnswers } from '@/sync/store/hooks';
 import type { ReturnedAnswerEntry } from '@/sync/store/sessionReturnedAnswers';
 import { readSessionMessageInvocation } from '@/components/sessions/transcript/references/readSessionMessageInvocation';
@@ -171,6 +173,11 @@ function describeTargetState(
 /** Only a queued or held target still waits; every other status is final. */
 function isPendingTarget(target: SessionAskTargetChipTarget): boolean {
   return target.status === 'queued' || target.status === 'held';
+}
+
+/** Sent, and an answer is still expected. */
+function waitsForAnswer(target: SessionAskTargetChipTarget, reply: 'none' | 'wait' | 'return'): boolean {
+  return reply !== 'none' && target.status === 'queued';
 }
 
 function summarize(
@@ -378,6 +385,26 @@ function TargetSnippet(props: Readonly<{ text: string | undefined }>) {
       style={[styles.snippet, { color: theme.colors.text.secondary }]}
     >
       {props.text}
+    </Text>
+  );
+}
+
+/** Why a waiting target may take long: its computer is off, when this App knows it. Mounted only while it waits. */
+function WaitingComputerLine(props: Readonly<{ target: SessionMessageInvocationTarget; serverId: string | null; style?: TextStyle }>) {
+  const { theme } = useUnistyles();
+  const { sessionId } = props.target.target;
+  const serverId = props.target.target.serverId ?? props.serverId;
+  const machine = useSessionMachineName(sessionId, serverId);
+  const { machineReachability, machinePower } = useSessionMachineReachability(sessionId, serverId);
+  // A created computer that sleeps or starts is not off: the message itself wakes it.
+  if (machineReachability !== 'unreachable' || machinePower) return null;
+  return (
+    <Text
+      variant="meta"
+      style={[props.style, { color: theme.colors.text.secondary }]}
+      testID={`session-ask-record-computer-off:${sessionId}`}
+    >
+      {machine ? t('session.transcriptNavigation.machineOffline', { machine }) : t('newSession.machineOfflineInlineTitle')}
     </Text>
   );
 }
@@ -666,10 +693,14 @@ export function SessionAskRecordContent(
               {refusal ? (
                 <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{refusal}</Text>
               ) : null}
+              {waitsForAnswer(target, reply) ? <WaitingComputerLine target={target} serverId={props.serverId} /> : null}
             </View>
             );
           })}
         </View>
+      ) : null}
+      {!group && first && waitsForAnswer(first, reply) ? (
+        <WaitingComputerLine target={first} serverId={props.serverId} style={styles.hint} />
       ) : null}
       {[...new Set(targets.flatMap((target) => target.status === 'held' ? [describeSessionInputHeldCause(target.code)] : []))]
         .map((heldCopy) => heldCopy === null ? null : (
