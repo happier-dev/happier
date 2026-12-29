@@ -6,6 +6,7 @@ import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storageStore';
 import { readRuntimeIssueMessageMeta } from '../transcript/events/runtimeIssueMessage';
 import { resolveTranscriptMessageDisplayText } from '../transcript/messageDisplayText';
+import { projectTranscriptFindText } from '../transcript/find/transcriptFindText';
 import { describeSessionLastTurnFailure, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentSessionRuntimeIssue } from './sessionRuntimeIssuePresentation';
 
 const previous = storage.getState();
@@ -66,6 +67,32 @@ describe('a failed turn in the owner\'s app', () => {
         expect(displayed).toContain('without the attachment');
         expect(resolveTranscriptMessageDisplayText(row, { sessionRestart: 'unavailable' }).text)
             .not.toContain('Conversation only');
+    });
+
+    it.each([true, false])('explains recovery for a retained picture (cause has native reason: %s)', causeHasReason => {
+        const reason = 'This model does not support image inputs.';
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 1_000,
+            agentId: 'opencode', agentTurnId: 'turn-2', code: 'opencode_provider_session_error',
+            failureCause: {
+                phase: 'turn', failureReason: 'unknown', httpStatus: 400, providerErrorCode: 'invalid_request_error',
+                ...(causeHasReason ? { providerErrorMessage: reason } : {}),
+            },
+        });
+        const row = {
+            kind: 'agent-text' as const, id: 'later-turn-failure', localId: null, createdAt: 1_000,
+            text: `Test Agent turn failed: ${reason}`,
+            meta: { source: 'runtime', runtimeIssueHasNativeReason: true, runtimeIssueV1: issue },
+        };
+        const displayed = resolveTranscriptMessageDisplayText(row).text;
+        expect(displayed).toContain(reason);
+        expect(displayed).toContain('Choose a model that can read pictures');
+        expect(displayed).toContain('Rewind → Conversation only on the message with the picture, if available.');
+        expect(projectTranscriptFindText(row)[0]?.sourceText).toBe(displayed);
+        expect(resolveTranscriptMessageDisplayText({
+            ...row,
+            meta: { ...row.meta, runtimeIssueV1: { ...issue, inputRejected: true } },
+        }).text).not.toContain('Choose a model that can read pictures');
     });
 
     it('explains when a shared connection cannot apply its reasoning limits in the transcript row', () => {

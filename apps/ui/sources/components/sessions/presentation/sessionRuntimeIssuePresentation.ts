@@ -883,11 +883,19 @@ export function isSessionProviderCreditExhausted(issue: SessionRuntimeIssueV1 | 
     return issue?.source === 'usage_limit' && issue.failureCause?.providerErrorCode === 'billing_error';
 }
 
-function presentAttachmentRefusalRecovery(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
+function presentAttachmentRefusalRecovery(
+    issue: SessionRuntimeIssueV1 | null | undefined,
+    nativeTranscriptFailureText?: string,
+): string | null {
     const cause = issue?.failureCause;
     if (issue?.status !== 'failed' || issue.source !== 'agent_session_error'
-        || issue.inputRejected || cause?.phase !== 'turn' || !cause.providerErrorMessage) return null;
-    const message = cause.providerErrorMessage.trim();
+        || issue.inputRejected || cause?.phase !== 'turn') return null;
+    const message = cause.providerErrorMessage?.trim() ?? '';
+    // Some programs only preserve the native reason in the private transcript's failure line.
+    const pictureUnsupported = /(?:^|:\s*)This model does not support image inputs\.?$/i;
+    if (pictureUnsupported.test(message) || pictureUnsupported.test(nativeTranscriptFailureText?.trim() ?? '')) {
+        return t('session.rollback.rewind.unsupportedImageRecovery');
+    }
     const refusedMedia = /^Invalid (?:image|audio) in your last message\./i.test(message)
         || (cause.httpStatus === 400 && /^messages\.\d+\.content\.\d+\.(?:image|audio)\./i.test(message));
     return refusedMedia ? t('session.rollback.rewind.refusedAttachmentRecovery') : null;
@@ -937,6 +945,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     appliedProviderBinding?: Pick<SessionProviderBindingMetadataV1, 'connectionId' | 'displaySnapshot'> | null;
     /** The surface has no Session the person can restart: a reviewer, a Workflow step or a Run. */
     sessionRestart?: 'unavailable';
+    nativeTranscriptFailureText?: string;
     nowMs?: number;
 }>): Readonly<{
     message: string | null;
@@ -1082,7 +1091,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         transcriptSummary: teamAccountNotRestored ? null : requiredMcpFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? providerRefusal
             // The stored line carries the bare code; these say which switch or access to look at.
             ?? (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection' ? localized : null)),
-        transcriptRecovery: context?.sessionRestart === 'unavailable' ? null : presentAttachmentRefusalRecovery(issue),
+        transcriptRecovery: context?.sessionRestart === 'unavailable'
+            ? null : presentAttachmentRefusalRecovery(issue, context?.nativeTranscriptFailureText),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
             ? issue.failureCause?.providerErrorMessage ?? null : null,
         unexplained: summary === t('errors.agentStoppedWithError'),

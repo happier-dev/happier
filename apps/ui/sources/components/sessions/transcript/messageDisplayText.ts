@@ -98,7 +98,11 @@ export function prepareTranscriptMessageBody(
     const agentAuth = !message.isThinking
         ? presentSessionAgentAuthRequired(runtimeIssue)
         : null;
-    const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: options.sessionRestart, nowMs: options.nowMs }) : null;
+    const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, {
+        sessionRestart: options.sessionRestart,
+        nowMs: options.nowMs,
+        nativeTranscriptFailureText: message.meta?.runtimeIssueHasNativeReason ? message.text : undefined,
+    }) : null;
     const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;
     const showNativeReason = message.meta?.runtimeIssueHasNativeReason
         && !presentedIssue?.providerKeyError
