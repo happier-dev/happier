@@ -295,7 +295,7 @@ export async function admitRestrictedMachineActionRoute(
     // The birth writes this placement with the Session. A Machine the Session has left reads its key and secrets no more.
     const placement = session && readRetainedSessionMachineBinding(session);
     return sessionRoute === "session_key" || placement?.machineId !== machineId || placement.installationId !== installationId ? false : { kind: sessionRoute, custodianAccountId: binding.custodianAccountId,
-        installationId, ...(binding.startSavedSecrets ? { apiTokenStart: binding } : {}) };
+        installationId, ...(binding.startSavedSecrets || binding.startConnectedAccounts ? { apiTokenStart: binding } : {}) };
 }
 
 const storedStepReplyProgress = createStoredReadSchema(SessionMessageReplyProgressV1Schema);

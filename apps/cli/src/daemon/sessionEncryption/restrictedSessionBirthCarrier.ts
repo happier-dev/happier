@@ -49,7 +49,8 @@ export function readPlainWorkflowStepProviderEnvironment(authorization: External
 }
 
 export function readAdmittedSessionStartValues(authorization: ExternalActionExecutionAuthorizationV1): RestrictedSessionStartValuesV1 | undefined {
-  return admittedStarts.get(authorization)?.startValues;
+  const { startProvider } = authorization.binding;
+  return startProvider ? { provider: startProvider } : admittedStarts.get(authorization)?.startValues;
 }
 
 /** The same admitted start, handed on under another authorization object. */

@@ -209,11 +209,11 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     return null;
   }
 
-  // Subscribe before the first read so publication during that read is retained.
+  // Home publishes a key start's grants in the read itself. Only a start with an App publisher needs to wait.
   let observed = 0;
   let published = false;
   let wake: (() => void) | undefined;
-  const unsubscribe = input.onReadiness?.(sessionId, source => {
+  const unsubscribe = binding.startedByApiTokenId !== undefined ? undefined : input.onReadiness?.(sessionId, source => {
     observed += 1;
     published ||= source === 'publication';
     wake?.();

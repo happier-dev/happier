@@ -710,12 +710,13 @@ is kept beside it and is never read again from that text.
 A start by the person's own API key goes the same way without a token. The Home checks
 the key, then signs the start under that same sign-in row; the binding names the key in
 `startedByApiTokenId`, which only says who started the Session. The Machine gets neither
-the key nor a sign-in. Because the key's limits end at the Home, the Home refuses there a
-key that limits models or permission modes, a start that needs an approval or a Before
-rule, and a start whose choices only the person's own device can open or seal to that
-Machine: a Preset or Role, a connected account, a Team credential or their own Provider (`apiTokenGuestStart.ts`). The person's own Account must be plain; an
-encrypted one is refused before a Session exists. The owner's may be encrypted: their
-sealed share record then decides, as for a start from the app.
+the key nor a sign-in. The Home checks that the key grants the exact model the
+request names. It refuses limits on permission modes, starts requiring an approval
+or a Before rule, and device-prepared choices such as a Preset or Role
+(`apiTokenGuestStart.ts`). A Team credential requires the existing consent from a
+present person. The requester's Account must be plain. If the Machine owner's
+Account is encrypted, its sealed share record decides access as it does for an
+App start.
 
 No device of the person follows such a start, so the Home writes the Session's access-key
 row for that Machine in the birth itself, with the check a device's own write meets
@@ -732,9 +733,19 @@ their current revision count; anything else is refused before the start. The Hom
 their ids and revisions into the binding it signs (`startSavedSecrets`). When the Machine
 first asks for the Session's grants, the Home seals exactly those to its installation key
 (`publishApiTokenStartSecretsInTx`) and stores them through the same `set` as a device's.
-The Machine can't name a secret itself. If the key was revoked or a secret changed before
-that first request, nothing is sealed. Connected accounts stay out: the Home has neither
-every Agent's statement of what may leave a sign-in nor the code to renew it.
+The Machine can receive only the signed selections. If the key, a selected secret,
+or a selected connection changes before the first grant is issued, the Home
+withholds the grant.
+
+For a personal connected account, the Home uses
+`acquireHostedQualifiedCredential` to resolve the chosen credential and any
+referenced Saved Secrets. It signs that credential's exact revision in
+`startConnectedAccounts` and uses the existing Session grant for the exported
+fields. A credential that needs Agent-side refresh or must stay on the person's
+own Machine is refused. For a saved Provider, the Home checks the existing
+Provider grant for the target Machine. It signs the selected catalog revision
+and model in `startProvider` and sends the selected credentials through the
+Session's Saved Secret grants.
 
 A Review an encrypted person runs on another person's Machine writes into their
 encrypted Discussion there. The start, and each new round, is admitted like any other

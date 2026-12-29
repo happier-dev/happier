@@ -1,3 +1,5 @@
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { WorkflowRunSavedSourceV1Schema } from '../workflows/workflowRunSourcesV1.js';
 import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
@@ -156,6 +158,7 @@ import { MachineKindFromLegacyProjectionSchema } from '../machines/machineKind.j
 import { PendingResetStartSetInputV1Schema } from '../sessions/pending/pendingRequestedActionV1.js';
 import { DaemonPluginMountedInvocationV1Schema, DaemonPluginStructuredMessageActionMountedBindingSchema } from '../plugins/actions/daemonInvocationV1.js';
 import { WorkflowAcceptedAuthorizationV1Schema } from '../workflows/workflowDefinitionV1.js';
+import { SelectedProviderConnectionWithoutCredentialsV1Schema } from '../providers/connections/selectedConnectionV1.js';
 import { ReadableRestrictedSessionStartValuesV1Schema } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { ManagedMachineActionIdV1Schema } from '../machines/managed/actionsV1.js';
@@ -2033,6 +2036,12 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     fullRequesterStart: z.optional(z.literal(true)),
     /** Home started this for the person's own API key, on somebody else's Machine. It only says who started the Session. */
     startedByApiTokenId: z.optional(z.string().check(z.minLength(1))),
+    /** The saved Provider Home admitted. Its keys travel only as Session grants. */
+    startProvider: z.optional(SelectedProviderConnectionWithoutCredentialsV1Schema),
+    /** The connected accounts that Home admitted at their exact credential revisions. */
+    startConnectedAccounts: z.optional(z.array(z.strictObject({
+      ref: asProtocolZod(QualifiedConnectedAccountRefSchema), credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+    })).check(z.minLength(1))),
     /** The saved secrets that start names. No device of the person follows it, so Home seals exactly these to the Machine. */
     startSavedSecrets: z.optional(z.array(z.strictObject({ resourceId: DeploymentIdentifierV1Schema,
       resourceRevision: z.number().check(z.int(), z.positive()) })).check(z.minLength(1))),
@@ -2185,8 +2194,12 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.target.machineId !== value.machineId)) {
     context.addIssue({ code: 'custom', path: ['startedByApiTokenId'], message: 'Only a Session start without the person\'s sign-in names the API key behind it.' });
   }
-  if (value.startSavedSecrets !== undefined && value.startedByApiTokenId === undefined) {
-    context.addIssue({ code: 'custom', path: ['startSavedSecrets'], message: 'Only a Session start by API key names the saved secrets Home seals.' });
+  if ((value.startSavedSecrets !== undefined || value.startConnectedAccounts !== undefined || value.startProvider !== undefined)
+    && value.startedByApiTokenId === undefined) {
+    context.addIssue({ code: 'custom', path: ['startedByApiTokenId'], message: 'Only a Session start by API key names Home-admitted credentials.' });
+  }
+  if (value.startProvider && value.startProvider.machineId !== value.machineId) {
+    context.addIssue({ code: 'custom', path: ['startProvider'], message: 'The Provider must be addressed to the admitted Machine.' });
   }
   if (value.restrictedReviewStartCodec && (!('authentication' in value)
     || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'

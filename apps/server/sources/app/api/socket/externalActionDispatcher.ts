@@ -55,7 +55,7 @@ import {
 import { db } from "@/storage/db";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { resolveMachineAdmission, type MachineAdmissionInput } from "@/app/machines/machineAccess";
-import { readApiTokenGuestRulesRefusal, readApiTokenGuestStartRefusal } from "./apiTokenGuestStart";
+import { readApiTokenGuestRulesRefusal, admitApiTokenGuestStart, type ApiTokenStartChoices } from "./apiTokenGuestStart";
 import { ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT, projectAdmittedExternalActionHandoffMachineFromRow,
     projectAdmittedExternalActionMachineFromRow } from '@/app/auth/externalActionHandoffAdmission';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
@@ -878,6 +878,9 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
 
         let executionAuthorization = request.executionAuthorization;
         let capturedMachineAdmission = request.admittedMachine;
+        let apiTokenStartChoices: ApiTokenStartChoices | undefined;
+        let authorizationRequestId = request.envelope.requestId;
+        const readAuthorizationRequestId = () => (authorizationRequestId ??= randomUUID());
         if (capturedMachineAdmission && machineId !== capturedMachineAdmission.machineId) {
             return createPlacementError({ code: 'target_unavailable', refusalBranch: 'session_machine_unresolved',
                 requestId: request.envelope.requestId, machineId });
@@ -914,7 +917,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(capturedMachineAdmission?.admittedTeamIds ? { admittedMachineTeamIds: capturedMachineAdmission.admittedTeamIds } : {}),
                 ...(capturedMachineAdmission?.sessionPresetAcquisition
                     ? { sessionPresetAcquisition: capturedMachineAdmission.sessionPresetAcquisition } : {}),
-                actionId: request.actionId, requestId: request.envelope.requestId ?? randomUUID(),
+                actionId: request.actionId, requestId: readAuthorizationRequestId(),
                 ...(request.homeMcp ? { homeMcp: true as const } : {}),
                 ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target,
@@ -941,6 +944,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(request.managedCreationAdmission ? { managedCreationAdmission: request.managedCreationAdmission } : {}),
                 ...(capturedMachineAdmission?.managedCreationRecovery ? { managedCreationRecovery: true as const } : {}),
                 managedMachineAdmission: capturedMachineAdmission,
+                apiTokenStartChoices,
                 requestEnvelope: request.envelope,
                 verifiedPresentAccountCredential: request.verifiedPresentAccountCredential,
                 input: projectExternalActionMintInput({
@@ -1154,12 +1158,13 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
 
         if (apiTokenStart && 'grant' in request.principal && capturedMachineAdmission?.requesterStart?.placement === 'scoped') {
             const { principal } = request;
-            const refusal = await runDispatchPhase('execution_authorization', machineId, () => readApiTokenGuestStartRefusal({
-                principal, actionInput: apiTokenStart.input }), request.envelope.requestId);
-            if (refusal.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(refusal),
-                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: refusal });
-            if (refusal.value) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
-                actionId: request.actionId, requestId: request.envelope.requestId, execution: refusal.value }) };
+            const admitted = await runDispatchPhase('execution_authorization', machineId, () => admitApiTokenGuestStart({
+                principal, actionInput: apiTokenStart.input, machineId, requestId: readAuthorizationRequestId() }), request.envelope.requestId);
+            if (admitted.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(admitted),
+                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: admitted });
+            if (!admitted.value.ok) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
+                actionId: request.actionId, requestId: request.envelope.requestId, execution: admitted.value }) };
+            apiTokenStartChoices = admitted.value.choices;
         }
         // A person's own API key stops their Session on somebody else's Machine: Home sends the Stop their app would send.
         const stopInput = request.actionId === SESSION_STOP_ACTION_ID_V1 && 'grant' in request.principal

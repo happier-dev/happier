@@ -48,7 +48,7 @@ export function readRunProvidersV1(connectionIds: Iterable<ProviderConnectionId>
   });
 }
 
-function withoutBillingKeys(content: RunProviderConnectionV1, definitions: readonly AccountProviderDeclarationV1[]): RunProviderConnectionV1 {
+export function withoutBillingKeys<Content extends RunProviderConnectionV1>(content: Content, definitions: readonly AccountProviderDeclarationV1[]): Content {
   const [connection] = content.catalog.connections;
   const billing = new Set(listProviderBillingSlotsV1(connection!, definitions));
   const slots = content.catalog.secretBindingsByConnectionId[connection!.id];

@@ -17,11 +17,13 @@ import { openQualifiedConnectedAccountContentEnvelope, QualifiedConnectedAccount
     type QualifiedConnectedAccountCredentialPayloadV1 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import type { ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import type { ConnectedServiceCredentialKind, ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { HomeCloudSessionCredentialCopyV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 export type HostedQualifiedCredentialInvocation = Readonly<{
     authenticationModeId: string;
+    credentialKind: ConnectedServiceCredentialKind | null | undefined;
+    credentialRevision: ConnectedServiceCredentialRevisionV1;
     credentialValues: Readonly<Record<string, string | null>>;
     configurationValues: Readonly<Record<string, string | null>>;
     configuration: ConnectedAccountRuntimeConfiguration;
@@ -80,7 +82,8 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
         try {
             signal.throwIfAborted();
             const material = await input.materialize({
-                authenticationModeId, credentialValues: copy.values, configurationValues: {},
+                authenticationModeId, credentialKind: snapshot.metadata.kind, credentialRevision: snapshot.credentialRevision,
+                credentialValues: copy.values, configurationValues: {},
                 configuration: { target: { kind: 'account', account: ref, modeId: authenticationModeId },
                     revision: 'unconfigured', values: {}, async getSecret() { return null; } },
                 http, signal,
@@ -128,11 +131,13 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
             return configurationRecord?.secretValues?.[fieldId] ?? null;
         },
     };
-    const invocation = (values: Readonly<Record<string, string | null>>): HostedQualifiedCredentialInvocation => ({
-        authenticationModeId,
+    type CredentialIdentity = Pick<typeof snapshot, 'authenticationModeId' | 'metadata' | 'credentialRevision'>;
+    const invocation = (values: Readonly<Record<string, string | null>>, identity: CredentialIdentity = snapshot): HostedQualifiedCredentialInvocation => ({
+        authenticationModeId: identity.authenticationModeId!, credentialKind: identity.metadata.kind, credentialRevision: identity.credentialRevision,
         credentialValues: values, configurationValues, configuration: runtimeConfiguration, http, signal,
     });
-    const materialize = (values: Readonly<Record<string, string | null>>) => input.materialize(invocation(values));
+    const materialize = (values: Readonly<Record<string, string | null>>, identity?: CredentialIdentity) =>
+        input.materialize(invocation(values, identity));
     let credentialValues: Readonly<Record<string, string>>;
     try {
         credentialValues = await readValues(credential);
@@ -207,7 +212,10 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
             authenticationModeId: refreshed.credential.authenticationModeId, metadata: refreshed.credential.metadata,
             plaintext: openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope: refreshed.credential.content }),
         });
-        const material = await materialize(await readValues(latest));
+        const material = await materialize(await readValues(latest), {
+            authenticationModeId: refreshed.credential.authenticationModeId,
+            metadata: refreshed.credential.metadata, credentialRevision: refreshed.credential.credentialRevision,
+        });
         return material !== null
             ? { ok: true, value: material, credentialRevision: refreshed.credential.credentialRevision }
             : { ok: false, error: 'reauth_required' };

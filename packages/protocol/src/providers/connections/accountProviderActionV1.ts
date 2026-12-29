@@ -198,15 +198,24 @@ export type ProviderMachineNotAskedV1 = Readonly<{ machineId: string; cause: Non
 
 /** What the person said about this connection for one Machine. The Machine itself still decides at the start. */
 function readMachineGrantState(settings: Pick<ProviderSettingsV1, 'machineGrants'>, connection: ProviderConnectionV1,
-  source: ReturnType<typeof sourceFor>, { machineId, cause }: ProviderMachineNotAskedV1) {
+  source: ReturnType<typeof sourceFor>, { machineId, cause }: Readonly<{ machineId: string; cause?: ProviderMachineNotAskedV1['cause'] }>) {
   // A gateway runs on the person's connected accounts. Without their sign-in there it can't start, so the refusal stands.
   if (connection.deployment.kind === 'managedLocal') {
-    return { state: 'absent', error: createProviderErrorV1('agent_error', { connectionId: connection.id, machineId, failureCause: cause }) } as const;
+    return { state: 'absent', error: createProviderErrorV1(cause ? 'agent_error' : 'provider_not_enabled_on_machine',
+      { connectionId: connection.id, machineId, ...(cause ? { failureCause: cause } : {}) }) } as const;
   }
   const grant = settings.machineGrants.find(candidate => candidate.connectionId === connection.id && candidate.machineId === machineId);
   if (grant && source && machineGrantCovers(connection, source, grant)) return { state: 'valid', error: null } as const;
   return { state: grant ? 'stale' : 'absent', error: createProviderErrorV1(grant ? 'provider_machine_grant_stale' : 'provider_not_enabled_on_machine',
     { connectionId: connection.id, machineId }) } as const;
+}
+
+/** API-key starts cannot ask for consent. They consume the requester's current grant for this Machine. */
+export function readProviderMachineStartGrantErrorV1(input: Readonly<{
+  settings: Pick<ProviderSettingsV1, 'machineGrants'>; connection: ProviderConnectionV1;
+  definitions: readonly AccountProviderDeclarationV1[]; machineId: string;
+}>) {
+  return readMachineGrantState(input.settings, input.connection, sourceFor(input.connection, input.definitions), input).error;
 }
 
 /** One Machine has no "off" of its own while the consent for all Machines covers its address; mirrors the Machine's own choice of scope. */

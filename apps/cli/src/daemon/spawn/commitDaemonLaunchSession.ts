@@ -41,6 +41,8 @@ import { buildExistingSessionAttachContext, resolveExistingSessionAttachContext 
 import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSessionCredentials';
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
+import { listRestrictedStartProviderSessionGrantsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readPlainWorkflowStepProviderEnvironment, readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
 import type { HostAgentIsolationLaunchContext } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { guestAgentRunsAsAnotherUser } from '../agentIsolation/sessionPreparation';
@@ -175,6 +177,13 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       : null;
     if (!authority) return refuse('home_authorization');
     if (!selection) return refuse('secret_selection');
+    for (const { name, ref } of listRestrictedStartProviderSessionGrantsV1(authorization.binding.startProvider)) {
+      const parsed = parseSavedSecretRefV1(ref);
+      const picked = parsed.kind === 'shared_resource'
+        && authorization.binding.startSavedSecrets?.find(({ resourceId }) => resourceId === parsed.resourceId);
+      if (!picked || selection.some(item => item.name === name)) return refuse('secret_selection');
+      selection.push({ name, ref, credential: { kind: 'savedSecret', ...picked } });
+    }
     if (!connectedSelection) return refuse('connected_service_selection');
     if (options.initialTriggers?.length || input.initialTriggerDrafts?.length) {
       return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult({
@@ -293,7 +302,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       readRecordedTeamModel: readAcceptedTeamModel,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
-    if (!grants || 'refusal' in grants || 'connectedAccountMissing' in grants || 'projectAuthenticationFailure' in grants) return refuse('grants');
+    if (!grants || 'refusal' in grants || 'projectAuthenticationFailure' in grants) return refuse('grants');
+    if ('connectedAccountMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure('connected_account_session_binding_unavailable',
+      "The connected account you chose isn't available. Choose another sign-in or start the Session in the Happier app.") };
     if ('projectMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure(startProjectMissing.code, startProjectMissing.message) };
     if ('teamCredentialMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
     if ('missingSecretNames' in grants) return { ok: false as const, result: projectSpawnValidationFailure('saved_secret_unavailable',

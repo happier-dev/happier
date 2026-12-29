@@ -750,6 +750,7 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
     deploymentNativeAdmission?: ReturnType<typeof projectDeploymentNativeAdmissionV1>;
     deploymentReview?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationRequestV1['deploymentReview'];
     sessionSpawnInputKind?: 'public_api' | 'canonical_admission';
+    apiTokenStartChoices?: import('@/app/api/socket/apiTokenGuestStart').ApiTokenStartChoices;
     resolveCurrentSessionMachine?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<string | null>;
 }>;
 
@@ -1693,8 +1694,6 @@ class AuthModule {
             // for it; the key's id stays only to say who started the Session.
             const { principalId: _principalId, credentialId: startedByApiTokenId, grant: _grant, patSurface: _patSurface,
                 ...start } = supplied;
-            const { readSentStartSavedSecretSelectionV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
-            const savedSecrets = readSentStartSavedSecretSelectionV1(inputRecord?.secretReferenceOverlay);
             const firstInputCreationTag = projectPresentSessionSpawnFirstInputCreationTagV1(context.input, supplied.requestId);
             const { tokenEpoch, signInId } = await inTx(async tx => {
                 const { tokenEpoch } = await tx.account.findUniqueOrThrow({ where: { id: supplied.accountId }, select: { tokenEpoch: true } });
@@ -1703,7 +1702,7 @@ class AuthModule {
             return this.issueExternalActionExecutionAuthorization(ExternalActionExecutionAuthorizationBindingV1Schema.parse({
                 ...start, ...browserAdmission, startedByApiTokenId,
                 ...(firstInputCreationTag ? { verifiedPresentSessionSpawnCreationTag: firstInputCreationTag } : {}),
-                ...(savedSecrets?.length ? { startSavedSecrets: savedSecrets.map(({ credential: { resourceId, resourceRevision } }) => ({ resourceId, resourceRevision })) } : {}),
+                ...context.apiTokenStartChoices,
                 authentication: { kind: 'terminal', tokenEpoch,
                     ...(principal.authenticationEvidence ? { evidence: principal.authenticationEvidence } : {}) },
             }), bindingAdmission.deploymentReadArtifactIds, signInId);

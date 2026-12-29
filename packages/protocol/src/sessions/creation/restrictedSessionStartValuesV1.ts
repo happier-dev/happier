@@ -6,7 +6,7 @@ import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.j
 import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import type { AcpCatalogDefinitionV1 } from '../../acp/catalog/catalogSchemasV1.js';
-import { listSelectedProviderSessionGrantsV1, SelectedProviderConnectionV1Schema, type selectProviderConnectionForActionV1 } from '../../providers/connections/selectedConnectionV1.js';
+import { listSelectedProviderSessionGrantsV1, SelectedProviderConnectionWithoutCredentialsV1Schema, type selectProviderConnectionForActionV1 } from '../../providers/connections/selectedConnectionV1.js';
 import { areConnectedAccountSessionModelRefsEqual, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '../../providers/selection/v2.js';
 import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionResponseV1 } from '../../rpc/providers.js';
 import type { ConnectedServiceCredentialKind } from '../../connect/connectedServiceCredentialKind.js';
@@ -191,8 +191,7 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
   launchProfile: z.optional(RestrictedStartLaunchProfileV1Schema),
   approvalProfile: z.optional(SessionApprovalProfilePolicyV1Schema),
-  provider: z.optional(SelectedProviderConnectionV1Schema.check(
-    z.refine(selected => selected.credentials === undefined, 'Start values carry no secret value'))),
+  provider: z.optional(SelectedProviderConnectionWithoutCredentialsV1Schema),
   /** The tool servers this start would use. */
   mcp: z.optional(RestrictedStartToolServersV1Schema),
   /** Without its person's sign-in a start carries at most the one Role it starts with. */
@@ -675,6 +674,16 @@ export async function prepareRestrictedWorkflowStartContentV1(
     ...(omissions.length ? { startContentOmissions: omissions } : {}) };
 }
 
+export function projectRestrictedStartProviderV1(
+  selected: NonNullable<RestrictedSessionStartValuesV1['provider']>, modelId: string,
+): NonNullable<RestrictedSessionStartValuesV1['provider']> {
+  const connectionId = selected.catalog.connections[0]!.id;
+  // The target cannot ask the requester's Account which models it offered.
+  const saved = selected.catalog.manualModelsByConnectionId[connectionId] ?? [];
+  return { ...selected, catalog: { ...selected.catalog, manualModelsByConnectionId: {
+    [connectionId]: saved.some(row => row.id === modelId) ? saved : [...saved, { id: modelId, addedAt: 0 }] } } };
+}
+
 export function listRestrictedStartProviderSessionGrantsV1(provider: RestrictedSessionStartValuesV1['provider']) {
   return provider?.catalog.machineGrants.length ? listSelectedProviderSessionGrantsV1(provider) : [];
 }
@@ -824,11 +833,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   if (model && connectionId && !refusal && input.selectProviderConnection) {
     const selection = await input.selectProviderConnection(connectionId);
     if (!selection.ok) return refuse(selection.error.code, selection.error.code, selection.error);
-    const selected = selection.selectedProviderConnection;
-    // The Machine can't ask this person's Account which models it offered, so the picked one travels with it.
-    const saved = selected.catalog.manualModelsByConnectionId[connectionId] ?? [];
-    provider = { ...selected, catalog: { ...selected.catalog, manualModelsByConnectionId: {
-      [connectionId]: saved.some(row => row.id === model.modelId) ? saved : [...saved, { id: model.modelId, addedAt: 0 }] } } };
+    provider = projectRestrictedStartProviderV1(selection.selectedProviderConnection, model.modelId);
     // Its key goes only where this person enabled it. Elsewhere the Machine refuses the start and says so.
     for (const { name, ref } of listRestrictedStartProviderSessionGrantsV1(provider)) {
       refusal ??= selectDefault(name, ref);
