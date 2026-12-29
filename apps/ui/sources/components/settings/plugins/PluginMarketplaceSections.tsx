@@ -43,6 +43,7 @@ type PluginProjectionFactsById = Readonly<Record<string, Pick<PluginProjectionEn
 import type { PluginsCollectionState } from './model/pluginsCollectionState';
 import { PluginDiagnosticsSection } from './diagnostics/PluginDiagnosticsSection';
 import {
+    matchesPluginMarketplaceListing,
     pluginMarketplaceListingKey,
     pluginMarketplaceListingPointer,
     type PluginMarketplaceCatalogEntry,
@@ -1382,7 +1383,7 @@ function discoverListingControl(entry: PluginMarketplaceCatalogEntry, props: Dis
         entry={entry}
         machineName={props.machineName}
         disabled={!props.canRunActions || props.isPluginActionInFlight(entry.id) || props.loading}
-        pending={props.isPluginActionInFlight(entry.id, entry.sourceId)}
+        pending={props.isPluginActionInFlight(entry)}
         disabledReason={props.installDisabledReason ?? undefined}
         installFromBrowse={props.installFromBrowse}
     />;
@@ -1446,7 +1447,7 @@ function useDiscoverListingAnatomy(props: DiscoverListingActionInputs & Readonly
                 : pluginListingAdds(entry.contributions).map((add) => add.title))].filter(Boolean).join(' · ')),
         description: ({ entry }) => entry.description || null,
         // Healthy is quiet: only a withdrawal or "Installed" speaks; a withdrawal outranks "Installed".
-        reason: ({ entry }) => props.settlement?.pluginId === entry.id && props.settlement.sourceId === entry.sourceId
+        reason: ({ entry }) => props.settlement?.listing && matchesPluginMarketplaceListing(entry, props.settlement.listing)
             && (props.settlement.outcome === 'failed' || props.settlement.outcome === 'unknown') && installedIdForEntry(entry) === null ? (
             <Status
                 testID={`settings.plugins.marketplace.installOutcome.${entry.sourceId}.${entry.id}`}

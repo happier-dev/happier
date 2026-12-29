@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { measureMountedCollections, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
-import type { PluginMarketplaceCatalogEntry } from './readPluginMarketplaceCatalog';
+import { pluginMarketplaceListingPointer, type PluginMarketplaceCatalogEntry } from './readPluginMarketplaceCatalog';
 import type { InstalledPluginEntry } from './model/pluginMarketplaceModel';
 
 installSettingsViewCommonModuleMocks();
@@ -136,7 +136,7 @@ describe('DiscoverListingsSection', () => {
     });
     it('shows an uncertain install only on the listing from the source that was selected', async () => {
         const other = { ...entry, sourceId: 'other-source', sourceTitle: 'Other source' };
-        const settlement = { scope: 'discover', message: 'unknown', outcome: 'unknown', pluginId: entry.id, sourceId: entry.sourceId } as const;
+        const settlement = { scope: 'discover', message: 'unknown', outcome: 'unknown', pluginId: entry.id, listing: pluginMarketplaceListingPointer(entry) } as const;
         const screen = await renderMeasured(<DiscoverListingsSection entries={[entry, other]} loading={false} loadingMore={false}
             canLoadMore={false} installedPluginById={new Map()} canRunActions isPluginActionInFlight={() => false}
             settlement={settlement}
@@ -148,7 +148,7 @@ describe('DiscoverListingsSection', () => {
     it('says a failed install on its card, in the owner\'s cause words when it has them', async () => {
         const render = (detail?: string) => <DiscoverListingsSection entries={[entry]} loading={false} loadingMore={false}
             canLoadMore={false} installedPluginById={new Map()} canRunActions isPluginActionInFlight={() => false}
-            settlement={{ scope: 'discover', message: 'page words', outcome: 'failed', pluginId: entry.id, sourceId: entry.sourceId,
+            settlement={{ scope: 'discover', message: 'page words', outcome: 'failed', pluginId: entry.id, listing: pluginMarketplaceListingPointer(entry),
                 ...(detail ? { detail } : {}) }}
             installFromBrowse={() => {}} onLoadMore={() => {}} onNavigateToPlugin={() => {}} onOpenListing={() => {}} />;
         const outcome = 'settings.plugins.marketplace.installOutcome.community.acme.plugin';

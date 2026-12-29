@@ -149,8 +149,10 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     const approvalReview = useInPlaceApprovalReview(state.pluginActionApproval);
     // Installing on several Machines is its own combined review, opened only by the person's tap.
     const installOnMachines = usePluginInstallOnMachines(state, entry);
-    const settlement = state.routineOperationSettlement;
-    const installOutcome = settlement?.scope === 'discover' && settlement.pluginId === props.pluginId
+    const latestSettlement = state.routineOperationSettlement;
+    const settlement = latestSettlement?.listing && (!entry || !matchesPluginMarketplaceListing(entry, latestSettlement.listing))
+        ? null : latestSettlement;
+    const installOutcome = settlement?.scope === 'discover' && settlement.listing
         && (settlement.outcome === 'failed' || settlement.outcome === 'unknown') ? settlement : null;
     const outcome = (
         <>
@@ -164,7 +166,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             ) : null}
             {/* This listing's own install outcome reads on its install line, in place; other outcomes keep the row. */}
             <PluginRoutineOperationSettlementRow
-                settlement={installOutcome ? null : state.routineOperationSettlement} scope="discover" />
+                settlement={installOutcome ? null : settlement} scope="discover" />
         </>
     );
 
@@ -174,7 +176,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             disabled={!state.canRunDiscoverActions || state.loadingDiscover || state.isPluginActionInFlight(entry.id)}
             installOnMachinesDisabled={!state.canChooseDiscoverInstallMachines || state.loadingDiscover
                 || state.isPluginActionInFlight(entry.id)}
-            pending={state.isPluginActionInFlight(entry.id, entry.sourceId)}
+            pending={state.isPluginActionInFlight(entry)}
             targetMachine={state.administrationTargetLabel?.machine ?? null}
             // The page's notice already asks for a Machine; the pane has none, so its consent says it.
             targetPrompt={pane || showsMachineTarget ? state.installTargetPrompt : undefined}
