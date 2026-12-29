@@ -2692,7 +2692,7 @@ describe('workflow Session step executor', () => {
     { incomingAt: 300, savedClear: true },
     // A cold computer: what comes back through the Home, however new, never changes the sealed step.
     { incomingAt: 100, savedClear: false, enrolled: true }, { incomingAt: 100, savedClear: true, enrolled: true },
-  ])('resolves existing Session controls by predecessor timestamps (%j)', async ({ incomingAt, savedClear, enrolled = false }) => {
+  ])('resolves existing Session models by predecessor timestamps and forwards the authored turn ceiling (%j)', async ({ incomingAt, savedClear, enrolled = false }) => {
     const credentials = enrolled ? enrolledRunCredentials('run') : { token: 'token', encryption: null };
     const retained = incomingAt !== null && incomingAt < 200 && !enrolled;
     const admitted: unknown[] = [];
@@ -2728,7 +2728,7 @@ describe('workflow Session step executor', () => {
       beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
     });
     expect(outcome).toEqual({ kind: 'completed', result: 'done' });
-    expect(admitted).toEqual([expect.objectContaining({ permissionMode: incomingAt === null ? null : retained ? 'read-only' : 'default',
+    expect(admitted).toEqual([expect.objectContaining({ permissionMode: incomingAt === null ? null : 'default',
       modelSelectionInput: expect.objectContaining({ modelId: incomingAt === null || (savedClear && retained)
         ? null : retained ? 'saved-model' : 'incoming-model' }),
       ...(incomingAt === null ? {} : { modelSelectionUpdatedAt: retained ? 200 : incomingAt }),
@@ -3963,11 +3963,23 @@ describe('workflow Session step executor', () => {
     { kind: 'fresh', retainedPermission: null },
     { kind: 'existing_session', retainedPermission: 'read-only' },
     { kind: 'existing_session', retainedPermission: null },
-  ] as const)('preserves inherited permission at real Session input admission (%j)', async ({ kind, retainedPermission }) => {
+    { kind: 'existing_session', retainedPermission: 'yolo', authoredPermission: 'read-only' },
+    { kind: 'existing_session', retainedPermission: 'read-only', authoredPermission: 'yolo' },
+  ] as const)('carries the turn ceiling at real Session input admission (%j)', async (scenario) => {
+    const { kind, retainedPermission } = scenario;
+    const authoredPermission = 'authoredPermission' in scenario ? scenario.authoredPermission : undefined;
+    const escalates = authoredPermission === 'yolo';
     installSessionCreationTransport();
     const read = readiness.get.getMockImplementation()!;
-    readiness.get.mockImplementation(async (url: string) => url.endsWith('/reply-capability')
-      ? { status: 200, data: { v: 1, protocolVersions: [1] } } : read(url));
+    readiness.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+      if (retainedPermission && url.endsWith('/v2/sessions/session-1')) return { status: 200, data: {
+        session: createSessionRecordFixture({ id: 'session-1', active: true, encryptionMode: 'plain', machineId: 'machine-1',
+          metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo', claudeSessionId: 'native-session',
+            permissionMode: retainedPermission, permissionModeUpdatedAt: 200 }) }),
+      } };
+      return read(url);
+    });
     const credentials = { token: 'token', encryption: null };
     const machineAdmissionTransport = vi.fn(async (_request: Parameters<Parameters<typeof createProductionWorkflowSessionStepExecutor>[0]['machineAdmissionTransport']>[0]) => ({
       status: 'rejected' as const, code: 'session_input_permission_ceiling_rejected' as const,
@@ -3980,7 +3992,7 @@ describe('workflow Session step executor', () => {
       }),
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => ({ sessionId: 'session-1', machineId: 'machine-1', directory: '/repo',
-        runtimeSnapshot: { permissionMode: retainedPermission ? { value: retainedPermission, updatedAt: 0 } : null,
+        runtimeSnapshot: { permissionMode: retainedPermission ? { value: retainedPermission, updatedAt: 200 } : null,
           modelSelection: null, teamModelSelection: null },
       }),
     });
@@ -3990,18 +4002,24 @@ describe('workflow Session step executor', () => {
       invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'inv-1' },
       input: { text: 'work', references: [], attachments: [], values: [] },
       execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        permissionMode: authoredPermission,
         conversation: kind === 'fresh' ? { kind } : { kind, sessionId: 'session-1', machineId: 'machine-1' } },
       executionTarget: { kind: 'session' },
-      authorization: { admittedPermissionCeiling: 'safe-yolo', principal: { kind: 'host' } },
+      authorization: { admittedPermissionCeiling: 'yolo', principal: { kind: 'host' } },
       workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' }, beforeInputAdmission: async () => {}, onInputAccepted: vi.fn(),
     })).resolves.toEqual({ kind: 'failed', code: 'session_input_permission_ceiling_rejected' });
+    if (escalates) {
+      expect(machineAdmissionTransport).not.toHaveBeenCalled();
+      return;
+    }
+    const permission = authoredPermission ?? retainedPermission;
     const request = machineAdmissionTransport.mock.calls[0]?.[0];
     expect(request?.content).toMatchObject({ t: 'plain', v: { meta: { happierInputRequestV1: {
-      permission: retainedPermission ? { requestedPermissionCeiling: retainedPermission } : {},
+      permission: permission ? { requestedPermissionCeiling: permission } : {},
     } } } });
     if (request?.content.t !== 'plain') throw new Error('Expected plain Session input');
     const admission = readRecord(readRecord(request.content.v).meta).happierInputRequestV1;
-    if (!retainedPermission) {
+    if (!permission) {
       expect(readRecord(admission).permission).not.toHaveProperty('requestedPermissionCeiling');
     }
   });

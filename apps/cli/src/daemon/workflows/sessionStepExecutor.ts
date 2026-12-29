@@ -133,8 +133,6 @@ function workflowSessionResumeOptions(
   return {
     ...(selection.environmentVariables ? { environmentVariables: selection.environmentVariables } : {}),
     ...(selection.providerSessionResume ? { resume: selection.providerSessionResume.providerSessionId } : {}),
-    ...(selection.permissionMode ? { permissionMode: parsePermissionIntentAlias(selection.permissionMode) ?? undefined } : {}),
-    ...(selection.permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt: selection.permissionModeUpdatedAt }),
     ...(modelSelection ? { modelSelection } : {}),
     ...(selection.profileId ? { profileId: selection.profileId } : {}),
     ...(terminal ? { terminal } : {}),
@@ -1198,10 +1196,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     const trackedTeamModelSelection = runtime?.teamModelSelection;
     const selectedControls = runtime ? resolveSessionRuntimeSnapshot({
       incomingOptions: { directory: params.workspace.directory,
-        permissionMode: requestedPermissionCeiling ? parsePermissionIntentAlias(requestedPermissionCeiling) ?? undefined : undefined,
-        permissionModeUpdatedAt: params.execution.permissionModeUpdatedAt, modelSelection: modelSelection ?? undefined },
+        modelSelection: modelSelection ?? undefined },
       trackedSpawnOptions: { directory: params.workspace.directory,
-        ...(runtime.permissionMode ? { permissionMode: runtime.permissionMode.value, permissionModeUpdatedAt: runtime.permissionMode.updatedAt } : {}),
         ...(trackedTeamModelSelection
           ? { modelSelection: trackedTeamModelSelection }
           : {}),
@@ -1217,7 +1213,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       mentions: params.input.references,
       attachments: params.input.attachments,
     };
-    const permissionMode = params.execution.permissionMode === null ? null : selectedControls?.permissionMode?.value ?? requestedPermissionCeiling;
+    // The authored permission is a turn ceiling. Session admission compares it
+    // with the live Session policy, while resume keeps the saved preference.
+    const permissionMode = requestedPermissionCeiling === undefined ? runtime?.permissionMode?.value : requestedPermissionCeiling;
     if (!params.observationOnly && params.step.inputMode !== 'none' && prepared.existing
       // Without a mode of its own the input runs in the Session's.
       && sessionStepAsksFirst(params, prepared.existing, (prepared.inputPath === 'origin_session' ? null : permissionMode) ?? runtime?.permissionMode?.value)) {
