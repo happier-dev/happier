@@ -18736,6 +18736,7 @@ settingsSession: {
     runYourOwnHomeSubtitle: "Prima volta qui? Inizia sul tuo computer o server.",
     welcomeTrustLine: "Crittografia end-to-end · Open source · Self-hosting",
     welcomeTrustLinePlain: "Open source · Self-hosting",
+    plainSignUpNote: ({ providers }: { providers: string }) => `I nuovi account creati con ${providers} non hanno la crittografia end‑to‑end, quindi questo Home può leggerne i contenuti.`,
     welcomeFooterDocsAction: "Documentazione",
     welcomeFooterGithub: "GitHub",
     welcomeFooterDiscord: "Discord",

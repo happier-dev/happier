@@ -12,6 +12,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StepMotionLayer, useFirstRunWorkflowMotion } from '@/components/ui/motion/stepMotion/StepMotionLayer';
@@ -138,6 +139,7 @@ function WelcomeDoors({
     waysLeading?: readonly StepWay[];
 }>) {
     const styles = stylesheet;
+    const { theme } = useUnistyles();
     const [doorPressed, setDoorPressed] = React.useState(false);
     const onDoorPressedChange = model.heading?.rotation && Platform.OS === 'web' ? setDoorPressed : undefined;
     const actionIdAt = (index: number) => interaction?.getActionId(index) ?? `welcome-action-${index}`;
@@ -192,9 +194,11 @@ function WelcomeDoors({
     // A top-aligned Home sign-in step uses the same tail without a centering spacer.
     const separateNotices = model.heading != null || model.policy != null;
     const above = setOverflow !== null && separateNotices && noticeHeight <= headerClearance;
+    // The notice is measured without its card, so its place never depends on where it stands.
+    const tailCardPadding = compact && noticeHeight > 0 ? 2 * theme.space.s8 : 0;
     React.useLayoutEffect(() => {
-        setOverflow?.(separateNotices && !above ? noticeHeight : 0);
-    }, [above, noticeHeight, separateNotices, setOverflow]);
+        setOverflow?.(separateNotices && !above ? noticeHeight + tailCardPadding : 0);
+    }, [above, noticeHeight, separateNotices, setOverflow, tailCardPadding]);
     React.useLayoutEffect(() => () => setOverflow?.(0), [setOverflow]);
     const notices = <WelcomeNotices notices={visible} onAction={noticeAction}
         placement={above ? 'header' : separateNotices ? 'tail' : 'inline'} compact={compact}
@@ -252,9 +256,10 @@ function WelcomeDoors({
                             </View>
                         ) : null}
                     </View>}
-                    {model.trust ? (
+                    {model.trust || model.plainSignUp ? (
                         <View style={styles.trust}>
-                            <Text testID="welcome-trust" style={styles.trustText}>{model.trust}</Text>
+                            {model.plainSignUp ? <Text testID="welcome-plain-sign-up" style={styles.trustText}>{model.plainSignUp}</Text> : null}
+                            {model.trust ? <Text testID="welcome-trust" style={styles.trustText}>{model.trust}</Text> : null}
                             {model.retention && !retentionInCorner ? (
                                 <View style={styles.retention}>
                                     <RelayRetentionDisclosure testID="welcome-retention"
@@ -345,7 +350,9 @@ function WelcomeNotices({ notices, onAction, placement, compact, motionKey, onMe
     onMeasure: (height: number) => void;
 }>) {
     const box = React.useRef<View>(null);
+    const { theme } = useUnistyles();
     const empty = notices.length === 0;
+    const lines = notices.map(notice => <WelcomeNotice key={notice.slot} notice={notice} onAction={onAction} />);
     React.useLayoutEffect(() => {
         // Web measures before paint, so the lines above never overlap a newly arrived notice for a frame.
         const node = box.current as unknown as HTMLElement | null;
@@ -362,7 +369,13 @@ function WelcomeNotices({ notices, onAction, placement, compact, motionKey, onMe
                     : stylesheet.noticeInColumn}>
             <StepMotionLayer layerKey={WELCOME_NOTICE_LAYER} stepKey={motionKey} active={motionKey !== undefined}
                 warmOnMount={false} retainContent style={stylesheet.noticeLines}>
-                {notices.map(notice => <WelcomeNotice key={notice.slot} notice={notice} onAction={onAction} />)}
+                {/* On a phone the tail stands on the planet, so its words take the same card as the retention note. */}
+                {placement === 'tail' && compact && !empty ? (
+                    <GlassSurface surfaceGroup="card" nested finishRole={null} solidColor={theme.colors.surface.base}
+                        style={[stylesheet.noticeTailCard, { borderColor: theme.colors.border.default }]}>
+                        {lines}
+                    </GlassSurface>
+                ) : lines}
             </StepMotionLayer>
         </View>
     );
@@ -482,7 +495,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingTop: theme.space.s12,
     },
     noticeTailCompact: {
-        marginTop: -theme.space.s16,
+        marginTop: theme.space.s8 - theme.space.s16,
+        marginBottom: theme.space.s8,
+    },
+    noticeTailCard: {
+        gap: theme.space.s12,
+        marginVertical: -(theme.space.s8 + StyleSheet.hairlineWidth),
+        paddingVertical: theme.space.s8,
+        paddingHorizontal: theme.space.s12,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderRadius: theme.borderRadius.lg,
     },
     noticeInColumn: {
         marginBottom: -theme.space.s12,
@@ -565,6 +587,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
         textAlign: 'center',
+        ...HAPPIER_BALANCED_TEXT_WRAP,
     },
     retention: {
         width: '100%',

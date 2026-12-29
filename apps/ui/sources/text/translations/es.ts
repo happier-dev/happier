@@ -18512,6 +18512,7 @@ settingsSession: {
     runYourOwnHomeSubtitle: "¿Primera vez aquí? Empieza en tu ordenador o servidor.",
     welcomeTrustLine: "Cifrado de extremo a extremo · Código abierto · Autoalojable",
     welcomeTrustLinePlain: "Código abierto · Autoalojable",
+    plainSignUpNote: ({ providers }: { providers: string }) => `Las cuentas nuevas creadas con ${providers} no tienen cifrado de extremo a extremo, así que este Home puede leer su contenido.`,
     welcomeFooterDocsAction: "Documentación",
     welcomeFooterGithub: "GitHub",
     welcomeFooterDiscord: "Discord",

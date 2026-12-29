@@ -18338,6 +18338,7 @@ settingsSession: {
     runYourOwnHomeSubtitle: "Впервые здесь? Начните на своём компьютере или сервере.",
     welcomeTrustLine: "Сквозное шифрование · Открытый код · Можно разместить у себя",
     welcomeTrustLinePlain: "Открытый код · Можно разместить у себя",
+    plainSignUpNote: ({ providers }: { providers: string }) => `Новые аккаунты через ${providers} создаются без сквозного шифрования, поэтому этот Home может читать их содержимое.`,
     welcomeFooterDocsAction: "Документация",
     welcomeFooterGithub: "GitHub",
     welcomeFooterDiscord: "Discord",

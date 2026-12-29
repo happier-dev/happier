@@ -20770,6 +20770,7 @@ const enWelcome = {
   runYourOwnHomeSubtitle: "New here? Use your own computer or server.",
   welcomeTrustLine: "End-to-end encrypted · Open source · Self-hostable",
   welcomeTrustLinePlain: "Open source · Self-hostable",
+  plainSignUpNote: ({ providers }: { providers: string }) => `New accounts made with ${providers} aren’t end‑to‑end encrypted, so this Home can read their content.`,
   welcomeFooterDocsAction: 'Docs',
   welcomeFooterGithub: "GitHub",
   welcomeFooterDiscord: "Discord",

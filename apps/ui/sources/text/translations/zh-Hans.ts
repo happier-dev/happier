@@ -18026,6 +18026,7 @@ settingsSession: {
     runYourOwnHomeSubtitle: "第一次使用？在你自己的电脑或服务器上开始。",
     welcomeTrustLine: "端到端加密 · 开源 · 可自托管",
     welcomeTrustLinePlain: "开源 · 可自托管",
+    plainSignUpNote: ({ providers }: { providers: string }) => `使用 ${providers} 创建的新账户没有端到端加密，此 Home 可以读取其中的内容。`,
     welcomeFooterDocsAction: "文档",
     welcomeFooterGithub: "GitHub",
     welcomeFooterDiscord: "Discord",

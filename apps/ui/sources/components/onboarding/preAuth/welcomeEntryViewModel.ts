@@ -6,11 +6,12 @@ import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/home
 import { resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import type { OrganizationPolicyField } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { getAuthProvider } from '@/auth/providers/registry';
-import { describeHomeAuthenticationAction, describeHomeAuthEntryRefusal, homeSignInMethodTitle, type HomeAuthenticationCertificate } from '@/components/account/auth/homeAuthenticationActionPresentation';
+import { describeHomeAuthenticationAction, describeHomeAuthEntryRefusal, describeOAuthProvider, homeSignInMethodTitle, type HomeAuthenticationCertificate } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { describeUnreachableHome } from '@/components/homes/add/homeConnectPresentation';
 import type { RelayRetentionDisclosureModel } from '@/components/onboarding/unauthShell/RelayRetentionDisclosure';
 import type { OrganizationPolicyManagedDisplay } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 import type { WelcomeAuthenticationMethod, WelcomeEntryModel } from './composeWelcomeEntryModel';
 import { joinWelcomeHeadlinePhrase, readWelcomeHeadlineVisitOrder, translateWelcomeHeadline, type WelcomeHeadline } from './welcomeHeadlineModel';
@@ -71,6 +72,11 @@ export type WelcomeEntryViewModel = Readonly<{
      * directly from a link, the address the link claims.
      */
     trust?: string;
+    /**
+     * Under the doors, in the place of the product's line: the providers here whose new Accounts are not end-to-end
+     * encrypted, said before anyone leaves for them.
+     */
+    plainSignUp?: string;
     retention?: RelayRetentionDisclosureModel;
     policy?: Readonly<{ kind: 'managed'; field: OrganizationPolicyField; display: OrganizationPolicyManagedDisplay }>
         | Readonly<{ kind: 'invalid' }>;
@@ -378,6 +384,10 @@ export function projectWelcomeEntryViewModel(
                     : undefined,
         });
     }
+    const plainSignUp = !homeBlocked && model.plainSignUpMethods
+        ? t('welcome.plainSignUpNote', {
+            providers: joinList(model.plainSignUpMethods.map(({ id, presentation }) => describeOAuthProvider(id, presentation).providerName)),
+        }) : undefined;
     return {
         ...(input.place ? { context: input.place } : {}),
         heading: !input.showGreeting ? undefined : input.place
@@ -389,7 +399,8 @@ export function projectWelcomeEntryViewModel(
                 // what starting here does ("Your key lives here" only where the key is made on this device).
                 : firstWelcomeHeading(),
         trust: input.claimedHomeAddress ? t('terminal.linkAddressUnchecked', { address: input.claimedHomeAddress })
-            : input.showGreeting && !input.terminalWaiting ? welcomeTrustLine(input.options) : undefined,
+            : input.showGreeting && !input.terminalWaiting && !plainSignUp ? welcomeTrustLine(input.options) : undefined,
+        ...(plainSignUp ? { plainSignUp } : {}),
         retention: retention?.kind === 'summary' ? { kind: 'summary', summary: retention.summary }
             : retention ? { kind: 'unreadable' } : undefined,
         policy: input.policy,

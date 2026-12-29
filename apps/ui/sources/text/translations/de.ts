@@ -18607,6 +18607,7 @@ settingsSession: {
         runYourOwnHomeSubtitle: "Neu hier? Starte auf deinem eigenen Computer oder Server.",
         welcomeTrustLine: "Ende-zu-Ende-verschlüsselt · Open Source · Selbst hostbar",
         welcomeTrustLinePlain: "Open Source · Selbst hostbar",
+        plainSignUpNote: ({ providers }: { providers: string }) => `Neue Konten mit ${providers} sind nicht Ende-zu-Ende-verschlüsselt, dieses Home kann ihre Inhalte also lesen.`,
         welcomeFooterDocsAction: 'Doku',
         welcomeFooterGithub: "GitHub",
         welcomeFooterDiscord: "Discord",

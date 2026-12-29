@@ -18616,6 +18616,7 @@ settingsSession: {
     runYourOwnHomeSubtitle: "Primeira vez aqui? Comece no seu computador ou servidor.",
     welcomeTrustLine: "Criptografia de ponta a ponta · Código aberto · Auto-hospedável",
     welcomeTrustLinePlain: "Código aberto · Auto-hospedável",
+    plainSignUpNote: ({ providers }: { providers: string }) => `Novas contas criadas com ${providers} não têm criptografia de ponta a ponta, então este Home pode ler o conteúdo delas.`,
     welcomeFooterDocsAction: "Documentação",
     welcomeFooterGithub: "GitHub",
     welcomeFooterDiscord: "Discord",

@@ -17598,6 +17598,7 @@ settingsSession: {
         runYourOwnHomeSubtitle: "Primera vegada aquí? Comença al teu ordinador o servidor.",
         welcomeTrustLine: "Xifrat d’extrem a extrem · Codi obert · Autoallotjable",
         welcomeTrustLinePlain: "Codi obert · Autoallotjable",
+        plainSignUpNote: ({ providers }: { providers: string }) => `Els comptes nous creats amb ${providers} no tenen xifratge d’extrem a extrem, i aquest Home en pot llegir el contingut.`,
         welcomeFooterDocsAction: 'Documentació',
         welcomeFooterGithub: "GitHub",
         welcomeFooterDiscord: "Discord",

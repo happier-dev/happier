@@ -18799,6 +18799,7 @@ settingsSession: {
     runYourOwnHomeSubtitle: "初めてですか？自分のコンピューターやサーバーで始められます。",
     welcomeTrustLine: "エンドツーエンド暗号化 · オープンソース · セルフホスト可能",
     welcomeTrustLinePlain: "オープンソース · セルフホスト可能",
+    plainSignUpNote: ({ providers }: { providers: string }) => `${providers} で作成した新しいアカウントはエンドツーエンド暗号化されないため、この Home は内容を読み取れます。`,
     welcomeFooterDocsAction: "ドキュメント",
     welcomeFooterGithub: "GitHub",
     welcomeFooterDiscord: "Discord",

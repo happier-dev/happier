@@ -62,6 +62,8 @@ export type WelcomeEntryModel = Readonly<{
     /** The actions are one Home's ways in as a single list to choose from (context `ways`), not doors and quiet ways. */
     waysList?: true;
     targetContext?: Readonly<{ label: string }>;
+    /** The offered providers through which this Home makes new Accounts without end-to-end encryption, and no other kind. */
+    plainSignUpMethods?: readonly CatalogMethod[];
     actions: readonly Readonly<{
         id: string;
         emphasis: 'primary' | 'secondary' | 'tertiary';
@@ -148,6 +150,12 @@ function methodAction(request: WelcomeAuthenticationMethod, labelRole: 'new_here
 /** The external provider a catalog row signs in with, if it is one. */
 function oauthProviderOf(row: WelcomeAuthenticationMethod): string | null {
     return row.execution.kind === 'oauth' ? row.execution.providerId : null;
+}
+
+/** What the Home says about a provider's new Accounts: sign-up without a key, and no sign-up with one to choose instead. */
+function isPlainSignUpOnly(homeMethods: readonly WelcomeAuthenticationMethod[], providerId: string): boolean {
+    const signUps = homeMethods.filter((row) => row.action.id === 'provision' && oauthProviderOf(row) === providerId);
+    return signUps.length > 0 && signUps.every((row) => row.action.mode === 'keyless');
 }
 
 function isRecordedMethod(row: WelcomeAuthenticationMethod, methodId: string): boolean {
@@ -440,6 +448,11 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         };
 
     const hasAuthentication = unique.some((action) => action.kind === 'authenticate' || action.kind === 'run_own_home');
+    const plainSignUpMethods = unique.flatMap((action) => {
+        if (action.kind !== 'authenticate' || action.request.authority.purpose !== 'home') return [];
+        const provider = oauthProviderOf(action.request);
+        return provider !== null && isPlainSignUpOnly(input.homeMethods, provider) ? [action.request.method] : [];
+    });
     const leadWithLink = placement?.platform === 'phone';
     const qrAvailable = leadWithLink && (placement.canScanQr || placement.canShowQr);
     return {
@@ -469,6 +482,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         ...(input.target.kind === 'none'
             ? input.serviceCatalogState.kind === 'ready' ? { targetContext: { label: input.serviceCatalogState.name } } : {}
             : { targetContext: { label: input.target.label } }),
+        ...(plainSignUpMethods.length > 0 ? { plainSignUpMethods } : {}),
         actions: unique.map((action, index) => ({
             id: actionIdentity(action),
             emphasis: isRestore ? 'tertiary' : index === 0 && !preservePrimaryDoor ? 'primary' : emphasisOf(action, hasAuthentication),

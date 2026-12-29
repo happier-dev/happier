@@ -18387,6 +18387,7 @@ settingsSession: {
     runYourOwnHomeSubtitle: "Première fois ici ? Commence sur ton ordinateur ou ton serveur.",
     welcomeTrustLine: "Chiffré de bout en bout · Open source · Auto-hébergeable",
     welcomeTrustLinePlain: "Open source · Auto-hébergeable",
+    plainSignUpNote: ({ providers }: { providers: string }) => `Les nouveaux comptes créés avec ${providers} ne sont pas chiffrés de bout en bout, donc ce Home peut lire leur contenu.`,
     welcomeFooterDocsAction: "Documents",
     welcomeFooterGithub: "GitHub",
     welcomeFooterDiscord: "Discord",

@@ -18339,6 +18339,7 @@ settingsSession: {
     runYourOwnHomeSubtitle: "Pierwszy raz tutaj? Zacznij na własnym komputerze lub serwerze.",
     welcomeTrustLine: "Szyfrowanie end-to-end · Open source · Możliwość self-hostingu",
     welcomeTrustLinePlain: "Open source · Możliwość self-hostingu",
+    plainSignUpNote: ({ providers }: { providers: string }) => `Nowe konta utworzone przez ${providers} nie mają szyfrowania end‑to‑end, więc ten Home może odczytać ich zawartość.`,
     welcomeFooterDocsAction: "Dokumentacja",
     welcomeFooterGithub: "GitHub",
     welcomeFooterDiscord: "Discord",

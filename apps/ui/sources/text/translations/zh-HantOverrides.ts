@@ -15540,6 +15540,7 @@ settingsSession: {
         runYourOwnHomeSubtitle: "第一次使用？在你自己的電腦或伺服器上開始。",
         welcomeTrustLine: "端對端加密 · 開源 · 可自行託管",
         welcomeTrustLinePlain: "開源 · 可自行託管",
+        plainSignUpNote: ({ providers }: { providers: string }) => `使用 ${providers} 建立的新帳戶沒有端對端加密，此 Home 可以讀取其中的內容。`,
         welcomeFooterDocsAction: '文件',
         welcomeFooterGithub: "GitHub",
         welcomeFooterDiscord: "Discord",
