@@ -59,7 +59,9 @@ export function formatRequesterDisclosureCopy(
   if (model.signIn === 'none') return { title, description: t('errors.restrictedMachineOperationUnsupported') };
   const signIn =
     model.signIn === 'scoped'
-      ? t('machineRequester.scopedSignIn', { machine: model.machine })
+      ? t(model.retention === 'run' ? 'machineRequester.scopedRunSignIn' : 'machineRequester.scopedSignIn', {
+          machine: model.machine,
+        })
       : t('machineRequester.fullSignIn', {
           machine: model.machine,
           ...(model.retention ? { retention: model.retention } : {}),

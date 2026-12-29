@@ -421,6 +421,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'restricted' },
         { actionId: 'workflow.trigger.update', lifetimeSession: false, accessClass: 'restricted' },
         { actionId: 'workflow.run.start', lifetimeSession: false, accessClass: 'restricted' },
+        { actionId: 'workflow.run.start', lifetimeSession: false, accessClass: 'restricted-scoped' },
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: undefined },
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'refused' },
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'http-refused' },
@@ -430,6 +431,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'key_pending' },
     ] as const)(
         'reviews requester retention before approving $actionId on a shared Machine (Session lifetime=$lifetimeSession, class=$accessClass)', async ({ actionId, lifetimeSession, accessClass }) => {
+        const scopedStart = accessClass === 'restricted-scoped';
         const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-disclosure.test',
             serverIdentityId: 'srv_workflow_disclosure', accountId: 'bob', currentAccount: true });
         await harness.requireUiApproval(serverId, actionId);
@@ -445,7 +447,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             : accessClass === 'machine-unavailable' ? { body: { kind: 'refused', code: 'machine_unavailable' } }
             : accessClass === 'unreachable' ? { status: 503, body: { error: 'unavailable' } } : { body: {
             machineId: 'alice-machine', custodian, access: { ...machine.access,
-                ...(accessClass === 'key_pending' ? { accessState: 'key_pending' } : { effectiveAccessClass: accessClass }) },
+                ...(accessClass === 'key_pending' ? { accessState: 'key_pending' } : scopedStart
+                    ? { effectiveAccessClass: 'restricted', sessionStart: 'scoped' } : { effectiveAccessClass: accessClass }) },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
         } });
         harness.answer(serverId, '/v3/automations/workflow-trigger', { body: {
@@ -480,7 +483,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         });
         try {
             const result = await pending;
-            if (accessClass !== 'full') {
+            if (accessClass !== 'full' && !scopedStart) {
                 expect(ActionExecuteFailureSchema.parse(result)).toMatchObject({ ok: false,
                     errorCode: accessClass === 'key_pending' ? 'session_data_key_unavailable'
                         : accessClass === 'unreachable' ? 'machine_access_request_failed'
@@ -506,13 +509,20 @@ describe('requester credential disclosure at the human Action front door', () =>
             const request = review?.props as ActionConfirmationReviewInput | undefined;
             if (!request) throw new Error('Missing native confirmation review');
             expect(request).toMatchObject({ actionId, preview: { requesterCredentialDisclosure: {
-                disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine', fullSignIn: true,
+                disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine', fullSignIn: !scopedStart,
             } } });
             const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
             const { t } = await import('@/text');
-            expect(readApprovalPreviewSummary(request.preview, request)).toContain(t('machineRequester.fullSignIn', {
+            const summary = readApprovalPreviewSummary(request.preview, request);
+            const fullSignIn = t('machineRequester.fullSignIn', {
                 machine: 'alice-machine', retention: actionId === 'workflow.run.start' ? 'run' : 'trigger',
-            }));
+            });
+            if (scopedStart) {
+                expect(summary).not.toContain(fullSignIn);
+                expect(summary).toContain(t('machineRequester.scopedRunSignIn', { machine: 'alice-machine' }));
+            } else {
+                expect(summary).toContain(fullSignIn);
+            }
             expect(machineDispatch).not.toHaveBeenCalled();
             expect(harness.requestsFor(`/v1/actions/${actionId}`)).toEqual([]);
             // No requester authorization is minted (and no credential sealed) before the person confirms.

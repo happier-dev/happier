@@ -2583,8 +2583,10 @@ function deferActionPort<T>(create: () => T): () => T {
           if ('ok' in disclosures) return disclosures;
           const disclosure = disclosures[0];
           if (!disclosure) return defaultPreview;
-          const requesterDisclosureSummary = disclosures.map(({ custodian, machineId }) => formatRequesterDisclosureCopy({
-            owner: custodian.displayName?.trim() || null, signIn: 'full', retention: actionId === 'workflow.run.start' ? 'run' : 'trigger',
+          const requesterDisclosureSummary = disclosures.map(({ custodian, machineId, fullSignIn }) => formatRequesterDisclosureCopy({
+            owner: custodian.displayName?.trim() || null,
+            signIn: fullSignIn ? 'full' : 'scoped',
+            retention: actionId === 'workflow.run.start' ? 'run' : 'trigger',
             machine: readDisplayedMachineName(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId)) ?? machineId,
           }).description).join('\n\n');
           return { ...defaultPreview, requesterCredentialDisclosure: disclosure, requesterDisclosureSummary,
