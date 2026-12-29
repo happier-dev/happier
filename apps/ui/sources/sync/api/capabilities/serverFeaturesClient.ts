@@ -1122,6 +1122,7 @@ async function waitForServerFeaturesSnapshot(
  */
 export async function observeAuthenticatedServerFeaturesFresh(params: Readonly<{
     request: ServerFetch;
+    signal?: AbortSignal;
     timeoutMs?: number;
 }>): Promise<ServerFeaturesSnapshot> {
     return await observeServerFeaturesFresh({ ...params, projection: 'authenticated' });
@@ -1137,13 +1138,14 @@ export async function observePublicServerFeaturesFresh(params: Readonly<{
 
 async function observeServerFeaturesFresh(params: Readonly<{
     request: ServerFetch;
+    signal?: AbortSignal;
     timeoutMs?: number;
     projection: 'public' | 'authenticated';
 }>): Promise<ServerFeaturesSnapshot> {
     try {
         const response = await params.request(
             params.projection === 'authenticated' ? '/v1/features/authenticated' : '/v1/features',
-            { method: 'GET' },
+            { method: 'GET', ...(params.signal ? { signal: params.signal } : {}) },
             { includeAuth: params.projection === 'authenticated', retry: 'none', ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }) },
         );
         if (!response.ok) {
