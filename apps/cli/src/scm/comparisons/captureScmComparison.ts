@@ -545,17 +545,13 @@ async function emptyTree(cwd: string): Promise<string> {
   return result.stdout.trim();
 }
 
-/** Transient pending evidence for accepted-step validation, through the same checkpoint capture owner. */
+/** Read the pending Git tree used to validate an accepted commit-plan step. */
 export async function captureScmPendingTree(cwd: string): Promise<string> {
   const context = await resolveGitCheckpointBackendContext({ cwd });
   if (!context?.detection.rootPath) throw new Error('Pending evidence requires a Git repository');
-  const captureId = randomUUID();
-  const checkpointRef = buildRepositoryCheckpointRefs({ scopeId: `comparison:${captureId}:${context.detection.rootPath}`, turnId: captureId }).turnFinal;
-  if (!checkpointRef) throw new Error('Pending checkpoint ref is unavailable');
-  const captured = await gitCheckpointAdapter.capture({ context, checkpointRef });
-  if (!captured.success) throw new Error(captured.error);
-  try { return captured.treeSha; }
-  finally { await disposeOwnedRepositoryCheckpointRef({ cwd: context.detection.rootPath, checkpointRef, expectedOid: captured.commitSha }); }
+  const pending = await gitCheckpointAdapter.readTree(context);
+  if (!pending.success) throw new Error(pending.error);
+  return pending.treeSha;
 }
 
 async function readWorkingTreeComparisonBase(rootPath: string, captureTarget: () => Promise<ScmCommitTargetCaptureResponse>) {
