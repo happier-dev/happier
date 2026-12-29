@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -21,9 +21,14 @@ import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncr
 import * as persistence from '@/persistence';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
+import { resolveLocalSessionSqliteFile } from '@/rpc/handlers/fileSystem/readFileExecution';
+import { prepareNativeFilesystemEffect } from '@/rpc/handlers/fileSystem/prepareNativeFilesystemEffect';
+import { runFilesystemEffectInternal } from '@/rpc/handlers/fileSystem/filesystemEffectInternal';
+import { readOwnSessionMachineWorkspace } from '@/session/machineControlLocality';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { workspaceCheckoutNativeBoundary as boundary } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
@@ -67,6 +72,8 @@ const memberIdentity = { ...deriveAgentIsolationMemberIdentity({ homeServerIdent
 // A person calls with their own device's sign-in, never the one the computer holds.
 const token = (accountId: string, device = 'phone') => `e30.${Buffer.from(JSON.stringify({ sub: accountId, device })).toString('base64url')}.signature`;
 
+const fileSessionId = 'plain-folder-session';
+
 const agentCaller = { kind: 'session', sessionId: 'database-agent-session', starterDepth: 0, turnDepth: 0 } as const;
 
 /** A database address that only counts who connects; nothing behind it answers. */
@@ -91,15 +98,31 @@ async function writeCheckout(root: string, databaseName: string, port: number) {
 const sharedConnection = { kind: 'connection', ownerAccountId: ownerId, connectionId: 'teammate-database' } as const;
 
 async function openHarness(input: Readonly<{ directory: string; requester: 'owner' | 'guest'; rootPath: string;
-    separateUsers: boolean | 'unread'; agent?: true; sharedConnectionGrant?: 'view' | 'edit' }>) {
+    separateUsers: boolean | 'unread'; agent?: true; sharedConnectionGrant?: 'view' | 'edit';
+    sessionAccess?: () => boolean; recordedMachineId?: string | null; replacedMachine?: boolean }>) {
     const accountId = input.requester === 'owner' ? ownerId : guestId;
     const custodianAccountId = input.sharedConnectionGrant ? accountId : ownerId;
     const workspace = { serverId, machineId, workspaceId: `${accountId}-ref`, rootPath: input.rootPath };
     const rows = [createPlainProjectAccountRefRow({ id: workspace.workspaceId, serverId, machineId, rootPath: input.rootPath,
         createdAtMs: 1, projectKey: 'project' })];
-    vi.spyOn(axios, 'get').mockImplementation(async url => String(url).includes('/encryption/currentness')
-        ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) }
-        : { status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        if (String(url).includes('/encryption/currentness')) {
+            return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+        }
+        if (new URL(url).pathname === '/v1/machines') {
+            return { status: 200, data: [{ id: machineId }, { id: 'other-machine',
+                ...(input.replacedMachine ? { replacedByMachineId: machineId } : {}) }] };
+        }
+        if (new URL(url).pathname === `/v2/sessions/${fileSessionId}`) {
+            expect(config?.headers?.Authorization).toBe(`Bearer ${token(accountId)}`);
+            return input.sessionAccess?.()
+                ? { status: 200, data: { session: { ...createSessionNotificationContextFixture(fileSessionId), encryptionMode: 'plain',
+                    metadata: JSON.stringify({ machineId: input.recordedMachineId === null ? undefined : input.recordedMachineId ?? machineId,
+                        host: 'devbox', homeDir: '/home/dev', path: input.rootPath }) } } }
+                : { status: 404, data: { error: 'Session not found' } };
+        }
+        return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    });
     const emptyIntent = { availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
         release: null, uiArtifacts: [], packageAssets: [] };
     const availability = PluginAvailabilityActionHttpPathsV1;
@@ -132,27 +155,48 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
         ? { enabled: true, memberProvisioning: 'linuxUsersV1' as const, status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [] }
         : { enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] };
     const agentIsolation = { read: () => snapshot };
-    const resolveRequesterWorkspaceReader = createRequesterWorkspaceReaderResolver({
-        admission: createFilesystemEffectAdmission({ readAgentIsolation: agentIsolation.read, resolveHomeServerIdentityId: async () => serverId,
-            resolveHostIdentity: async () => ({ custodianAccountId, machineId, installationId }) }),
-        readAgentIsolation: () => agentIsolation, readServer: () => ({ serverId, serverHttpBaseUrl: origin }),
-        nativeOperationRuntime: { prepareNativeOperation: operation => prepareRequesterNativeOperation(operation, {
+    const effectAdmission = createFilesystemEffectAdmission({ readAgentIsolation: agentIsolation.read, resolveHomeServerIdentityId: async () => serverId,
+        resolveHostIdentity: async () => ({ custodianAccountId, machineId, installationId }) });
+    const prepareNativeOperation: import('@/api/apiMachine').ApiMachineClient['prepareNativeOperation'] =
+        operation => prepareRequesterNativeOperation(operation, {
             homeServerIdentityId: serverId, machineId, installationId,
             machine: { read: agentIsolation.read, managedHappierBinaryPath: '/opt/happier/cli/current/happier',
                 readMember: async () => ({ identity: memberIdentity, daemonObservation: { daemonIdentity: 'nonRoot',
                     daemonUid: 2400, daemonUsername: 'daemon', daemonPrimaryGroup: 'daemon' } }) },
-        }) },
+        });
+    const resolveRequesterWorkspaceReader = createRequesterWorkspaceReaderResolver({
+        admission: effectAdmission,
+        readAgentIsolation: () => agentIsolation, readServer: () => ({ serverId, serverHttpBaseUrl: origin }),
+        nativeOperationRuntime: { prepareNativeOperation },
     });
     boundary.mounts = [{ path: memberIdentity.workspaceRoot, backing: join(input.directory, 'member'), uid: 2401, gid: 2400, mode: 0o40710 }];
-    boundary.launch = async (frames, output) => {
-        await readAgentLaunchFrame(frames);
-        await runWorkspaceEffectWorker([], { input: frames, output, signal: new AbortController().signal,
+    boundary.launch = async (frames, output, signal) => {
+        const launch = await readAgentLaunchFrame(frames);
+        if (launch.args.includes('filesystem-effect')) return runFilesystemEffectInternal(frames, output, signal);
+        await runWorkspaceEffectWorker([], { input: frames, output, signal,
             currentDirectory: () => memberIdentity.workspaceRoot });
     };
     const credentials = { token: token(custodianAccountId, 'computer'), encryption: null };
     if (input.sharedConnectionGrant) vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const runtime = await runWithServerHttpBaseUrl(origin, () => createAdmittedPluginRuntimeFixture({ runtimeOptions: {
         pluginIds: ['happier.database'], resolveCurrentMachineId: () => machineId, resolveRequesterWorkspaceReader,
+        resolveRequesterSessionFile: request => {
+            const target = request.read.input.target;
+            const placement = { serverId, machineId, accountId: request.requesterAccountId, installationId };
+            const configuration = { workingDirectory: input.rootPath, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY,
+                requesterAccountId: request.requesterAccountId, machineId };
+            return resolveLocalSessionSqliteFile(request, {
+                effectAdmission, placement, ...configuration, getAdditionalAllowedReadDirs: () => [],
+                openNative: native => prepareNativeFilesystemEffect({ prepareNativeOperation, configuration,
+                    identity: native.identity, releaseRequester: native.requester.dispose,
+                    signal: request.signal, operationKey: '' }),
+                readWorkspace: () => target.kind !== 'session_file' ? Promise.resolve(null) : readOwnSessionMachineWorkspace({
+                    credentials: { token: token(request.requesterAccountId), encryption: null }, serverHttpBaseUrl: origin,
+                    sessionId: target.sessionId, machineId, currentMachineHomeDir: '/home/dev', currentMachineHost: 'devbox',
+                    signal: request.signal, useRetainedFolder: true,
+                }),
+            });
+        },
         ...(input.sharedConnectionGrant ? {
             externalActionHomeBinding: { serverId, serverIdentityId: serverId },
             readDaemonRequesterWorkAttribution: () => ({ serverId, accountId: custodianAccountId, machineId, installationId }),
@@ -164,6 +208,8 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
         } : { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } }),
     } }));
     onTestFinished(() => runtime.dispose());
+    const activation = runtime.registry.targetActivationFacts.find(fact => fact.pluginId === 'happier.database');
+    expect(activation?.status, JSON.stringify(activation?.diagnostics)).toBe('active');
     const scope = { kind: 'worktree', accountId, installationId, projectKey: 'project', workspace };
     const invoke = async (qualifiedId: string, body: JsonValue) => {
         const { pluginId, localId } = parseQualifiedPluginActionId(qualifiedId)!;
@@ -204,6 +250,9 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
         dotenvRows: () => readRows(dotenv, 'public'),
         describeFile: () => invoke(DATABASE_DESCRIBE_ACTION_ID_V1, { operation: 'describe', target: target(file) }),
         fileRows: () => readRows(file, 'main'),
+        sessionRows: () => invoke(DATABASE_ROWS_READ_ACTION_ID_V1, { operation: 'rows.read',
+            target: { kind: 'session_file', sessionId: fileSessionId, path: join(input.rootPath, 'selected.sqlite') },
+            relation: { schema: 'main', name: 'orders' }, columns: ['label'], order: [], page: { rows: 10 } }),
         readSharedAccess: () => invoke(DATABASE_ACCESS_READ_ACTION_ID_V1, { target: sharedConnection }),
         writeShared: () => invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
             operation: 'statement.run', target: sharedConnection, mode: 'write', executionMode: 'transaction',
@@ -212,6 +261,96 @@ async function openHarness(input: Readonly<{ directory: string; requester: 'owne
     };
 }
 const text = (value: unknown) => JSON.stringify(value);
+
+it.each(['owner', 'guest'] as const)('reads the plain Session WAL as the %s, then refuses the next read after Files access ends', async requester => {
+    await withTempDir('database-session-', async directory => {
+        const path = join(directory, 'selected.sqlite');
+        const writer = openSqliteDatabaseSync(path);
+        try {
+            writer.exec(`PRAGMA journal_mode=WAL;
+                PRAGMA wal_autocheckpoint=0;
+                CREATE TABLE orders(label TEXT);
+                INSERT INTO orders VALUES ('checkpointed-row');
+                PRAGMA wal_checkpoint(TRUNCATE);
+                INSERT INTO orders VALUES ('committed-in-wal-row');`);
+            let allowed = true;
+            const person = await openHarness({ directory, rootPath: directory, requester, separateUsers: false,
+                sessionAccess: () => allowed });
+            const answer = await person.sessionRows();
+            expect(answer, text(answer)).toMatchObject({ status: 'executed' });
+            expect(text(answer)).toContain('checkpointed-row');
+            expect(text(answer)).toContain('committed-in-wal-row');
+
+            allowed = false;
+            const revoked = await person.sessionRows();
+            expect(revoked, text(revoked)).toMatchObject({ status: 'failed', code: 'workspace_target_unavailable' });
+        } finally { writer.close(); }
+    });
+});
+
+it('refuses the plain Session SQLite for a guest without Files access', async () => {
+    await withTempDir('database-session-refused-', async directory => {
+        const guest = await openHarness({ directory, rootPath: directory, requester: 'guest', separateUsers: false,
+            sessionAccess: () => false });
+        const answer = await guest.sessionRows();
+        expect(answer, text(answer)).toMatchObject({ status: 'failed', code: 'workspace_target_unavailable' });
+    });
+});
+
+it.each([
+    { recordedMachineId: 'other-machine', replacedMachine: false, expected: { status: 'failed', code: 'workspace_target_unavailable' } },
+    { recordedMachineId: 'other-machine', replacedMachine: true, expected: { status: 'executed' } },
+    { recordedMachineId: null, replacedMachine: false, expected: { status: 'executed' } },
+] as const)('uses the Files Machine binding for plain Session SQLite ($recordedMachineId, replacement $replacedMachine)', async test => {
+    await withTempDir('database-session-machine-', async directory => {
+        const writer = openSqliteDatabaseSync(join(directory, 'selected.sqlite'));
+        writer.exec('CREATE TABLE orders(label TEXT);');
+        writer.close();
+        const owner = await openHarness({ directory, rootPath: directory, requester: 'owner', separateUsers: false,
+            sessionAccess: () => true, recordedMachineId: test.recordedMachineId, replacedMachine: test.replacedMachine });
+        const answer = await owner.sessionRows();
+        expect(answer, text(answer)).toMatchObject(test.expected);
+    });
+});
+
+it.skipIf(process.platform !== 'linux')('reads plain Session SQLite in the separated guest Files process', async () => {
+    await withTempDir('database-session-member-', async directory => {
+        const root = join(directory, 'member');
+        await mkdir(root);
+        boundary.privateRoot = root;
+        const writer = openSqliteDatabaseSync(join(root, 'selected.sqlite'));
+        try {
+            writer.exec(`PRAGMA journal_mode=WAL;
+                PRAGMA wal_autocheckpoint=0;
+                CREATE TABLE orders(label TEXT);
+                INSERT INTO orders VALUES ('member-checkpointed-row');
+                PRAGMA wal_checkpoint(TRUNCATE);
+                INSERT INTO orders VALUES ('member-wal-row');`);
+            const guest = await openHarness({ directory, rootPath: root, requester: 'guest', separateUsers: true,
+                sessionAccess: () => true });
+            const answer = await guest.sessionRows();
+            expect(answer, text(answer)).toMatchObject({ status: 'executed' });
+            expect(text(answer)).toContain('member-checkpointed-row');
+            expect(text(answer)).toContain('member-wal-row');
+            expect(boundary.phases).toContain('native_worker_ended');
+        } finally { writer.close(); }
+    });
+});
+
+it('carries the Files owner’s missing-file result when a plain Session file disappears', async () => {
+    await withTempDir('database-session-deleted-', async directory => {
+        const path = join(directory, 'selected.sqlite');
+        openSqliteDatabaseSync(path).close();
+        const owner = await openHarness({ directory, rootPath: directory, requester: 'owner', separateUsers: false,
+            sessionAccess: () => true });
+        await unlink(path);
+        const answer = await owner.sessionRows();
+        expect(answer, text(answer)).toMatchObject({
+            status: 'failed', code: 'ENOENT', message: expect.stringContaining('no such file or directory'),
+            data: { code: 'ENOENT', message: expect.stringContaining(path) },
+        });
+    });
+});
 
 it.each([
     ['view', { status: 'failed', code: 'database_not_an_editor', actionHandlerInvocation: 'notStarted' }],

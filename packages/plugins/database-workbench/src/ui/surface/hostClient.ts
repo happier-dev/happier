@@ -236,6 +236,7 @@ export function createHostWorkbenchClient(
   }
   async function waitForConnectionDemand(target: DatabaseTargetV1, signal?: AbortSignal) {
     signal?.throwIfAborted();
+    if (target.kind === 'session_file') return;
     const held = demand(target);
     const snapshot = await (signal ? new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => {
       const onAbort = () => reject(signal.reason);

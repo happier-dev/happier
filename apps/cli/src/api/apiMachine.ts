@@ -3538,6 +3538,46 @@ export class ApiMachineClient {
                 signal: transferSignal, retainCleanup: transferCleanup }) });
     }
 
+    /** Read a Session file in the existing Files process for this requester. */
+    readonly resolveRequesterSessionFile: import('@/rpc/handlers/fileSystem/readFileExecution').ResolveRequesterSessionFile =
+        async input => {
+            const { read, context, requesterAccountId, signal } = input;
+            const target = read.input.target;
+            const installationId = this.machineRpcAdmissionBoundary.resolveInstallationId();
+            if (!installationId || target.kind !== 'session_file') {
+                const { workspaceTargetUnavailable } = await import('@/workspaces/source/workspaceSource');
+                throw workspaceTargetUnavailable();
+            }
+            const { resolveLocalSessionSqliteFile } = await import('@/rpc/handlers/fileSystem/readFileExecution');
+            return resolveLocalSessionSqliteFile(input, {
+                effectAdmission: this.filesystemEffectAdmission,
+                placement: { accountId: requesterAccountId, serverId: this.machineRuntimeServerId, machineId: this.machine.id, installationId },
+                workingDirectory: this.machineRpcWorkingDirectory, accessPolicy: this.filesystemAccessPolicy,
+                getAdditionalAllowedReadDirs: () => this.additionalAllowedReadDirs,
+                openNative: placement => this.openNativeFilesystemChannel({ releaseRequester: placement.requester.dispose, identity: placement.identity,
+                    operationKey: context.operationAcceptance?.operationId ?? context.actionRequestId ?? '', signal,
+                    ingress: { ...context, signal, callerAuthority: context.authority,
+                        callerInputAuthorization: context.externalActionExecutionAuthorization },
+                }),
+                readWorkspace: async () => {
+                    const { readOwnSessionMachineWorkspace } = await import('@/session/machineControlLocality');
+                    const readWorkspace = (runtime: { credentials: StoredCredentials; serverHttpBaseUrl: string }) =>
+                        readOwnSessionMachineWorkspace({
+                            credentials: runtime.credentials, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+                            sessionId: target.sessionId, machineId: this.machine.id, signal, useRetainedFolder: true,
+                            currentMachineHost: this.machine.metadata?.host ?? '', currentMachineHomeDir: this.machine.metadata?.homeDir ?? '',
+                        });
+                    const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+                    if (requester) return requester.authorization.binding.accountId === requesterAccountId ? readWorkspace(requester) : null;
+                    const installed = await this.resolveInstalledAccountRuntime(signal, requesterAccountId);
+                    if (installed) return readWorkspace(installed);
+                    return await this.lifecycleDependencies.withSessionAccountContext?.(target.sessionId,
+                        retained => retained?.bootstrap.attribution.accountId === requesterAccountId
+                            ? readWorkspace(retained.bootstrap) : Promise.resolve(null), undefined, signal) ?? null;
+                },
+            });
+        };
+
     readonly resolveRequesterWorkspaceReader = createRequesterWorkspaceReaderResolver({
         admission: this.filesystemEffectAdmission,
         readAgentIsolation: () => this.lifecycleDependencies.agentIsolation,

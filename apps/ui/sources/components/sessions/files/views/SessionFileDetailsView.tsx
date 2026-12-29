@@ -60,6 +60,7 @@ export function SessionFileDetailsView(props: SessionFileDetailsViewProps) {
             scopeId={props.scopeId}
             scope={scope}
             targetKind="session"
+            requiresManagedTarget={scope.requiresManagedTarget}
             filePath={props.filePath}
             initialView={props.initialView}
             initialChanges={props.initialChanges}

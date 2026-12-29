@@ -4,6 +4,7 @@ import * as React from 'react';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Platform, View } from 'react-native';
 import { decodeSessionFilePathParam } from '@/scm/utils/filePathParam';
+import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { parseSessionFileDeepLinkAnchor, readWorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 import { SessionFileDetailsView } from '@/components/sessions/files/views/SessionFileDetailsView';
@@ -58,7 +59,8 @@ export function FileScreen() {
     const scopeId = useDestinationPaneScopeId(createSessionPaneScopeId(sessionId, routeScope.serverId));
     const { openDetailsTab } = useAppPaneScope(scopeId, NO_PANE_SUBSCRIPTION);
 
-    const shouldUseDetailsScreen = Platform.OS !== 'web';
+    const isNative = Platform.OS !== 'web';
+    const shouldUseDetailsScreen = isNative || resolveFileViewerKind({ path: filePath }).mimeType === 'application/vnd.sqlite3';
     const hasRedirectedToDetailsRef = React.useRef(false);
 
     React.useEffect(() => {
@@ -73,19 +75,19 @@ export function FileScreen() {
 
     React.useEffect(() => {
         if (!shouldRedirect) return;
-        if (shouldUseDetailsScreen) {
+        if (isNative) {
             openDetailsTab(createWorkspaceFileDetailsTab(filePath, deepLinkAnchor?.anchor, deepLinkAnchor?.source, initialView), { intent: 'preview' });
         }
         router.redirect({
             pathname: '/session/[id]',
             params: routeScope.withParams({
                 id: sessionId,
-                ...(!shouldUseDetailsScreen ? serializeSessionPaneUrlState({
+                ...(!isNative ? serializeSessionPaneUrlState({
                     details: { kind: 'file', path: filePath, anchor: deepLinkAnchor?.anchor, anchorSource: deepLinkAnchor?.source, ...initialView },
                 }) : {}),
             }),
         });
-    }, [deepLinkAnchor, filePath, initialView, openDetailsTab, routeScope, router, sessionId, shouldRedirect, shouldUseDetailsScreen]);
+    }, [deepLinkAnchor, filePath, initialView, openDetailsTab, routeScope, router, sessionId, shouldRedirect, isNative]);
 
     React.useEffect(() => {
         if (!shouldUseDetailsScreen) return;
@@ -104,7 +106,9 @@ export function FileScreen() {
             pathname: '/session/[id]/details',
             params: routeScope.withParams({
                 id: sessionId,
-                ...serializeSessionPaneUrlState({ details: { kind: 'file', path: filePath, ...initialView } }),
+                ...serializeSessionPaneUrlState({
+                    details: { kind: 'file', path: filePath, anchor: deepLinkAnchor?.anchor, anchorSource: deepLinkAnchor?.source, ...initialView },
+                }),
             }),
         } as any);
     }, [deepLinkAnchor, filePath, initialView, isUnsafeFilePath, openDetailsTab, routeScope, router, sessionHydrated, sessionId, shouldRedirect, shouldUseDetailsScreen]);

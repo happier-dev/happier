@@ -14,7 +14,7 @@ import {
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
-import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { normalizeWorkspaceRootPathV1, resolveWorkspaceSubpathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import type {
     PluginUiHostApiRequestEnvelopeV1,
@@ -104,21 +104,27 @@ export function readMountedWorkspaceFileViewerLaunch(input: Parameters<typeof re
     return Object.freeze({ workspaceFile: Object.freeze({ workspaceId, machineId, path: selected.path }) });
 }
 
-/** Project the exact staged Worktree file to the incumbent Database Workbench mount. */
+/** Give the Workbench the file selected by the mounted Files view. */
 export function readMountedDatabaseWorkbenchOpenableTarget(input: Readonly<{
     pluginId: string;
     target?: PluginUiHostApiSurfaceTargetV1;
     account?: ServerAccountScope;
     file?: PluginSurfaceOpenableWorkspaceFile;
-}>): DatabaseWorktreeTargetV1 | undefined {
-    if (input.pluginId !== DATABASE_PLUGIN_ID_V1) return undefined;
+    requiresManagedTarget?: true;
+}>): Extract<DatabaseTargetV1, { kind: 'worktree' | 'session_file' }> | undefined {
+    if (input.pluginId !== DATABASE_PLUGIN_ID_V1 || input.requiresManagedTarget) return undefined;
     const selected = readMountedWorkspaceFileCheckout({ ...input, allowNestedRoot: true });
-    if (!selected?.installationId) return undefined;
-    return {
+    if (selected?.installationId) return {
         kind: 'worktree', accountId: selected.accountId, projectKey: selected.project.projectKey,
         installationId: selected.installationId, workspace: selected.workspace,
         source: { kind: 'sqlite_file', path: selected.path, readOnly: true },
     };
+    const { target, account, file } = input;
+    if (target?.kind !== 'session' || target.project || !account || !file || file.target.kind === 'managed'
+        || (file.target.serverId && !areServerProfileIdentifiersEquivalent(account.serverId, file.target.serverId))) return undefined;
+    const path = resolveMachineAbsolutePath({ rootPath: file.target.rootPath, requestPath: file.path, pathKind: 'workspace_entry' });
+    if (!resolveWorkspaceSubpathV1(file.target.rootPath, path).ok) return undefined;
+    return { kind: 'session_file', sessionId: target.sessionId, path };
 }
 
 const CANCELLED = Symbol('openable-content-cancelled');

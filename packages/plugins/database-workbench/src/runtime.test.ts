@@ -217,6 +217,32 @@ describe('semantic database Action runtime', () => {
         }
     });
 
+    it('returns Session file size without offering a Database finding observation', async () => {
+        const native = await createNativeFindingFixture();
+        const sessionFile = { kind: 'session_file', sessionId: 'plain-session', path: '/folder/selected.sqlite' } as const;
+        const unavailable = async (): Promise<never> => { throw new Error('Unexpected Action service operation'); };
+        const actions: ActionsService = {
+            execute: vi.fn(unavailable), observe: unavailable, observeAdmittedTargetedOperation: unavailable,
+            executeAdmittedTargetedOperation: unavailable, executeWithExecutionOrigin: unavailable,
+            executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+        };
+        const runtime = createDatabaseRuntime({ admit: unavailable, async resolve() {
+            const resolved = await native.resolve();
+            return { ...resolved, descriptor: { ...resolved.descriptor, target: sessionFile } };
+        } });
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines, actions,
+            logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} } } });
+        try {
+            const result = await kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1), {
+                operation: 'stats.read', target: sessionFile, request: { kind: 'stats.read', group: 'size', selection: {} },
+            }, { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
+                agentCaller: false, authority: 'present_user' });
+            expect(result).toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'available', group: 'size' } });
+            expect(actions.execute).not.toHaveBeenCalled();
+        } finally { await kit.dispose(); await native.dispose(); }
+    });
+
     it('settles finding delivery within the Action lifetime and preserves stats when delivery fails', async () => {
         const native = await createNativeFindingFixture();
         const entered = createDeferred<void>();

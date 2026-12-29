@@ -208,6 +208,7 @@ export type WorkspaceFileOpenableContentViewerHost = Readonly<{
 export type WorkspaceFileDetailsViewProps = Readonly<{
     scopeId: string;
     scope: WorkspaceScopeBase | null;
+    requiresManagedTarget?: true;
     filePath: string;
     initialView?: WorkspaceFileLinkView;
     /** The comparison the rendered tab was opened on (its link or opener). */
@@ -920,9 +921,10 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         const canMount = resolution.resolved && readMountedDatabaseWorkbenchOpenableTarget({
             pluginId: DATABASE_PLUGIN_ID_V1, target: resolution.target, account: editorAccountScope ?? undefined,
             file: { target: workspaceFileSystemTargetFromScope(scope), path: filePath },
+            requiresManagedTarget: props.requiresManagedTarget,
         });
         return canMount ? projectedViewers : projectedViewers.filter(candidate => candidate !== databaseViewer);
-    }, [databaseViewer, editorAccountScope, filePath, projectedViewers, scope, viewerInstallationId, viewerKind, viewerProject, viewerSessionId]);
+    }, [databaseViewer, editorAccountScope, filePath, projectedViewers, props.requiresManagedTarget, scope, viewerInstallationId, viewerKind, viewerProject, viewerSessionId]);
     const [unavailablePathViewer, setUnavailablePathViewer] = React.useState<string | null>(null);
     const onPathViewerUnavailable = React.useCallback(() => setUnavailablePathViewer(filePath), [filePath]);
     const requestedView = props.initialView?.view;

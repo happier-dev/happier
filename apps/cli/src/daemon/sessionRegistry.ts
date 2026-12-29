@@ -401,7 +401,7 @@ export async function readScopedSessionRequester(sessionId: string): Promise<Sto
  * With no matching placement, undefined means no live marker; null means a live marker belongs to another requester.
  */
 export async function readRequesterSessionPlacement(sessionId: string, accountId: string, memberRequester?: RequesterWorkAttributionV1):
-  Promise<Readonly<{ requiresManagedTarget: boolean; running: boolean; ownSessionRunsAsMember?: true }> | null | undefined> {
+  Promise<Readonly<{ requiresManagedTarget: boolean; running: boolean; directory?: string; ownSessionRunsAsMember?: true }> | null | undefined> {
   const marker = await readLatestSessionMarker(sessionId);
   const stopped = marker ? null : await readStoppedScopedSessionFile(stoppedSessionRecordPath(sessionId));
   const record = marker ?? stopped;
@@ -411,6 +411,7 @@ export async function readRequesterSessionPlacement(sessionId: string, accountId
   const ownSessionRunsAsMember = !requiresManagedTarget && memberRequester
     && matchesSessionMemberPlacement(marker ? projectSessionMemberPlacement(marker) : stopped?.memberPlacement, memberRequester);
   return { requiresManagedTarget, running: marker !== undefined && !marker.hostedCommandEnded,
+    ...(record.respawn?.directory ? { directory: record.respawn.directory } : {}),
     ...(ownSessionRunsAsMember ? { ownSessionRunsAsMember: true } : {}) };
 }
 

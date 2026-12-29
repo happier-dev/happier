@@ -211,7 +211,7 @@ import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createSessionListActionDeps } from './sessionListActionDependency';
 import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { VOICE_CONVERSATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
-import { requiresManagedSessionWorkspace } from '@/session/machineControlLocality';
+import { requiresManagedSessionWorkspace } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { createCliBoundSessionMetadataReader, readCliActionBoundSessionId, resolveCliActionCallerSession } from './resolveCliActionCallerSession';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
 import { acknowledgeSessionCrewUpdateV1, hasSessionCrewUpdateSourceV1, readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';

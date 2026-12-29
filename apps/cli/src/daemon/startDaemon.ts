@@ -2356,6 +2356,10 @@ export async function startDaemon(
       },
       resolveRequesterWorkspaceReader: async input => await apiMachineForSessions?.resolveRequesterWorkspaceReader(input)
         ?? { kind: 'unavailable' },
+      async resolveRequesterSessionFile(input) {
+        if (!apiMachineForSessions) throw (await import('@/workspaces/source/workspaceSource')).workspaceTargetUnavailable();
+        return await apiMachineForSessions.resolveRequesterSessionFile(input);
+      },
       worktreeReadTransfers: {
         read: (context, input) => {
           if (!apiMachineForSessions) throw new PluginError({ code: 'source_unavailable' });

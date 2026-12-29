@@ -621,6 +621,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         openWorktreeCheckout?: OpenWorktreeCheckout;
         /** Decides under which system user this Machine opens files an admitted requester names. */
         resolveRequesterWorkspaceReader?: ResolveRequesterWorkspaceReader;
+        resolveRequesterSessionFile?: import('@/rpc/handlers/fileSystem/readFileExecution').ResolveRequesterSessionFile;
         worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
         /** Fresh server/machine identity; never a retained feature snapshot. */
         resolveCurrentMachineExecutionOriginContext?: (
@@ -5737,8 +5738,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             : undefined;
                     }
                     : undefined;
+            const resolveRequesterSessionFile = params?.resolveRequesterSessionFile;
+            const requesterAccountId = seed.admittedRequesterAccountId;
             return invocationServiceOwners.createServices({ ...seed, worktreeEnvironment,
-                databaseEngines: { ...databaseEngines, mayUseComputerFiles: async () => (await readRequesterReader()).kind === 'daemon' },
+                databaseEngines: { ...databaseEngines, mayUseComputerFiles: async () => (await readRequesterReader()).kind === 'daemon',
+                    ...(approval && requesterAccountId && resolveRequesterSessionFile ? {
+                        readSessionFile: read => resolveRequesterSessionFile({
+                            read, context: { ...approval, externalActionExecutionAuthorization: authorization },
+                            requesterAccountId, signal: seed.signal,
+                        }),
+                    } : {}) },
                 readCheckpointedSourceAutomation,
                 requesterAccount: seed.requesterAccount ?? accountExecution?.savedSecretOperationContext,
                 growthPlacementAccount: carriedGrowthAccount ?? accountGrowthPlacement ?? installedGrowthAccount,

@@ -1507,12 +1507,14 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); width.mockRestore(); }
   });
 
-  it.each(['unavailable', 'stopped'] as const)('keeps the rail mounted and navigable beside a %s database’s state (lab dbFind/offline, D2)', async state => {
+  it.each(['unavailable', 'stopped', 'session-file'] as const)('keeps the rail mounted and navigable beside a %s database’s state (lab dbFind/offline, D2)', async state => {
     const stopped = state === 'stopped';
     const target = stopped
       ? { ...scope, source: { kind: 'service', serviceId: 'project-service:billing', variable: 'DATABASE_URL' } } as const
-      : descriptor.target;
-    const display = { engine: 'postgres', label: 'billing_dev', origin: 'web' };
+      : state === 'session-file'
+        ? { kind: 'session_file', sessionId: 'sqlite-session', path: '/folder/selected.sqlite' } as const
+        : descriptor.target;
+    const display = state === 'session-file' ? undefined : { engine: 'postgres', label: 'billing_dev', origin: 'web' };
     const watchResource = vi.fn(async (): Promise<{ digest: string }> => {
       throw stopped
         ? new PluginError({ code: 'database_service_stopped', message: 'The dev server that provides this database is stopped.' })
@@ -1538,7 +1540,10 @@ describe('Database workbench surfaces', () => {
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connectionResourceHandlers(), watchResource, replacePageLocation },
+      handlers: { ...connectionResourceHandlers(), watchResource, replacePageLocation,
+        ...(state === 'session-file' ? { async executeAction() {
+          throw new PluginError({ code: 'ENOENT', message: 'File no longer exists.' });
+        } } : {}) },
     });
     const recovery = stopped ? 'Start' : 'Try again';
     const railRows = () => [...document.querySelectorAll<HTMLElement>('[role="button"]')]
@@ -1546,7 +1551,7 @@ describe('Database workbench surfaces', () => {
     try {
       await fixture.findByRole('button', { name: recovery });
       // The rail names the database it is beside and keeps its places, with one Tab stop for its rows.
-      expect(document.body.textContent).toContain('billing_devpostgres · web');
+      expect(document.body.textContent).toContain(state === 'session-file' ? 'selected.sqlite' : 'billing_devpostgres · web');
       expect(railRows().map(row => row.textContent)).toEqual(['Overview', 'Console', 'Insights']);
       expect(railRows().filter(row => row.tabIndex === 0)).toHaveLength(1);
       const reads = watchResource.mock.calls.length;

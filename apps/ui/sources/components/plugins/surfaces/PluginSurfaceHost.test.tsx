@@ -20008,6 +20008,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
         { kind: 'project', attached: true, rootPath: '/project/data' },
         { kind: 'session', attached: false, rootPath: '/project/data' },
         { kind: 'session', attached: false, rootPath: '/plain' },
+        { kind: 'session', attached: false, rootPath: '/managed-preview' },
     ] as const)('bundled SQLite viewer in $kind File Details (attached: $attached, root: $rootPath)', async ({ kind, attached, rootPath }) => {
         const { plugin } = await import('@happier-dev/plugins-database-workbench/manifest');
         const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
@@ -20061,8 +20062,21 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const installationId = 'installation-a';
         const checkout = { id: 'database-checkout', serverId, machineId, rootPath: '/project', createdAtMs: 1 };
         const workspaceScope = { serverId, machineId, rootPath };
+        const { buildSessionCreationCorrespondence } =
+            await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const managed = rootPath === '/managed-preview';
+        const sessionCreationCorrespondenceV1 = managed ? buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'account', creationKey: 'managed-sqlite' },
+            recipe: {
+                execution: { machineId, directory: { kind: 'managed' } },
+                managedTargetPlacement: { managedId: 'managed-sqlite', workspaceRoot: rootPath },
+                organization: { folderId: null, tagIds: [] },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'fixture.agent', localId: 'coder' } },
+            },
+        }) : undefined;
         const session = createSessionFixture({ id: 'database-file-session', serverId, ownerAccountId: accountId,
-            metadata: { machineId, path: rootPath, ...(attached ? { workspaceId: checkout.id } : {}), host: 'devbox' } });
+            metadata: { machineId, path: rootPath, ...(attached ? { workspaceId: checkout.id } : {}), host: 'devbox',
+                ...(sessionCreationCorrespondenceV1 ? { sessionCreationCorrespondenceV1 } : {}) } });
         const machine = createHydratedPlainMachineFixture({ id: machineId, accountId, machine: { activeAt: Date.now(), installationId } });
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
         storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session },
@@ -20071,7 +20085,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const { serializeOpenableContentPreferenceSelectorV1 } = await import('@happier-dev/protocol/plugins/openableContentViewerV1');
         const preferenceKey = serializeOpenableContentPreferenceSelectorV1({ kind: 'extension', value: '.sqlite' });
         const settings = storage.getState().settings;
-        const preferences = rootPath === '/plain' ? {
+        const preferences = rootPath === '/plain' || managed ? {
             v: 1, selections: { [preferenceKey]: { kind: 'plugin', pluginId: plugin.manifest.id, contributionLocalId: viewer.id } },
         } as const : settings.workspaceFileViewerPreferencesV1;
         await storage.getState().activateSettingsScope(accountLifetime.scope);
@@ -20085,7 +20099,13 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const fileTab = createWorkspaceFileDetailsTab('selected.sqlite', undefined, undefined, { rootPath });
         const scope = kind === 'session' ? { kind, sessionId: session.id, machineId, serverId } as const
             : { kind, workspaceRefId: checkout.id, machineId, serverId, rootPath, activeRootPath: rootPath } as const;
-        const replaceTab = vi.fn();
+        const { applyOpenDetailsTab, applyReplaceDetailsTab, createEmptyPaneDetailsState } =
+            await import('@/components/appShell/panes/details/workspace/detailsWorkspaceReducer');
+        const { migrateLegacyDetailsWorkspaceState, serializeDetailsWorkspaceState } =
+            await import('@/components/appShell/panes/details/workspace/migrateLegacyDetailsWorkspaceState');
+        const opened = applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab: fileTab, openAs: 'pinned' });
+        const replaceTab = vi.fn((tabKey: string, tab: typeof fileTab, options?: { restoreSourceOnRehydrate?: boolean }) =>
+            applyReplaceDetailsTab(opened, { tabKey, tab, restoreSourceOnRehydrate: options?.restoreSourceOnRehydrate }));
         const options = { machineId, serverId, pluginUiProjection, pluginUiInteractionEnabled: true,
             pluginUiProjectionPhase: 'current' as const, platform: 'web' as const };
         const paneRenderers = kind === 'session'
@@ -20094,10 +20114,13 @@ describe('installed Session widget through the mounted plugin controller', () =>
             : createWorkspaceDetailsSurfaceRenderers({ ...options, scopeId: checkout.id, workspaceRefId: checkout.id, workspaceCacheKey: checkout.id,
                 workspaceScope, rootPath: checkout.rootPath, activeRootPath: rootPath, presentation: 'panel',
                 projectContext: createPluginProjectContextFixture(checkout), pinDetailsTab() {}, openFileTab() {}, renderWorkspaceInfo: () => null });
-        function MountedFile() {
-            const [tab, setTab] = React.useState<import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTab>(fileTab);
+        function MountedFile({ initialTab = fileTab }: { initialTab?: typeof fileTab }) {
+            const [tab, setTab] = React.useState<import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTab>(initialTab);
             const details = { tab: { ...tab, isPinned: true, isPreview: false }, scope, region: 'details', active: true,
-                callbacks: { replaceTab: (_key: string, next: typeof tab) => { replaceTab(next); setTab(next); } },
+                callbacks: { replaceTab: (key: string, next: typeof tab, options?: { restoreSourceOnRehydrate?: boolean }) => {
+                    replaceTab(key, next, options);
+                    setTab(next);
+                } },
                 descriptor: { scope, region: 'details', status: 'available', surfaceId: 'database-file', resourceKey: 'database-file' },
             } as const;
             const detailsRenderer = paneRenderers.find(renderer => renderer.canRender(details));
@@ -20114,27 +20137,45 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const screen = await renderScreen(<AppPaneProvider><PluginDetailsDestinationLaunchScope accountLifetime={accountLifetime}>
             <MountedFile />
         </PluginDetailsDestinationLaunchScope></AppPaneProvider>);
+        let savedState: ReturnType<typeof serializeDetailsWorkspaceState> | undefined;
+        const expected = { kind: 'session_file', sessionId: session.id, path: `${rootPath}/selected.sqlite` };
         try {
-            if (!attached) {
+            if (managed) {
                 await vi.waitFor(() => {
-                    expect(replaceTab).not.toHaveBeenCalled();
-                    expect(screen.findByTestId('file-viewer-body-identity'), screen.getTextContent()).not.toBeNull();
+                    expect(didRender).not.toHaveBeenCalled();
+                    expect(screen.findByTestId('file-viewer-body-identity')).toBeTruthy();
                 });
-                expect(screen.findByTestId(`plugin-details-viewer-choice:openableContentViewer:${plugin.manifest.id}:${viewer.id}`)).toBeNull();
-                expect(screen.getTextContent()).not.toContain(`${plugin.manifest.id}/${viewer.id}`);
-                expect(storage.getState().settings.workspaceFileViewerPreferencesV1).toEqual(preferences);
-                return;
+            } else if (!attached) {
+                await vi.waitFor(() => expect(didRender).toHaveBeenCalledWith(expected));
+                if (rootPath === '/plain') {
+                    const state = replaceTab.mock.results.at(-1)?.value;
+                    if (!state) throw new Error('The SQLite viewer did not replace the File Details tab');
+                    savedState = serializeDetailsWorkspaceState(state);
+                }
+            } else {
+                await vi.waitFor(() => {
+                    const diagnostics = screen.findAll(node => typeof node.props.reasonCode === 'string').map(node => ({
+                        reasonCode: node.props.reasonCode, detail: node.props.diagnosticDetail,
+                    }));
+                    expect(didRender, JSON.stringify(diagnostics)).toHaveBeenCalledWith(expect.objectContaining({
+                        workspace: expect.objectContaining({ workspaceId: checkout.id, rootPath: checkout.rootPath }),
+                        source: { kind: 'sqlite_file', path: '/project/data/selected.sqlite', readOnly: true },
+                    }));
+                });
             }
-            await vi.waitFor(() => {
-                const diagnostics = screen.findAll(node => typeof node.props.reasonCode === 'string').map(node => ({
-                    reasonCode: node.props.reasonCode, detail: node.props.diagnosticDetail,
-                }));
-                expect(didRender, JSON.stringify(diagnostics)).toHaveBeenCalledWith(expect.objectContaining({
-                    workspace: expect.objectContaining({ workspaceId: checkout.id, rootPath: checkout.rootPath }),
-                    source: { kind: 'sqlite_file', path: '/project/data/selected.sqlite', readOnly: true },
-                }));
-            });
         } finally { await screen.unmount(); }
+        if (savedState) {
+            const restored = migrateLegacyDetailsWorkspaceState(savedState);
+            const savedTab = restored.tabsByKey[fileTab.key];
+            expect(savedTab?.resource).toEqual(fileTab.resource);
+            didRender.mockClear();
+            const reloaded = await renderScreen(<AppPaneProvider><PluginDetailsDestinationLaunchScope accountLifetime={accountLifetime}>
+                <MountedFile initialTab={savedTab} />
+            </PluginDetailsDestinationLaunchScope></AppPaneProvider>);
+            try {
+                await vi.waitFor(() => expect(didRender).toHaveBeenCalledWith(expected));
+            } finally { await reloaded.unmount(); }
+        }
     });
 
     it('shows the attached checkout database in Session Local services', async () => {

@@ -27,6 +27,7 @@ import {
 } from './savedQueries.js';
 import { listSavedCatalogue, verifySavedDatabaseQueryAction } from './savedCatalogue.js';
 import { createWorktreeDatabaseTargets, readSessionWorktreeScope } from './worktreeTargets.js';
+import { readSessionFileTarget } from './sessionFileTarget.js';
 import { createDatabaseConnectionResourceRuntime, DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseWorktreeAccessChange } from './resources.js';
 import { createDatabaseRuntime, type DatabaseOperationAdmission } from './runtime.js';
 import { createDatabaseInsightProducers } from './insights/findings.js';
@@ -82,6 +83,8 @@ function deploymentTargets(context: Pick<PluginInvocationContext['services'], 'd
 const admitDatabaseOperation: DatabaseOperationAdmission = async ({ input, context, access }) => {
     if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).admit(input, access);
     if (input.target.kind === 'worktree') return worktreeTargets.admit({ input, access, ...worktreeRequest(context) });
+    // These finite Session file reads require a fresh Files admission for each operation.
+    if (input.target.kind === 'session_file') throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
     // The host binds a held demand to its admitted Account and the producer binds its exact target.
     // Agents and Team grantees still need their own admission before using the connection.
     if (access === 'read' && input.subscriptionId && input.target.ownerAccountId === context.requesterAccount?.accountId
@@ -111,9 +114,10 @@ const runtime = createDatabaseRuntime({
         const scope = input.scope.kind === 'session' ? await readSessionWorktreeScope(context) : input.scope;
         return worktreeTargets.list({ input: { ...input, scope }, ...worktreeRequest(context), accountContext: context });
     },
-    resolve({ input, context, access }) {
+    async resolve({ input, context, access }) {
         if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).resolve(input, access);
         if (input.target.kind === 'worktree') return worktreeTargets.resolve({ input, access, ...worktreeRequest(context) });
+        if (input.target.kind === 'session_file') return { result: await readSessionFileTarget(input, access, context) };
         return resolveConnection(input.target, access, { ...connectionActionContext(context), secrets: context.services.secrets });
     },
     admit: admitDatabaseOperation,
@@ -233,6 +237,13 @@ export const plugin = definePlugin({
                 const admitted = await worktreeTargets.readAccess({ input: { operation: 'describe', target: input.target }, access: 'read', ...worktreeRequest(context) });
                 return { setBy: 'machine', ...admitted };
             }
+            if (input.target.kind === 'session_file') {
+                const result = await readSessionFileTarget({ operation: 'describe', target: input.target }, 'read', context);
+                if (!result.ok || result.operation !== 'describe' || !result.descriptor.access) {
+                    throw new PluginError({ code: result.ok ? 'database_target_unavailable' : result.code });
+                }
+                return { setBy: 'machine', agentAccess: 'none', access: result.descriptor.access };
+            }
             const admitted = await admitConnection(input.target, 'read', connectionActionContext(context));
             // One-time access belongs to the mounted connection demand with the admitted engine.
             if (!admitted.value) throw new PluginError({ code: 'database_target_unavailable' });
@@ -301,7 +312,8 @@ export const plugin = definePlugin({
                     if (context.input.target.kind === 'worktree') return worktreeTargets.resolve({ input: context.input, access: 'read',
                         identity: context, storage: context.daemonStorage, requester: resolveDatabaseRequesterKindV1(context),
                         databaseEngines: context.databaseEngines, worktreeEnvironment: context.worktreeEnvironment, signal: context.signal });
-                    if (!context.secrets) throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+                    if (context.input.target.kind === 'session_file' || !context.secrets)
+                        throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
                     return resolveConnection(context.input.target, context.access, { ...context, secrets: context.secrets },
                         context.input.oneTimeConnection, context.verify);
                 },

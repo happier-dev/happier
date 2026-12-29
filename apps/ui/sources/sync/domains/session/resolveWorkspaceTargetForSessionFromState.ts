@@ -1,3 +1,4 @@
+import { requiresManagedSessionWorkspace } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionServerLookupStateLike } from '@/sync/domains/session/listing/sessionListLookupState';
 import {
     resolveSessionListLookupSessionServerScopeFromState,
@@ -21,6 +22,7 @@ import type { StorageState } from '@/sync/store/types';
 export type WorkspaceTargetForSession = WorkspaceScopeBase & Readonly<{
     workspaceCacheKey: string;
     agentRootPath?: string;
+    requiresManagedTarget?: true;
 }>;
 
 export type WorkspaceTargetForSessionState = SessionMachineTargetState & SessionServerLookupStateLike;
@@ -67,6 +69,7 @@ export function resolveWorkspaceTargetForSessionFromState(
     const rootPath = normalizeWorkspaceRootPath(machineTarget.basePath) ?? String(machineTarget.basePath ?? '').trim();
     if (!machineId || !rootPath) return null;
 
+    const requiresManagedTarget = requiresManagedSessionWorkspace(readSessionTargetOwnerMetadataFromState(state, session));
     const fallbackServerId = String(exactServerId ?? options?.fallbackServerId ?? getActiveServerSnapshot().serverId ?? '').trim();
     if (exactServerId) {
         const workspaceCacheKey = tryBuildWorkspaceCacheKey({
@@ -80,6 +83,7 @@ export function resolveWorkspaceTargetForSessionFromState(
             machineId,
             rootPath,
             serverId: exactServerId,
+            ...(requiresManagedTarget ? { requiresManagedTarget: true } : {}),
             ...(machineTarget.agentBasePath ? { agentRootPath: machineTarget.agentBasePath } : {}),
         };
     }
@@ -104,6 +108,7 @@ export function resolveWorkspaceTargetForSessionFromState(
         machineId,
         rootPath,
         serverId,
+        ...(requiresManagedTarget ? { requiresManagedTarget: true } : {}),
         ...(machineTarget.agentBasePath ? { agentRootPath: machineTarget.agentBasePath } : {}),
     };
 }

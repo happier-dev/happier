@@ -88,7 +88,7 @@ function readFilesystemEffectPlacement(context: FilesystemEffectSessionContext |
 export type FilesystemEffectPlacement =
   | Readonly<{ kind: 'daemon' }>
   | Readonly<{ kind: 'native'; identity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>; requester: FilesystemEffectRequester }>
-  | Readonly<{ kind: 'unavailable' }>;
+  | Readonly<{ kind: 'unavailable'; failure: FilesystemEffectFailure }>;
 
 /** Host-private effect prerequisite; never a caller-selected path or OS user. */
 export type FilesystemEffectAdmission = Readonly<{
@@ -249,16 +249,17 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     resolveActionRequester: actionContext => resolveRequester({ actionContext }),
     resolveActionEffectPlacement: async (actionContext): Promise<FilesystemEffectPlacement> => {
       const requester = await resolveRequester({ actionContext });
-      let placement: FilesystemEffectPlacement = { kind: 'unavailable' };
+      let retained = false;
       try {
         const policy = await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy');
         const identity = requester.identity;
-        if (actionContext?.signal?.aborted) placement = { kind: 'unavailable' };
-        else if (runsOnDaemon(policy, identity)) placement = { kind: 'daemon' };
-        else if (identity.kind === 'isolated') placement = { kind: 'native', identity, requester };
-        return placement;
+        if (actionContext?.signal?.aborted) return { kind: 'unavailable', failure: refuse('admission_not_current') };
+        if (runsOnDaemon(policy, identity)) return { kind: 'daemon' };
+        if (identity.kind !== 'isolated') return { kind: 'unavailable', failure: refuse('requester_identity_unavailable') };
+        retained = true;
+        return { kind: 'native', identity, requester };
       } finally {
-        if (placement.kind !== 'native') await closeFilesystemEffectAfterResult(requester.dispose, actionContext?.actionRequestId);
+        if (!retained) await closeFilesystemEffectAfterResult(requester.dispose, actionContext?.actionRequestId);
       }
     },
     ...(params.executeNativeRpc ? { executeRpc: async (method: string, input: unknown, context: RpcHandlerContext | undefined,

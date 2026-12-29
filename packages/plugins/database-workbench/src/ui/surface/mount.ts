@@ -115,7 +115,7 @@ export function useLinkedWorkbench(
   const { hostApi } = context;
   const targetKey = workbenchTargetKey(target);
   const oneTimeTarget = isOneTimeConnectionTarget(target);
-  const machineBound = target.kind === 'worktree' || oneTimeTarget;
+  const machineBound = target.kind === 'worktree' || target.kind === 'session_file' || oneTimeTarget;
   const { pending, ready, revision } = usePluginHostReadiness(machineBound);
   const { revision: machineReturns } = usePluginHostReadiness();
   const sharedScope = usePluginUiEphemeralSharedScope();

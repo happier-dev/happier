@@ -7,8 +7,8 @@ const IN_PLACE_WORKSPACE_SCHEMA = z.object(ManagedWorkspaceAddressV2Schema.shape
 import { isSameMachineLocality } from '@happier-dev/protocol/machines/identity/machineLocality';
 import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
+import { readSessionCreationCorrespondence, requiresManagedSessionWorkspace } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readSessionFilesMachineId, resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 
 import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
 import axios from '@/api/client/credentialAxios';
@@ -46,6 +46,7 @@ export type MachineControlLocalityInput = Readonly<{
   sessionHomeDir?: unknown;
   currentMachineHost?: unknown;
   currentMachineHomeDir?: unknown;
+  requireFilesMachineBinding?: true;
   /**
    * Required: the replacement chain lives only on the server, so a caller that
    * could not supply it would silently lose the successor proof rather than
@@ -90,7 +91,7 @@ export async function resolveMachineControlLocalityProof(
   }
 
   const currentHomeDir = readString(input.currentMachineHomeDir);
-  if (isSameMachineLocality({
+  if ((!input.requireFilesMachineBinding || !sessionMachineId) && isSameMachineLocality({
     sessionHost: readString(input.sessionHost),
     sessionHomeDir: readString(input.sessionHomeDir),
     currentHost: readString(input.currentMachineHost),
@@ -129,19 +130,12 @@ export function resolveSessionMachineWorkspacePath(params: Readonly<{
   }).machinePath || null;
 }
 
-/** A placed Session can outlive the workspace holder that serves it. */
-export function requiresManagedSessionWorkspace(metadata: unknown): boolean {
-  const recipe = readSessionCreationCorrespondence(metadata)?.recipe;
-  return recipe !== undefined && (recipe.inPlaceWorkspace !== undefined || !recipe.managedPlacementEnded && (recipe.managedTargetPlacement !== undefined
-    || recipe.projectFilesOrigin?.targetWorkspace.kind === 'managed'
-    || recipe.managedCreationOrigin !== undefined && recipe.managedCreation !== undefined));
-}
-
 /** Exact owner metadata and locality read shared by installed and admitted Account custody. */
 export async function readOwnSessionMachineWorkspace(input: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl: string; sessionId: string; machineId: string;
   currentMachineHost: string; currentMachineHomeDir: string; candidatePath?: string; signal?: AbortSignal;
   memberRequester?: RequesterWorkAttributionV1;
+  useRetainedFolder?: true;
 }>): Promise<Readonly<{ rootPath: string; requestedPath?: string; ownSessionRunsAsMember?: true }> & RetainedSessionWorkspace | null> {
   const session = await fetchSessionById({ reason: 'session-control', token: input.credentials.token, serverUrl: input.serverHttpBaseUrl,
     sessionId: input.sessionId, signal: input.signal, accessProjectionVersion: 1 });
@@ -158,7 +152,8 @@ export async function readOwnSessionMachineWorkspace(input: Readonly<{
   if (!metadata) {
     // Another person's computer holds no key of an encrypted Account, so the Session's private facts stay closed
     // here. Home still says that the Session is theirs and runs on this Machine; their own device names the folder.
-    if (mode.mode !== 'e2ee' || input.credentials.encryption !== null || input.candidatePath === undefined) return null;
+    if (mode.mode !== 'e2ee' || input.credentials.encryption !== null
+      || input.candidatePath === undefined && !input.useRetainedFolder) return null;
     const here = await readSessionMachineAccessKeyBinding({ serverUrl: input.serverHttpBaseUrl, token: input.credentials.token,
       sessionId: input.sessionId, machineId: input.machineId, signal: input.signal });
     const accountId = readAccountIdFromToken(input.credentials.token);
@@ -169,12 +164,14 @@ export async function readOwnSessionMachineWorkspace(input: Readonly<{
     if (placement === undefined) {
       throw new PluginError({ code: 'session_not_running', retryable: false, message: 'This Session is not running on this Machine.' });
     }
-    return placement ? { rootPath: input.candidatePath, requestedPath: input.candidatePath,
+    const rootPath = input.useRetainedFolder ? placement?.directory : input.candidatePath;
+    return placement && rootPath ? { rootPath, ...(input.candidatePath !== undefined ? { requestedPath: input.candidatePath } : {}),
       ...(placement.requiresManagedTarget ? { requiresManagedTarget: true as const } : {}),
       ...(placement.ownSessionRunsAsMember ? { ownSessionRunsAsMember: true as const } : {}) } : null;
   }
   const locality = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => resolveMachineControlLocalityProof({
-    sessionMachineId: metadata.machineId, currentMachineId: input.machineId,
+    sessionMachineId: input.useRetainedFolder ? readSessionFilesMachineId(metadata) : metadata.machineId,
+    currentMachineId: input.machineId, requireFilesMachineBinding: input.useRetainedFolder,
     sessionHost: metadata.host, sessionHomeDir: metadata.homeDir,
     currentMachineHost: input.currentMachineHost, currentMachineHomeDir: input.currentMachineHomeDir,
     credentials: input.credentials,
