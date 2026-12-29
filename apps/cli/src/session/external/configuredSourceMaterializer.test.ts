@@ -633,6 +633,48 @@ describe('configured external-session source materializer', () => {
     }
   }, 60_000);
 
+  it('pages the final External Sessions rows within the byte budget without losing either source', async () => {
+    const basis = { accountSettingsRevision: 'multi-source-list' };
+    const composition = await createConfiguredPluginExternalSessionsAdapter({
+      basis,
+      readCurrentBasis: () => basis,
+      isCurrent: () => true,
+      resolveProviderOps: async (agentId) => ({
+        validateSource: ({ source }) => ({ ok: true, source }),
+        listCandidates: async () => ({
+          candidates: [{
+            remoteSessionId: `${agentId}-session`,
+            title: `${agentId} – ${'Weekly review '.repeat(12)}`,
+            updatedAtMs: agentId === 'codex' ? 2 : 1,
+          }],
+          nextCursor: null,
+        }),
+        pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: null, hasMore: false, truncated: false }),
+        readAfterTranscript: async () => ({ outcome: 'already_current' }),
+      } satisfies ExternalSessionProviderOps),
+      agents: [agent(), agent(readManifestAgentContribution(PI_PLUGIN_MANIFEST, 'pi'))],
+      account: {},
+    });
+    try {
+      const complete = await composition.authorService.list({ limit: 2 });
+      expect(complete.items.map(({ ref }) => ref.remoteSessionId)).toEqual(['codex-session', 'pi-session']);
+      expect(complete.nextCursor).toBeNull();
+
+      const maxBytes = Buffer.byteLength(JSON.stringify(complete)) - 1;
+      const first = await composition.authorService.list({ limit: 2, maxBytes });
+      expect(first.items).toEqual(complete.items.slice(0, 1));
+      expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(maxBytes);
+      if (!first.nextCursor) throw new Error('Expected a continuation for the second source');
+
+      const second = await composition.authorService.list({ limit: 2, maxBytes, cursor: first.nextCursor });
+      expect(second.items).toEqual(complete.items.slice(1));
+      expect(Buffer.byteLength(JSON.stringify(second))).toBeLessThanOrEqual(maxBytes);
+      expect(second.nextCursor).toBeNull();
+    } finally {
+      composition.dispose();
+    }
+  });
+
   it('refuses a malformed Account profile while keeping both Agents available', async () => {
     const basis = { accountSettingsRevision: 'malformed-profile' };
     const composition = await createConfiguredPluginExternalSessionsAdapter({

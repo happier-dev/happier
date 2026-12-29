@@ -1,7 +1,6 @@
 import type {
   Disposable,
   JsonValue,
-  PluginDiagnosticData,
   PluginErrorData,
 } from '@happier-dev/plugin-sdk';
 import type {
@@ -17,7 +16,11 @@ import type {
 import type {
   SessionsService,
 } from '@happier-dev/plugin-sdk/sessions';
-import type { ExternalSessionReadAfterDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
+import type {
+  ExternalSessionCandidateRecord,
+  ExternalSessionListPage,
+  ExternalSessionReadAfterDiagnostic,
+} from '@happier-dev/plugin-sdk/sessions/external';
 
 export type HostExternalSessionRef = ExternalSessionRef;
 
@@ -196,11 +199,10 @@ export interface PluginExternalSessionsDomainAuthorService {
     limit?: number;
     maxBytes?: number;
     signal?: AbortSignal;
-  }, options?: { signal?: AbortSignal }): Promise<{
-    items: readonly HostExternalSessionCandidate[];
-    nextCursor?: string | null;
-    diagnostics?: readonly PluginDiagnosticData[];
-  }>;
+  }, options?: {
+    signal?: AbortSignal;
+    prepareCandidateProjection?: () => (candidate: HostExternalSessionCandidate) => ExternalSessionCandidateRecord;
+  }): Promise<ExternalSessionListPage>;
   closeList(cursor: string, options?: { signal?: AbortSignal }): Promise<void>;
   attach(
     ref: HostExternalSessionRef,
