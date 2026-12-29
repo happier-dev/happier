@@ -113,6 +113,7 @@ type TerminalVendor = SimulatedVendor & {
     requestId: string;
     complete(decision: 'yes' | 'no' | 'stop' | 'mode-refused'): Promise<void>;
   }>;
+  observeStatusline(): Promise<void>;
   readTerminalKeys(): readonly string[];
 };
 
@@ -455,6 +456,10 @@ const withTerminal = (
     },
     vendor: {
       ...engine.vendor, prompts, get running() { return running; }, get stops() { return stops; },
+      async observeStatusline() {
+        if (!hooks?.onStatuslineUpdate) throw new Error('Claude has no statusline receiver');
+        await hooks.onStatuslineUpdate({ ...scope(), version: '2.1.358' });
+      },
       delayNextInterrupt() { delayInterrupt = true; },
       async emitInterrupt(promptId) {
         await row({ type: 'user', promptId, message: { role: 'user', content: [
@@ -664,6 +669,44 @@ it('starts the terminal with Claude’s continuation selector and native options
     expect(argv.slice(firstOption, firstOption + nativeArgs.length)).toEqual(nativeArgs);
   } finally { await session.dispose(); }
 }));
+
+it('answers the next App message in the retained Claude terminal after the runner is replaced', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const terminal = engine.sessionOwners!.terminalHost!;
+    // This pane is outside the runner process. Its native conversation survives host shutdown.
+    vi.mocked(terminal.dispose).mockResolvedValue(undefined);
+    let session = await openSession(engine, 'First App message');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('Answer before handover.');
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      const conversation = vendor.prompts[0]!.conversation;
+
+      session = await session.reopen('App message after handover');
+      expect(terminal.dispose).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'preserve_host' }));
+      await vi.waitFor(() => expect(terminal.adoptExistingHost).toHaveBeenCalledOnce());
+      // The surviving Claude pane repaints its statusline against the new hook receiver.
+      await vendor.observeStatusline();
+      await vi.waitFor(() => {
+        expect(session.readRefusals()).toEqual([]);
+        expect(session.readOutcomes()).toEqual([]);
+        expect(terminal.injectUserPrompt).toHaveBeenCalledTimes(2);
+        expect(vendor.prompts).toMatchObject([
+          { conversation },
+          { conversation, text: expect.stringContaining('App message after handover') },
+        ]);
+      });
+      await vendor.say('Answer after handover.');
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      expect(session.readAppTranscriptSources().rows.flatMap(row =>
+        row.role === 'agent' ? row.content.filter(part => part.type === 'text').map(part => part.text) : [],
+      )).toEqual(['Answer before handover.', 'Answer after handover.']);
+      expect(terminal.createOrAttachHost).toHaveBeenCalledOnce();
+    } finally { await session.dispose(); }
+  }, false, 'app_only', true));
 
 it('records Claude terminal answers in order when the retained runner loses its daemon follow connection', () =>
   withTerminal(async engine => {

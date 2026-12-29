@@ -1,5 +1,6 @@
 import type { TerminalHostAdapter, TerminalHostHandle } from '@happier-dev/agents';
 
+import { hasActiveTerminalControlServiceabilityDescriptor } from '@/daemon/startup/terminalControlServiceabilityProjection';
 import { probeTerminalHostForRecovery } from '@/integrations/terminal/host/recoveryLiveness';
 import {
   readTerminalHostAttachmentInfo as readDefaultTerminalHostAttachmentInfo,
@@ -126,6 +127,11 @@ export async function resolveTrackedSessionTerminalHostExitCandidate(input: Read
     hostKind: attachmentInfo.handle.kind, attachmentId: attachmentInfo.attachmentId,
   });
   if (!terminalMode) throw new Error('terminal_host_mode_unresolved_after_runner_exit');
+  const controlDescriptorAvailable = tracked.publishedTerminalControlServiceabilityAttachmentId === attachmentInfo.attachmentId
+    || hasActiveTerminalControlServiceabilityDescriptor({
+      terminal: tracked.happySessionMetadataFromLocalWebhook?.terminal,
+      attachmentId: attachmentInfo.attachmentId,
+    });
   return { sessionId, trackingKey: tracked.trackingKey, pid: input.pid, happyHomeDir: input.happyHomeDir,
     attachmentId: attachmentInfo.attachmentId, handle: attachmentInfo.handle, terminalMode,
     ...(tracked.spawnOptions ? { spawnOptions: tracked.spawnOptions } : {}),
@@ -134,8 +140,7 @@ export async function resolveTrackedSessionTerminalHostExitCandidate(input: Read
     } : {}),
     ...(tracked.happySessionMetadataFromLocalWebhook ? { metadata: tracked.happySessionMetadataFromLocalWebhook } : {}),
     ...(heldAgentOf(tracked) ? { heldAgent: heldAgentOf(tracked)! } : {}),
-    ...(tracked.publishedTerminalControlServiceabilityAttachmentId === attachmentInfo.attachmentId
-      ? { controlDescriptorAvailable: true } : {}),
+    ...(controlDescriptorAvailable ? { controlDescriptorAvailable: true } : {}),
   };
 }
 

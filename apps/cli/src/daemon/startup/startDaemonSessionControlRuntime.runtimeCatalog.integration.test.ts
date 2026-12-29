@@ -16860,6 +16860,117 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     }, 30_000);
 
+    it.each(['before', 'after'] as const)('respawns onto the same Claude terminal when the old host hands over %s control readiness', async (exitOrder) => {
+        await serveBundledAgents('happier.agent.claude');
+        const { buildTerminalMetadataFromHostHandle } = await import('@/terminal/runtime/terminalMetadata');
+        const sessionId = 'session-retained-terminal-handover';
+        const pid = 2_147_482_996;
+        const trackingKey = legacyPidSessionTrackingKey(pid);
+        const backendTarget = { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } as const;
+        const attachment = await writeTerminalHostAttachmentInfo({
+            happyHomeDir: configuration.happyHomeDir,
+            sessionId,
+            handle: {
+                kind: 'tmux',
+                sessionName: 'happier-retained-terminal',
+                paneId: '%1',
+                attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' },
+            },
+        });
+        onTestFinished(() => removeTerminalHostAttachmentInfo({
+            happyHomeDir: configuration.happyHomeDir, sessionId, expectedAttachmentId: attachment.attachmentId,
+        }));
+        const metadata = createTestMetadata({
+            path: '/tmp/project',
+            flavor: 'claude',
+            claudeSessionId: 'cfa068d4-f48b-4922-9604-a4a99e0e5e14',
+            terminal: buildTerminalMetadataFromHostHandle(attachment.handle),
+            runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: { backendMode: 'unifiedTerminal', terminalHostKind: 'tmux' } },
+        });
+        fetchSessionByIdMock.mockResolvedValue({ id: sessionId, encryptionMode: 'plain' });
+        fetchSessionByIdCompatMock.mockResolvedValue({
+            id: sessionId, encryptionMode: 'plain', metadataVersion: 1, metadata: JSON.stringify(metadata),
+        });
+        const tracked = buildTrackedSessionFromMarker({
+            marker: { trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon', metadata,
+                processCommand: 'happier session-host' },
+            startedByFallback: 'daemon',
+            spawnOptions: { directory: metadata.path, backendTarget, existingSessionId: sessionId },
+            reattachedFromDiskMarker: true,
+        });
+        const trackedSessions = new Map([[trackingKey, tracked]]);
+        const oldHostRpc = await import('@/session/transport/rpc/localSessionRpcChannel');
+        const socketClosed = Promise.withResolvers<Awaited<ReturnType<typeof oldHostRpc.watchLocalSessionHostSession>['ended']>>();
+        const handoverRequested = Promise.withResolvers<number>();
+        const watch = vi.spyOn(oldHostRpc, 'watchLocalSessionHostSession').mockReturnValue({
+            admitted: Promise.resolve(true), ended: socketClosed.promise,
+        });
+        const requestedHandover = vi.spyOn(oldHostRpc, 'handOverLocalSessionHost').mockImplementation(async ({ hostPid }) => {
+            handoverRequested.resolve(hostPid);
+            return true;
+        });
+        const closeOldEndpoint = () => socketClosed.resolve({ exitCode: null, closing: false, notHosted: false });
+        onTestFinished(() => { closeOldEndpoint(); watch.mockRestore(); requestedHandover.mockRestore(); });
+        if (exitOrder === 'before') {
+            vi.mocked(startDaemonControlServer).mockImplementationOnce(async () => {
+                await handoverRequested.promise;
+                closeOldEndpoint();
+                await tracked.hostedSession!.observed;
+                return { port: 43210, stop: vi.fn(async () => {}) } as Awaited<ReturnType<typeof startDaemonControlServer>>;
+            });
+        }
+        const apiMachine = createRunnerExitApiMachine();
+        const dispose = vi.fn(async () => {});
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-retained-terminal-handover',
+            credentials: { token: 'token-daemon', encryption: null },
+            api: {} as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null,
+            getConnectedServiceQuotasCoordinator: () => null,
+            trackedSessionsByKey: trackedSessions,
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => apiMachine as never,
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(),
+            loadTerminalHostAdapters: async () => ({
+                tmux: {
+                    kind: 'tmux',
+                    createOrAttachHost: vi.fn(),
+                    injectUserPrompt: vi.fn(),
+                    interruptTurn: vi.fn(),
+                    evaluateLiveness: vi.fn(async () => ({ paneAlive: true, observedAt: 1 })),
+                    dispose,
+                },
+            }),
+            startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
+            beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(),
+            processEnv: {
+                HAPPIER_SOURCE_RUNTIME_LOADED_FILES: '/fixture/loaded-files',
+                HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: '50',
+                HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS: '0',
+            },
+        });
+        try {
+            await expect(handoverRequested.promise).resolves.toBe(pid);
+            closeOldEndpoint();
+            await tracked.hostedSession!.observed;
+            expect(tracked.hostedSession!.readReportedExit()).toMatchObject({ reason: 'process-missing' });
+            expect(trackedSessions.has(trackingKey)).toBe(false);
+            expect(dispose).not.toHaveBeenCalled();
+            const attempted = await vi.waitFor(() => {
+                const launch = vi.mocked(executeSpawnSessionRequest).mock.calls[0]?.[0];
+                const refusal = vi.mocked(logger.debug).mock.calls.find(([message]) =>
+                    message === `[DAEMON RUN] Respawn attempt returned non-success for session ${sessionId}`);
+                expect(launch || refusal).toBeTruthy();
+                return launch ?? refusal?.[1];
+            });
+            expect(attempted).toMatchObject({ retainedTerminalRecovery: 'adopt' });
+        } finally {
+            await runtime.stopControlServer();
+        }
+    });
+
     it('stops a disconnected terminal host when its missing control descriptor fences Resume', async () => {
         const sessionId = 'session-exact-live-terminal';
         const attachment = await writeTerminalHostAttachmentInfo({
