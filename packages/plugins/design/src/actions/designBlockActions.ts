@@ -245,12 +245,9 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             if (mode !== 'reset' && systemRef.artifactId === provenance.systemId
                 && block.id === provenance.blockId && !hasDesignBlockUpdate(provenance.revision, block.revision)) continue;
             edits = mode === 'reset' ? [] : projectDesignPlacementParameters(work, frameId, nodeId).filter(field => field.edited);
-            const editedVisibility = new Map(edits.flatMap(({ parameter, value }) =>
-                parameter.kind === 'boolean' && typeof value === 'boolean'
-                    ? [[parameter.key, { label: parameter.label, visible: value }] as const] : []));
             const usage = placementParameterUsage(work, frameId, nodeId);
             const refreshed = refreshDesignBlockInstance(frame.layerTree, nodeId, block, systemRef.artifactId, {
-                preserveParameters: mode !== 'reset', editedVisibility, separateParameters: usage.referencedElsewhere.size > 0,
+                preserveParameters: mode !== 'reset', previousParameters: work.parameters, separateParameters: usage.referencedElsewhere.size > 0,
             });
             const { operations: refreshOperations, parameters: placementParameters, parameterCopies, localChangesKept: kept, ...metadata } = refreshed;
             refreshedRootId = metadata.refreshedRootIds[0]!;

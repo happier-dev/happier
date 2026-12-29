@@ -883,6 +883,82 @@ it('refreshes and undoes all placements with one write, reports removed paramete
     expect(readWork('target').frames.frame!.layerTree).toEqual(before.frames.frame!.layerTree);
 });
 
+
+it.each([
+    { editedIndex: 0, shared: true }, { editedIndex: 1, shared: true }, { editedIndex: 0, shared: false },
+])('keeps Grid only on the styled visibility occurrence ($editedIndex, shared $shared)', async ({ editedIndex, shared }) => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const block = { id: 'hero', title: 'Hero', revision: 1,
+        parameters: [{ key: 'show', kind: 'boolean', label: 'Show', defaultValue: false }],
+        layerTree: importDesignHtml(`<article><h1 data-design-param="show" style="display:none">Hero</h1><p${shared ? ' data-design-param="show"' : ''} style="display:none">Body</p></article>`) };
+    seed('system', { ...system, blocks: [block] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    const tree = readWork('target').frames.frame!.layerTree;
+    const rootId = tree.roots.at(-1)!;
+    const root = tree.nodes[rootId]!;
+    if (root.kind !== 'element') throw new Error('Expected the block');
+    const display = (work: ReturnType<typeof readWork>) => {
+        const updated = work.frames.frame!.layerTree;
+        const placed = updated.nodes[rootId]!;
+        if (placed.kind !== 'element') throw new Error('Expected the updated block');
+        return placed.children.map(id => {
+            const layer = updated.nodes[id]!;
+            return layer.kind === 'element' && layer.styles.display;
+        });
+    };
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'layout-grid', edits: [{ frameId: 'frame', operations: [
+            { op: 'set_styles', nodeId: root.children[editedIndex]!, styles: { display: 'grid' } },
+        ] }] }, context);
+    const before = readWork('target');
+    const expected = editedIndex === 0 ? ['grid', 'none'] : ['none', 'grid'];
+    expect(display(before)).toEqual(expected);
+    const layerTree = structuredClone(block.layerTree);
+    const heading = Object.values(layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'h1');
+    if (heading?.kind !== 'element') throw new Error('Expected the heading');
+    heading.styles.color = 'red';
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, layerTree }] });
+    const refreshed = await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: 'frame', nodeId: rootId, systemRef: ref('system') }] });
+    expect(refreshed).toMatchObject({ localChangesKept: 1, droppedSlots: [] });
+    expect(display(readWork('target'))).toEqual(expected);
+    const { frames } = refreshed as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'undo-layout-update', edits: frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
+    expect(readWork('target').frames.frame!.layerTree).toEqual(before.frames.frame!.layerTree);
+});
+
+it('preserves a whole-field hide on both stable occurrences after Update', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit } = await import('../artifacts/designParameters.js');
+    const block = { id: 'hero', title: 'Hero', revision: 1,
+        parameters: [{ key: 'show', kind: 'boolean', label: 'Show', defaultValue: true }],
+        layerTree: importDesignHtml('<article><h1 data-design-param="show">Hero</h1><p data-design-param="show">Body</p></article>') };
+    seed('system', { ...system, blocks: [block] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    const before = readWork('target');
+    const nodeId = before.frames.frame!.layerTree.roots.at(-1)!;
+    const field = before.parameters![0]!.key;
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'hide-whole-field', edits: [{ frameId: 'frame',
+            operations: planDesignPlacementParameterEdit(before, 'frame', nodeId, field, false).operations,
+        }] }, context);
+    const layerTree = structuredClone(block.layerTree);
+    const heading = Object.values(layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'h1');
+    if (heading?.kind !== 'element') throw new Error('Expected the heading');
+    heading.styles.color = 'red';
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, layerTree }] });
+    await expect(invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: 'frame', nodeId, systemRef: ref('system') }] })).resolves.toMatchObject({ droppedSlots: [] });
+    const tree = readWork('target').frames.frame!.layerTree;
+    const root = tree.nodes[nodeId];
+    if (root?.kind !== 'element') throw new Error('Expected the block');
+    expect(root.children.map(id => tree.nodes[id])).toEqual([
+        expect.objectContaining({ tag: 'h1', styles: expect.objectContaining({ display: 'none', color: 'red' }) }),
+        expect.objectContaining({ tag: 'p', styles: expect.objectContaining({ display: 'none' }) }),
+    ]);
+});
+
 it('reports edited visibility that a library update drops, without reporting untouched placements', async () => {
     const { rows, seed, invoke, readWork, context } = setup();
     const { planDesignPlacementParameterEdit } = await import('../artifacts/designParameters.js');

@@ -121,14 +121,11 @@ export function designBlockInstanceTree(tree: DesignLayerTreeV1, viewport?: Elem
 
 type Element = Extract<DesignLayerV1, { kind: 'element' }>;
 type SlotValue = { kind: 'text'; texts: string[] }
-    | { kind: 'image'; assetId?: string; alt?: string; objectPosition?: string }
-    | { kind: 'boolean'; visible: boolean };
-type EditedVisibility = ReadonlyMap<string, { label: string; visible: boolean }>;
+    | { kind: 'image'; assetId?: string; alt?: string; objectPosition?: string };
 
 function sameSlotValue(left: SlotValue | undefined, right: SlotValue | undefined): boolean {
     if (left === right) return true;
     if (!left || !right || left.kind !== right.kind) return false;
-    if (left.kind === 'boolean' && right.kind === 'boolean') return left.visible === right.visible;
     if (left.kind === 'text' && right.kind === 'text') return left.texts.length === right.texts.length && left.texts.every((text, index) => text === right.texts[index]);
     if (left.kind === 'image' && right.kind === 'image') {
         return left.assetId === right.assetId && left.alt === right.alt && left.objectPosition === right.objectPosition;
@@ -294,8 +291,8 @@ function nodePaths(tree: DesignLayerTreeV1) {
     return result;
 }
 
-function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: DesignLayerV1, editedVisibility: EditedVisibility,
-    keepPictureFields: boolean) {
+function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: DesignLayerV1,
+    keepDisplay: boolean, keepPictureFields: boolean) {
     if (base.kind === 'text' && local.kind === 'text' && next.kind === 'text') {
         if (base.text === local.text) return 0;
         next.text = local.text;
@@ -303,13 +300,11 @@ function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: De
     }
     if (base.kind !== 'element' || local.kind !== 'element' || next.kind !== 'element') return 0;
     let changes = 0;
-    const binding = designBlockParameterKey(base);
     for (const field of ['attributes', 'styles'] as const) {
         for (const key of new Set([...Object.keys(base[field]), ...Object.keys(local[field])])) {
             if (field === 'attributes' && (designBlockProvenanceAttributes.has(key) || key === parameterAttribute)) continue;
             if (!keepPictureFields && (field === 'attributes' ? key === 'alt' : key === 'object-position')) continue;
-            if (field === 'styles' && key === 'display' && binding !== undefined && editedVisibility.has(binding)
-                && (base.styles.display === 'none') !== (local.styles.display === 'none')) continue;
+            if (field === 'styles' && key === 'display' && !keepDisplay) continue;
             if (base[field][key] === local[field][key]) continue;
             setOptionalValue(next[field], key, local[field][key]);
             // Moved with its gradient, which is counted as a style.
@@ -437,10 +432,9 @@ function readSlots(tree: DesignLayerTreeV1, includeLegacyText: boolean, visibili
     for (const layer of Object.values(tree.nodes)) {
         if (layer.kind !== 'element') continue;
         const name = designBlockParameterKey(layer);
-        if (name === undefined || slots.has(name)) continue;
-        if (!includeLegacyText && !visibility.has(name) && layer.tag !== 'img') continue;
-        const value: SlotValue = visibility.has(name) ? { kind: 'boolean', visible: layer.styles.display !== 'none' }
-            : layer.tag === 'img'
+        if (name === undefined || slots.has(name) || visibility.has(name)) continue;
+        if (!includeLegacyText && layer.tag !== 'img') continue;
+        const value: SlotValue = layer.tag === 'img'
                 ? readPictureSlot(layer)
                 : { kind: 'text', texts: slotTextNodes(tree, layer).map(id => {
                     const child = tree.nodes[id]!;
@@ -463,13 +457,9 @@ function applySlots(tree: DesignLayerTreeV1, slots: ReadonlyMap<string, SlotValu
         if (layer.kind !== 'element') continue;
         const name = designBlockParameterKey(layer);
         if (name === undefined) continue;
-        const expectedKind = visibility.has(name) ? 'boolean' : layer.tag === 'img' ? 'image' : 'text';
         const value = slots.get(name);
-        if (value?.kind !== expectedKind) continue;
-        if (value.kind === 'boolean') {
-            if (!value.visible) layer.styles.display = 'none';
-            else if (layer.styles.display === 'none') delete layer.styles.display;
-        } else if (value.kind === 'image') {
+        if (visibility.has(name) || value?.kind !== (layer.tag === 'img' ? 'image' : 'text')) continue;
+        if (value.kind === 'image') {
             if (value.assetId === undefined) delete layer.assetId;
             else layer.assetId = value.assetId;
             setOptionalValue(layer.attributes, 'alt', value.alt);
@@ -498,8 +488,8 @@ export function refreshDesignBlockInstance(
     oldRootId: string,
     latestBlock: DesignBlockV1,
     systemId: string,
-    { preserveParameters = true, editedVisibility = new Map(), separateParameters = false }: {
-        preserveParameters?: boolean; editedVisibility?: EditedVisibility; separateParameters?: boolean;
+    { preserveParameters = true, previousParameters = [], separateParameters = false }: {
+        preserveParameters?: boolean; previousParameters?: readonly DesignParameterV1[] | undefined; separateParameters?: boolean;
     } = {},
 ) {
     const location = designLayerLocation(workTree, oldRootId);
@@ -517,8 +507,11 @@ export function refreshDesignBlockInstance(
     const newRoot = replacement.nodes[oldRootId]!;
     const base = readDesignBlockBaseline(oldRoot);
     const visibility = new Set(parameters.filter(parameter => parameter.kind === 'boolean').map(parameter => parameter.key));
-    const oldPictureCounts = pictureBindingCounts(oldTree, visibility);
-    const basePictureCounts = base ? pictureBindingCounts(base.tree, visibility) : oldPictureCounts;
+    const oldVisibility = new Set(previousParameters.length
+        ? previousParameters.filter(parameter => parameter.kind === 'boolean').map(parameter => parameter.key)
+        : visibility);
+    const oldPictureCounts = pictureBindingCounts(oldTree, oldVisibility);
+    const basePictureCounts = base ? pictureBindingCounts(base.tree, oldVisibility) : oldPictureCounts;
     const nextPictureCounts = pictureBindingCounts(replacement, visibility);
     const sharedPictureKeys = new Set<string>();
     for (const [key, count] of oldPictureCounts) {
@@ -536,6 +529,8 @@ export function refreshDesignBlockInstance(
         const nextBySource = new Map(Object.entries(sourceIds).map(([id, sourceId]) => [sourceId, id]));
         const claimedNextIds = new Set(Object.values(base.sourceIds).map(sourceId => nextBySource.get(sourceId)));
         const matchedNextIds = new Map<string, string>();
+        const visibilityCounts = new Map<string, number>();
+        const movedVisibility = new Map<string, string | undefined>();
         for (const [path, baseId] of basePaths) {
             const lastSlash = path.lastIndexOf('/');
             const parentPath = lastSlash === -1 ? null : path.slice(0, lastSlash);
@@ -565,6 +560,20 @@ export function refreshDesignBlockInstance(
             const next = nextId === undefined ? undefined : replacement.nodes[nextId];
             const key = designBlockParameterKey(own);
             const sameBinding = next !== undefined && designBlockParameterKey(next) === key;
+            const visibilityBinding = key !== undefined && oldVisibility.has(key);
+            if (visibilityBinding) {
+                visibilityCounts.set(key, (visibilityCounts.get(key) ?? 0) + 1);
+                if (own.kind === 'element' && directLocal?.kind === 'element'
+                    && designBlockParameterKey(directLocal) === key && own.styles.display !== directLocal.styles.display) {
+                    if (stableNextId !== undefined && sameBinding && visibility.has(key) && next?.kind === 'element') {
+                        setOptionalValue(next.styles, 'display', directLocal.styles.display);
+                        keptLocalSlots.add(key);
+                        localChangesKept++;
+                    } else {
+                        movedVisibility.set(key, directLocal.styles.display);
+                    }
+                }
+            }
             // Position alone only identifies a named picture when the binding is unique.
             const keepPictureFields = own.kind !== 'element' || own.tag !== 'img' || key === undefined || visibility.has(key)
                 || (stableNextId !== undefined ? sameBinding || !nextPictureCounts.has(key) : sameBinding && sharedPictureKeys.has(key));
@@ -578,7 +587,26 @@ export function refreshDesignBlockInstance(
                 || boundTextIds.has(baseId) || localBoundTextIds.has(baseId) || nextBoundTextIds.has(nextId)
                 || (path !== '0' && own.kind === 'element' && next.kind === 'element'
                 && own.tag !== next.tag && own.attributes[parameterAttribute] !== next.attributes[parameterAttribute])) continue;
-            localChangesKept += keepLocalProperties(own, local, next, editedVisibility, keepPictureFields);
+            localChangesKept += keepLocalProperties(own, local, next, !visibilityBinding, keepPictureFields);
+        }
+        if (movedVisibility.size) {
+            const destinations = new Map<string, Element[]>();
+            for (const layer of Object.values(replacement.nodes)) {
+                if (layer.kind !== 'element') continue;
+                const key = designBlockParameterKey(layer);
+                if (key === undefined || !movedVisibility.has(key) || !visibility.has(key)) continue;
+                const matches = destinations.get(key) ?? [];
+                matches.push(layer);
+                destinations.set(key, matches);
+            }
+            for (const [key, display] of movedVisibility) {
+                const matches = destinations.get(key);
+                if (visibilityCounts.get(key) === 1 && matches?.length === 1) {
+                    setOptionalValue(matches[0]!.styles, 'display', display);
+                    keptLocalSlots.add(key);
+                    localChangesKept++;
+                } else droppedLocalSlots.add(key);
+            }
         }
         const textChanges = new Map<string, string>();
         function keepText(key: string, elementId: string, id: string | undefined, text: string) {
@@ -664,13 +692,12 @@ export function refreshDesignBlockInstance(
         for (const key of Object.keys(newRoot.styles).filter(placement)) delete newRoot.styles[key];
         for (const [key, value] of Object.entries(oldRoot.styles)) if (placement(key)) newRoot.styles[key] = value;
     }
-    const oldValues = readSlots(oldTree, !base);
-    const baseValues = base && readSlots(base.tree, false);
+    const oldValues = readSlots(oldTree, !base, oldVisibility);
+    const baseValues = base && readSlots(base.tree, false, oldVisibility);
     const slots = preserveParameters ? new Map([...oldValues].filter(([key, value]) => {
         const initial = baseValues?.get(key);
         return !initial || !sameSlotValue(initial, value);
     })) : new Map<string, SlotValue>();
-    for (const [key, { visible }] of editedVisibility) slots.set(key, { kind: 'boolean', visible });
     const alreadyMerged = base ? readSlots(replacement, false, visibility) : undefined;
     const merged = new Set<string>();
     for (const [key, value] of slots) {
@@ -690,14 +717,14 @@ export function refreshDesignBlockInstance(
                 objectPosition: value.objectPosition === initial.objectPosition ? next.objectPosition : value.objectPosition,
             });
         }
-        if (value.kind !== 'boolean' && sameSlotValue(next, slots.get(key))) merged.add(key);
+        if (sameSlotValue(next, slots.get(key))) merged.add(key);
     }
     const preserved = applySlots(replacement, new Map([...slots].filter(([key]) => !merged.has(key))), visibility, allocateId);
     for (const key of merged) preserved.add(key);
     const carriedSlotCount = preserved.size - merged.size;
-    const labels = new Map(parameters.map(parameter => [parameter.key, parameter.label]));
+    const labels = new Map([...previousParameters, ...parameters].map(parameter => [parameter.key, parameter.label]));
     const droppedSlots = new Set([...droppedLocalSlots].map(key => labels.get(key) ?? key));
-    for (const key of slots.keys()) if (!preserved.has(key)) droppedSlots.add(editedVisibility.get(key)?.label ?? key);
+    for (const key of slots.keys()) if (!preserved.has(key)) droppedSlots.add(key);
     for (const key of keptLocalSlots) preserved.add(key);
     let replacementTree = replacement;
     let nextParameters = parameters;
