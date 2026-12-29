@@ -48,6 +48,7 @@ import { capturedRepositoryPullRequestEvent } from '../../../../../packages/plug
 import { requireLiveDeploymentEnvironmentForHost } from '@/deployments/readEnvironmentForHost';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { resolvePreviewWorkflowForHost } from '@/deployments/previewWorkflowForHost';
+import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm';
 import { ScmHostingPullRequestLifecycleV1Schema } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import {
   AutomationDefinitionDetailSchema, AutomationTriggerDetailSchema,
@@ -879,8 +880,13 @@ describe('scoped workflow claim admission', () => {
     const adapter = createGithubRestAdapter({ fetcher, resolveToken: async () => ({ kind: 'available', token: 'fixture' }) });
     const workspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(async () => ({ ok: false, code: 'workspace_unavailable' }));
     const harness = admissionHarness(workspace, undefined, undefined, undefined, async ({ repository, number, signal }) =>
-      state === 'unsigned' ? undefined : await adapter.getPullRequest({ provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', baseUrl: repository.deployment,
-        nameWithOwner: repository.repository }, reference: { number }, ...(signal ? { signal } : {}) }));
+      state === 'unsigned' ? undefined : await adapter.getPullRequest({
+        provider: ScmHostingProviderRefSchema.parse({
+          id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: 'GitHub',
+          baseUrl: repository.deployment, nameWithOwner: repository.repository,
+        }),
+        reference: { number }, ...(signal ? { signal } : {}),
+      }));
     const triggerId = AutomationTriggerIdSchema.parse('github-pr-trigger');
     const pending = { ...claim(definition), automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
       automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',

@@ -728,9 +728,12 @@ describe('commitDaemonLaunchSession', () => {
           if (request.pathname === `/v2/sessions/${sessionId}/pending`
             && signedBy(config, 'installed-session-signature')) {
             if (waitingTransportError) throw waitingTransportError;
+            const params = config?.params;
+            const activationRequestId = params && typeof params === 'object' && 'activationRequestId' in params
+              ? params.activationRequestId : undefined;
             return { status: 200, data: { pending: waitingMessage === undefined ? [] : [{
               localId: 'waiting-message', content: waitingMessage,
-              personMessageAt: config.params?.activationRequestId === 'waiting-message' ? waitingStartMessageAt ?? personMessageAt : personMessageAt,
+              personMessageAt: activationRequestId === 'waiting-message' ? waitingStartMessageAt ?? personMessageAt : personMessageAt,
               ...(returnedBeforeDispatchAt === undefined ? {} : { createdAt: returnedBeforeDispatchAt,
                 requestedAction: { v: 1, kind: 'enqueue' },
                 deliveryStatus: { status: 'blocked', reason: 'host_retired_before_dispatch' } }),
