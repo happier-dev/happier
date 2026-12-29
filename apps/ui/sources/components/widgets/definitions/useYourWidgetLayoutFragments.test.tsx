@@ -458,6 +458,39 @@ describe('saved-group Gallery management', () => {
         await vi.waitFor(() => expect(harness.artifacts(serverId).list()).toHaveLength(3));
     });
 
+    it('keeps the destinations available and explains a Public group refusal', async () => {
+        const { account, serverId } = await renderGallery();
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'account.publicProfiles', true)).toBe(true);
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const group = instantiateWidgetLayoutFragmentGroupV1({ ...DRAFT.group, children: [{ kind: 'widget',
+            instance: { v: 1, definition: { kind: 'builtin', id: 'your_home' }, bindings: {} } }] },
+        { groupId: 'source-group', childIds: ['source-widget'] });
+        function CopyGroup() {
+            const flow = useWidgetGroupKeepFlows({ group, name: DRAFT.name,
+                scope: { ...account, owner: { kind: 'project', projectId: 'source-project' } }, candidates: [],
+                anchorRef: React.useRef(null), testID: 'public-copy' });
+            return <><Pressable testID="public-copy.open" onPress={flow.onAddTo} />{flow.overlay}</>;
+        }
+        const screen = await renderScreen(<CopyGroup />);
+        try {
+            await screen.pressByTestIdAsync('public-copy.open');
+            const publicOption = 'public-copy.addTo.public-profile';
+            await vi.waitFor(() => expect(screen.findByTestId(publicOption)).not.toBeNull());
+            await screen.pressByTestIdAsync(publicOption);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('widgetAdd.refusals.publicPresentationUnavailable')));
+            expect(screen.findByTestId('public-copy.addTo.home')).not.toBeNull();
+            await screen.pressByTestIdAsync('public-copy.addTo.home');
+            await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'info' }));
+            expect(screen.findByTestId(publicOption)).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('reports a failed Add-to preparation after closing the chooser and lets a reopened chooser retry', async () => {
         const { account, serverId } = await renderGallery();
         const group = instantiateWidgetLayoutFragmentGroupV1({ ...DRAFT.group, children: [{ kind: 'widget',

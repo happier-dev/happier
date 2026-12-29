@@ -1,5 +1,6 @@
 import type { WidgetCandidate } from '../widgetCatalog';
-import type { WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
+import { isPublicProfileWidgetSurfaceV1, type WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
+import { describeWidgetPublicProfileRefusal } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import * as React from 'react';
 import type { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -85,6 +86,7 @@ export function WidgetCopyDestinationMenu(props: Readonly<{
     onChoose: (destination: WidgetGroupCopyDestination) => void;
     onClose: () => void;
     testID: string;
+    refusal?: string | null;
 }>) {
     const { theme } = useUnistyles();
     const { destinations, onChoose, onClose } = props;
@@ -102,6 +104,7 @@ export function WidgetCopyDestinationMenu(props: Readonly<{
             items={destinations.map(destination => ({ id: destination.key, testID: `${props.testID}.${destination.key}`, title: destination.label,
                 category: t('widgetFrame.groupAddTo'),
                 icon: <Icon name={destination.surface.owner.kind === 'home' ? 'house' : 'folder'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }))}
+            footerNote={props.refusal ? { icon: 'warning', text: props.refusal, testID: `${props.testID}.refusal` } : undefined}
             selectedId={null}
             onSelect={key => { const destination = destinations.find(entry => entry.key === key); if (destination) onChoose(destination); }}
         />
@@ -128,14 +131,25 @@ export function WidgetGroupCopyChooser(props: Readonly<{
     const publicProfileEnabled = publicProfile?.state === 'enabled';
     const destinations = React.useMemo(() => resolveWidgetGroupCopyDestinations({ current: props.current, projects, publicProfileEnabled }), [projects, props.current, publicProfileEnabled]);
     const { group, name, onClose } = props;
+    const [refusal, setRefusal] = React.useState<string | null>(null);
+    const publicCopyPending = React.useRef(false);
     const copy = React.useCallback((destination: WidgetGroupCopyDestination) => {
-        onClose();
+        const publicProfile = isPublicProfileWidgetSurfaceV1(destination.surface);
+        if (publicCopyPending.current) return;
+        if (publicProfile) publicCopyPending.current = true;
+        else onClose();
         void runCopyWidgetGroupCommandV1(group, destination.surface, { ...(destination.area ? { area: destination.area } : {}), candidates: props.candidates, providedContext: props.providedContext }).then(outcome => {
+            if (publicProfile) {
+                publicCopyPending.current = false;
+                const reason = outcome.kind === 'refused' ? describeWidgetPublicProfileRefusal(outcome.errorCode) : null;
+                if (reason) { setRefusal(reason); return; }
+                onClose();
+            }
             publishPresentationNotice({ key: `widget-group-copy:${group.id}`, severity: outcome.kind === 'refused' ? 'error' : 'info',
                 message: outcome.kind === 'refused' ? t('widgetFrame.groupCopyFailed')
                     : outcome.kind === 'approvalPending' ? t('widgetAdd.areaApprovalPending')
                     : t('widgetFrame.groupCopied', { name, place: destination.label }) });
         });
     }, [group, name, onClose, props.candidates, props.providedContext]);
-    return <WidgetCopyDestinationMenu destinations={destinations} anchorRef={props.anchorRef} onChoose={copy} onClose={onClose} testID={props.testID} />;
+    return <WidgetCopyDestinationMenu destinations={destinations} anchorRef={props.anchorRef} onChoose={copy} refusal={refusal} onClose={onClose} testID={props.testID} />;
 }
