@@ -66,6 +66,12 @@ export function useMcpServerCatalogForServer(targetServerId: string | null | und
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
+/** The Home a link names when it isn't the one Settings shows; null for an ordinary link or while that is unknown. */
+export function useOtherMcpHomeId(homeId: string | null | undefined): string | null {
+    const settingsHomeId = useAccountSettingsScope()?.serverId;
+    return homeId && settingsHomeId && !areServerProfileIdentifiersEquivalent(homeId, settingsHomeId) ? homeId : null;
+}
+
 /**
  * The single scoped MCP row projection. Partial/stale neighbors remain displayable but never writable.
  */

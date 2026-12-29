@@ -401,6 +401,7 @@ it.each([
   { state: 'removed the event', otherSettingsHome: false },
   { state: 'deleted', otherSettingsHome: false },
   { state: 'turned off there', otherSettingsHome: true },
+  { state: 'deleted', otherSettingsHome: true },
 ])('opens the right MCP recovery route when the source is $state (other Settings Home: $otherSettingsHome)', async ({ state, otherSettingsHome }) => {
   const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
     await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
@@ -459,10 +460,12 @@ it.each([
   await waitForHomeGovernance(() => expect(screen.findByTestId(warningId)).not.toBeNull());
   expect(screen.getTextContent()).toContain(t('settingsPlugins.eventAutomationComposer.sourceStatusCode.mcp_event_source_unavailable'));
   await screen.pressByTestIdAsync(`${warningId}-action`);
-  const route = otherSettingsHome
+  const route = otherSettingsHome && state !== 'deleted' ? mcpServerRoute(mcpServerId, { homeId: serverId }) : otherSettingsHome
     ? machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } })
     : state === 'turned off there' ? mcpServerRoute(mcpServerId) : MCP_COLLECTION_ROUTE;
   expect(routerPush).toHaveBeenCalledExactlyOnceWith(route);
+  // Opening the link leaves Settings on the Home it was on.
+  expect(storage.getState().settingsScope).toEqual(settingsScope);
 });
 
 it('shows which Machine must return and when its webhook grant expires', async () => {

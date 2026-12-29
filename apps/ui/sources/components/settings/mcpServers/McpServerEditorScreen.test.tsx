@@ -378,6 +378,7 @@ async function renderEditorScreen(
     installLink?: string;
     initialSelection?: McpAddSelection;
     storeListing?: boolean;
+    otherHome?: Readonly<{ serverUrl: string; catalog: unknown }>;
     beforeRegistryRead?: (path: string) => Promise<Response | void>;
     dismissGuard?: { current: CustomModalDismissGuard | null };
     registry?: Readonly<{
@@ -544,6 +545,14 @@ async function renderEditorScreen(
   storage.setState({ machines: machineRows });
   const request: Parameters<typeof setRuntimeFetch>[0] = async (url, init) => {
     const path = new URL(String(url)).pathname;
+    if (options.otherHome && new URL(String(url)).origin === options.otherHome.serverUrl) {
+      if (path === '/v1/account/entity-rows/mcp')
+        return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: options.otherHome.catalog } });
+      if (path === '/v1/features' || path === '/v1/features/authenticated')
+        return Response.json(createRootLayoutFeaturesResponse({
+          capabilities: { serverIdentity: { serverIdentityId: `srv_${new URL(String(url)).hostname.replace(/\./g, '-')}` } },
+        }));
+    }
     if (String(url) === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL)
       return Response.json(
         MarketplaceIndexSourceSnapshotV1Schema.parse({
@@ -845,6 +854,7 @@ async function renderEditorScreen(
       additionalRequestOrigins: [
         DEFAULT_CURATED_MARKETPLACE_SOURCE_URL,
         ...(options.registry ? [options.registry.url] : []),
+        ...(options.otherHome ? [options.otherHome.serverUrl] : []),
       ],
       request,
     });
@@ -1202,6 +1212,44 @@ function createMcpAddRegistryFixture() {
 }
 
 describe('McpServerEditorScreen', () => {
+  it('names a server of the Home its link carries and opens nothing when the switch there fails', async () => {
+    const serverUrl = 'https://mcp-editor-other-home.test';
+    const profile = await upsertServerProfileOnly({ serverUrl, name: 'Studio' });
+    const other = (await setServerProfileIdentityForUrl(profile.serverUrl, 'srv_mcp-editor-other-home-test'))!;
+    await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: other.id }, {
+      token: `e30.${Buffer.from(JSON.stringify({ sub: 'mcp-editor-account' })).toString('base64url')}.signature`,
+    });
+    // Both Homes hold a server under this id, so a page that reads the wrong one shows the wrong name.
+    mcpServersModuleState.routerSearchParams = { serverId: 'server-1', homeId: other.id };
+    const screen = await renderEditorScreen({ otherHome: { serverUrl, catalog: { v: 1, bindings: [], servers: [{
+      id: 'server-1', name: 'orders', transport: 'stdio', stdio: { command: 'node', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+    }] } } });
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const before = getActiveServerSnapshot().serverId;
+
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('orders'));
+    expect(screen.getTextContent()).toContain('detailPages.runs.onHome(home=Studio)');
+    expect(screen.getTextContent()).not.toContain('hard-drives');
+    expect(screen.findAllByTestId('mcp.server.editor.command')).toHaveLength(0);
+    expect(getActiveServerSnapshot().serverId).toBe(before);
+
+    // The Home switch keeps its choice in the browser tab, which this harness doesn't have: a switch that
+    // doesn't take effect says so and never opens this Home's server of the same id.
+    await screen.pressByTestIdAsync('mcp.server.other-home.switch');
+    await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'common.unavailable'));
+    expect(routerReplaceSpy).not.toHaveBeenCalled();
+    expect(getActiveServerSnapshot().serverId).toBe(before);
+    expect(screen.getTextContent()).toContain('orders');
+  });
+
+  it('opens the editor as usual when the link carries the Home that is open', async () => {
+    const home = await upsertServerProfileOnly({ serverUrl: 'https://mcp-editor-row.test', name: 'MCP editor' });
+    mcpServersModuleState.routerSearchParams = { serverId: 'server-1', homeId: home.id };
+    const screen = await renderEditorScreen();
+    await vi.waitFor(() => expect(configField(screen, 'mcp.server.editor.command')).toBeDefined());
+    expect(screen.findAllByTestId('mcp.server.other-home.switch')).toHaveLength(0);
+  });
+
   it('mounts the editable Custom form on the first visit from Catalog', async () => {
     const screen = await renderEditorScreen({
       addModal: true,

@@ -7,7 +7,7 @@ import { SettingsCollectionLayout } from '@/components/settings/shell/SettingsCo
 import { McpServerCollection } from './collection/McpServerCollection';
 import { MCP_COLLECTION_ROUTE } from './collection/mcpServerCollectionModel';
 import { PluginMcpServerItemsContext, usePluginMcpServerItems } from './collection/usePluginMcpServerItems';
-import { useMcpServersSettings } from './useMcpServersSettings';
+import { useMcpServersSettings, useOtherMcpHomeId } from './useMcpServersSettings';
 
 /** The narrowest detail that still fits a command field beside its label. */
 const MCP_DETAIL_MIN_WIDTH_PX = 480;
@@ -42,7 +42,8 @@ export const McpSettingsLayout = React.memo(function McpSettingsLayout() {
 });
 
 const McpServerRail = React.memo(function McpServerRail() {
-    const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
+    const params = useGlobalSearchParams<{ serverId?: string | string[]; homeId?: string }>();
+    const otherHomeId = useOtherMcpHomeId(params.homeId);
     const serverId = Array.isArray(params.serverId) ? params.serverId[0] : params.serverId;
-    return <McpServerCollection variant="rail" selectedServerId={serverId ?? null} />;
+    return <McpServerCollection variant="rail" selectedServerId={otherHomeId ? null : serverId ?? null} />;
 });
