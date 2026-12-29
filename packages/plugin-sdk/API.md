@@ -1021,6 +1021,7 @@
 | `./actions` | `parseQualifiedPluginActionId` | value | any |
 | `./actions` | `pluginActionDeclarationIsReadOnlyForInput` | value | any |
 | `./actions` | `prepareCanvasDiscussionMutationV1` | value | any |
+| `./actions` | `projectReturnedDatabaseFailureV1` | value | any |
 | `./actions` | `readActionInputOptionValue` | value | any |
 | `./actions` | `readExecutionRunStartRunCreation` | value | any |
 | `./actions` | `readInputPath` | value | any |

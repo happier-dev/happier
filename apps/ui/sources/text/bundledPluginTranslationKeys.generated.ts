@@ -2436,6 +2436,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.removedLoginWorks'
     | 'plugins.database.connect.retainSharedSecret'
     | 'plugins.database.connect.retireTeamLogin'
+    | 'plugins.database.connect.save'
     | 'plugins.database.connect.section'
     | 'plugins.database.connect.sectionDescription'
     | 'plugins.database.connect.shareWithTeam'
@@ -2531,6 +2532,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.stoppedWaiting'
     | 'plugins.database.console.timedResult'
     | 'plugins.database.console.title'
+    | 'plugins.database.console.transactionNotCommitted'
     | 'plugins.database.console.write'
     | 'plugins.database.directory.data'
     | 'plugins.database.directory.description'
@@ -4861,6 +4863,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.text'
     | 'plugins.design.ui.textEffects'
     | 'plugins.design.ui.textFill'
+    | 'plugins.design.ui.textJustify'
     | 'plugins.design.ui.textOnPrimary'
     | 'plugins.design.ui.textShadow'
     | 'plugins.design.ui.textShadow2'
@@ -14345,6 +14348,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.removedLoginWorks",
   "plugins.database.connect.retainSharedSecret",
   "plugins.database.connect.retireTeamLogin",
+  "plugins.database.connect.save",
   "plugins.database.connect.section",
   "plugins.database.connect.sectionDescription",
   "plugins.database.connect.shareWithTeam",
@@ -14440,6 +14444,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.stoppedWaiting",
   "plugins.database.console.timedResult",
   "plugins.database.console.title",
+  "plugins.database.console.transactionNotCommitted",
   "plugins.database.console.write",
   "plugins.database.directory.data",
   "plugins.database.directory.description",
@@ -16770,6 +16775,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.text",
   "plugins.design.ui.textEffects",
   "plugins.design.ui.textFill",
+  "plugins.design.ui.textJustify",
   "plugins.design.ui.textOnPrimary",
   "plugins.design.ui.textShadow",
   "plugins.design.ui.textShadow2",

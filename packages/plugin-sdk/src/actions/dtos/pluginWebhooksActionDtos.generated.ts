@@ -331,6 +331,7 @@ export type PluginWebhooksActionResultById = {
                 deadLetter: number;
                 oldestPendingAtMs: null | number;
             };
+            providerSigningSecretRequired?: true | undefined;
             revokedAt?: number | undefined;
             pendingTargetTransfer?: undefined | {
                 eligibleDeliveryCount: number;

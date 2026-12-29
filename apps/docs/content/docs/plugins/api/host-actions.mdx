@@ -16403,16 +16403,16 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Configure webhook credential** — Set the signing secret of one Account-owned webhook endpoint. A person enters it in Settings &gt; Plugins &gt; Webhooks.
 
 - Safety: `danger`; side effect: `write`.
-- Approval: `none` result; `deferred` flow.
+- Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it.
 - Also surfaced on: `ui`, `cli`, `api`.
 
 ### Input guidance
 
+- `providerSigningSecret` (secret): Provider signing secret
 - `webhookEndpointId` (text, required): Webhook endpoint id
 - `expectedRevision` (integer, required): Expected revision
-- `providerSigningSecret` (text): Provider signing secret
 
 ## `plugin.webhook.endpoint.credential.finishRotation`
 
@@ -16465,16 +16465,16 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Rotate webhook credential** — Set the signing secret of one Account-owned webhook endpoint. A person enters it in Settings &gt; Plugins &gt; Webhooks.
 
 - Safety: `danger`; side effect: `write`.
-- Approval: `none` result; `deferred` flow.
+- Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it.
 - Also surfaced on: `ui`, `cli`, `api`.
 
 ### Input guidance
 
+- `providerSigningSecret` (secret): Provider signing secret
 - `webhookEndpointId` (text, required): Webhook endpoint id
 - `expectedRevision` (integer, required): Expected revision
-- `providerSigningSecret` (text): Provider signing secret
 
 ## `plugin.webhook.endpoint.discordRequest`
 
@@ -30316,7 +30316,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -30347,7 +30347,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -30362,7 +30362,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -30377,7 +30377,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -30392,7 +30392,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -30407,7 +30407,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 

@@ -351,6 +351,7 @@ export type ArtifactsActionResultById = {
                 equalityToken: string;
                 reaction: ActionDtoShape_e914feb3ca85c660;
                 mine: boolean;
+                guest?: true | undefined;
             }[];
         }[];
     };
