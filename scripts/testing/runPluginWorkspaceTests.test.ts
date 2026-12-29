@@ -145,11 +145,11 @@ test('a package whose tests are not found is red', async () => {
   assert.doesNotMatch(result.output, /packages\/plugins\/empty: no test files matched/);
 });
 
-test('project failure remains red while successful selected projects and their adjuncts complete', async () => {
+test('project failure remains red and hides no further check of any selected project', async () => {
   const result = await runFixture({ FAIL_PROJECT: 'alpha' });
   assert.notEqual(result.code, 0, result.output);
   assert.deepEqual(result.events.filter((event) => event.kind === 'test').map((event) => event.project).sort(), ['alpha', 'beta']);
-  assert.deepEqual(result.events.filter((event) => event.kind === 'checks').map((event) => event.project), ['beta']);
+  assert.deepEqual(result.events.filter((event) => event.kind === 'checks').map((event) => event.project).sort(), ['alpha', 'beta']);
 });
 
 test('package-owned adjunct failure fails the composed lane after real Vitest succeeds', async () => {
