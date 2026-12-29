@@ -10,7 +10,7 @@ import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sess
 import * as React from 'react';
 import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -1602,7 +1602,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         accessibilityRole="button"
                         accessibilityLabel={t('toolView.open')}
                         testID="session-run-details-open-run"
-                        onPress={() => navigateWithBlurOnWeb(() => router.push(openRunHref))}
+                        onPress={() => navigateWithBlurOnWeb(() => router.push(openRunHref as Href))}
                         style={{
                             alignSelf: 'flex-start',
                             paddingVertical: theme.space.s8,
