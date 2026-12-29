@@ -76,6 +76,24 @@ describe('ensureDaemonRunningForSessionCommand', () => {
     expect(spawnDetachedDaemonStartSync).not.toHaveBeenCalled();
   });
 
+  it('shares one start between the early and the later request of a command', async () => {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    // The new daemon needs seconds before it publishes anything; a second one would end against the first.
+    vi.mocked(inspectDaemonRunningStateAndCleanupStaleState).mockImplementation(async () =>
+      Date.now() - startedAt < 10_000 ? { status: 'not-running' } : { status: 'running', state: DAEMON_STATE });
+    vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValueOnce(spawned(null)).mockResolvedValue(spawned(1));
+
+    const early = ensureDaemonRunningForSessionCommand();
+    await vi.advanceTimersByTimeAsync(2_000);
+    let settledAfter: number | null = null;
+    const later = ensureDaemonRunningForSessionCommand().then(() => { settledAfter = Date.now() - startedAt; });
+    await vi.advanceTimersByTimeAsync(12_000);
+    await Promise.all([early, later]);
+    expect(settledAfter).toBeGreaterThanOrEqual(10_000);
+    expect(spawnDetachedDaemonStartSync).toHaveBeenCalledTimes(1);
+  });
+
   it('stops waiting when the start ends without a daemon', async () => {
     vi.useFakeTimers();
     vi.mocked(inspectDaemonRunningStateAndCleanupStaleState).mockResolvedValue({ status: 'not-running' });

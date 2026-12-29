@@ -25,7 +25,15 @@ import {
   waitForDaemonRunningWithinBudget,
 } from '@/daemon/waitForDaemonRunningWithinBudget';
 
-export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
+let pendingStart: Promise<void> | null = null;
+
+/** One command asks early in the background and again before it needs the daemon: both wait for the same start. */
+export function ensureDaemonRunningForSessionCommand(): Promise<void> {
+  pendingStart ??= startDaemonForSessionCommand().finally(() => { pendingStart = null; });
+  return pendingStart;
+}
+
+async function startDaemonForSessionCommand(): Promise<void> {
   const ownership = await evaluateCurrentDaemonOwner();
   if (ownership.kind === 'compatible' && ownership.owner.status === 'running') {
     return;
