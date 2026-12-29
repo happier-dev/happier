@@ -22,7 +22,7 @@ import {
 } from '@happier-dev/cli-common/agents';
 import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
-import { ArchiveExtractionTimeoutError, extractArchivePayloadToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
+import { ArchiveExpandedByteLimitError, ArchiveExtractionTimeoutError, extractArchivePayloadToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
 
 import type { InstallableDependencyDescriptor, InstallChecksumStateV1 } from '@happier-dev/protocol/installables';
 
@@ -193,7 +193,8 @@ export async function installPinnedArchive(params: Readonly<{
       ...(error instanceof Error ? { cause: error } : {}),
       errorCode: error instanceof ArchiveExtractionTimeoutError
         ? 'command-timed-out'
-        : error instanceof AgentCliDownloadError ? error.errorCode : errorCode,
+        : error instanceof ArchiveExpandedByteLimitError ? error.code
+          : error instanceof AgentCliDownloadError ? error.errorCode : errorCode,
     };
   } finally {
     await removeHappierTempDirAsync(scratchDir);
