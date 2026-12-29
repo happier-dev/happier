@@ -1,8 +1,8 @@
 import * as childProcess from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, parse, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
@@ -12,6 +12,7 @@ import { createMachineResourceSummary } from '@/daemon/resources/machineResource
 import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
 import { createMinuteHistoryStore } from '@/daemon/vitals/history/minuteHistoryStore';
 import { createStorageService } from '@/storage/storageService';
+import { classifyPhysicalPath } from '@/storage/protection/protectedPaths';
 import { projectStorageProcessUse } from './projectStorageProcessUse';
 import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
 import { createHappierLinuxScopeName, formatProcessOwnerTag, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
@@ -318,6 +319,29 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
 
 // Constructed census observations exercise the real ownership resolver; no internal owner is mocked.
 describe('Storage process census scope', () => {
+    it('does not hold the whole computer or home folder for a program that was only started there', async () => {
+        const home = homedir();
+        const project = join(home, 'project');
+        const server = join(home, 'server');
+        const repository = join(home, 'repository');
+        const worktree = join(repository, 'worktree');
+        const ownership = createProcessOwnershipRuntime({ daemonScopeKey: 'fixture-scope', platform: 'linux', listRoots: () => [] });
+        const self = { pid: process.pid, ppid: null, start: { startTimeMs: 1 },
+            principal: { kind: 'uid' as const, value: '1000' }, name: 'daemon', memory: null, cpuTimeUs: null };
+        const use = projectStorageProcessUse(await ownership.resolveSnapshot({ status: 'ok', capturedAtMs: 1,
+            rows: [{ ...self, cwd: home }, ...[
+                { cwd: parse(home).root, argv: ['sandbox', '--bind', parse(home).root, dirname(home), home] },
+                { cwd: home, executablePath: join(server, 'target', 'server'), argv: ['server', join(server, 'dist', 'main.js')] },
+                { cwd: project },
+                { cwd: home, argv: ['editor', repository] },
+            ].map((row, index) => ({ ...self, pid: process.pid + index + 1, name: 'program', cgroup: '/ambient', ...row }))], partial: [] }));
+        expect(use.reliable).toBe(true);
+        const facts = { homeDir: home, inUsePaths: use.paths, inUseCwds: use.cwdPaths, cwdExemptPaths: [worktree] };
+        expect(classifyPhysicalPath(join(home, 'old-build'), facts).tier).toBeNull();
+        expect(classifyPhysicalPath(worktree, facts).tier).toBeNull();
+        for (const path of [join(project, 'build'), join(server, 'target'), join(server, 'dist'), repository, join(repository, 'build')])
+            expect(classifyPhysicalPath(path, facts).tier, path).toBe('keep');
+    });
     it('allows Linux ambient path denials while keeping identity and managed membership uncertainty', async () => {
         const happierHomeDir = '/storage-census-fixture';
         const daemonScopeKey = resolveProcessOwnerScopeKey(happierHomeDir, 'linux');
