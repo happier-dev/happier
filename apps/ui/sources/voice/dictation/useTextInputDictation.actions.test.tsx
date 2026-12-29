@@ -190,9 +190,9 @@ describe('mounted field Dictation Actions', () => {
         const field = await renderHook(() => {
             const [enabled, setEnabled] = React.useState(true);
             const [presented, setPresented] = React.useState(true);
-            const other = useTextInputDictation({ controlId: 'other-mounted-field', enabled: true,
+            const other = useTextInputDictation({ controlId: 'other-mounted-field', fieldLabel: 'Private notes', enabled: true,
                 presented: true, editable: true, transcriptionSessionId: null, onTranscription: () => {} });
-            return { ...useTextInputDictation({ controlId: 'mounted-field', enabled,
+            return { ...useTextInputDictation({ controlId: 'mounted-field', fieldLabel: 'Reply to Claude…', enabled,
             presented, editable: true, transcriptionSessionId: null, onTranscription: text => {
                 words = applyDictationToComposer({ input: null,
                     state: { text: words, selection: { start: words.length, end: words.length } }, text }).text;
@@ -278,6 +278,10 @@ describe('mounted field Dictation Actions', () => {
                     expect(earlyStartResult, JSON.stringify(earlyStartResult)).toBeUndefined();
                     expect(findByTestId(decisionButton)).not.toBeNull();
                 });
+                const review = JSON.stringify(field.tree.toJSON());
+                expect(review.includes('Reply to Claude…'), 'Review names the focused field').toBe(true);
+                expect(review.includes('Private notes'), 'Review does not name a different mounted field').toBe(false);
+                expect(review.includes(commandId!), 'Review keeps the command ID private').toBe(false);
                 expect(recording.starts).toBe(0);
                 await pressTestInstanceAsync(findByTestId(decisionButton), decisionButton);
                 await waitForHomeGovernance(() => {

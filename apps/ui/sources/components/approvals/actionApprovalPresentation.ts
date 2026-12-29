@@ -8,6 +8,7 @@ import { ReachRulesChangeV1Schema } from '@happier-dev/protocol/reach/reachRules
 import { USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { CurrentUiContextCommandInvokeOutputSchema, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isVoiceDictationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/specs/homeHub';
@@ -791,14 +792,16 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     // The review read the Source; its request carries only an id nobody can recognise.
     const movedSource = spec.id === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1
         ? readNonEmptyString(readRecord(readRecord(readRecord(input.preview).moveToTeam).source).name) : undefined;
+    const dictationFieldLabel = isVoiceDictationActionId(spec.id)
+        ? readNonEmptyString(readRecord(input.preview).dictationFieldLabel) : undefined;
     const subjectInReview = input.kind === 'confirmation' && input.preview !== undefined
         && readActionApprovalSubject(input) !== undefined;
     const logoutHomeId = spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 && input.kind === 'confirmation' ? readRecord(input.actionArgs).serverId : null;
     const title = typeof logoutHomeId === 'string'
         ? t('settingsAccount.logoutHome', { home: resolveHomeSentenceLabel(getServerProfileById(logoutHomeId), logoutHomeId) })
         : t('actionPresentation.title', { actionId: spec.id, source: homeLayoutTitle ?? titleSource,
-            subject: movedSource ? movedSource : subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
-                : subject ?? draftSubject ?? null });
+            subject: dictationFieldLabel ?? movedSource ?? (subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
+                : subject ?? draftSubject ?? null) });
     return {
         confirmLabel: usageConsentTitle ?? confirmLabel,
         title,

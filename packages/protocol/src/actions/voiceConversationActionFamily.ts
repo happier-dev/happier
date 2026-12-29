@@ -386,6 +386,7 @@ function createVoiceConversationActionSpecs() {
   ...(isVoiceDictationActionId(id) || id === VOICE_CONVERSATION_LIST_ACTION_ID_V1
     ? { cli: { acceptsServerId: true, commands: [] } } : {}),
   inputSchema: VoiceConversationActionInputSchemas[id], outputSchema: VoiceConversationActionOutputSchemas[id],
+  ...(isVoiceDictationActionId(id) ? { approvalPresentation: { inputHints: { fields: [] } } } : {}),
   inputHints: { description: VOICE_CONVERSATION_ACTION_SUMMARIES[id], fields: isVoiceHistoryActionId(id)
     ? id === 'ui.voice_global.history.clear' ? [] : [
       { path: 'query', title: 'Search text or provider', widget: 'text' },

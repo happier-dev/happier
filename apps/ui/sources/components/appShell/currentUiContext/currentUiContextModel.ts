@@ -82,6 +82,7 @@ export type CurrentUiContextVoiceDictationCommand = Readonly<{
     kind: 'voiceDictation';
     operation: VoiceDictationOperation;
     account: ServerAccountScopeLifetime;
+    readFieldLabel?(): string | undefined;
     invoke(input: Readonly<{ signal: AbortSignal; context: ActionExecutorContext }>): Promise<VoiceDictationActionResult>;
 }>;
 

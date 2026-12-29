@@ -2301,6 +2301,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [activeWordState, flushComposerInput, promptPicker.open]);
     const dictation = useSessionAuthoringComposerDictation({
         composerRef,
+        fieldLabel: props.inputAccessibilityLabel ?? props.placeholder,
         enabled: voiceEnabled && props.submitDictation !== false,
         presented: surfacePresented,
         editable: dictationEditable,

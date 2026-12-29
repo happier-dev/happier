@@ -281,7 +281,7 @@ import { machineLanguageIntelligenceQuery, machineLanguageIntelligenceRestart } 
 import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 import { classifyWorkspaceFileRpcError } from '@/sync/ops/machineWorkspaceFileRpcError';
 import { randomUUID } from '@/platform/randomUUID';
-import { executeCurrentUiContextAction, executeCurrentUiContextContributedAction, listCurrentUiContextContributedActionDefinitions, readCurrentUiContextContributedActionSchemas } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import { executeCurrentUiContextAction, executeCurrentUiContextContributedAction, listCurrentUiContextContributedActionDefinitions, readCurrentUiContextActionReader, readCurrentUiContextContributedActionSchemas } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { createUiAccountAction, isUiAccountActionForeignMachine, isUiAccountActionForeignMachineRestricted, readUiAccountActionForeignMachineRole, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
 import { executeAdmittedClientActionChildAtMachine, type AdmittedClientActionParent } from './admittedClientActionChild';
 import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
@@ -380,7 +380,7 @@ import { ScopeActionInputSchemas } from '@happier-dev/protocol/actions/scopeActi
 import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { isVoiceWatchActionId } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
-import { isVoiceHistoryActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
+import { isVoiceDictationActionId, isVoiceHistoryActionId, VoiceConversationActionInputSchemas, voiceDictationOperation } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { admittedAccountActionRequester, areServerAccountScopesEqual, type AdmittedAccountActionRequester, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
@@ -2579,6 +2579,17 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
     buildApprovalPreview: async ({ actionId, input, context, defaultPreview }) => {
+      if (isVoiceDictationActionId(actionId)) {
+        const parsed = VoiceConversationActionInputSchemas[actionId].safeParse(input);
+        const scope = accountContext?.accountLifetime.scope;
+        const reader = readCurrentUiContextActionReader({ surface: context.surface === 'plugin' ? 'ui' : context.surface, signal: context.signal });
+        const command = parsed.success && scope ? reader?.resolveCurrentUiCommand(parsed.data.commandId, undefined, scope)?.command : undefined;
+        const fieldLabel = command?.kind === 'voiceDictation' && command.operation === voiceDictationOperation(actionId)
+          && command.account.isCurrent() && areServerAccountScopesEqual(command.account.scope, scope)
+          ? command.readFieldLabel?.()?.trim() : undefined;
+        if (!fieldLabel) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+        return { ...defaultPreview, dictationFieldLabel: fieldLabel };
+      }
       const attached = actionId === 'session.message.send' ? opts?.sessionMessageComposerSubmission?.reviewLabel : undefined;
       if (attached) return { ...defaultPreview, summary: attached };
       if (actionId === 'settings.invoke' && accountContext && readAccountEncryptionConversionTargetV1(input) === 'e2ee') {
