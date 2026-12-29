@@ -24,7 +24,7 @@ import { startTestDaemon, type StartedDaemon } from '../daemon/daemon';
 import { repoRootDir } from '../paths';
 import { ensureCliSharedDepsBuilt } from '../process/cliDist';
 import { startServerLight, type StartedServer } from '../process/serverLight';
-import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startExistingUiWebExport, startUiWeb, type StartedUiWeb } from '../process/uiWeb';
 import { createSession } from '../sessions';
 import { createUserScopedSocketCollector } from '../socketClient';
 import { SyntheticAgent } from '../syntheticAgent/syntheticAgent';
@@ -268,6 +268,9 @@ export async function startVoiceBrowserQaStack(params: Readonly<{
   storageScope: string;
   routeProfile: VoiceBrowserQaRouteProfile;
   accountMode?: 'legacy' | 'data_key';
+  uiExportDir?: string;
+  initialLocalSttBaseUrl?: string;
+  daemonAgentEnv?: NodeJS.ProcessEnv;
   daemonSttModel?: Readonly<{
     packId: string;
     manifestUrl: string;
@@ -336,8 +339,18 @@ export async function startVoiceBrowserQaStack(params: Readonly<{
       mode: authMode,
       storageScope: params.storageScope,
     });
+    if (params.initialLocalSttBaseUrl) {
+      await installLocalMediaSettings({
+        authToken: auth.token,
+        baseUrl: server.baseUrl,
+        machineId: seeded.machineId,
+        accountSettingsMaterial,
+        sttBaseUrl: params.initialLocalSttBaseUrl,
+      });
+    }
     const daemonEnv: NodeJS.ProcessEnv = {
       ...process.env,
+      ...params.daemonAgentEnv,
       CI: '1',
       HAPPIER_VARIANT: 'dev',
       HAPPIER_DISABLE_CAFFEINATE: '1',
@@ -365,10 +378,12 @@ export async function startVoiceBrowserQaStack(params: Readonly<{
           }
         : null),
     };
-    await ensureCliSharedDepsBuilt(
-      { testDir: params.suiteDir, env: daemonEnv },
-      { skipSourceFreshnessCheck: true },
-    );
+    if (!params.uiExportDir) {
+      await ensureCliSharedDepsBuilt(
+        { testDir: params.suiteDir, env: daemonEnv },
+        { skipSourceFreshnessCheck: true },
+      );
+    }
     daemon = await startTestDaemon({
       testDir: params.suiteDir,
       happyHomeDir: daemonHomeDir,
@@ -391,13 +406,16 @@ export async function startVoiceBrowserQaStack(params: Readonly<{
         serverId: seeded.serverId,
       });
     }
-    const ui = await startUiWeb({
+    const uiOptions = {
       testDir: params.suiteDir,
       env: {
         ...uiWebEnv,
         EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
       },
-    });
+    };
+    const ui = params.uiExportDir
+      ? await startExistingUiWebExport({ ...uiOptions, distDir: params.uiExportDir })
+      : await startUiWeb(uiOptions);
     return {
       server,
       ui,
@@ -480,12 +498,13 @@ export function matchesVoiceMediaCaptureIdentity(params: Readonly<{
 }
 
 export async function installVoiceMediaInstrumentation(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+  const installBrowserObserver = () => {
     type QaState = {
       calls: number;
       stoppedTracks: number;
       maxInputLevel: number;
       activeTracks: number;
+      readonly tracks: ReadonlyArray<{ kind: string; readyState: MediaStreamTrackState }>;
       lastGetUserMediaAdmissionAtMs: number | null;
       lastCaptureFirstTrackStopAtMs: number | null;
       constraints: unknown[];
@@ -498,11 +517,18 @@ export async function installVoiceMediaInstrumentation(page: Page): Promise<void
       instrumentationErrors: Array<{ stage: string }>;
     };
     const globalWithQa = window as typeof window & { __happierVoiceMediaQa?: QaState };
+    const observedTracks = new Set<MediaStreamTrack>();
     const qa: QaState = {
       calls: 0,
       stoppedTracks: 0,
       maxInputLevel: 0,
       activeTracks: 0,
+      get tracks() {
+        return Array.from(observedTracks, (track) => ({
+          kind: track.kind,
+          readyState: track.readyState,
+        }));
+      },
       lastGetUserMediaAdmissionAtMs: null,
       lastCaptureFirstTrackStopAtMs: null,
       constraints: [],
@@ -597,6 +623,7 @@ export async function installVoiceMediaInstrumentation(page: Page): Promise<void
       const captureToken = Symbol('voice-media-capture');
       currentCaptureToken = captureToken;
       const tracks = stream.getAudioTracks();
+      for (const track of tracks) observedTracks.add(track);
       qa.activeTracks += tracks.filter((track) => track.readyState === 'live').length;
       for (const track of tracks) {
         const originalStop = track.stop.bind(track);
@@ -675,6 +702,11 @@ export async function installVoiceMediaInstrumentation(page: Page): Promise<void
       }
       return stream;
     };
+  };
+  // The source loader emits __name calls inside Playwright's serialized function.
+  // Provide the helper in the same script so it is available in every frame on Web and desktop.
+  await page.addInitScript({
+    content: `(() => { const __name = (value) => value; (${installBrowserObserver.toString()})(); })();`,
   });
 }
 
@@ -773,7 +805,7 @@ async function installLocalMediaSettings(params: Readonly<{
         'voice.daemonInference': true,
         'execution.runs': true,
       },
-      voice: nextVoice,
+      voiceSettingsV1: nextVoice,
     },
   });
 }
