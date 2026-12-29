@@ -75,6 +75,28 @@ it('turns the wanted route on again beside a service that is public already', as
   expect(await readLocalRelayAccessConfig(homeDir)).toEqual({ selection, route });
 });
 
+it('refuses an invalid LAN address without replacing the saved working address', async () => {
+  const { providers } = relay({}, false);
+  const working = createBuiltinRelayAccessSelection('lan', { url: 'https://127.0.0.1:34129/Relay' });
+  const saved = { selection: working, route };
+  const invalid = { ...working, config: { url: '127.0.0.1:34130' } };
+  await writeLocalRelayAccessConfig(homeDir, saved);
+
+  expect.soft(await applyMachineHomeRelayAccess({ target: { route, currentSelection: working, currentRoute: route },
+    selection: invalid, providers, homeDir })).toMatchObject({ ok: false, errorCode: 'invalid_access_provider_selection' });
+  expect(await readLocalRelayAccessConfig(homeDir)).toEqual(saved);
+});
+
+it('can disable a LAN address saved before validation', async () => {
+  const { providers } = relay({}, false);
+  const old = { provider: { kind: 'builtin' as const, id: 'lan' }, config: { url: '127.0.0.1:34130' }, credentialRefs: [] };
+  await writeLocalRelayAccessConfig(homeDir, { selection: old, route });
+
+  expect(await applyMachineHomeRelayAccess({ target: { route, currentSelection: old, currentRoute: route }, selection: null,
+    providers, homeDir })).toMatchObject({ ok: true, relayAccess: { configured: false } });
+  expect(await readLocalRelayAccessConfig(homeDir)).toBeNull();
+});
+
 async function withInstalledHome(run: (upstream: string) => Promise<void>) {
   const listener = createServer((request, response) => {
     if (request.url !== '/v1/features') {

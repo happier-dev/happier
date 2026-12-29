@@ -53,6 +53,22 @@ describe('relay access shared system task kinds', () => {
       config: selection('lan', { url: 'https://relay.test' }) })).toThrow();
   });
 
+  it.each(['relay.example.test:3000', 'ftp://relay.example.test:3000'])('refuses LAN address %s before replacing the saved choice', async url => {
+    const saved = selection('lan', { url: 'http://127.0.0.1:3000' });
+    let persisted: RelayAccessConfig | null = saved;
+    const kind = createRelayAccessConfigureTaskKind({
+      readConfig: async () => persisted && { selection: persisted },
+      writeConfig: async ({ config }) => { persisted = config; },
+      getProvider: getRelayAccessProvider,
+      createExecutionContext: () => ({ env: {}, upstreamUrl: null }),
+    });
+    const config = { ...saved, config: { url } };
+
+    await expect(kind.run({ params: { target, config }, emit: () => {}, prompt: noPrompt }))
+      .rejects.toMatchObject({ code: 'invalid_params' });
+    expect(persisted).toEqual(saved);
+  });
+
   it('reports desired Cloudflare references as unverified rather than inventing reachable service evidence', async () => {
     const config = selection('cloudflareNamed', { hostname: 'relay.example.test' }, [...accountRefs]);
     let persisted: RelayAccessConfig | null = null;

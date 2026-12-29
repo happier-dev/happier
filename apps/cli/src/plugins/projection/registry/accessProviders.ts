@@ -1,7 +1,8 @@
 import { filterRelayAccessProviderDescriptors, parseRelayAccessConfig, type BuiltinAccessProviderDefinition } from '@happier-dev/cli-common/relayAccess';
+import { parseBuiltinRelayAccessConfig } from '@happier-dev/cli-common/relayAccess/descriptors';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { AccessProviderSelectionV1Schema, type AccessProviderContributionV1,
+import { AccessProviderSelectionV1Schema, type AccessProviderContributionV1, type AccessProviderRoleV1,
     type AccessProviderSelectionV1, type AccessProviderSelectionErrorCodeV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { definePluginProjectionFamilyV2 } from '@/plugins/projection/families';
@@ -31,6 +32,7 @@ export function resolveAccessProviderSelectionForHost(params: Readonly<{
     registry: ResolvedContributionRegistry;
     selection: AccessProviderSelectionV1;
     target: AccessProviderContributionV1['targets'][number];
+    role?: AccessProviderRoleV1;
 }>): ResolvedAccessProviderSelectionForHost {
     const parsed = AccessProviderSelectionV1Schema.safeParse(params.selection);
     if (!parsed.success) return { ok: false, errorCode: 'invalid_access_provider_selection', error: 'The access selection is invalid' };
@@ -46,7 +48,9 @@ export function resolveAccessProviderSelectionForHost(params: Readonly<{
             allowCloudflareTunnel: resolveCliFeatureDecision({ featureId: 'setup.relayAccess.allowCloudflareTunnel', env: process.env }).state === 'enabled',
         }).find(entry => entry.id === builtinId);
         if (!builtin) return { ok: false, errorCode: 'access_provider_unavailable', error: 'access_provider_unavailable' };
-        const admitted = parseRelayAccessConfig(selection, [builtin]);
+        // Inspect and disable can receive a selection saved before admission was tightened.
+        const parseSelection = params.role === 'configure' ? parseBuiltinRelayAccessConfig : parseRelayAccessConfig;
+        const admitted = parseSelection(selection, [builtin]);
         if (!admitted) return { ok: false, errorCode: 'invalid_access_provider_selection', error: 'invalid_access_provider_selection' };
         if (!builtin.definition.targets.includes(params.target)) return { ok: false, errorCode: 'access_provider_target_unsupported', error: 'access_provider_target_unsupported' };
         return { ok: true, kind: 'builtin', selection: admitted, definition: builtin.definition };
