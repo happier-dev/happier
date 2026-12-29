@@ -1696,8 +1696,11 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
                         const content = typeof renderContent === 'function'
                             ? renderContent({ maxHeight: 420, requestClose: () => {} })
                             : renderContent;
-                        if (!React.isValidElement<{ onSubmitSelectedPath: (path: string) => void }>(content)) throw new Error('Expected the real folder picker');
-                        await act(async () => content.props.onSubmitSelectedPath(chosenPath));
+                        if (!React.isValidElement<{ onChangeSelectedPath: (path: string) => void; onSubmitSelectedPath: (path: string) => void }>(content)) throw new Error('Expected the real folder picker');
+                        await act(async () => {
+                            content.props.onChangeSelectedPath(chosenPath);
+                            content.props.onSubmitSelectedPath(chosenPath);
+                        });
                     } else {
                         const { setNewSessionPickerReturnParams } = await import('../navigation/setNewSessionPickerReturnParams');
                         setNewSessionPickerReturnParams({

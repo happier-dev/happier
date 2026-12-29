@@ -101,7 +101,8 @@ const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/session
 /** The recipe's folder is New Session's folder chip and picker (owner 2026-11-12: two chips everywhere). */
 async function chooseRecipeFolder(screen: Awaited<ReturnType<typeof renderScreen>>, path: string) {
     await screen.pressByTestIdAsync('agent-input-path-chip');
-    await act(async () => { screen.findByType(NewSessionPathSelectionContent).props.onSubmitSelectedPath(path); });
+    const picker = screen.findByType(NewSessionPathSelectionContent);
+    await act(async () => { picker.props.onChangeSelectedPath(path); picker.props.onSubmitSelectedPath(path); });
 }
 
 function fixtureAccountLifetime() {
@@ -1096,7 +1097,7 @@ describe('mounted Session server-start recipe composer', () => {
         const picker = reopened.screen.findByType(NewSessionPathSelectionContent);
         expect(picker.props.noFolderOption?.selected).toBe(true);
         expect(picker.props.selectedPath).toBe('');
-        await act(async () => { picker.props.onSubmitSelectedPath('/elsewhere'); });
+        await act(async () => { picker.props.onChangeSelectedPath('/elsewhere'); picker.props.onSubmitSelectedPath('/elsewhere'); });
         expect((await reopened.submit()).directory).toEqual({ kind: 'path', path: '/elsewhere' });
         await reopened.screen.unmount();
     });

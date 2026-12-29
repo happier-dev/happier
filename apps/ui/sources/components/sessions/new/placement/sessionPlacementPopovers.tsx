@@ -650,7 +650,6 @@ export function useSessionPathChoicePopover(
             submitBehavior="confirm"
             commitDraftOnBlur={true}
             onSubmitSelectedPath={(nextPath) => {
-              params.setSelectedPath(nextPath);
               announceAccessibilityMessage(
                 t('newSession.folder.a11y.set', { path: nextPath }),
               );

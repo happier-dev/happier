@@ -403,6 +403,27 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
+    it('commits a folder once when picked from the New Session popover', async () => {
+        const { useSessionPathChoicePopover } = await import('../placement/sessionPlacementPopovers');
+        const setSelectedPath = vi.fn();
+        const requestClose = vi.fn();
+        function Picker() {
+            const { renderContent } = useSessionPathChoicePopover({
+                selectedMachine: null, targetServerId: null, selectedPath: '',
+                setSelectedPath, recentPaths: ['/work'],
+                favoriteDirectories: [], setFavoriteDirectories: () => {},
+            });
+            return typeof renderContent === 'function'
+                ? renderContent({ maxHeight: 420, requestClose }) : renderContent;
+        }
+        const screen = await renderScreen(<Picker />);
+        try {
+            await screen.pressByTestIdAsync('path-selection-list:path-root:option:recent:/work');
+            expect(setSelectedPath.mock.calls).toEqual([['/work']]);
+            expect(requestClose).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
     it('names and finds saved Projects on this computer before any Session uses them', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { NewSessionPathSelectionContent } = await import('./NewSessionPathSelectionContent');
