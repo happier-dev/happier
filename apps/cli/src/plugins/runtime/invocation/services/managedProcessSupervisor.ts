@@ -2581,10 +2581,10 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                         } : undefined,
                         processOwner,
                         scope.executionKind,
-                        // Finite daemon invocations (including preflight) have no successor.
-                        // Session and independently retained services have their own lifetime.
-                        custodyOwner === 'daemon' && !scope.sessionId && !scope.independentInvocation
-                            && !scope.executionKind ? true : undefined,
+                        // Nothing takes over the service of a Session, a Run or a preflight, so it ends with
+                        // the process that launched it. A Session host or runner outlives a daemon restart in
+                        // its own unit, and its services with it. Provider services have their own lifetime.
+                        !scope.independentInvocation && !scope.executionKind ? true : undefined,
                     );
                 try {
                     // Runner qualifiers belong to the original proxy Exec;

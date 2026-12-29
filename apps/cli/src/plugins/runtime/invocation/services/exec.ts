@@ -55,7 +55,7 @@ import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitizatio
 import type { ProjectNativeToolchainInput, ProjectNativeToolchainIo, ProjectNativePluginAdapterInput } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import type { ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
 import { PROCESS_OWNER_ENV_KEY, formatProcessOwnerTag, parseProcessOwnerTag, readHostProcessOwnerTag, withHostProcessOwnerEnvironment, withProcessOwnerEnvironment, type ProcessOwnerRef } from '@/processes/ownerTag';
-import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, readCurrentLinuxDaemonScopeUnit, type LinuxProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
+import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, readOwnUserUnit, type LinuxProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import { logger } from '@/ui/logger';
@@ -399,7 +399,7 @@ type ManagedPluginExecCustodyForHost = Readonly<{
     processOwnerTag?: string;
     /** The custody owner names a Session: the process roots part of that Session's Agent tree. */
     sessionOwned?: true;
-    endsWithDaemon?: true;
+    endsWithLauncher?: true;
 }>;
 
 const INTERNAL_MANAGED_PROCESS_CUSTODY = new WeakMap<
@@ -423,7 +423,7 @@ export function installManagedProcessCustodyForHost(
     lifetime?: ManagedPluginExecLifetimeForHost,
     processOwner?: ProcessOwnerRef,
     executionKind?: 'machine_native',
-    endsWithDaemon?: true,
+    endsWithLauncher?: true,
 ): Readonly<{ dispose(): void }> {
     let authorizations = INTERNAL_MANAGED_PROCESS_CUSTODY.get(service);
     if (!authorizations) {
@@ -442,7 +442,7 @@ export function installManagedProcessCustodyForHost(
         ...(executionKind ? { executionKind } : {}),
         ...(processOwner ? { processOwnerTag: formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: processOwner }) } : {}),
         ...(processOwner && 'sessionId' in processOwner && processOwner.sessionId ? { sessionOwned: true as const } : {}),
-        ...(endsWithDaemon ? { endsWithDaemon } : {}),
+        ...(endsWithLauncher ? { endsWithLauncher } : {}),
     });
     authorizations.set(request, custody);
     return Object.freeze({
@@ -561,7 +561,7 @@ export function spawnAuthorizedHostExecLaunchForHost(
         processTreeSystemBoundary?: Parameters<typeof spawnSupervisedPluginProcess>[0]['processTreeSystemBoundary'];
         descendantDisposition?: NonNullable<Parameters<ExecService['spawn']>[1]>['descendantDisposition'];
         linuxProcessLaunchScope?: LinuxProcessLaunchScope | null;
-        linuxDaemonScopeUnit?: string;
+        linuxLauncherUnit?: string;
         /** Native environment helpers retain their existing Happier remainder custody. */
         ownerRemainder?: OwnerRemainderPort;
         providerEnvironmentKeys?: readonly string[];
@@ -611,7 +611,7 @@ export function spawnAuthorizedHostExecLaunchForHost(
         const unit = createHappierLinuxScopeName(processOwnerTag);
         const scopedLaunch = !placed && options.linuxProcessLaunchScope && unit
             ? buildCgroupProcessLaunchSpec({ scope: options.linuxProcessLaunchScope, unit,
-                bindsToUnit: options.linuxDaemonScopeUnit,
+                bindsToUnit: options.linuxLauncherUnit,
                 launchSpec: { filePath: launch.command, args: [...launch.args], env: { ...environment } } })
             : null;
         let command = custody ? custody.executablePath : scopedLaunch?.filePath ?? launch.command;
@@ -2365,7 +2365,7 @@ export function createStablePluginExecService(params: Readonly<{
             catch (error) { await launch.release(); throw withExecLaunchNotStarted(error); }
             let environment: Readonly<Record<string, string>>;
             let linuxProcessLaunchScope: LinuxProcessLaunchScope | null;
-            let linuxDaemonScopeUnit: string | undefined;
+            let linuxLauncherUnit: string | undefined;
             try {
                 try {
                     const transform = openAccess ? params.transformAgentChildLaunchEnvironment : undefined;
@@ -2380,8 +2380,8 @@ export function createStablePluginExecService(params: Readonly<{
                 }
                 linuxProcessLaunchScope = process.platform === 'linux' && !holderDecision.role
                     ? await prepareCgroupProcessLaunchScope() : null;
-                linuxDaemonScopeUnit = linuxProcessLaunchScope && managedCustody?.endsWithDaemon
-                    ? await readCurrentLinuxDaemonScopeUnit() : undefined;
+                linuxLauncherUnit = linuxProcessLaunchScope && managedCustody?.endsWithLauncher
+                    ? await readOwnUserUnit() : undefined;
                 if (params.assertLaunchCurrent) {
                     await params.assertLaunchCurrent(options?.signal
                         ? AbortSignal.any([lifetime?.signal ?? params.signal, options.signal])
@@ -2393,7 +2393,7 @@ export function createStablePluginExecService(params: Readonly<{
                 await launch.release();
                 throw withExecLaunchNotStarted(error);
             }
-            return { launch, environment, linuxProcessLaunchScope, linuxDaemonScopeUnit, authorizedAt };
+            return { launch, environment, linuxProcessLaunchScope, linuxLauncherUnit, authorizedAt };
         })();
         let prepared: Awaited<typeof preparation>;
         try {
@@ -2404,7 +2404,7 @@ export function createStablePluginExecService(params: Readonly<{
             catch (cancelled) { throw withExecLaunchNotStarted(cancelled); }
             throw withExecLaunchNotStarted(error);
         }
-        const { launch, environment, linuxProcessLaunchScope, linuxDaemonScopeUnit, authorizedAt } = prepared;
+        const { launch, environment, linuxProcessLaunchScope, linuxLauncherUnit, authorizedAt } = prepared;
         const nativeOwner = holderDecision.role && options?.nativeLaunch
             ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(options.nativeLaunch) : undefined;
         try {
@@ -2434,7 +2434,7 @@ export function createStablePluginExecService(params: Readonly<{
             // Only the managed service supervisor installs this custody.
             ...(managedCustody ? { endsWholeProcessGroup: true as const } : {}),
             ...(linuxProcessLaunchScope ? { linuxProcessLaunchScope } : {}),
-            ...(linuxDaemonScopeUnit ? { linuxDaemonScopeUnit } : {}),
+            ...(linuxLauncherUnit ? { linuxLauncherUnit } : {}),
             ...(params.recordRuntimeLimitMeasurement
                 ? { recordRuntimeLimitMeasurement: params.recordRuntimeLimitMeasurement }
                 : {}),

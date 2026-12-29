@@ -9181,11 +9181,14 @@ Membership comes from the census cgroup path, not a persisted containment regist
 Unavailable user-manager/cgroup support is an unavailable fence, not fabricated proof.
 macOS has no such fence and uses exact tree, marker and group/port evidence.
 
-In unreleased 0.3, a finite daemon-owned managed service, such as a catalog
-probe server, binds its Linux scope to the current daemon's exact scope in the
-same Home. systemd ends that service when the daemon scope exits, including
-after a hard kill. Session and independently retained services keep their
-own lifecycle owners across daemon replacement.
+In unreleased 0.3, a managed service that nothing takes over binds its Linux scope
+to the systemd user unit of the process that started it, whoever made that unit.
+systemd ends the service when that unit ends, including after a hard kill. This
+covers the server of a preflight or a Run, which the daemon starts, and of a
+Session, which its runner or Session host starts. Runners and hosts have their own
+unit, so a Session server stays across a daemon restart. Provider services keep
+their own lifecycle owners. A daemon in a system or login unit cannot be bound to;
+there the next daemon's recovery is the only fallback.
 
 In unreleased 0.3 source, a Stack command that runs on a Linux worker gets its scheduling
 priority from `apps/stack/scripts/utils/proc/native_process_priority.sh`. A missing user

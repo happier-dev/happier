@@ -15,7 +15,7 @@ export async function createManagedPreflightFixture(
   openCodeModes?: Readonly<{ bindProbe: boolean; requireDataHome?: boolean; version?: string }>,
   callbackMethod: 'probeCatalogs' | 'probeModes' = 'probeCatalogs',
   sessionId?: string,
-  options?: Readonly<{ holdHealth?: boolean }>,
+  options?: Readonly<{ holdHealth?: boolean; runnerOwned?: boolean }>,
 ) {
   const root = await mkdtemp(join(tmpdir(), 'happier-managed-preflight-'));
   const script = join(root, 'server.cjs');
@@ -36,7 +36,14 @@ export async function createManagedPreflightFixture(
   const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
   const executable = writeExecutableShimSync({ dir: root, fileName: process.platform === 'win32' ? 'native.cmd' : 'native', contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n` });
   const owner = createManagedServicesOwner({
-    processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+    processSupervisorHost: createManagedServiceProcessSupervisorHost(options?.runnerOwned ? {
+      custodyOwner: 'sessionRunner',
+      // The fixture supplies the daemon's authorized executable at the runner RPC boundary.
+      authorizeRunnerSupervision: async () => ({
+        mode: 'managedSpawn',
+        launch: { kind: 'daemonResolved', value: { command: executable } },
+      }),
+    } : { custodyOwner: 'daemon' }),
     dependencies: { status: async () => { throw new Error('not used'); }, ensure: async () => { throw new Error('not used'); }, update: async () => { throw new Error('not used'); }, remove: async () => { throw new Error('not used'); } },
     resolveScope: (scope) => scope,
     resolveDeclaredSecret: createDeclaredManagedServiceSecretResolver(),
