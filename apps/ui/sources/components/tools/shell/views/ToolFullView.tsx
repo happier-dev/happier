@@ -80,6 +80,8 @@ interface ToolFullViewProps {
     /** The exact destination those rows belong to; omitted means the main Session. */
     pendingRecipient?: PendingMessage['recipient'];
     pendingRunTurnInFlight?: boolean;
+    /** A hosting Run surface already presents its own activity. */
+    transcriptActivity?: React.ComponentProps<typeof ChainTranscriptList>['activity'];
     /** A tool-details header can use the same projected call as the body. */
     header?: React.ReactNode | ((tool: ToolCall) => React.ReactNode);
     /** The same matched Action approval decision that the page header displays. */
@@ -113,7 +115,7 @@ function useContributedActionToolSettlement(tool: ToolCall, serverId: string | n
     }, [receipt, scope, sessionId, snapshot, tool]);
 }
 
-function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, pendingRunTurnInFlight, header, declinedApproval }: ToolFullViewProps) {
+function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, pendingRunTurnInFlight, transcriptActivity, header, declinedApproval }: ToolFullViewProps) {
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
     const detachedOutput = useDetachedToolOutput(source, tool);
@@ -350,6 +352,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                             discardedMessages={discardedMessages}
                             pendingRecipient={pendingRecipient}
                             pendingRunTurnInFlight={pendingRunTurnInFlight}
+                            activity={transcriptActivity}
                             isInitialLoadInFlight={showSidechainLoading}
                             loadOlder={sidechainId ? loadOlderSidechain : undefined}
                             jumpToMessageId={normalizedJumpChildId}

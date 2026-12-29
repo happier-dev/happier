@@ -1751,6 +1751,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     bottomCleared
                     header={notifyScrolls ? notifyChoice : null}
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
+                    transcriptActivity="run"
                     pendingRunTurnInFlight={targetRunTurnInFlight}
                 />
             ) : null}

@@ -144,6 +144,7 @@ function ToolCallDetailsView(props: Readonly<{
     recipientOverride?: ParticipantRecipientV1;
     pendingRunTurnInFlight?: boolean;
     header?: React.ComponentProps<typeof ToolFullView>['header'];
+    transcriptActivity?: React.ComponentProps<typeof ToolFullView>['transcriptActivity'];
     declinedApproval?: DeclinedApprovalDisposition | null;
 }>) {
     const ownerMetadata = readSessionOwnerMetadataView(props.session);
@@ -294,6 +295,7 @@ function ToolCallDetailsView(props: Readonly<{
                 pendingRecipient={executionRunRecipient}
                 pendingRunTurnInFlight={props.recipientOverride ? props.pendingRunTurnInFlight
                     : runningExecutionRuns.find(run => run.runId === executionRunRecipient?.runId)?.turnInFlight ?? undefined}
+                transcriptActivity={props.transcriptActivity}
                 header={props.header}
                 declinedApproval={props.declinedApproval}
             />
@@ -316,6 +318,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
     pendingRunTurnInFlight?: boolean;
     /** What scrolls above the conversation: the tool-details page's own header, or a phone Run page's choices. */
     header?: React.ComponentProps<typeof ToolFullView>['header'];
+    transcriptActivity?: React.ComponentProps<typeof ToolFullView>['transcriptActivity'];
     declinedApproval?: DeclinedApprovalDisposition | null;
 }>) => {
     const { theme } = useUnistyles();
@@ -341,6 +344,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
                         bottomCleared={props.bottomCleared === true}
                         recipientOverride={props.recipientOverride}
                         pendingRunTurnInFlight={props.pendingRunTurnInFlight}
+                        transcriptActivity={props.transcriptActivity}
                         header={props.header}
                         declinedApproval={props.declinedApproval}
                     />

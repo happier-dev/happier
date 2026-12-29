@@ -2246,6 +2246,38 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.getTextContent()).not.toContain('Captured evidence for the Run.');
     });
 
+    it('shows only the Run activity after its tool marker arrives with tool calls hidden', async () => {
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform }); });
+        recyclerBoundary.measured = true;
+        runState = liveRun({ intent: 'plan' });
+        const store = getStorage();
+        const { TranscriptSessionActivityLine } = await import('@/components/sessions/transcript/TranscriptSessionActivityLine');
+        screen = await renderScreen(<>
+            <TranscriptSessionActivityLine sessionId="s1" serverId={serverId} />
+            <SessionExecutionRunDetailsView sessionId="s1" serverId={serverId} runId="run_1" presentation="panel" />
+        </>);
+        await loaded();
+        expect(screen.findByTestId('session-run-details-accessibility-status')).not.toBeNull();
+        expect(screen.findByTestId('transcript-session-activity-status')).toBeNull();
+
+        await act(async () => publishMarker());
+        await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.messageWrapperTestIdPrefix)
+            .toBe('tool-fullview-transcript-message'));
+        await act(async () => {
+            const now = Date.now();
+            const session = store.getState().sessions.s1!;
+            store.setState({ settings: { ...store.getState().settings, transcriptToolCalls: 'hidden' } });
+            store.getState().applySessions([{ ...session, active: true, activeAt: now, thinking: true, thinkingAt: now,
+                latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now }]);
+        });
+        expect(screen.findByTestId('session-run-details-accessibility-status')).not.toBeNull();
+        expect(screen.findByTestId('transcript-session-activity-status')).not.toBeNull();
+        const chain = screen.findByType(ChainTranscriptList);
+        expect(chain.findAll(node => node.props.testID === 'transcript-session-activity-status')).toHaveLength(0);
+    });
+
     it('keeps a saved walkthrough receipt navigable inside the tool-marker Run transcript', async () => {
         recyclerBoundary.measured = true;
         runState = liveRun();
