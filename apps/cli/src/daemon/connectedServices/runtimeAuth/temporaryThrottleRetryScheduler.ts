@@ -62,6 +62,7 @@ type ConnectedServiceTemporaryThrottleRetrySchedulerDeps = Readonly<{
   onStateChange?: (sessionId: string, intent: ConnectedServiceTemporaryThrottleRetryIntent | null, previous: ConnectedServiceTemporaryThrottleRetryIntent | null) => Promise<void> | void;
   store?: DurableBackoffRecoveryStore<ConnectedServiceTemporaryThrottleRetryIntent> | null;
   readUsageLimitReadiness?: (intent: ConnectedServiceTemporaryThrottleRetryIntent) => Promise<SessionUsageLimitRecoveryReadinessProbeResult | Readonly<{ status: 'superseded' }>>;
+  wakeAttachedRunSession?: (runId: string, signal: AbortSignal) => Promise<'retry' | 'discard'>;
   resume: (
     intent: ConnectedServiceTemporaryThrottleRetryIntent,
     context: Readonly<{ sessionId: string }>,
@@ -358,8 +359,16 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
         lastError: input.lastError,
       }),
       recover: async (intent, context) => {
-        const runWaiter = intent.scope?.kind === 'run' ? this.#runWaiters.get(context.sessionId) : null;
-        if (intent.scope?.kind === 'run' && !runWaiter) return { status: 'superseded', reason: 'run_waiter_unavailable' };
+        let runWaiter = intent.scope?.kind === 'run' ? this.#runWaiters.get(context.sessionId) : null;
+        if (intent.scope?.kind === 'run' && !runWaiter) {
+          const wake = await deps.wakeAttachedRunSession?.(intent.scope.runId, context.signal);
+          runWaiter = this.#runWaiters.get(context.sessionId);
+          if (!runWaiter) {
+            // The Session publishes its Run waiter after the launch begins. The same
+            // durable attempt can be retried if the broker or the new host is still starting.
+            return wake === 'retry' ? { status: 'wait' } : { status: 'superseded', reason: 'run_waiter_unavailable' };
+          }
+        }
         if (runWaiter?.checkAccountLimit) {
           const answer = await runWaiter.checkAccountLimit();
           if (answer === 'reconnect_required') {
@@ -627,6 +636,11 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
 
   hydrate(options: Readonly<{ schedule?: boolean }> = {}): ReadonlyArray<ConnectedServiceTemporaryThrottleRetryIntent> {
     return this.#scheduler.hydrate(options);
+  }
+
+  scheduleAttachedRunWaits(runIds: ReadonlySet<string>): void {
+    this.#scheduler.hydrate({ schedule: intent => isUnreleasedRunWait(intent) && intent.scope?.kind === 'run'
+      && intent.continuation?.recoveryKind === 'usage_limit' && runIds.has(intent.scope.runId) });
   }
 
   /** After a daemon restart, restore Session limit waits and make interrupted temporary retries manual. */

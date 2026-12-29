@@ -51,7 +51,7 @@ type DelayedBackupQuota = Readonly<{ backupAvailableAtMs(): number }>;
 type FixtureHomePools = Map<string, ConnectedServiceAuthGroupSwitchState>;
 
 function createClaudeModelPool(directory: string, delayedQuota?: DelayedBackupQuota, durableClock?: () => number,
-    homePools?: FixtureHomePools) {
+    homePools?: FixtureHomePools, wakeAttachedRunSession?: ConstructorParameters<typeof ConnectedServiceTemporaryThrottleRetryScheduler>[0]['wakeAttachedRunSession']) {
     const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
     let pool: ConnectedServiceAuthGroupSwitchState = homePools?.get(directory) ?? {
         serviceId, groupId, activeProfileId: primary, generation: 1,
@@ -73,7 +73,7 @@ function createClaudeModelPool(directory: string, delayedQuota?: DelayedBackupQu
     const nowMs = durableClock ?? Date.now;
     const storedRepeats = new Map<string, ConnectedServiceTemporaryThrottleRetryIntent>();
     const temporaryThrottleScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
-        nowMs, ...(delayedQuota || durableClock ? { jitterMs: () => 0 } : {}),
+        nowMs, wakeAttachedRunSession, ...(delayedQuota || durableClock ? { jitterMs: () => 0 } : {}),
         ...(durableClock ? {} : { store: { read: key => storedRepeats.get(key) ?? null, write: (key, value) => { storedRepeats.set(key, value); } } }),
         resume: async () => { throw new Error('An exhausted pool member should rotate immediately'); },
     });
@@ -216,6 +216,9 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     durableWaitClock?: () => number;
     homePools?: FixtureHomePools;
     singleAccountService?: string;
+    wakeAttachedRunSession?: ConstructorParameters<typeof ConnectedServiceTemporaryThrottleRetryScheduler>[0]['wakeAttachedRunSession'];
+    sessionInitiallyOpen?: boolean;
+    durableWaitAccountId?: string;
     beforeReady?(httpPort: number): Promise<void>;
     readRunHost(): ExecutionRunHostBridge | null;
     beforeMaterialize?(materialize: () => ReturnType<ReturnType<typeof createExecutionRunConnectedServicesBridge>['materialize']>): void | Promise<void>;
@@ -224,7 +227,8 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     const [ownerAccountId] = input.accountIds;
     const pools = new Map(input.accountIds.map(accountId => [
         accountId, createClaudeModelPool(join(input.directory, accountId), input.delayedQuota,
-          accountId === ownerAccountId ? input.durableWaitClock : undefined, input.homePools),
+          accountId === (input.durableWaitAccountId ?? ownerAccountId) ? input.durableWaitClock : undefined,
+          input.homePools, input.wakeAttachedRunSession),
     ]));
     const credentials = { token: 'fixture-home-token', encryption: null };
     const api = input.delayedQuota ? await ApiClient.create(credentials) : null;
@@ -237,12 +241,14 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     };
     const registry = new ConnectedServiceRuntimeRegistry();
     const trackedSessionsByKey: TrackedSessionMap = new Map();
-    if (input.sessionId) {
+    const publishSessionProcess = async () => {
+        if (!input.sessionId) return;
         const identity = await readProcessIdentityByPid(process.pid);
         if (identity?.processStartTimeMs === undefined) throw new Error('Cannot observe the surviving Session process');
         const trackingKey = mintSessionTrackingKey();
         trackedSessionsByKey.set(trackingKey, { ...identity, trackingKey, startedBy: 'daemon', happySessionId: input.sessionId });
-    }
+    };
+    if (input.sessionInitiallyOpen !== false) await publishSessionProcess();
     const captureRunnerIdentity = createExecutionRunConnectedServicesRunnerIdentityCapture({
         machineId: input.machineId, serverId: input.serverId, externalActionAccountId: ownerAccountId, trackedSessionsByKey,
         // The Machine connection only hands these questions on to the Run host.
@@ -393,6 +399,8 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'test', controlToken });
     return {
         recoveryRequestsAtMs, exhaustedAdmissionsAtMs,
+        publishSessionProcess,
+        scheduleAttachedRunWaits: (runIds: ReadonlySet<string>) => readPool(undefined).temporaryThrottleScheduler.scheduleAttachedRunWaits(runIds),
         restoreRetainedRunWaits: async (host: ExecutionRunHostBridge, isPidAlive: (pid: number) => boolean) => {
             const scheduler = readPool(undefined).temporaryThrottleScheduler;
             await host.restoreRetainedRunWaits({

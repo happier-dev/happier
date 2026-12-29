@@ -19,12 +19,14 @@ import { createAttachedExecutionRunWaitRecovery } from '@/daemon/controlClient';
 import * as processIdentity from '@/daemon/processIdentity';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { observeWorkflowDetachedRunRecovery, type RestoreWorkflowRunWait } from '@/daemon/workflows/detachedRunRecovery';
+import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { listExecutionRunEntries, listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
+import { listExecutionRunEntries, listExecutionRunMarkersForRehydration, readAttachedRunWaitIds, readRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords, wakeRetainedAttachedRunOwner } from '@/daemon/executionRunRegistry';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { encodeRequesterCredentials } from '@/persistence';
@@ -120,7 +122,7 @@ afterEach(() => {
 });
 
 /** The computer as other devices reach it: the Run requests of its daemon, each with the person Home admitted. */
-async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain', delayedQuota?: Parameters<typeof startClaudeModelPoolDaemon>[0]['delayedQuota'], daemonPublication?: Pick<Parameters<typeof startClaudeModelPoolDaemon>[0], 'beforeReady' | 'singleAccount' | 'durableWaitClock' | 'singleAccountService'>) {
+async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain', delayedQuota?: Parameters<typeof startClaudeModelPoolDaemon>[0]['delayedQuota'], daemonPublication?: Pick<Parameters<typeof startClaudeModelPoolDaemon>[0], 'beforeReady' | 'singleAccount' | 'durableWaitClock' | 'singleAccountService' | 'durableWaitAccountId'>) {
   // The login each vendor process was started with.
   const logins: (string | undefined)[] = [];
   const exec = engine.services.exec as ExecService;
@@ -138,9 +140,19 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   let checkedTransientRefusal = false;
   let host: ExecutionRunHostBridge | null = null;
   const homePools: NonNullable<Parameters<typeof startClaudeModelPoolDaemon>[0]['homePools']> = new Map();
+  let sessionInitiallyOpen = true;
+  let restoreProcessIdentity: (() => void) | undefined;
   const bootDaemon = () => startClaudeModelPoolDaemon({ directory: engine.cwd, machineId: MACHINE, serverId: SERVER,
     accountIds: [runtimeAccountId, runtimeAccountId === OWNER ? GUEST : OWNER], readRunHost: () => host, useSetupTokens, ...(sessionId ? { sessionId } : {}),
-    afterRecoveryMaterialize, delayedQuota, ...daemonPublication, ...(daemonPublication?.durableWaitClock ? { homePools } : {}),
+    afterRecoveryMaterialize, delayedQuota, sessionInitiallyOpen,
+    wakeAttachedRunSession: (runId, signal) => wakeRetainedAttachedRunOwner(runId, signal, async requestedSessionId => {
+      expect(requestedSessionId).toBe(sessionId);
+      if (host) return 'retry';
+      await openColdSession(requestedSessionId);
+      return 'retry';
+    }),
+    ...daemonPublication, ...(daemonPublication?.durableWaitClock ? { homePools } : {}),
+    ...(!sessionInitiallyOpen ? { durableWaitAccountId: runtimeAccountId } : {}),
     beforeMaterialize: async materialize => {
       if (signedGuest?.custody === 'retired') custodyCurrent = false;
       if (signedGuest?.custody !== 'briefly_unavailable' || checkedTransientRefusal) return;
@@ -156,6 +168,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   });
   let daemon = await bootDaemon();
   let rpc!: RpcHandlerManager;
+  const endedHosts: ExecutionRunHostBridge[] = [];
   let registration: ReturnType<typeof registerExecutionRunRpcHandlers> | undefined;
   const encryptionKey = new Uint8Array(32).fill(7);
   const admitAtHome = (accountId: string) => ({
@@ -163,8 +176,69 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
     installationId: 'installation', role: accountId === OWNER ? 'manage' as const : 'use' as const,
     encryptionMode,
   });
+  // The fake Home retains Pending and accepted inputs independently of either local process.
+  const pending = new Map<string, ExecutionRunAdmittedPendingInputV1[]>();
+  const accepted = new Set<string>();
+  const bindings = new Map<string, ExecutionRunPendingInputBinding>();
+  const queueRunMessage = (runId: string, localId: string, text: string) => {
+    const rows = pending.get(runId) ?? [];
+    rows.push({ role: 'user', content: { type: 'text', text }, localId,
+      authorAccountId: OWNER, inputAdmissionReceipt: null, pendingProviderAction: 'send' });
+    pending.set(runId, rows);
+    bindings.get(runId)?.wake?.();
+  };
   const boot = () => {
-    const session = sessionId ? createMutableApiSessionClientFixture({ sessionId }) : undefined;
+    const session = sessionId ? createMutableApiSessionClientFixture({ sessionId, overrides: {
+      enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }),
+      enqueueSessionUserMessageWithDisposition: async input => {
+        if (input.recipient?.kind === 'execution_run') queueRunMessage(input.recipient.runId, input.localId, input.text);
+        return { status: 'accepted', localId: input.localId };
+      },
+      listExecutionRunPendingDeliveryStatuses: async runId => (pending.get(runId) ?? []).map(input => ({
+        localId: input.localId!, status: 'queued', deliveryStatus: { status: 'queued' },
+      })),
+      blockExecutionRunPendingDelivery: async (runId, localId) => {
+        pending.set(runId, (pending.get(runId) ?? []).filter(input => input.localId !== localId));
+        return true;
+      },
+      bindExecutionRunPendingInput: binding => {
+        const { runId } = binding.recipient;
+        bindings.set(runId, binding);
+        const claimed = new Map<string, ExecutionRunAdmittedPendingInputV1>();
+        return {
+          getMetadataSnapshot: () => createTestMetadata(),
+          waitForMetadataUpdate: async () => await new Promise<boolean>(() => undefined),
+          shouldAttemptPendingMaterialization: () => Boolean(pending.get(runId)?.length),
+          reconcilePendingProviderInputCustodyBeforeMaterialization: async () => true,
+          materializeNextPendingMessageSafely: async () => {
+            if (bindings.get(runId) !== binding || binding.foregroundState() !== 'ready') return { type: 'no_pending' };
+            const input = pending.get(runId)?.[0];
+            if (!input || !binding.consume(input)) return { type: 'no_pending' };
+            pending.get(runId)?.shift();
+            claimed.set(input.localId!, input);
+            return { type: 'materialized', localId: input.localId!, seq: null, content: null };
+          },
+          observeProviderInputSettlement: async outcome => {
+            if (outcome.kind === 'accepted') {
+              claimed.delete(outcome.localId);
+              accepted.add(outcome.localId);
+            }
+            return true;
+          },
+          readHomeConnection: () => 1,
+          waitForHomeConnection: async () => {},
+          runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
+          releaseUndeliveredInput: localId => {
+            const input = claimed.get(localId);
+            if (!input) return;
+            claimed.delete(localId);
+            pending.get(runId)?.unshift(input);
+          },
+          readDurableProviderInputAcceptanceV1: async localId => accepted.has(localId) ? 'accepted' : 'unknown',
+          dispose() { if (bindings.get(runId) === binding) bindings.delete(runId); },
+        };
+      },
+    } }) : undefined;
     rpc = new RpcHandlerManager({
       scopePrefix: sessionId ?? MACHINE,
       ...(encryptionMode === 'e2ee' ? { encryptionMode, encryptionKey, encryptionVariant: 'legacy' } as const : { encryptionMode }),
@@ -179,7 +253,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
     registration = registerExecutionRunRpcHandlers(rpc, {
       sessionId, machineId: MACHINE, serverId: SERVER, parentProvider: 'daemon.executionRuns', cwd: engine.cwd,
       runtimeAccountId, sendAcp: async () => {},
-      ...(session ? { sessionInteractionHost: { session, machineId: MACHINE,
+      ...(session ? { streamedTranscriptSession: session, sessionInteractionHost: { session, machineId: MACHINE,
         permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Run parent Session]' }),
       } } : {}),
       resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
@@ -206,11 +280,19 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
       }) } : {}),
     });
   };
+  const openColdSession = async (reopenedSessionId: string) => {
+    await daemon.publishSessionProcess();
+    boot();
+    await host!.restoreRetainedRunWaits(createAttachedExecutionRunWaitRecovery(reopenedSessionId));
+    // Boot sees any Pending changes Home retained while the computer was off.
+    for (const runId of pending.keys()) await host!.reconcilePendingExecutionRunTarget(runId);
+  };
   const shutDown = async () => { registration?.dispose(); await host?.dispose(); host = null; };
   boot();
   try {
     await act({
       logins,
+      queueRunMessage,
       get daemon() { return daemon; },
       as: accountId => (method, input) => rpc.invokeLocal(method, input, { rpcContext: { signal: new AbortController().signal, callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true,
         ...(sessionId ? {} : { machineAdmission: { actorAccountId: accountId, custodianAccountId: OWNER, machineId: MACHINE,
@@ -288,6 +370,32 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
         else await daemon.restoreRetainedRunWaits(host!, () => false);
         return lostHost;
       },
+      async restartComputer(atBoot, reopenSession = false) {
+        registration?.dispose();
+        registration = undefined;
+        bindings.clear();
+        if (host) endedHosts.push(host);
+        host = null;
+        rpc = new RpcHandlerManager({ scopePrefix: sessionId ?? MACHINE, encryptionMode: 'plain' });
+        await daemon.dispose();
+        sessionInitiallyOpen = false;
+        const readIdentity = processIdentity.readProcessIdentityByPid;
+        const previous = await readIdentity(process.pid);
+        if (previous?.processStartTimeMs === undefined) throw new Error('No observed start time for the dead processes');
+        const generation = { ...previous, processStartTimeMs: previous.processStartTimeMs + 120_000 };
+        const identity = vi.spyOn(processIdentity, 'readProcessIdentityByPid').mockImplementation(pid =>
+          pid === process.pid ? Promise.resolve(generation) : readIdentity(pid));
+        restoreProcessIdentity = () => identity.mockRestore();
+        await atBoot();
+        daemon = await bootDaemon();
+        if (sessionId) {
+          if (reopenSession) await openColdSession(sessionId);
+          daemon.scheduleAttachedRunWaits(await readAttachedRunWaitIds());
+        } else {
+          boot();
+          await daemon.restoreRetainedRunWaits(host!, () => false);
+        }
+      },
       async replaceDaemon() { await daemon.dispose(); daemon = await bootDaemon(); },
       async loseDaemon() { await daemon.dispose(); },
       async startDaemon() { daemon = await bootDaemon(); },
@@ -295,6 +403,8 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   } finally {
     await shutDown();
     await daemon.dispose();
+    await Promise.all(endedHosts.map(ended => ended.dispose()));
+    restoreProcessIdentity?.();
   }
 }
 type Ask = (method: string, input: Record<string, unknown>) => Promise<unknown>;
@@ -308,6 +418,8 @@ type Computer = Readonly<{
   restoreWorkflowRunWait: RestoreWorkflowRunWait;
   restart(): Promise<void>;
   restartAfterHostLoss(whileSessionClosed?: () => Promise<void>, nextAccountId?: string): Promise<ExecutionRunHostBridge | null>;
+  restartComputer(atBoot: () => void | Promise<void>, reopenSession?: boolean): Promise<void>;
+  queueRunMessage(runId: string, localId: string, text: string): void;
   replaceDaemon(): Promise<void>;
   loseDaemon(): Promise<void>;
   startDaemon(): Promise<void>;
@@ -720,6 +832,76 @@ it('restores a detached Codex Run after restart', () => {
   }));
 }, 60_000);
 
+it.each(['long_lived', 'bounded'] as const)('wakes a closed Session to continue its waiting %s Run after a computer restart', runClass => {
+  let clockOffsetMs = 0;
+  return withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeSingleAccountBindings, runClass, RUNNER_SESSION,
+      runClass === 'long_lived' ? 'streaming' : 'request_response');
+    await prompted(ask, engine, runId, 1);
+    if (runClass === 'long_lived') {
+      await engine.vendor.say('The build passed');
+      await engine.vendor.finishTurn();
+      await vi.waitFor(async () => expect((await readRun(ask, runId)).run.inputTurns?.last?.state).toBe('completed'));
+      computer.queueRunMessage(runId, 'refused-input', 'Now run the tests');
+      await prompted(ask, engine, runId, 2);
+    }
+    const before = engine.vendor.prompts.length;
+    const { reset } = await waitForSingleAccountReset(engine, runId);
+    const next = 'Summarize the result';
+    await computer.restartComputer(() => {
+      clockOffsetMs = reset - Date.now();
+      if (runClass === 'long_lived') computer.queueRunMessage(runId, 'next-input', next);
+    });
+    await vi.waitFor(async () => {
+      const record = await readRetainedExecutionRunRecord(runId);
+      expect({ prompts: engine.vendor.prompts.length, error: record?.state.error?.code })
+        .toEqual({ prompts: before + 1, error: undefined });
+    }, { timeout: 10_000 });
+    const continuation = engine.vendor.prompts.at(-1)!;
+    if (runClass === 'long_lived') expect(continuation.resumed).toBe(engine.vendor.prompts[0]!.conversation);
+    await engine.vendor.say('The tests passed');
+    expect(engine.vendor.prompts).toHaveLength(before + 1);
+    expect(engine.vendor.prompts.some(prompt => prompt.text.includes(next))).toBe(false);
+    await engine.vendor.finishTurn();
+    if (runClass === 'long_lived') {
+      await prompted(ask, engine, runId, before + 2);
+      expect(engine.vendor.prompts.at(-1)?.text).toContain(next);
+      expect(engine.vendor.prompts.filter(prompt => prompt.text.includes(next))).toHaveLength(1);
+      await engine.vendor.say('The build and tests passed');
+      await engine.vendor.finishTurn();
+      await vi.waitFor(async () => expect(turnResult((await readRun(ask, runId)).run))
+        .toEqual({ kind: 'text', value: 'The build and tests passed' }), { timeout: 5_000 });
+      expect(engine.vendor.prompts).toHaveLength(before + 2);
+      expect(await ask('execution.run.stop', { runId })).toMatchObject({ ok: true });
+      expect((await readRun(ask, runId)).run.status).toBe('cancelled');
+    } else {
+      expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'succeeded' });
+    }
+  }, undefined, RUNNER_SESSION, false, undefined, 'plain', undefined, { singleAccount: true, durableWaitClock: () => Date.now() + clockOffsetMs }));
+}, 60_000);
+
+it('stops a waiting attached Run when a Stop is delivered after the computer returns', () => {
+  let clockOffsetMs = 0;
+  return withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeSingleAccountBindings, 'long_lived', RUNNER_SESSION, 'streaming');
+    await prompted(ask, engine, runId, 1);
+    const { reset } = await waitForSingleAccountReset(engine, runId);
+    const stop = () => ask('execution.run.stop', { runId });
+
+    await computer.restartComputer(async () => {
+      expect(await stop()).toMatchObject({ errorCode: expect.stringMatching(/not_available|not_found/i) });
+    }, true);
+    expect(await stop()).toMatchObject({ ok: true });
+    clockOffsetMs = reset - Date.now();
+    await computer.daemon.wakeRunWait(runId);
+    expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ status: 'cancelled' });
+    expect((await readRetainedExecutionRunRecord(runId))?.state.interruptedInput).toBeUndefined();
+    expect(engine.vendor.prompts).toHaveLength(1);
+  }, undefined, RUNNER_SESSION, false, undefined, 'plain', undefined, { singleAccount: true, durableWaitClock: () => Date.now() + clockOffsetMs }));
+}, 60_000);
+
 it.each(['Run', 'Review'] as const)('restores an attached %s only after reopening its Session', intent => {
   let nowMs = Date.now();
   return withClaudeEngine(engine => withComputer(engine, async computer => {
@@ -759,50 +941,41 @@ it.each(['Cancel', 'deadline', 'answer'] as const)(
     const runId = await computer.startWorkflowRun(workflowRunId, localInputId);
     await prompted(computer.as(OWNER), engine, runId, 1);
     const { reset } = await waitForSingleAccountReset(engine, runId);
-    const readProcessIdentity = processIdentity.readProcessIdentityByPid;
-    const owner = await readProcessIdentity(process.pid);
-    if (owner?.processStartTimeMs === undefined) throw new Error('The previous Run owner has no process identity');
-    // Both daemon applications run in the test process. Its OS identity changes at replacement.
-    const identity = vi.spyOn(processIdentity, 'readProcessIdentityByPid').mockImplementation(pid => pid === process.pid
-      ? Promise.resolve({ ...owner, processStartTimeMs: owner.processStartTimeMs! + 120_000 })
-      : readProcessIdentity(pid));
-    const lostHost = await computer.restartAfterHostLoss();
-    try {
-      const ask = computer.as(OWNER);
-      const observation = await observeWorkflowDetachedRunRecovery({
-        machineId: MACHINE,
-        actionExecutor: { execute: async () => { throw new Error('Recovery uses the admitted Run owner'); } },
-        nativeActionRuns: {
-          get: id => ask('execution.run.get', { runId: id }),
-          stop: id => ask('execution.run.stop', { runId: id }),
-        },
-        restoreWorkflowRunWait: computer.restoreWorkflowRunWait,
-        now: () => nowMs,
-      }, {
-        execution: { kind: 'detached_run', runId, localInputId },
-        workflowRunId, terminalParent: false, cancellationRequested: scenario === 'Cancel',
-        ...(scenario === 'deadline' ? { deadlineMs: nowMs } : {}),
-      });
-      if (scenario !== 'answer') {
-        expect(observation).toMatchObject(scenario === 'Cancel'
-          ? { kind: 'cancelled' } : { kind: 'failed', code: 'workflow_step_timeout' });
-        nowMs = reset;
-        await computer.daemon.wakeRunWait(runId);
-        expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ status: 'cancelled' });
-        expect(engine.vendor.prompts).toHaveLength(1);
-        return;
-      }
-      expect(observation).toMatchObject({ kind: 'unresolved', waitForCompletion: expect.any(Function) });
-      if (observation.kind !== 'unresolved' || !observation.waitForCompletion) throw new Error('The step lost its waiting input');
-      const completion = observation.waitForCompletion();
+    await computer.restartComputer(() => {});
+    const ask = computer.as(OWNER);
+    const observation = await observeWorkflowDetachedRunRecovery({
+      machineId: MACHINE,
+      actionExecutor: { execute: async () => { throw new Error('Recovery uses the admitted Run owner'); } },
+      nativeActionRuns: {
+        get: id => ask('execution.run.get', { runId: id }),
+        stop: id => ask('execution.run.stop', { runId: id }),
+      },
+      restoreWorkflowRunWait: computer.restoreWorkflowRunWait,
+      now: () => nowMs,
+    }, {
+      execution: { kind: 'detached_run', runId, localInputId },
+      workflowRunId, terminalParent: false, cancellationRequested: scenario === 'Cancel',
+      ...(scenario === 'deadline' ? { deadlineMs: nowMs } : {}),
+    });
+    if (scenario !== 'answer') {
+      expect(observation).toMatchObject(scenario === 'Cancel'
+        ? { kind: 'cancelled' } : { kind: 'failed', code: 'workflow_step_timeout' });
       nowMs = reset;
       await computer.daemon.wakeRunWait(runId);
-      await prompted(ask, engine, runId, 2);
-      await engine.vendor.say('The original step was answered');
-      await engine.vendor.finishTurn();
-      await expect(completion).resolves.toMatchObject({ kind: 'completed', result: 'The original step was answered' });
-      expect(engine.vendor.prompts).toHaveLength(2);
-    } finally { await lostHost?.dispose(); identity.mockRestore(); }
+      expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ status: 'cancelled' });
+      expect(engine.vendor.prompts).toHaveLength(1);
+      return;
+    }
+    expect(observation).toMatchObject({ kind: 'unresolved', waitForCompletion: expect.any(Function) });
+    if (observation.kind !== 'unresolved' || !observation.waitForCompletion) throw new Error('The step lost its waiting input');
+    const completion = observation.waitForCompletion();
+    nowMs = reset;
+    await computer.daemon.wakeRunWait(runId);
+    await prompted(ask, engine, runId, 2);
+    await engine.vendor.say('The original step was answered');
+    await engine.vendor.finishTurn();
+    await expect(completion).resolves.toMatchObject({ kind: 'completed', result: 'The original step was answered' });
+    expect(engine.vendor.prompts).toHaveLength(2);
   }, undefined, null, false, undefined, 'plain', undefined, { singleAccount: true, durableWaitClock: () => nowMs }));
 }, 60_000);
 
@@ -1084,7 +1257,9 @@ it.each([
   { name: "goes on with the guest's own other login when a guest started it", custody: 'current' as const },
   { name: 'refuses a signed guest Run whose custody retires before provider open', custody: 'retired' as const },
   { name: 'retries the signed guest preparation after a temporary custody failure', custody: 'briefly_unavailable' as const },
-])('$name', async ({ custody }) => {
+  { name: 'refuses a waiting guest Run with its typed cause after a computer restart', custody: 'current' as const, coldRestart: true },
+])('$name', async ({ custody, coldRestart }) => {
+  let clockOffsetMs = 0;
   const homeChannel = await createRequesterCurrentnessSocketHarness();
   const seen: Array<{ origin: string; path: string; requester: boolean }> = [];
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string, options) => {
@@ -1113,7 +1288,17 @@ it.each([
     await withClaudeEngine(engine => withComputer(engine, async computer => {
       const ask = computer.startAsGuest;
       let runId: string;
-      if (custody === 'retired') {
+      if (coldRestart) {
+        runId = await startRun(ask, engine, claudeSingleAccountBindings);
+        await prompted(ask, engine, runId, 1);
+        const { reset } = await waitForSingleAccountReset(engine, runId);
+        await computer.restartComputer(() => { clockOffsetMs = reset - Date.now(); });
+        await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
+          status: 'failed', error: { code: 'provider_authorization_changed', message: 'requester_not_current' },
+        }), { timeout: 10_000 });
+        expect(engine.vendor.prompts).toHaveLength(1);
+        expect(computer.logins).toHaveLength(1);
+      } else if (custody === 'retired') {
         runId = await startRun(ask, engine, claudeModelPoolBindings);
         await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
           status: 'failed', error: { code: 'connected_service_run_materialization_blocked' },
@@ -1127,7 +1312,9 @@ it.each([
       }
       expect(computer.daemon.readChanges(OWNER)).toEqual([]);
       expect(await computer.as(OWNER)('execution.run.get', { runId })).toMatchObject({ errorCode: 'execution_run_not_found' });
-    }, { custody }));
+    }, { custody }, null, false, undefined, 'plain', undefined, coldRestart
+      ? { singleAccount: true, durableWaitClock: () => Date.now() + clockOffsetMs, durableWaitAccountId: GUEST }
+      : undefined));
   } catch (error) {
     throw new Error(`Guest Run failed after Home reads ${JSON.stringify(seen)}`, { cause: error });
   } finally { get.mockRestore(); post.mockRestore(); await homeChannel.close(); }

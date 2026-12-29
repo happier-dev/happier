@@ -792,6 +792,27 @@ export async function isExecutionRunHomeRetained(runId: string): Promise<boolean
   return false;
 }
 
+/** The durable scheduler intersects these attached records with its own unreleased waits. */
+export async function readAttachedRunWaitIds(): Promise<ReadonlySet<string>> {
+  const records = await readRetainedExecutionRunProjections({
+    project: ({ state }) => state.status === 'running' && state.sessionId !== null && state.interruptedInput
+      ? state.runId : null,
+  });
+  return new Set(records.filter((id): id is string => id !== null));
+}
+
+/** The daemon opens the exact parent. Only that Session can restore and send the Run's input. */
+export async function wakeRetainedAttachedRunOwner(
+  runId: string,
+  signal: AbortSignal,
+  wakeSession: (sessionId: string, signal: AbortSignal) => Promise<'retry' | 'discard'>,
+): Promise<'retry' | 'discard'> {
+  const record = await readRetainedExecutionRunRecord(runId);
+  if (signal.aborted || !record?.state.sessionId || record.state.status !== 'running' || !record.state.interruptedInput) return 'discard';
+  if (await isRetainedRunOwnerAlive(record)) return 'retry';
+  return signal.aborted ? 'discard' : await wakeSession(record.state.sessionId, signal);
+}
+
 type RetainedExecutionRunReconciliation = Readonly<{
   nowMs: number;
   scope?: Readonly<{ sessionId: string; requesterAccountId: string }>;

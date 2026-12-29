@@ -1623,8 +1623,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       // A one-shot Run already holds the runner through its turn and drains input before it settles.
       allowInputDuringRunnerReplacement: bounded !== undefined,
       readRuntimeActivity: () => ({
-        turnInFlight: controller.turnInFlight,
-        supportsSteer: !controller.delegatedTurn
+        turnInFlight: controller.turnInFlight || (!bounded && this.restoredRunWaits.has(runId)),
+        supportsSteer: !this.restoredRunWaits.has(runId) && !controller.delegatedTurn
           && controller.backend.interaction?.capabilities.delivery.includes('steer') === true,
       }),
       isCurrent,
@@ -1653,6 +1653,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
     if (!bounded) {
       controller.hasUnsettledSessionInput = consumer.hasUnsettledInput;
+      controller.wakePendingSessionInput = consumer.wake;
       if (reopening && reopening.localId === params.reopenedForInput) reopening.attached = true;
     }
     return Object.freeze({
@@ -3333,6 +3334,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
     }).finally(() => {
       this.restoredRunWaits.delete(runId);
+      const controller = this.controllers.get(runId);
+      if (controller?.kind === 'backend') controller.wakePendingSessionInput?.();
       for (const waiter of this.runStateChangeWaiters) waiter(runId);
     }).catch(error => logger.warnLocalFile('[EXECUTION RUN] Could not settle retained limit wait', {
       runId, code: projectExecutionRunError(error, { runId }).code,
@@ -4914,7 +4917,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
     }
     if (isSideQuestionForAnotherAccount(run, this.runtimeAccountId)) return { ok: false, ...SIDE_QUESTION_RUNNER_UNAVAILABLE };
-    if (run.interruptedInput && !this.controllers.has(runId)) {
+    if (!continuationAfterRestart && (this.restoredRunWaits.has(runId) || (run.interruptedInput && !this.controllers.has(runId)))) {
       return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
     }
     const accountSnapshotResolver = this.bindInvocationAccountSettingsSnapshot(params.projectLaunchContext?.ingress);
@@ -5307,6 +5310,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found', resumeFailureKind: 'indeterminate' };
     }
     const retainedRun = this.runs.get(runId);
+    if (!params.continuationAfterRestart && (this.restoredRunWaits.has(runId)
+      || (retainedRun?.interruptedInput && !this.controllers.has(runId)))) {
+      return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy', resumeFailureKind: 'indeterminate' };
+    }
     if (retainedRun && isSideQuestionForAnotherAccount(retainedRun, this.runtimeAccountId)) {
       // This Run can't resume here, so its waiting input shows as blocked instead of waiting forever.
       return { ok: false, ...SIDE_QUESTION_RUNNER_UNAVAILABLE, resumeFailureKind: 'permanent' };
@@ -5374,6 +5381,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   async reconcilePendingExecutionRunTarget(runId: string, options?: Readonly<{ returnLostClaims?: boolean }>): Promise<void> {
     const returningWaitingInputs = options !== undefined;
     const retained = returningWaitingInputs ? undefined : await this.recoverRetainedRun(runId);
+    // The durable wait owns the next input. Its replay opens the controller and
+    // releases the queued messages after the interrupted turn is dispatched.
+    if (!returningWaitingInputs && this.restoredRunWaits.has(runId)) return;
     const leaving = this.controllers.get(runId);
     if (leaving?.cancelled && this.runs.get(runId)?.status === 'running') {
       await leaving.terminalPromise;

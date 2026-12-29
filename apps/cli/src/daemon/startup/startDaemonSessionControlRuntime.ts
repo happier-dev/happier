@@ -80,7 +80,7 @@ import { materializeSessionConnectedAccountProcessEnvironment, type SessionConne
 import { resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { PendingSessionResumeAdmission, PendingSessionResumePort } from '../sessions/activatePendingInactiveSession';
+import { classifyPendingActivationSpawnResult, type PendingSessionResumeAdmission, type PendingSessionResumePort } from '../sessions/activatePendingInactiveSession';
 import { DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionAgentPublisherPrivateRequestV1 } from '@/discussions/discussionAgentPublisher';
 
@@ -441,8 +441,10 @@ import { createAttachedRunWaitRestorer, createExecutionRunConnectedServicesRunne
 import { resolveConnectedServiceMaterializedRootDir } from '../connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import {
   clearExecutionRunConnectedServicesCleanupReceipt,
+  readAttachedRunWaitIds,
   readRetainedExecutionRunRecord,
   listExecutionRunMarkersForRehydration,
+  wakeRetainedAttachedRunOwner,
 } from '../executionRunRegistry';
 import type { SimulatorInputLeaseManager } from '../devices/simulator/lease';
 import type { SimulatorPreviewRoutes } from '../devices/simulator/previewRoutes.types';
@@ -5709,6 +5711,17 @@ export async function startDaemonSessionControlRuntime(
   const temporaryThrottleScheduler =
     new ConnectedServiceTemporaryThrottleRetryScheduler({
       nowMs: () => Date.now(),
+      wakeAttachedRunSession: (runId, signal) => wakeRetainedAttachedRunOwner(runId, signal, async (sessionId, admissionSignal) => {
+        if (findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId)) return 'retry';
+        const source = await resolveTemporaryThrottleResumeSource(sessionId);
+        const options = source?.spawnOptions;
+        if (!options) return 'retry';
+        if (options.machineId !== params.machineId) return 'discard';
+        const result = await spawnSessionForInternalResume(options, undefined, admissionSignal);
+        const outcome = classifyPendingActivationSpawnResult(result, sessionId);
+        return outcome.status === 'rejected' || outcome.status === 'not-needed' && outcome.reason === 'held'
+          ? 'discard' : 'retry';
+      }),
       readUsageLimitReadiness: intent => withSessionAccountContext(intent.sessionId, accountContext =>
         withSessionAccountHome(accountContext, async () => {
           const input = { sessionId: intent.sessionId, credentials: accountContext?.bootstrap.credentials ?? params.credentials,
@@ -19680,6 +19693,9 @@ export async function startDaemonSessionControlRuntime(
     },
     restoreDetachedRunWaits: machine => {
       if (isRuntimePublicationQuiescing()) return;
+      void readAttachedRunWaitIds().then(runIds => {
+        if (!isRuntimePublicationQuiescing()) temporaryThrottleScheduler.scheduleAttachedRunWaits(runIds);
+      }).catch(() => logger.warn('[DAEMON RUN] Failed to schedule attached execution run waits'));
       void machine.restoreRetainedRunWaits({
         signal: shutdownCancellationDomains.daemonWorkSignal,
         wait: (record, signal) => restoreRunQuotaWait(record.state.runId, signal,

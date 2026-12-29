@@ -6372,8 +6372,9 @@ ordinary terminal failure path.
 If the Run host ends with an unreleased wait, the daemon restores the
 detached Run through the normal retained resume path, using the existing
 scheduler entry and the interrupted input saved in the protected Run record.
-An attached Run stays listed as waiting until its Session is reopened. The
-Session host then restores the wait through the daemon. Reopening resolves
+At the reset, the daemon uses the existing inactive Session wake path for an
+attached Run whose Session is closed. That Session host restores the wait,
+continuing the interrupted turn before it takes newer queued input. Reopening resolves
 the same requester's current authorization and account material again. A
 Workflow's recovery owner stops an expired or cancelled step before resuming
 its Run. Stop also clears the scheduler entry for a Run with no live process.
