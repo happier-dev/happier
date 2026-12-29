@@ -416,15 +416,21 @@ class DesignRepoTokenizer extends Tokenizer {
     }
 }
 
+// These HTML elements may omit their end tags. Wrapped repository frames use explicit XML structure.
+const optionalHtmlEndTags = new Set(['html', 'head', 'body', 'li', 'dt', 'dd', 'p', 'rt', 'rp',
+    'optgroup', 'option', 'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th']);
+
 class DesignRepoParser extends Parser {
     private closedSourceTag = false;
+    private impliedClose: string | undefined;
 
     constructor(handler: DomHandler, options: ConstructorParameters<typeof Parser>[1],
         private readonly html: string, private readonly issue: RepoImport['issue']) {
         const close = handler.onclosetag.bind(handler);
         super(Object.assign(handler, {
-            onclosetag: (_name: string, implied: boolean) => {
+            onclosetag: (name: string, implied: boolean) => {
                 if (!implied) this.closedSourceTag = true;
+                else if (options?.xmlMode || !optionalHtmlEndTags.has(name)) this.impliedClose ??= name;
                 close();
             },
         }), options);
@@ -432,8 +438,12 @@ class DesignRepoParser extends Parser {
 
     override onclosetag(start: number, end: number): void {
         this.closedSourceTag = false;
+        this.impliedClose = undefined;
         super.onclosetag(start, end);
-        if (this.closedSourceTag) return;
+        if (this.closedSourceTag) {
+            if (this.impliedClose) this.issue(this.html.lastIndexOf('</', start), 'Unsupported tag markup.');
+            return;
+        }
         const name = this.html.slice(start, end).toLowerCase();
         if (!designHtmlVoidTags.has(name)) {
             this.issue(this.html.lastIndexOf('</', start), `Unmatched closing tag ${name}.`);

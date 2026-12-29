@@ -1138,6 +1138,7 @@ it.each([
     ['<p>Hand</p>\n<p>Change me</p>\n<widget', 3],
     ['<div data-design-repo-frame="">\n<p class="a" class="b">Hand</p>\n<p>Change me</p>\n</div>', 2],
     ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n</aside>\n<h1>Change me</h1>\n</div>', 3],
+    ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n<h1>Change me</h1>\n</div>', 4],
 ] as const)('reports checkout markup that the parser drops before an edit: %s', async (markup, line) => {
     const { port } = await checkout();
     const file = (await seed(port)).frames.Frame!.file;
