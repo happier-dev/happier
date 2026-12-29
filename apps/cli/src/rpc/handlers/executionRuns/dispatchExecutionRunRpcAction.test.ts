@@ -60,6 +60,7 @@ function createUnusedExecutionRunBridge(
       const run = this.get(runId);
       return run?.sessionId === sessionId ? run : null;
     },
+    readAdmittedDetachedTranscript: async () => unusedBridgeMethod(),
     deleteForRequest: async () => unusedBridgeMethod(),
     hasAttachedRun(runId) { return this.get(runId)?.sessionId != null; },
     projectPublicState(run) {
