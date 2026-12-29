@@ -29,7 +29,7 @@ import type { DesignPanelMix } from './designPanelCard.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
 import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMixDraft.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
-import { designActionFailureWords, errorMessage, presentDesignActionFailure, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
+import { designActionFailureWords, designCheckoutOfflineMessage, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { say } from './designText.js';
@@ -552,10 +552,12 @@ export async function mountDesignPage(context: RenderContext) {
             importDiagnostics = undefined;
             selected.replaceChildren();
             retryOpen = recover;
+            const project = projectForRepo(ref);
             detachEditor = mountWorkEditor({
                 element: selected,
                 opened,
-                repoProjectName: projectForRepo(ref)?.name,
+                repoProjectName: project?.name,
+                repoMachineName: project?.checkout?.machineName,
                 watchReturn: listener => {
                     onPanelActive = listener;
                     return () => { if (onPanelActive === listener) onPanelActive = undefined; };
@@ -576,9 +578,12 @@ export async function mountDesignPage(context: RenderContext) {
             showStatus('');
         } catch (error) {
             if (readSignal.aborted) return;
-            unavailable(error, recover, isPluginError(error) && error.code === 'source_unavailable'
+            const sourceUnavailable = isPluginError(error) && error.code === 'source_unavailable';
+            const offline = isDesignCheckoutOffline(error);
+            if (offline) showStatus(designCheckoutOfflineMessage(projectForRepo(ref)?.checkout?.machineName), recover);
+            else unavailable(error, recover, sourceUnavailable
                 ? checkoutUnavailable : say('plugins.design.ui.theRepositoryDesignCouldNot', 'The repository design could not be opened.'));
-            if (isPluginError(error) && error.code === 'source_unavailable') showRepoRecovery(ref, recover);
+            if (sourceUnavailable || offline) showRepoRecovery(ref, recover);
         } finally {
             if (openRequest === request) openRequest = undefined;
         }

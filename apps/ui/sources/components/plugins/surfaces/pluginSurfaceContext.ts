@@ -106,6 +106,7 @@ export type PluginSurfaceTargetFacts = Readonly<{
     session?: Extract<PluginSurfaceTarget, { kind: 'session' }> | null;
     /** Supplied by the canonical admitted Project context, never a checkout-address alias. */
     project?: ProjectSurfaceTargetV1 | null;
+    checkoutMachineName?: string | null;
     deploymentEnvironment?: Extract<PluginSurfaceTarget, { kind: 'deploymentEnvironment' }>;
     /** The addressed Machine, independently of the plugin's selected execution origin. */
     serverId?: string | null;
@@ -247,11 +248,15 @@ export function resolvePluginSurfaceTarget(
             return resolvedTarget({ ...target, ...(facts.project ? { project: readPluginProjectTarget(facts.project) } : {}), ...(installationId ? { installationId } : {}) });
         }
         case 'project': {
-            return facts.project && readId(facts.project.projectKey)
-                ? resolvedTarget(readId(facts.installationId)
-                    ? { ...readPluginProjectTarget(facts.project), installationId: readId(facts.installationId) }
-                    : readPluginProjectTarget(facts.project))
-                : unresolvedTarget('project_target_identity_unavailable');
+            if (!facts.project || !readId(facts.project.projectKey)) return unresolvedTarget('project_target_identity_unavailable');
+            const target = readPluginProjectTarget(facts.project);
+            const installationId = readId(facts.installationId);
+            const checkoutMachineName = target.checkout && readId(facts.checkoutMachineName);
+            return resolvedTarget(installationId || checkoutMachineName ? {
+                ...target,
+                ...(installationId ? { installationId } : {}),
+                ...(checkoutMachineName ? { checkoutMachineName } : {}),
+            } : target);
         }
         case 'browser': {
             const browserTarget = facts.browserTarget ?? null;

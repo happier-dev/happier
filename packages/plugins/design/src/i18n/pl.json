@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "Siatka",
   "plugins.design.ui.linkADesignSystemTo": "Połącz system projektowy, aby wypełniać jego tokenami kolorów.",
   "plugins.design.ui.cornerRadius": "Promień narożników",
+  "plugins.design.ui.checkoutMachineOffline": "Ta maszyna jest offline.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} jest offline.",
   "plugins.design.ui.on": "{where}, na {machineName}",
   "plugins.design.ui.inRepository": "W repozytorium: {description}",
   "plugins.design.ui.saving": "Zapisywanie…",

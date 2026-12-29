@@ -112,6 +112,7 @@ const PluginUiHostApiProjectTargetV1Schema = lazyZodSchema(() => z.strictObject(
       source: ProjectSourceV1Schema,
     })),
     checkout: z.optional(WorkspaceRefV1WriteSchema),
+    checkoutMachineName: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
     repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
     branch: z.optional(PluginUiHostApiSurfaceNonBlankStringV1Schema),
   }));

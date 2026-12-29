@@ -4015,14 +4015,19 @@ export function useServerScopedMachineLabelState(
 }
 
 /** Inline references can omit the Machine's name when the Home cannot show one. */
-export function useServerScopedMachineName(serverId: string | null | undefined, machineId: string | null | undefined): string | null {
-  return useServerScopedMachineNameState(serverId, machineId, true) ?? null;
+export function useServerScopedMachineName(
+  serverId: string | null | undefined,
+  machineId: string | null | undefined,
+  { loadHistorical = true }: Readonly<{ loadHistorical?: boolean }> = {},
+): string | null {
+  return useServerScopedMachineNameState(serverId, machineId, true, loadHistorical) ?? null;
 }
 
 function useServerScopedMachineNameState(
   serverId: string | null | undefined,
   machineId: string | null | undefined,
   nameOnly: boolean,
+  loadHistorical = true,
 ): string | null | undefined {
   const store = getStorage();
   const id = machineId?.trim() ?? '';
@@ -4032,7 +4037,7 @@ function useServerScopedMachineNameState(
   const [label, historicalDemand, scopeId, accountId, managedHomeId, managedId, hint] = useServerScopedMachineRecordSelection(targets, state => {
     if (!id) return [null, undefined] as const;
     const machine = resolveServerScopedMachine(state, serverId, id);
-    const historicalDemand = machine?.historicalContentOmitted ? id : undefined;
+    const historicalDemand = loadHistorical && machine?.historicalContentOmitted ? id : undefined;
     const previous = settled.current;
     const accountId = state.profileScope?.accountId;
     const scopeId = resolveServerProfileScopeIdForIdentifier(serverId || getActiveServerSnapshot().serverId);

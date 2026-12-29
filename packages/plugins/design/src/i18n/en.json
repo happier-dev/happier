@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "Grid",
   "plugins.design.ui.linkADesignSystemTo": "Link a design system to fill from its colour tokens.",
   "plugins.design.ui.cornerRadius": "Corner radius",
+  "plugins.design.ui.checkoutMachineOffline": "This Machine is offline.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} is offline.",
   "plugins.design.ui.on": "{where}, on {machineName}",
   "plugins.design.ui.inRepository": "In repository: {description}",
   "plugins.design.ui.saving": "Saving…",

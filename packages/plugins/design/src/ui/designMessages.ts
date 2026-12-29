@@ -11,6 +11,18 @@ const BROWSER_NETWORK_FAILURE = /^(?:TypeError: )?(?:Failed to fetch|Load failed
 /** The request got no answer from the Home, or the host knew that it wouldn't (the browser is offline) and sent nothing. */
 const HOME_NOT_REACHED = new Set<unknown>(['network_error', 'server_unreachable', 'home_unreachable', 'endpoint_offline', 'transport_unavailable']);
 
+/** The repository action preserves the Machine's reason when its source becomes unavailable. */
+export function isDesignCheckoutOffline(cause: unknown): boolean {
+    return isPluginError(cause) && (cause.code === 'machine_offline'
+        || (cause.code === 'source_unavailable' && cause.data.failureCause?.errorCode === 'machine_offline'));
+}
+
+export function designCheckoutOfflineMessage(machineName?: string): string {
+    return machineName
+        ? say('plugins.design.ui.checkoutMachineOfflineNamed', '{machineName} is offline.', { machineName })
+        : say('plugins.design.ui.checkoutMachineOffline', 'This Machine is offline.');
+}
+
 export function isDesignNetworkFailure(cause: unknown): boolean {
     if (isPluginError(cause)) return HOME_NOT_REACHED.has(cause.code) || (cause.code === 'action_failed'
         && (HOME_NOT_REACHED.has(cause.data.failureCause?.errorCode) || HOME_NOT_REACHED.has(cause.data.message)

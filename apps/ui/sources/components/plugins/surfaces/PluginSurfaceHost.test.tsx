@@ -17388,7 +17388,10 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                     target: { kind: 'project', workspaceRefIdPath: '/workspaceRefId' },
                 }),
                 props: { projectId: 'project-4', projectContext: createPluginProjectContextFixture({ id: 'project-4', projectKey: 'logical-project-4' }) },
-                expected: createPluginProjectContextFixture({ id: 'project-4', projectKey: 'logical-project-4' }).target,
+                expected: {
+                    ...createPluginProjectContextFixture({ id: 'project-4', projectKey: 'logical-project-4' }).target,
+                    checkoutMachineName: 'tester.local · machine_1',
+                },
             },
             {
                 placement: reactNativeSurfacePlacementFixture({

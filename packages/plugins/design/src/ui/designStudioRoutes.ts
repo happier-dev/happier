@@ -136,6 +136,7 @@ export const DesignStudioProjectSchema = z.object({
       workspaceId: z.string().min(1),
       machineId: z.string().min(1),
       rootPath: z.string().min(1),
+      machineName: z.optional(z.string().min(1)),
     })
     .optional(),
 });

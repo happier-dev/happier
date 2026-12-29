@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "Grade",
   "plugins.design.ui.linkADesignSystemTo": "Vincule um sistema de design para preencher com os tokens de cor dele.",
   "plugins.design.ui.cornerRadius": "Raio dos cantos",
+  "plugins.design.ui.checkoutMachineOffline": "Esta máquina está offline.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} está offline.",
   "plugins.design.ui.on": "{where}, em {machineName}",
   "plugins.design.ui.inRepository": "No repositório: {description}",
   "plugins.design.ui.saving": "Salvando…",

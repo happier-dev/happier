@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "Griglia",
   "plugins.design.ui.linkADesignSystemTo": "Collega un design system per riempire con i suoi token colore.",
   "plugins.design.ui.cornerRadius": "Raggio degli angoli",
+  "plugins.design.ui.checkoutMachineOffline": "Questa macchina è offline.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} è offline.",
   "plugins.design.ui.on": "{where}, su {machineName}",
   "plugins.design.ui.inRepository": "Nel repository: {description}",
   "plugins.design.ui.saving": "Salvataggio…",

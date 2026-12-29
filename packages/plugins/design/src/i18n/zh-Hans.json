@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "网格",
   "plugins.design.ui.linkADesignSystemTo": "链接设计系统即可用其颜色令牌填充。",
   "plugins.design.ui.cornerRadius": "圆角半径",
+  "plugins.design.ui.checkoutMachineOffline": "此机器已离线。",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} 已离线。",
   "plugins.design.ui.on": "{machineName} 上的 {where}",
   "plugins.design.ui.inRepository": "仓库中：{description}",
   "plugins.design.ui.saving": "正在保存…",

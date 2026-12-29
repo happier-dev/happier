@@ -1996,6 +1996,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {...(!mainPageOpen && surfaceSwitch ? { center: surfaceSwitch } : {})}
           {...(!mainPageOpen && props.checkout ? { subtitle: designCheckoutLine(props.checkout) } : {})} />
         {!mainPageOpen && props.checkout ? <div className="dce-checkout-strip">
+          {props.checkout.machineName ? <DesignCheckoutIdentity checkout={props.checkout} machineOnly /> : null}
           <DesignCheckoutStatus checkout={props.checkout} />
           <span className="sp" />
           {props.onCommitCheckout ? <button type="button" className="dce-btn secondary" onClick={props.onCommitCheckout}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}

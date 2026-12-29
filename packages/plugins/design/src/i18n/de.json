@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "Raster",
   "plugins.design.ui.linkADesignSystemTo": "Verknüpfe ein Designsystem, um mit dessen Farb-Tokens zu füllen.",
   "plugins.design.ui.cornerRadius": "Eckenradius",
+  "plugins.design.ui.checkoutMachineOffline": "Diese Maschine ist offline.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} ist offline.",
   "plugins.design.ui.on": "{where}, auf {machineName}",
   "plugins.design.ui.inRepository": "Im Repository: {description}",
   "plugins.design.ui.saving": "Wird gespeichert…",

@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "Cuadrícula",
   "plugins.design.ui.linkADesignSystemTo": "Vincula un sistema de diseño para rellenar con sus tokens de color.",
   "plugins.design.ui.cornerRadius": "Radio de las esquinas",
+  "plugins.design.ui.checkoutMachineOffline": "Esta máquina está sin conexión.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} está sin conexión.",
   "plugins.design.ui.on": "{where}, en {machineName}",
   "plugins.design.ui.inRepository": "En el repositorio: {description}",
   "plugins.design.ui.saving": "Guardando…",

@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "格線",
   "plugins.design.ui.linkADesignSystemTo": "連結設計系統即可用其色彩權杖填滿。",
   "plugins.design.ui.cornerRadius": "圓角半徑",
+  "plugins.design.ui.checkoutMachineOffline": "此機器已離線。",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} 已離線。",
   "plugins.design.ui.on": "{machineName} 上的 {where}",
   "plugins.design.ui.inRepository": "存放庫中：{description}",
   "plugins.design.ui.saving": "正在儲存…",

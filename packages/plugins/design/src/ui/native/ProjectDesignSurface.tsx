@@ -162,6 +162,7 @@ export function designStudioProjectOf(
             workspaceId: target.checkout.id,
             machineId: target.checkout.machineId,
             rootPath: target.checkout.rootPath,
+            ...(target.checkoutMachineName ? { machineName: target.checkoutMachineName } : {}),
           },
         }
       : {}),

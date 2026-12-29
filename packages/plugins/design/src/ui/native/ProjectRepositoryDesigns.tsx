@@ -4,12 +4,13 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoListResultSchema, type DesignRepoListResult, type DesignRepoRef } from '../../actions/designRepoContracts.js';
-import { designActionFailureWords, failureText, readableDesignMessage } from '../designMessages.js';
+import { designActionFailureWords, designCheckoutOfflineMessage, failureText, isDesignCheckoutOffline, readableDesignMessage } from '../designMessages.js';
 import type { DesignStudioProject } from '../designStudioRoutes.js';
 import { say } from '../designText.js';
 
 type RepoWork = DesignRepoListResult['works'][number];
-type Catalog = Readonly<{ rows: readonly RepoWork[]; error?: string | null }>;
+const OFFLINE = Symbol();
+type Catalog = Readonly<{ rows: readonly RepoWork[]; error?: string | null | typeof OFFLINE }>;
 const EMPTY: readonly RepoWork[] = [];
 const repoWorkKey = (work: RepoWork) => work.ref.path;
 
@@ -31,7 +32,7 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
   onOpen(ref: DesignRepoRef): void;
 }>) {
   const { active } = usePluginSurfaceActivity();
-  const { machineId, workspaceId } = checkout;
+  const { machineId, machineName, workspaceId } = checkout;
   const [catalog, setCatalog] = useState<Catalog>();
   const [attempt, refresh] = useReducer((current: number) => current + 1, 0);
   useProjectRepositoryCatalogChanges(DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, refresh);
@@ -50,7 +51,7 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
       })
       .catch(async (error: unknown) => {
         if (controller.signal.aborted) return;
-        const message = await failureText(error, '', async (cause, signal) => {
+        const message = isDesignCheckoutOffline(error) ? OFFLINE : await failureText(error, '', async (cause, signal) => {
           // A request reference alone gives the host no recovery to present.
           if (cause.code === 'internal_error' && !readableDesignMessage(cause.data.message)
             && cause.data.remediation === undefined && cause.data.failureCause === undefined
@@ -65,15 +66,19 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
     return () => controller.abort();
   }, [active, attempt, hostApi, machineId, workspaceId]);
 
-  const renderWork = useCallback((work: RepoWork) => 'errorCode' in work ? (
-    <Item title={say('plugins.design.failure.design_repo_file_invalid', 'This design file in the repository can’t be read.')}
-      subtitle={work.ref.path} identifier="subtitle" />
-  ) : (
-    <Item title={work.title} subtitle={work.ref.path} identifier="subtitle"
-      icon={<Icon name="edit" size="small" />} showChevron onPress={() => onOpen(work.ref)}>
-      <Badge tone="neutral">{say('plugins.design.ui.inRepo', 'In repo')}</Badge>
-    </Item>
-  ), [onOpen]);
+  const renderWork = useCallback((work: RepoWork) => {
+    const where = work.ref.path;
+    const subtitle = machineName ? say('plugins.design.ui.on', '{where}, on {machineName}', { where, machineName }) : where;
+    return 'errorCode' in work ? (
+      <Item title={say('plugins.design.failure.design_repo_file_invalid', 'This design file in the repository can’t be read.')}
+        subtitle={subtitle} identifier="subtitle" />
+    ) : (
+      <Item title={work.title} subtitle={subtitle} identifier="subtitle"
+        icon={<Icon name="edit" size="small" />} showChevron onPress={() => onOpen(work.ref)}>
+        <Badge tone="neutral">{say('plugins.design.ui.inRepo', 'In repo')}</Badge>
+      </Item>
+    );
+  }, [machineName, onOpen]);
 
   return (
     <ItemGroup title={say('plugins.design.ui.inRepository2', 'In repository ({DESIGN_REPO_DIRECTORY})', { DESIGN_REPO_DIRECTORY })}>
@@ -86,7 +91,8 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
         />
       ) : null}
       {catalog?.error !== undefined ? (
-        <ErrorState layout="line" title={say('plugins.design.ui.repositoryDesignsCouldNotBe', 'Repository designs could not be listed')} description={catalog.error ?? undefined} onRetry={refresh} />
+        <ErrorState layout="line" title={say('plugins.design.ui.repositoryDesignsCouldNotBe', 'Repository designs could not be listed')}
+          description={catalog.error === OFFLINE ? designCheckoutOfflineMessage(machineName) : catalog.error ?? undefined} onRetry={refresh} />
       ) : catalog === undefined ? (
         <LoadingState layout="line" title={say('plugins.design.ui.loadingRepositoryDesigns', 'Loading repository designs')} />
       ) : catalog.rows.length === 0 ? (

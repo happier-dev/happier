@@ -114,7 +114,7 @@ import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEdi
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
-import { errorMessage, failureText, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
+import { designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
@@ -210,6 +210,7 @@ export type DesignEditorMountInput = Readonly<{
   openWorkShare?(anchor?: PluginUiOpenResourceAnchorV1): Promise<void>;
   openSourceControl?(): Promise<void>;
   repoProjectName?: string;
+  repoMachineName?: string;
   openRepoFile?(): Promise<void>;
   copyToRepo?: Readonly<{
     /** The checkout this Work was opened from; without one the person chooses. */
@@ -2915,7 +2916,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           proposals={discussionProjection.proposals}
           {...(shareChoices.length && !repo?.failure ? { share: shareChoices } : {})}
           {...(repo ? { checkout: {
-            ref: repo.ref, basis: repo.basis, revision: repo.revision, projectName: input.repoProjectName,
+            ref: repo.ref, basis: repo.basis, revision: repo.revision,
+            projectName: input.repoProjectName, machineName: input.repoMachineName,
             status: repo.failure ? 'unsaved' as const : writes > 0 ? 'saving' as const
               : restoredCheckoutDraft() ? 'unsaved' as const : 'saved' as const,
             onOpenFile: input.openRepoFile ? reportOperation(input.openRepoFile, say('plugins.design.ui.couldNotOpenThisCheckout', 'Could not open this checkout file.')) : undefined,
@@ -2928,7 +2930,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } : {})}
           {...(repo ? { collaboration: false as const, notice: <RepoDesignEditorNotice
             diagnostics={unconfirmedMarkup}
-            failure={repo.failure}
+            failure={repo.failure} machineName={input.repoMachineName}
             hasDraft={work !== committed}
             refreshing={repo.refreshing}
             copying={copyingToHome}
@@ -3157,7 +3159,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       input.onStatus(undo && 'checkoutRefresh' in undo
         ? say('plugins.design.ui.loadedTheLatestFromThe', 'Loaded the latest from the checkout. Undo can restore your draft.') : '');
     } catch (error) {
-      await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
+      if (isDesignCheckoutOffline(error)) input.onStatus(designCheckoutOfflineMessage(input.repoMachineName));
+      else await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
     } finally {
       repo.refreshing = false;
       if (root && !input.signal.aborted) render();

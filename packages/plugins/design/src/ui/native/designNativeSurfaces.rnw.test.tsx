@@ -2264,6 +2264,25 @@ describe('Project Design tab (native)', () => {
     expect(view.calls.filter((call) => call.id === 'artifact.list')).toEqual(accountReads);
   });
 
+  it.each([
+    { machineId: 'machine', name: 'North laptop' },
+    { machineId: 'machine-b', name: 'Blue workstation' },
+  ])('names the checkout on $name in the Project row and its Studio launch', async ({ machineId, name }) => {
+    const checkout = { ...target.checkout, machineId };
+    const namedTarget = { ...target, checkout, checkoutMachineName: name };
+    const ref = { kind: 'repo', workspaceId: checkout.id, machineId, path: '.happier/designs/launch/work.json' };
+    const view = await mount(renderProject, respond({
+      [DESIGN_ACTION_IDS.listRepo]: () => ({ works: [{ ref, title: 'Launch checkout' }] }),
+    }), { target: namedTarget });
+
+    expect.soft(view.text()).toContain(`${ref.path}, on ${name}`);
+    await view.pressStarting('Launch checkout');
+    expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.listRepo)).toEqual([
+      { id: DESIGN_ACTION_IDS.listRepo, input: { workspaceId: checkout.id, machineId } },
+    ]);
+    expect(view.opened[0]?.input).toMatchObject({ project: { checkout: { machineId, machineName: name } } });
+  });
+
   it('lists a design made in another tab when the person comes back to the Project', async () => {
     const tab = keptTab(renderProject);
     let titles = ['Hero'];
@@ -2308,15 +2327,21 @@ describe('Project Design tab (native)', () => {
   });
 
   it('keeps Account Works usable when the selected checkout is offline', async () => {
+    const namedTarget = { ...target, checkoutMachineName: 'North laptop' };
     const view = await mount(renderProject, respond({
       [DESIGN_ACTION_IDS.listRepo]: () => {
-        throw new PluginError({ code: 'source_unavailable', message: 'This design’s repository can’t be reached. Its computer may be off, or the folder has moved.' });
+        throw new PluginError({
+          code: 'source_unavailable',
+          failureCause: { phase: 'machine.rpc', errorClass: 'Error', errorCode: 'machine_offline', httpStatus: null },
+        });
       },
-    }), { target });
+    }), { target: namedTarget });
 
-    expect(view.text()).toContain('This design’s repository can’t be reached. Its computer may be off, or the folder has moved.');
+    expect.soft(view.text()).toContain('North laptop is offline.');
     await view.pressStarting('Hero');
-    expect(view.opened).toEqual([studio('work/hero', LAUNCH)]);
+    expect(view.opened).toEqual([studio('work/hero', {
+      ...LAUNCH, project: { ...LAUNCH.project, checkout: { ...LAUNCH.project.checkout, machineName: 'North laptop' } },
+    })]);
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.listRepo)).toHaveLength(1);
   });
 

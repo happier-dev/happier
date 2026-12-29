@@ -11,7 +11,7 @@ import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts
 import { isDesignRepoPlaceId, sameDesignInlineStyles, sameDesignLayer, sameDesignLayerTree, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignForm } from './DesignForm.js';
-import { readableDesignMessage } from './designMessages.js';
+import { designCheckoutOfflineMessage, isDesignCheckoutOffline, readableDesignMessage } from './designMessages.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
 import { say } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
@@ -161,6 +161,7 @@ export type DesignRepoEditorFailure = Readonly<{
 export function RepoDesignEditorNotice(props: Readonly<{
   diagnostics?: readonly DesignRepoMarkupDiagnostic[];
   failure?: DesignRepoEditorFailure;
+  machineName?: string;
   hasDraft: boolean;
   refreshing?: boolean;
   copying?: boolean;
@@ -169,7 +170,8 @@ export function RepoDesignEditorNotice(props: Readonly<{
   onCopy?(): void;
 }>) {
   const presentation = props.failure?.presentation;
-  const reason = readableDesignMessage(presentation?.reason) ?? props.failure?.message;
+  const reason = isDesignCheckoutOffline(props.failure?.cause) ? designCheckoutOfflineMessage(props.machineName)
+    : readableDesignMessage(presentation?.reason) ?? props.failure?.message;
   const nextStep = readableDesignMessage(presentation?.nextStep ?? undefined);
   if (props.failure) return <aside className="dce-repo-notice">
     <div role="alert">

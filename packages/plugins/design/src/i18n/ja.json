@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "グリッド",
   "plugins.design.ui.linkADesignSystemTo": "デザインシステムをリンクすると、そのカラートークンで塗れます。",
   "plugins.design.ui.cornerRadius": "角の半径",
+  "plugins.design.ui.checkoutMachineOffline": "このマシンはオフラインです。",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName}はオフラインです。",
   "plugins.design.ui.on": "{machineName} の {where}",
   "plugins.design.ui.inRepository": "リポジトリ内：{description}",
   "plugins.design.ui.saving": "保存中…",

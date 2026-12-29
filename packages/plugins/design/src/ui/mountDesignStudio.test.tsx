@@ -2470,9 +2470,29 @@ it('copies a refused checkout image replacement with its new SVG', async () => {
   expect(new TextDecoder().decode(staged!.assets.get(picture.assetId ?? '')?.bytes)).toContain('fill="blue"');
 });
 
+it.each([
+  { width: 1440, machineId: REPO.machineId, machineName: 'North laptop' },
+  { width: 390, machineId: 'machine-b', machineName: 'Blue workstation' },
+])('shows the Machine in the checkout badge at $width px', async ({ width, machineId, machineName }) => {
+  const ref = { ...REPO, machineId };
+  const subPath = `repo-work/${ref.workspaceId}/${ref.machineId}/${ref.path}`;
+  const project = { projectKey: 'pricing-project', name: 'Pricing', checkout: {
+    serverId: 'home', workspaceId: ref.workspaceId, machineId, rootPath: '/projects/pricing', machineName,
+  } };
+  const { root } = await mountStudio({ width, subPath, launchInput: { project }, async workAction(id, input) {
+    expect(id).toBe(DESIGN_ACTION_IDS.read);
+    expect(input).toMatchObject({ ref });
+    return { ...repoOpen(repoWork('Pricing', 91), '9'), ref };
+  } });
+  expect(repoHeadline(root).textContent).toBe('Pricing');
+  const checkout = root.querySelector(width === 390 ? '.dce-checkout-strip .dce-checkout-identity' : '.dce-checkout-identity');
+  expect(checkout?.textContent).toContain(machineName);
+});
+
 it('keeps offline recovery on the exact checkout and consumes the canonical Project destination', async () => {
   const project = { projectKey: 'pricing-project', name: 'Pricing', checkout: {
     serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/projects/pricing',
+    machineName: 'North laptop',
   } };
   const href = '/host-owned-project-destination';
   const studio = await mountStudio({ subPath: REPO_PATH, launchInput: { project }, async workAction(id, input) {
@@ -2485,9 +2505,12 @@ it('keeps offline recovery on the exact checkout and consumes the canonical Proj
         destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PAGE_ID } }] });
     }
     if (id === 'workspace.tabs.open') return { ok: true };
-    throw new PluginError({ code: 'source_unavailable' });
+    throw new PluginError({
+      code: 'source_unavailable',
+      failureCause: { phase: 'machine.rpc', errorClass: 'Error', errorCode: 'machine_offline', httpStatus: null },
+    });
   } });
-  expect(studio.root.querySelector('#status')?.textContent).toContain('can’t be reached');
+  expect.soft(studio.root.querySelector('#status')?.textContent).toContain('North laptop is offline.');
   // Words and ways on, not the file path or the computer's number.
   expect(studio.root.textContent).not.toContain(REPO.machineId);
   expect(studio.root.textContent).not.toContain(REPO.path);

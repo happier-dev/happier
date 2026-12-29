@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "Grille",
   "plugins.design.ui.linkADesignSystemTo": "Associe un système de design pour remplir avec ses tokens de couleur.",
   "plugins.design.ui.cornerRadius": "Rayon des coins",
+  "plugins.design.ui.checkoutMachineOffline": "Cette machine est hors ligne.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} est hors ligne.",
   "plugins.design.ui.on": "{where}, sur {machineName}",
   "plugins.design.ui.inRepository": "Dans le dépôt : {description}",
   "plugins.design.ui.saving": "Enregistrement…",

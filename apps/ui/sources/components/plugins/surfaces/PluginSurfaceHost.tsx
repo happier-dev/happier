@@ -160,7 +160,7 @@ import {
     type PluginSurfacePresentationState,
 } from '@/sync/domains/surfaces/copy';
 import { getPreferredLanguage, t } from '@/text';
-import { useActiveServerAccountScopeLifetime, useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useMachineDisplayNamesById, useServerScopedMachine, useServerScopedMachineName } from '@/sync/store/hooks';
 import { useHomeMachineReachability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -2655,6 +2655,11 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Addressed record facts are independent of the selected plugin execution origin.
     // Subscribe only to the installation scalar; presence/daemon changes do not republish context.
     const addressedCheckout = projectContext?.target?.checkout;
+    const checkoutMachineName = useServerScopedMachineName(
+        addressedCheckout?.serverId,
+        surfaceTargetKind === 'project' ? addressedCheckout?.machineId : null,
+        { loadHistorical: false },
+    );
     const addressedInstallationId = usePluginSurfaceInstallationId(addressedCheckout?.serverId ?? props.serverId,
         surfaceTargetKind === 'machine' ? props.machineId
             : surfaceTargetKind === 'services' || surfaceTargetKind === 'project' || surfaceTargetKind === 'session'
@@ -2677,6 +2682,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         agentId: props.agentId,
         session: sessionTarget,
         project: projectContext?.target,
+        checkoutMachineName,
         deploymentEnvironment: props.deploymentEnvironment,
         browserTarget: declaredBrowserTarget,
     }), [
@@ -2688,6 +2694,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         props.agentId,
         sessionTarget,
         projectContext?.target,
+        checkoutMachineName,
         props.deploymentEnvironment,
         props.serverId,
         props.machineId,

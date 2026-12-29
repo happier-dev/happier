@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "Сетка",
   "plugins.design.ui.linkADesignSystemTo": "Подключите дизайн-систему, чтобы заливать её цветовыми токенами.",
   "plugins.design.ui.cornerRadius": "Радиус углов",
+  "plugins.design.ui.checkoutMachineOffline": "Эта машина не в сети.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} не в сети.",
   "plugins.design.ui.on": "{where}, на {machineName}",
   "plugins.design.ui.inRepository": "В репозитории: {description}",
   "plugins.design.ui.saving": "Сохранение…",

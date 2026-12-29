@@ -610,6 +610,8 @@
   "plugins.design.ui.grid": "Graella",
   "plugins.design.ui.linkADesignSystemTo": "Enllaça un sistema de disseny per omplir amb els seus tokens de color.",
   "plugins.design.ui.cornerRadius": "Radi de les cantonades",
+  "plugins.design.ui.checkoutMachineOffline": "Aquesta màquina està fora de línia.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} està fora de línia.",
   "plugins.design.ui.on": "{where}, a {machineName}",
   "plugins.design.ui.inRepository": "Al repositori: {description}",
   "plugins.design.ui.saving": "S’està desant…",
