@@ -3330,18 +3330,13 @@ function deferActionPort<T>(create: () => T): () => T {
         const caller = context.approvedActionReplay?.origin?.caller;
         if (caller?.kind !== 'session' || !context.presentUserConfirmation?.requesterDisclosure) return;
         const target = context.externalActionTarget;
-        const machineAccessAction = readMachineAccessAction();
         const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } as const;
-        if (!accountContext || !machineAccessAction || target?.kind !== 'machine') throw createActionExecuteFailureError(unavailable);
+        if (!accountContext || target?.kind !== 'machine'
+          || context.presentUserConfirmation.requesterDisclosure.custodianAccountId === accountContext.accountId) {
+          throw createActionExecuteFailureError(unavailable);
+        }
         const session = await readAccountSessionControlTarget(accountContext, caller.sessionId, context.signal);
         if (session.target?.machineId !== target.machineId) throw createActionExecuteFailureError(unavailable);
-        const custody = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId: target.machineId,
-          publishedAccess: undefined, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list', context,
-            input: { serverId: accountContext.serverId, machineId: target.machineId, includeAccessClass: true } }) });
-        accountContext.assertCurrent();
-        // The person's own computer starts its Sessions' Workflows itself.
-        if (custody.kind !== 'requester') throw createActionExecuteFailureError(custody.kind === 'refused'
-          ? projectRequesterSessionSpawnRefusal(custody) : unavailable);
       };
       // The computer an approved start reaches can still find something the question couldn't list. The person sees it
       // before their request settles, as after their own press.

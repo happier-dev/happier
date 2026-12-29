@@ -29,6 +29,8 @@ import { projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/
 import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
+import { WorkflowRunSourceV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { resolveExternalActionMachineTarget } from '../externalActions/reconcileExternalActionTarget';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '../externalActions/daemonExternalActionTargetResolver';
 import type { createDaemonSessionAccountActionExecutor, SessionAccountCatalogPreparation } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
@@ -252,11 +254,13 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
       }))) {
       return { scopedRequesterStart: target, sourceMachineId: params.machineId, requiresRequesterDevice: !encryption.material };
     }
-    // A Workflow Run takes its key and its person's accounts along, which only their App holds. The App starts it here after their yes.
-    if (keyless && operation.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && selectedMachineId === params.machineId) return { requesterAppStart: target };
+    const ownGuestRequester = ownRequester && params.externalActionAccountId && profile.id !== params.externalActionAccountId;
+    if (operation.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && selectedMachineId === params.machineId
+      && (keyless || ownGuestRequester && WorkflowRunSourceV1Schema.safeParse(readRecord(operation.input).source).data?.kind === 'saved')) {
+      return { requesterAppStart: target };
+    }
     // The requesting guest's App holds their Account key and resolves the child's selected Skills and MCP servers.
-    if (ownRequester && params.externalActionAccountId && profile.id !== params.externalActionAccountId
-      && operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && target.kind === 'machine' && target.machineId === params.machineId) {
+    if (ownGuestRequester && operation.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && target.kind === 'machine' && target.machineId === params.machineId) {
       const start = SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(operation.input);
       const picks = start.data?.capabilitySelection;
       if (keyless || picks?.skills?.forceIncludeSkillIds?.length || picks?.mcp?.forceIncludeServerIds?.length) {

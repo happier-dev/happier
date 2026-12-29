@@ -47,10 +47,10 @@ const isHeld = (screen: Rendered, height: number) => screen.tree.findAll(node =>
 
 const definition = { version: 1, defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
     blocks: [{ kind: 'step', id: 'write', document: { text: 'Write it' } }] };
-const ask = (source: unknown, effectiveAccessClass: 'restricted' | 'full' = 'restricted') => {
+const ask = (source: unknown, effectiveAccessClass: 'restricted' | 'full' = 'restricted', fullSignIn?: boolean) => {
     const actionId = 'workflow.run.start' as const;
     return <ApprovalPreviewSummary serverId={serverId} preview={{ summary: 'Start workflow', requesterCredentialDisclosure: {
-        custodian: { accountId: 'alice', displayName: 'Alice' }, effectiveAccessClass } }}
+        custodian: { accountId: 'alice', displayName: 'Alice' }, effectiveAccessClass, fullSignIn } }}
         request={{ actionId, status: 'open', actionArgs: { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d', source }, executionOriginV1: {
             v: 1, authority: 'account_automation', surface: 'agent', actionId, requestId: 'workflow-start', serverId,
             caller: { kind: 'session', sessionId: 'guest-session', starterDepth: 0, turnDepth: 0 }, target: { kind: 'machine', machineId: 'devbox' } } }} />;
@@ -77,6 +77,14 @@ it('keeps the sentence without names when what goes along can not be read', asyn
     await new Promise(resolve => setTimeout(resolve, 200));
     expect(readShown(screen)).toContain(notice());
     expect(readShown(screen)).not.toContain(names().slice(0, 30));
+});
+
+it.each(['full', 'restricted'] as const)('shows %s sign-in disclosure without the stored revision', async access => {
+    const screen = await renderScreen(ask({ kind: 'saved', definitionId: '33333333-3333-4333-8333-333333333333',
+        revision: { headerVersion: 3, bodyVersion: 5 } }, access, access === 'full'));
+    expect(readShown(screen)).toContain(access === 'restricted'
+        ? notice() : t('machineRequester.fullSignIn', { machine: 'devbox', retention: 'run' }));
+    expect(readShown(screen)).not.toContain('h3 · b5');
 });
 
 it('reads no names for a computer with Full access, which gets the whole sign-in', async () => {

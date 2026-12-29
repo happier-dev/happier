@@ -87,6 +87,7 @@ export function readS0Installation(home: DeploymentSocketHomeFixture) {
 
 /** The incumbent receiving daemon ingress, shared by composed deployment journeys. */
 export type S0DeploymentDaemonIngress = Readonly<{
+    machineSocket: ReturnType<typeof io>;
     actionOperations: ReturnType<typeof createHostActionOperationRuntime>;
     executor: ReturnType<typeof createCliActionExecutorFromCredentials>;
     externalActionIngressOwner: ExternalActionIngressOwner;
@@ -561,7 +562,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         presenceInterval = setInterval(publishPresence, 20_000);
         await expect.poll(async () => runWithServerHttpBaseUrl(home.baseUrl,
             async () => (await readPublishedMachineRow(home.machineId, credentials))?.active), { timeout: 300_000 }).toBe(true);
-        return { actionOperations, executor, publishDaemonState: daemonStatePublication,
+        return { machineSocket, actionOperations, executor, publishDaemonState: daemonStatePublication,
             externalActionIngressOwner: { receivingCustody: testAccountActionCustody, currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
                 prepareRequesterAccountContext, resolveEncryption, executor,
                 resolveTarget,

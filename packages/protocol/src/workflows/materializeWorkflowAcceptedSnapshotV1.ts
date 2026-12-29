@@ -1960,10 +1960,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const originSessionId = purpose === 'run' ? input.context.origin?.originSessionId : undefined;
   const caller = input.context.actionCaller;
   const cause = input.admission.kind === 'trigger' && caller?.kind === 'automationRun' ? caller.cause : undefined;
-  // Trigger host preparation already authorized the lifecycle source. Only an
-  // explicit origin conversation makes that source a placement requirement.
-  const implicitOriginSessionId = cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
-    && cause.evidence.sourceSessionId === originSessionId ? undefined : originSessionId;
+  // The held Run keeps the requesting Session as provenance. Only a leaf
+  // that uses that Session requires its content placement on this Machine.
+  // Trigger preparation likewise already authorized its lifecycle source.
+  const implicitOriginSessionId = input.holdsOnlyRunKey
+    || (cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
+      && cause.evidence.sourceSessionId === originSessionId) ? undefined : originSessionId;
   const selectedTest = input.testStepPath && resolveWorkflowExecutionSeedTargetV1(
     createWorkflowAuthoredOccurrenceLocatorV1(root, frozenChildren), input.testStepPath, 'test_step',
   );

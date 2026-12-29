@@ -1591,7 +1591,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     },
   } : null;
   // Names the computer's owner and the person's access, which the person's App confirms to the Home with its start.
-  const previewRequesterAppStart: NonNullable<ActionExecutorDeps['buildApprovalPreview']> = async ({ actionId, context, defaultPreview }) => {
+  const previewRequesterAppStart: NonNullable<ActionExecutorDeps['buildApprovalPreview']> = async ({ context, defaultPreview }) => {
     const target = context.externalActionTarget;
     const { machineAccessAction } = readEffectiveDeps?.() ?? actionDeps;
     if (target?.kind !== 'machine' || !context.runtimeAccountId || !machineAccessAction) return executionRunActionFailure('target_unavailable');
@@ -1611,8 +1611,6 @@ export function createCliActionDeps(params: CliActionDepsParams,
     return { ...defaultPreview, requesterCredentialDisclosure: {
       ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: context.runtimeAccountId,
         custodian, machineId: target.machineId, effectiveAccessClass }),
-      // A Workflow acts there as this person, so their sign-in goes along.
-      ...(actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? { fullSignIn: true } : {}),
       ...(context.scopedRequesterSessionStart ? { fullSignIn: false } : {}),
       effectiveAccessClass } };
   };

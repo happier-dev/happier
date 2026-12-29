@@ -1583,7 +1583,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.object({ machineId: z.string(), recovery: z.literal('restart_daemon') }),
   }),
   z.extend(envelope, {
-    errorCode: z.enum(['cancelled', 'server_unreachable', 'plugin_account_execution_artifact_unavailable']),
+    errorCode: z.enum(['cancelled', 'server_unreachable', 'plugin_account_execution_artifact_unavailable', 'session_data_key_unavailable']),
   }),
   z.extend(envelope, {
     errorCode: z.literal('permission_denied'),

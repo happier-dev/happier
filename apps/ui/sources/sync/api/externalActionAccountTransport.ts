@@ -2069,9 +2069,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     if (custody || telemetryRead || deploymentReadCarrier) {
         if (!receivingMachineId || !('authentication' in binding)) return failure('admission_unavailable');
         // The confirmed disclosure binds the exact Run relayed here (GUARDS 16:09); the Home checks it against admission.
-        const workflowRequesterDisclosure = restrictedWorkflowCandidate
+        const workflowRequesterDisclosure = params.workflowRequesterDisclosure ?? (restrictedWorkflowCandidate
             ? { custodianAccountId: custody!.custodian.accountId, effectiveAccessClass: 'restricted' as const }
-            : params.workflowRequesterDisclosure;
+            : undefined);
         const confirmedRun = workflowRequesterDisclosure && binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
             ? WorkflowRunStartRequestV1Schema.safeParse(input) : undefined;
         if (confirmedRun && !confirmedRun.success) return failure('invalid_parameters');
@@ -3453,6 +3453,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         && !isManagedControllerCodecActionV1({ actionId: params.actionId,
             managedAdmission: projectExternalActionManagedAdmissionV1(params.actionId, params.input) });
     const pressedWorkflow = params.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !workflowPlacement?.retainedRoot;
+    const reviewedWorkflow = pressedWorkflow ? params.workflowRequesterDisclosure : undefined;
     const detachedRunOrReview = !scopedController && isExactDetachedRunOrReview(params.actionId, params.input, target, params.machineId);
     const needsAccessClass = directSpawn || actsOnSession || pressedWorkflow
         || (requestedShellTarget !== undefined && isSessionShellTargetV1(params.actionId, requestedShellTarget));
@@ -3470,15 +3471,17 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             row = homeRead.row;
         }
     }
+    const access = row?.access;
     const custody = scopedController ? {
         installationId: scopedController.controller.installationId,
         installationPublicKey: decodeBase64(scopedController.access.installationPublicKey, 'base64url'),
         custodian: scopedController.access.custodian, resourceMode: undefined, managed: true, accessClass: undefined, sessionStart: undefined, role: undefined,
     } : row?.kind === 'persistent' && row.revokedAt === null && row.replacedByMachineId === null
-        && row.access?.accessState === 'ready' ? {
+        && (access?.accessState === 'ready' || reviewedWorkflow && access?.accessState === 'key_pending'
+            && row.accessClass === 'restricted' && access.sessionStart === 'scoped' && access.custodian.accountId !== account.accountId) ? {
             installationId: row.installationId, installationPublicKey: row.installationPublicKey,
-            custodian: row.access.custodian, resourceMode: row.access.resourceMode, managed: Boolean(row.managedMachineRef), accessClass: row.accessClass,
-            sessionStart: row.access.sessionStart, role: row.access.role,
+            custodian: access.custodian, resourceMode: access.resourceMode, managed: Boolean(row.managedMachineRef), accessClass: row.accessClass,
+            sessionStart: access.sessionStart, role: access.role,
         } : null;
     // The publication only selects framing. Home's signed binding selects the codec.
     const deploymentCarrierDispatch = Boolean(buildLogInstallationId || homeRead?.notFound && deploymentReadCarrier
@@ -3491,7 +3494,10 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         return refusal;
     }
     if (!custody && !telemetryRead && !deploymentCarrierDispatch) {
-        const refusal = { ...failure('admission_unavailable'), effectAttempted: false };
+        const waitingForKey = reviewedWorkflow && access?.accessState === 'key_pending';
+        const refusal: ActionExecuteFailure = waitingForKey
+            ? { ok: false, errorCode: 'session_data_key_unavailable', error: t('errors.machineKeyPending'), effectAttempted: false }
+            : { ...failure('admission_unavailable'), effectAttempted: false };
         if (homeRead?.row && homeRead.row.revokedAt !== null) {
             const revoked = { ...refusal, [machineRevokedAtHome]: true };
             return revoked;
@@ -3499,6 +3505,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         return refusal;
     }
     const foreignCustody = custody !== null && custody.custodian.accountId !== account.accountId;
+    if (reviewedWorkflow && custody?.custodian.accountId !== reviewedWorkflow.custodianAccountId) {
+        return { ...failure('target_unavailable'), effectAttempted: false };
+    }
     const reviewCountSession = foreignCustody && params.reviewCountSessionId && isReviewCountInvocation(params.actionId, params.input)
         ? { kind: 'session' as const, sessionId: params.reviewCountSessionId } : undefined;
     if (reviewCountSession) target = reviewCountSession;

@@ -1542,7 +1542,11 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     if (requiredRole === 'manage' && access.role !== 'manage') return { kind: 'denied', code: 'access_denied', requiredRole,
         ...(spawnSetup ? { diagnostic: { reason: 'machine_setup_requires_manage',
             requiredFact: 'machine_manage_role', remedy: 'request_machine_manage_access' } } : {}) };
-    if (accessRefusal) return { kind: 'denied', code: accessRefusal };
+    // A reviewed Restricted start seals Run material to the installation. It never uses the general Machine key.
+    const scopedWorkflowWithoutMachineKey = pressedWorkflow && !access.owned && reviewedWorkflow
+        && requesterStart?.placement === 'scoped' && requesterStart.effectiveAccessClass === 'restricted'
+        && access.accessState === 'key_pending';
+    if (accessRefusal && !scopedWorkflowWithoutMachineKey) return { kind: 'denied', code: accessRefusal };
     // Grants decide admission; liveness only follows it. A caller refused while the Machine
     // runs keeps that refusal while it is stopped, so "unavailable" never stands in for "refused".
     const onlineDiagnostic = readMachineOnlineAvailabilityDiagnostic(row, input.requireOnline || input.observeOffline);

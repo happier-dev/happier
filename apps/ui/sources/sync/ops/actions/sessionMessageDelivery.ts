@@ -318,7 +318,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       const approvalResultAdmission = isApprovalResult ? buildTrustedHostSessionInputAdmissionV1('mcp') : undefined;
       const requester = args.context.actionRequestAttributionV1?.requester;
       const approvalResultMayWait = isApprovalResult && args.requestedAction?.kind === 'enqueue'
-        && machine !== null
+        && !isRecipient
         && (!args.context.actionRequestAttributionV1
           || requester != null && requester.accountId === account.accountId && requester.serverId === account.serverIdentityId);
       const allowsForgeEvidence = isApprovalResult ? !(pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine)
@@ -438,7 +438,9 @@ export function createSessionMessageDelivery(params: Readonly<{
           : arrival === 'absent' ? { status: 'outcomeUnknown' as const, localId, code: queued.errorCode } : queued;
       };
       if (isApprovalResult && args.requireOwnBoundResultKey) return await queueApprovalResult();
-      if (isApprovalResult && canWaitAtHome && (pendingWhileOffline || pendingWithoutSignIn)) return await queueApprovalResult();
+      if (isApprovalResult && canWaitAtHome && (machine === null || pendingWhileOffline || pendingWithoutSignIn)) {
+        return await queueApprovalResult();
+      }
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
         && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;
       if (renewal && canWaitAtHome) {

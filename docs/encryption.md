@@ -1087,6 +1087,19 @@ metadata. A refused write returns the writer's typed cause, such as
 runner never writes this ID itself. A native transcript follow in a protected
 create waits for this acknowledgement and receives its refusal.
 
+In 0.3 development, when a guest's Agent requests a saved Workflow on the
+computer running their Session, the approval waits for the guest's App.
+The stored request binds the exact revision, and the App opens it through
+the guest's access to the saved Workflow. With Full access the confirmation
+describes the guest sign-in used for this Run, as when the guest starts that
+Workflow from the App. With Restricted access the computer receives only
+the material for that Run. The App seals the selected encrypted sources and
+Run birth material to the destination installation. Plain Accounts carry
+the corresponding scope through Home. The guest's Account recovery key
+stays with the guest. The decision result returns to the asking Session
+through its usual input path, encrypted with that Session's key for an
+encrypted Session and stored as plain content for a plain Session.
+
 A finite CLI requester Account admission takes one fresh observation for the
 binding's requester Account. Concurrent admissions each issue their own fresh
 read. The same full response supplies its Settings floor; the retained encryption
