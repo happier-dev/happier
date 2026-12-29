@@ -199,8 +199,9 @@ default independently for `agent`, `mcp`, and `cli`. A `direct` override adds th
 enabled Action's named tool; `discoverable_only` removes that named tool even
 for an allow-listed Action. Discovery and `action_execute` retain the same
 availability, authority, and approval checks. Settings uses this resolver for
-its default label. `happier mcp serve` captures Account Action settings at
-startup; restart that MCP process after changing its exposure preferences.
+its default label. When `happier mcp serve` uses a signed-in Account, calls to
+registered tools use the saved Action settings once the server applies them.
+Restart the MCP process to rebuild its named tool list after changing exposure.
 
 For a Session Agent, find `session.message.send`, `session.list`,
 `session.activity.get`, `approval.request.list`, and `approval.request.decide`

@@ -1,6 +1,7 @@
 import type { McpServer } from "@/mcp/sdk/server";
 import { randomUUID } from 'node:crypto';
 
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { asksAgentButNotConnectedAssistantByDefaultV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { resolveVoiceConversationListSessionScopeFailure } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 import { getActionSpec, hasDeclaredActionDaemonIngress, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
@@ -18,6 +19,9 @@ import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workf
 
 import { readDaemonState, type StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { applyAccountSettingsV2Update, refreshActiveAccountSettingsFromServer } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { normalizeAccountSettingsVersionHint } from '@/settings/accountSettings/accountSettingsVersion';
 import { createMcpActionSettingsProvider } from '@/mcp/server/createMcpActionEnablementCore';
 import { assembleExternalMcpServer, createExternalPatMcpServer } from './createExternalPatMcpServer';
 import { executeAgentShellAction, readAgentShellSignInRefusal } from '@/session/actions/agentShellAction';
@@ -445,6 +449,33 @@ export function createExternalMcpServer(params: Readonly<{
           },
         };
       })();
+  const accountId = readAccountIdFromToken(params.credentials.token);
+  const observation = accountId ? acquireRequesterAccountEncryptionCurrentness({
+    accountId,
+    token: params.credentials.token,
+    serverBaseUrl: serverHttpBaseUrl,
+  }) : null;
+  const settingsLifetime = new AbortController();
+  const shouldCommit = () => !settingsLifetime.signal.aborted;
+  observation?.subscribeAccountSettings(event => {
+    if (event.kind === 'disconnected') return;
+    const update = event.kind === 'settings' ? AccountSettingsV2GetResponseSchema.safeParse(event.update) : null;
+    void runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+      if (update?.success) {
+        await applyAccountSettingsV2Update({ credentials: params.credentials, update: update.data, shouldCommit });
+      } else {
+        await refreshActiveAccountSettingsFromServer({
+          credentials: params.credentials,
+          minSettingsVersion: event.kind === 'hint' ? normalizeAccountSettingsVersionHint(event.version) : null,
+          signal: settingsLifetime.signal,
+          shouldCommit,
+        });
+      }
+    }).catch(() => {
+      if (shouldCommit()) logger.warnLocalFile('[happierMCP] Account settings update failed');
+    });
+  });
+
   return assembleExternalMcpServer({
     credentials: params.credentials,
     machineId: params.machineId,
@@ -457,5 +488,9 @@ export function createExternalMcpServer(params: Readonly<{
     getDefaultSessionAddress: () => defaultSessionAddress,
     reviewCommentSessionId: startupSessionAddress?.sessionId,
     resolveReviewCommentActor,
+    onClose: async () => {
+      settingsLifetime.abort();
+      await observation?.dispose();
+    },
   });
 }

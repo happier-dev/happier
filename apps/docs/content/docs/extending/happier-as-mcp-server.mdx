@@ -29,9 +29,12 @@ To expose an enabled Action as a named MCP tool, open **Settings → Actions**,
 choose the Action, and select **Direct tool** for its MCP surface. Choose
 **Discoverable only** to remove its named tool, including one that is direct by
 default. **Use default** shows the resolved default for that Action and surface.
-Exposure does not change permissions or approvals. Restart `happier mcp serve`
-after changing these preferences. Home uses the latest settings for plain Accounts
-and the default tools for end-to-end encrypted Accounts, whose settings it cannot read.
+Exposure does not change permissions or approvals. For a tool already listed by
+`happier mcp serve` using a signed-in Account, turning its Action off or back on
+affects calls on the existing connection once the server applies the saved
+settings. Restart `happier mcp serve` to rebuild its named tool list.
+Home uses the latest settings for plain Accounts and the default tools for
+end-to-end encrypted Accounts, whose settings it cannot read.
 
 This direct/discoverable exposure model is for Happier action-backed tools. It does not make tools from MCP servers managed inside Happier discoverable-only; those custom tools remain controlled from **Settings → MCP servers**.
 

@@ -66,7 +66,7 @@ export function assembleExternalMcpServer(params: Readonly<{
   onClose?: () => Promise<void>;
 }>): Readonly<{ mcp: McpServer; toolNames: string[] }> {
   const toolSurface = 'mcp' as const;
-  const actionsSettings = params.actionsSettingsProvider.getActionsSettings();
+  const { getActionsSettings } = params.actionsSettingsProvider;
   const isServerFeatureAvailable = createMcpActionEnablementCoreWithServerFeatureAvailability({
     actionSettingsProvider: params.actionsSettingsProvider,
     surface: toolSurface,
@@ -96,7 +96,7 @@ export function assembleExternalMcpServer(params: Readonly<{
     executor: params.executor,
     isActionEnabled,
     surface: toolSurface,
-    actionsSettings,
+    getActionsSettings,
     pluginToolCatalog: params.pluginToolCatalog,
     defaultSessionMachineId: params.machineId,
     defaultSessionWorkspace: params.defaultSessionWorkspace,
@@ -121,7 +121,7 @@ export function assembleExternalMcpServer(params: Readonly<{
     sessionId: 'cli-global',
     sessionWorkspace: params.defaultSessionWorkspace,
     surface: toolSurface,
-    actionsSettings,
+    getActionsSettings,
     pluginToolCatalog: params.pluginToolCatalog,
     resolveSessionId: (toolArgs, actionId) => {
       const explicitSessionId = readSessionIdFromToolArgs(toolArgs);

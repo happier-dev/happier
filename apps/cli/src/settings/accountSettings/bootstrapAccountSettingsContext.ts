@@ -415,9 +415,10 @@ export async function refreshActiveAccountSettingsFromServer(params: Readonly<{
   credentials: StoredCredentials;
   minSettingsVersion?: number | null;
   shouldCommit?: () => boolean;
+  signal?: AbortSignal;
   nowMs?: number;
 }>): Promise<AccountSettingsContext> {
-  const update = await requestAccountSettingsV2(params.credentials);
+  const update = await requestAccountSettingsV2(params.credentials, undefined, params.signal);
   const minimum = normalizeAccountSettingsVersionHint(params.minSettingsVersion);
   if (!shouldTreatVersionAsFresh(update.version, minimum)) {
     throw new AccountSettingsStaleError();
