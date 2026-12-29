@@ -1738,7 +1738,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       // A retained existing-Session target may have lost its Session. It does not block listing or removal.
       if (code !== 'source_unavailable' && code !== 'invalid_input' && !(signed && code === 'content_unavailable')
         && !(base.legacy && (code === 'target_unavailable' || code === 'legacy_conversion_unsupported'))) throw error;
-      if (repositoryTarget && code === 'source_unavailable') {
+      if (repositoryTarget && (code === 'source_unavailable' || code === 'invalid_input')) {
         return { set: { ...base, ...turnOffPending, health: 'source_unavailable', target: repositoryTarget } };
       }
       return { set: await unreadableSet(base, turnOffPending, code === 'content_unavailable') };

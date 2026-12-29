@@ -6615,7 +6615,7 @@ describe('workflow trigger Automation composition', () => {
     expect(reopened.sets).toMatchObject([{ automationId: saved.set.automationId, health: 'available' }]);
     expect(reopened.sets[0]).not.toHaveProperty('sourceUnavailableCode');
   });
-  it.each(['machine_offline', 'target_unavailable', 'source_unavailable'] as const)(
+  it.each(['machine_offline', 'target_unavailable', 'source_unavailable', 'invalid_input'] as const)(
     'lists and manages a repository schedule whose source reports %s', async code => {
       const { deps, rows } = fixture();
       const repository = 'repo:.happier/workflows/nightly.yaml';
@@ -6633,7 +6633,7 @@ describe('workflow trigger Automation composition', () => {
 
       const unavailable = { automationId: saved.set.automationId, health: 'source_unavailable',
         target: { kind: 'workflow', ref: repository },
-        ...(code === 'source_unavailable' ? {} : { sourceUnavailableCode: code }) };
+        ...(code === 'source_unavailable' || code === 'invalid_input' ? {} : { sourceUnavailableCode: code }) };
       await expect(actions.list({ scope: 'account_all' }, caller)).resolves.toMatchObject({ sets: expect.arrayContaining([
         expect.objectContaining({ automationId: ordinary.set.automationId, health: 'available' }),
         expect.objectContaining(unavailable),
