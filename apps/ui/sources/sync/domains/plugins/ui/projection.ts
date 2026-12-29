@@ -1430,7 +1430,8 @@ export function normalizePluginUiProjection(
                 resource: Object.freeze({ ...entry.resource }),
                 actions: Object.freeze(entry.actions.map((action) => Object.freeze({ ...action }))),
                 renderer: Object.freeze({ ...(asRecord(entry.renderer) ?? {}) }),
-                placement: Object.freeze({ ...entry.placement }),
+                // The host reads the section's document for the admitted plugin occurrence.
+                placement: Object.freeze({ ...entry.placement, occurrenceId: readString(entry.occurrenceId) ?? undefined }),
                 ...(runtime ? { runtime: Object.freeze({ ...runtime }) } : {}),
             });
         } else {

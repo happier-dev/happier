@@ -157,7 +157,8 @@ export function resolveDeclarativeProjectionModels(params: Readonly<{
                 renderer: {
                     id: rendererId,
                     kind: 'declarative',
-                    root: { kind: 'state', state: 'loading', title: 'Loading' },
+                    // The mounted document's host shows its own loading and unavailable states.
+                    root: { kind: 'stack', children: [] },
                     documentSource: { kind: 'resource', resourceId: section.definition.resourceId },
                 },
                 settings: [],

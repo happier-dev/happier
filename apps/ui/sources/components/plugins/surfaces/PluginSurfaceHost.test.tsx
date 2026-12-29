@@ -5937,6 +5937,101 @@ describe('PluginSurfacePlacementHost', () => {
         });
     });
 
+    it.each(['ready', 'offline', 'refused'] as const)('settles a %s Session info document projected by the daemon', async (scenario) => {
+        const { PluginInlineSurfaceHost } = await import('./PluginSurfaceHost');
+        const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+        const installedProjection = declarativeDocumentProjection();
+        const { pluginId, occurrenceId, renderer, runtime } = declarativeDocumentPlacement();
+        const sectionId = 'dashboard';
+        const binding = normalizePluginUiInlineSurfaceBindingV1({
+            pluginId,
+            surfaceId: sectionId,
+            rendererId: sectionId,
+            role: 'sessionInfoSection',
+            target: { kind: 'session' },
+        });
+        if (!binding) throw new Error('Session info fixture needs an inline binding');
+        const documentRenderer = {
+            ...renderer,
+            model: admittedDeclarativeModelFixture({
+                identity: { pluginId, localId: sectionId, qualifiedId: `${pluginId}/${sectionId}`, occurrenceId: '7' },
+                visible: true,
+                requiredHostMethods: ['context', 'readResource', 'watchResource'],
+                root: { kind: 'stack', path: 'root', order: 0, children: [] },
+            }),
+        };
+        const id = `sessionInfoSection:${pluginId}:${sectionId}`;
+        const projection = normalizePluginUiProjection(PluginProjectionV2Schema.parse({
+            v: 2, generation: installedProjection.generation,
+            installedPackagesById: installedProjection.installedPackagesById,
+            agentsById: {}, actionsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+            familiesById: { pluginUi: { family: 'pluginUi', entriesById: {
+                [id]: {
+                    id, pluginId, occurrenceId, pluginVersion: '1.0.0', contributionKind: 'sessionInfoSection',
+                    descriptorId: sectionId, resource: { pluginId, localId: 'live-dashboard' }, actions: [],
+                    renderer: documentRenderer,
+                    placement: {
+                        id: `sessionInfoSectionPlacement:${pluginId}:${sectionId}`, pluginId, descriptorId: sectionId,
+                        contributionKind: 'surfacePlacement', binding, target: binding.target, renderer: documentRenderer,
+                        display: {}, availability: { state: 'available', reason: 'available', diagnostics: [] },
+                        headerActions: [], runtime,
+                    },
+                },
+            } } },
+        }));
+        const section = projection.sessionInfoSectionsById[id];
+        if (!section) throw new Error('The daemon wire record should admit the section');
+
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' });
+        pluginSurfaceConnectivity.machineOnlineById.set('machine-1', scenario !== 'offline');
+        applyPluginSurfaceConnectivity();
+        const read = documentResourceRead({ version: 1, root: { kind: 'text', text: 'Live session overview' } });
+        const requestedResources: string[] = [];
+        realResourceTransport.request = async (method, payload) => {
+            if (method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+                const request = DaemonPluginUiResourceReadRequestSchema.parse(payload);
+                if ('localId' in request.resource) requestedResources.push(request.resource.localId);
+                if (scenario === 'refused') return DaemonPluginUiResourceReadResponseSchema.parse({
+                    ok: false, code: 'plugin_resource_unavailable', reason: 'unavailable',
+                });
+                return { ...read.result, resource: request.resource, kind: 'asset' };
+            }
+            if (method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+                const request = DaemonPluginUiResourceWatchOpenRequestSchema.parse(payload);
+                return { ok: true, subscriptionId: request.subscriptionId, digest: read.result.digest };
+            }
+            if (method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT) return new Promise(() => {});
+            if (method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE) return { ok: true };
+            throw new Error(`Unexpected Resource daemon method: ${method}`);
+        };
+        const screen = await renderScreen(
+            <PluginInlineSurfaceHost placement={section.placement} inlineMount={{ role: 'sessionInfoSection', presentation: 'content' }}
+                machineId="machine-1" serverId="server-a" sessionId="session-live-dashboard"
+                pluginUiProjection={projection} platform="web" />,
+        );
+        try {
+            if (scenario === 'ready') {
+                await vi.waitFor(() => {
+                    expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain('Live session overview');
+                });
+                expect(requestedResources).toContain('live-dashboard');
+            } else if (scenario === 'refused') {
+                await vi.waitFor(() => {
+                    expect(screen.findByTestId('plugin-declarative-document-source-status:unavailable')).toBeTruthy();
+                });
+                expect(requestedResources).toContain('live-dashboard');
+            } else {
+                await vi.waitFor(() => {
+                    expect(screen.findByTestId('plugin-surface-machine-required')).toBeTruthy();
+                });
+                expect(requestedResources).toEqual([]);
+            }
+            expect(screen.getTextContent()).not.toContain('Loading');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('does not reparse an unchanged admitted mount binding for an unrelated host rerender', async () => {
         const projection = declarativeDocumentProjection();
         const placement = declarativeDocumentPlacement();
