@@ -21,6 +21,7 @@ import { readFocusedSessionActionCommandSource } from '@/components/sessions/act
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { VoiceConversationActionResultSchema, type VoiceConversationActionId, type VoiceConversationStatus } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
+import { VOICE_END_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 
 import type { Command } from './types';
 import type { SessionComposerModelFavorite } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
@@ -148,6 +149,7 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
   features: Readonly<{
     executionRunsEnabled: boolean;
     voiceEnabled: boolean;
+    voiceEndOnly?: boolean;
     petsCompanionEnabled?: boolean;
     workflowsEnabled?: boolean;
   }>;
@@ -546,7 +548,8 @@ export function buildCommandPaletteCommands(
   const requestedSpec = requestedKeyboardAction && !paletteSpecs.some(spec => spec.id === requestedKeyboardAction.actionId)
     ? getActionSpec(requestedKeyboardAction.actionId) : null;
   const commandPaletteActionSpecs = (requestedSpec ? [...paletteSpecs, requestedSpec] : paletteSpecs).filter((spec) =>
-    (features.voiceEnabled || !(ACTION_ID_FAMILIES_V1.voice_controls as readonly string[]).includes(spec.id))
+    (features.voiceEnabled || (features.voiceEndOnly && spec.id === VOICE_END_ACTION_ID_V1)
+      || !(ACTION_ID_FAMILIES_V1.voice_controls as readonly string[]).includes(spec.id))
     && (features.executionRunsEnabled || !isExecutionRunsFeatureAction(spec.id))
     && isActionEnabledInState(state, spec.id, { surface: 'ui',
       ...(spec === requestedSpec ? {} : { placement: 'command_palette' }) }),
@@ -659,7 +662,7 @@ export function buildCommandPaletteCommands(
     }
   }
 
-  if (features.voiceEnabled) {
+  if (features.voiceEnabled || features.voiceEndOnly) {
     // Resolve the actual attempt when invoked, not the Session displayed when the palette opened.
     const readVoice = async () => {
       const response = await actions.execute('ui.voice_global.get', {});
@@ -674,7 +677,7 @@ export function buildCommandPaletteCommands(
     }>> = [
       { id: 'ui.voice_global.get' },
       { id: 'ui.voice_global.start', title: t('voiceAssistant.startVoice') },
-      { id: 'ui.voice_global.end', title: t('voiceAssistant.endVoice') },
+      { id: VOICE_END_ACTION_ID_V1, title: t('voiceAssistant.endVoice') },
       { id: 'ui.voice_global.set_muted', title: t('voiceSurface.a11y.mute'), input: () => ({ muted: true }) },
       { id: 'ui.voice_global.set_muted', title: t('voiceSurface.a11y.unmute'), input: () => ({ muted: false }) },
       { id: 'ui.voice_global.recover', title: t('voiceSurface.reconnect') },
@@ -708,6 +711,9 @@ export function buildCommandPaletteCommands(
         },
       });
     }
+  }
+
+  if (features.voiceEnabled) {
     // Parameterized model/artifact operations keep the same anchored selection UI.
     // Discovery is declaration-owned; opening that picker never reports operation completion.
     const pages = new Map(flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).map(page => [page.id, page]));

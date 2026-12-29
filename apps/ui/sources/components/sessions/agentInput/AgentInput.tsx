@@ -155,7 +155,7 @@ import {
     type AgentInputActionBarLayout,
     resolveAgentInputActionBarLayout,
 } from './layout/actionBarLogic';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
 import {
     useSessionAuthoringComposerDictation,
 } from '@/components/sessions/authoring/SessionAuthoringComposer';
@@ -1459,8 +1459,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const attentionRequestSessionId = props.sessionId ?? localSampleSource?.sessionId;
     const submitAccessibilityLabel = props.submitAccessibilityLabel ?? (isConversation ? t('common.send') : undefined);
     const readOnly = props.onChangeText === undefined;
-    const voiceFeatureEnabled = useFeatureEnabled('voice');
-    const voiceEnabled = !readOnly && voiceFeatureEnabled && props.voiceAffordance !== 'none';
+    const { enabled: voiceFeatureEnabled, showControls: showVoiceControls } = useVoiceTransportAvailability();
+    const allowsVoiceAffordances = !readOnly && props.voiceAffordance !== 'none';
+    const voiceEnabled = allowsVoiceAffordances && voiceFeatureEnabled;
     const documentPanel = props.panelPresentation === 'document' || props.panelPresentation === 'embedded';
     const embeddedPanel = props.panelPresentation === 'embedded';
     const chipTint = theme.colors.composer.chipTint;
@@ -2333,7 +2334,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
      * own Composer reference and never fabricate a Session. Conversational Voice remains separately
      * Session-targeted by `VoiceComposerPlanetMount` below.
      */
-    const mountsVoiceComposerPlanet = voiceEnabled && props.voiceAffordance !== 'dictation';
+    const mountsVoiceComposerPlanet = allowsVoiceAffordances && showVoiceControls && props.voiceAffordance !== 'dictation';
     const ownsFieldDictation = Boolean(voiceEnabled && composerRef)
         && props.fieldAccessory == null
         && props.submitDictation !== false;

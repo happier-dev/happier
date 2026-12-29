@@ -8,7 +8,7 @@ import { useIsNearViewport, type NearViewportSpan, type NearViewportTracker } fr
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { useVoiceSurfaceModel } from '@/components/voice/surface/useVoiceSurfaceModel';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
 import { t } from '@/text';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import {
@@ -39,14 +39,14 @@ export const VoiceCompanionSection = React.memo(function VoiceCompanionSection(p
     onReveal?: () => boolean;
     tracker: NearViewportTracker;
 }>): React.ReactElement | null {
-    const voiceEnabled = useFeatureEnabled('voice');
+    const { showControls } = useVoiceTransportAvailability();
     const snapshot = useVoiceSessionSnapshot();
     const ended = React.useSyncExternalStore(
         subscribeToVoiceSessionEndedAttempt,
         getVoiceSessionEndedAttempt,
         getVoiceSessionEndedAttempt,
     ) !== null;
-    if (voiceEnabled !== true || (snapshot.status === 'disconnected' && !ended && !canDismissVoiceSessionFailedAttempt(snapshot))) return null;
+    if (!showControls || (snapshot.status === 'disconnected' && !ended && !canDismissVoiceSessionFailedAttempt(snapshot))) return null;
     return <VoiceCompanionSectionPresentation tracker={props.tracker} testID={props.testID ?? 'voice-companion-section'} onReveal={props.onReveal} />;
 });
 

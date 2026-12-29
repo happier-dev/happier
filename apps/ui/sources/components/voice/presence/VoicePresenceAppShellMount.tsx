@@ -18,7 +18,8 @@ import {
     useVoiceAttemptControl,
     VOICE_ATTEMPT_IDLE_TARGET_DEFAULT,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
+import { readDocumentFocusReturnRef, type FocusReturnRef } from '@/keyboard/focusReturn';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -64,10 +65,10 @@ const FLOAT_MIN_TOP = 56;
  * never a second floating presence.
  */
 export function VoicePresenceAppShellMount(): React.ReactElement | null {
-    const voiceEnabled = useFeatureEnabled('voice');
+    const { showControls } = useVoiceTransportAvailability();
     const container = useVoicePresenceContainer();
     const readAloud = useVoiceReadAloud();
-    if ((voiceEnabled !== true && readAloud.phase === 'idle') || container === 'top_bar') return null;
+    if ((!showControls && readAloud.phase === 'idle') || container === 'top_bar') return null;
     // Measurement custody follows the container; admitted Voice state outlives its presentation.
     return <VoiceFloatingPresenceRuntime key={container} container={container} readAloud={readAloud} />;
 }
@@ -78,7 +79,7 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
     const readAloud = props.readAloud;
     const phone = useDeviceType() === 'phone';
     // Keep glance intent when the Companion temporarily suppresses this float.
-    const [open, setOpen] = React.useState(false);
+    const [glance, setGlance] = React.useState<Readonly<{ focusReturnRef: FocusReturnRef }> | null>(null);
     const orb = props.container === 'orb';
     // While the Companion's Voice section is on screen it is the call's one glance: the floating
     // presence steps back instead of resting over the Companion column (on a phone the Orb stays).
@@ -92,10 +93,18 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
         || (voice.availability !== 'unavailable' && (orb || presentsVoiceCallStatus(voice))));
     const glanceAvailable = visible && presentsVoiceCallStatus(voice);
     React.useLayoutEffect(() => glanceAvailable ? registerVoiceGlancePresentation((expanded) => {
-        if (!expanded || !revealVoiceCompanionSection()) setOpen(expanded);
+        if (!expanded) {
+            setGlance(null);
+        } else if (!revealVoiceCompanionSection()) {
+            // Moving focus out of the inert capsule can precede the popover mounting.
+            const focusReturnRef = Platform.OS === 'web' && typeof document !== 'undefined'
+                ? readDocumentFocusReturnRef(document) : undefined;
+            setGlance(current => current ?? { focusReturnRef });
+        }
     }) : undefined, [glanceAvailable]);
     if (!visible) return null;
-    return <VoiceVisibleFloatingPresence {...props} voice={voice} phone={phone} open={open} />;
+    return <VoiceVisibleFloatingPresence {...props} voice={voice} phone={phone}
+        open={glance !== null} focusReturnRef={glance?.focusReturnRef} />;
 }
 
 type VoiceVisibleFloatingPresenceProps = Readonly<{
@@ -104,6 +113,7 @@ type VoiceVisibleFloatingPresenceProps = Readonly<{
     voice: ReturnType<typeof useVoiceAttemptControl>;
     phone: boolean;
     open: boolean;
+    focusReturnRef?: FocusReturnRef;
 }>;
 
 /** Only a desktop Orb shares the companion window's resting band. */
@@ -241,7 +251,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                 )}
             </VoicePresenceFloat>
             {/* Pinned to the container's bottom edge: the glance stands where the container was. */}
-            <VoiceGlancePopover open={glanceShown} anchorRef={anchorRef} placement="top" gap={-height} onRequestClose={close} />
+            <VoiceGlancePopover open={glanceShown} anchorRef={anchorRef} focusReturnRef={props.focusReturnRef} placement="top" gap={-height} onRequestClose={close} />
         </View>
     );
 }

@@ -711,7 +711,7 @@ export function createVoiceToolHandlers(
       const resolution = await resolveVoiceActionSessionReferenceFromAdmittedCorpus({
         sessionTitle,
         sessionId: ignoreAddress ? undefined : sessionId,
-        serverId: ignoreAddress ? undefined : sends ? requestedServerId : ctx?.serverId ?? requestedServerId,
+        serverId: ignoreAddress ? undefined : requestedServerId || (sends ? undefined : ctx?.serverId),
         signal: ctx?.signal,
       });
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
@@ -779,11 +779,14 @@ export function createVoiceToolHandlers(
     const waitingRequests = actionRequestId && (!ctx?.approvalStaysWithCaller || decidesApproval)
       ? (await getRegisteredVoiceVisualFeature())?.waitingRequests : undefined;
     const approvalScope = decidesApproval ? waitingRequests?.read().find(card => card.artifactId === input?.artifactId)?.scope : undefined;
-    const serverId = approvalScope?.serverId ?? boundAddress?.serverId ?? requestedHomeId ?? boundHomeId ?? defaultTarget?.serverId
+    const explicitOpenHome = actionId === SESSION_OPEN_ACTION_ID_V1
+      ? getActionSpec(actionId).invocationServerIdForInput?.(parameters) : null;
+    const serverId = approvalScope?.serverId ?? boundAddress?.serverId ?? explicitOpenHome ?? requestedHomeId
+      ?? boundHomeId ?? defaultTarget?.serverId
       ?? ctx?.serverId ?? (normalizeId(input?.sessionTitle) ? null : capturedTargetServerId) ?? (
       !hasNaturalSessionReference ? currentAddress?.serverId ?? deps.currentServerId : null
     )
-      ?? (opensOrSends ? getActionSpec(actionId).invocationServerIdForInput?.(parameters) : null)
+      ?? (sends ? getActionSpec(actionId).invocationServerIdForInput?.(parameters) : null)
       ?? ((opensOrSends || isGit) && typeof input?.sessionId === 'string'
         ? resolvePreferredServerIdForSessionId(input.sessionId.trim()) ?? null : null);
     let actionInput = boundAddress ? { ...input, returnToSessionId: boundAddress.sessionId }

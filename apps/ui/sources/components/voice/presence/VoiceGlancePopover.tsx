@@ -11,6 +11,7 @@ import { Popover, type PopoverCloseReason } from '@/components/ui/popover';
 import { useVoiceSurfaceModel, type VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
+import type { FocusReturnRef } from '@/keyboard/focusReturn';
 
 import { useVoiceReadAloud } from './VoiceReadAloud';
 
@@ -43,6 +44,7 @@ const SURFACE_PROPS = Object.freeze({ variant: 'sidebar' as const });
 export const VoiceGlancePopover = React.memo(function VoiceGlancePopover(props: Readonly<{
     open: boolean;
     anchorRef: React.RefObject<View | null>;
+    focusReturnRef?: FocusReturnRef;
     placement: 'bottom' | 'top';
     /**
      * Distance from the anchor (default 8). A container the glance replaces passes minus its own
@@ -58,6 +60,7 @@ export const VoiceGlancePopover = React.memo(function VoiceGlancePopover(props: 
 
 type VoiceGlanceOverlayProps = Readonly<{
     anchorRef: React.RefObject<View | null>;
+    focusReturnRef?: FocusReturnRef;
     placement: 'bottom' | 'top';
     gap?: number;
     onRequestClose: () => void;
@@ -85,7 +88,7 @@ export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ m
             accessibilityLabel={t('voicePresence.title')}
             autoFocusOnOpen
             anchorRef={props.anchorRef}
-            focusReturnRef={props.anchorRef}
+            focusReturnRef={props.focusReturnRef?.current ? props.focusReturnRef : props.anchorRef}
             boundaryRef={null}
             placement={props.placement}
             gap={props.gap ?? 8}

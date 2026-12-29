@@ -10,7 +10,7 @@ import {
     type VoiceAttemptControlProjection,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { VoiceHoldButton } from '@/components/voice/attempt/VoiceHoldButton';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { t } from '@/text';
@@ -203,10 +203,10 @@ const stylesheet = StyleSheet.create((theme) => ({
  * Voice is off and no admitted reading is active.
  */
 export function VoiceTopBarPresenceMount(): React.ReactElement | null {
-    const voiceEnabled = useFeatureEnabled('voice');
+    const { showControls } = useVoiceTransportAvailability();
     const container = useVoicePresenceContainer();
     const readAloud = useVoiceReadAloud();
-    if ((voiceEnabled !== true && readAloud.phase === 'idle') || container !== 'top_bar') return null;
+    if ((!showControls && readAloud.phase === 'idle') || container !== 'top_bar') return null;
     return <VoiceTopBarPresenceRuntime readAloud={readAloud} />;
 }
 

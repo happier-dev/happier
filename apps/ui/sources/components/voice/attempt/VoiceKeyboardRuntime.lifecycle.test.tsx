@@ -31,6 +31,7 @@ import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceCo
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { t } from '@/text';
 
 vi.mock('socket.io-client', async importOriginal => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -301,13 +302,26 @@ describe('Voice default-target lifecycle', () => {
             expect(starts).toEqual([expected]);
             const admitted = getVoiceSessionSnapshot();
             expect(admitted.status).toBe('connected');
-            await act(async () => { setFocusedSessionId('session-b', 'server-b'); });
+            const publishVoiceAvailability = (enabled: boolean) => primeServerFeaturesSnapshot({
+                serverId: account.home.id, snapshot: { status: 'ready',
+                    features: FeaturesResponseSchema.parse({ features: { voice: { enabled } }, capabilities: {} }) },
+            });
+            await act(async () => {
+                setFocusedSessionId('session-b', 'server-b');
+                publishVoiceAvailability(false);
+            });
+            expect(screen.findByTestId('voice-top-bar-mark')?.props.accessibilityLabel).toBe(t('voiceAssistant.endVoice'));
             await act(async () => { expect(toggle()).toBe(true); });
             await waitForStatus('disconnected');
             expect(stops).toEqual([admitted.sessionId]);
             expect(starts).toHaveLength(1);
             expect(getVoiceSessionSnapshot().status).toBe('disconnected');
-            await act(async () => { setFocusedSessionId('session-a', account.home.id); });
+            expect(screen.findByTestId('voice-top-bar-rest')).toBeNull();
+            expect(toggle()).toBe(false);
+            await act(async () => {
+                setFocusedSessionId('session-a', account.home.id);
+                publishVoiceAvailability(true);
+            });
             // Exercise the physical rebound chord through the mounted command owner.
             // Calling useKeyboardCommand alone bypasses binding and browser-event admission.
             const rebound = new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, altKey: true,

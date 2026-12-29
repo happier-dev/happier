@@ -251,6 +251,30 @@ describe('Voice Action reference catalog', () => {
       storage.setState({ profileScope: previousProfileScope });
     }
   });
+  it('opens the Session on the explicitly named Home without requiring a Session title', async () => {
+    const currentHome = await home.addHome({ name: 'Current', serverUrl: 'https://voice-open-current.test',
+      serverIdentityId: 'srv_voice_open_current', accountId: 'alice', currentAccount: true });
+    const requestedHome = await home.addHome({ name: 'Requested', serverUrl: 'https://voice-open-requested.test',
+      serverIdentityId: 'srv_voice_open_requested', accountId: 'alice' });
+    const features = createRootLayoutFeaturesResponse({ features: {
+      encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } }, voice: { enabled: true },
+    } });
+    const sessionId = 'same-session-id';
+    for (const serverId of [currentHome, requestedHome]) {
+      answerHomeFeatures(serverId, features);
+      const session = createSessionFixture({ id: sessionId, serverId, active: true, encryptionMode: 'plain' });
+      home.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+    }
+    const handlers = createVoiceToolHandlers({ resolveSessionId: () => sessionId, currentServerId: currentHome,
+      resolveCurrentSessionAddress: async () => ({ sessionId, serverId: currentHome }) });
+    const result = JSON.parse(await handlers.openSession!({ sessionId, serverId: requestedHome }, {
+      serverId: currentHome, turnOrigin: 'person',
+    }));
+    const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
+    expect(result).toMatchObject({ ok: true, status: 'opened', address: { sessionId } });
+    expect(areServerProfileIdentifiersEquivalent(result.address.serverId, requestedHome)).toBe(true);
+  });
+
   it('uses the Folder tools on the selected Home and honors its Voice Action policy', async () => {
     const serverId = await home.addHome({ name: 'Folders Home', serverUrl: 'https://voice-folders.test',
       accountId: 'alice', currentAccount: true });

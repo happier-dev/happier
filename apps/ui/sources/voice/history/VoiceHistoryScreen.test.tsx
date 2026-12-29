@@ -326,19 +326,24 @@ describe('VoiceHistoryScreen', () => {
       ...session.metadata!, voiceConversationScopeV1: { v: 1, kind: 'session_root', sessionRootId: 'missing-coding-root' },
     } });
     const unopenedRow = await createVoiceHistoryListRowFixture(unopened, { credentials: account.credentials, mode: 'plain' });
+    const removed = createSessionFixture({ ...session, id: 'removed-from-voice-history' });
+    const removedRow = await createVoiceHistoryListRowFixture(removed, { credentials: account.credentials, mode: 'plain' });
+    const currentRecord = createSessionFixture({ id: removed.id, serverId: account.scope.serverId,
+      seq: 2, updatedAt: 2, metadataVersion: 2 });
     const request = account.request.getMockImplementation()!;
     const bodyReads: string[] = [];
     account.request.mockImplementation(createSessionReadBatchFetchBoundary(async (input, init) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
       if (path === '/v2/sessions/query') {
         const query = JSON.parse(String(init?.body)) as { storage: string };
-        return Response.json({ sessions: query.storage === 'archived' ? [] : [row, unopenedRow],
+        return Response.json({ sessions: query.storage === 'archived' ? [] : [row, unopenedRow, removedRow],
           hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false });
       }
-      if (path === '/v2/sessions') return Response.json({ sessions: [row, unopenedRow], hasNext: false, nextCursor: null });
+      if (path === '/v2/sessions') return Response.json({ sessions: [row, unopenedRow, removedRow], hasNext: false, nextCursor: null });
       if (path === '/v2/sessions/archived') return Response.json({ sessions: [], hasNext: false, nextCursor: null });
       if (path === `/v2/sessions/${session.id}`) return Response.json(createPlainSessionByIdResponseFixture(session));
       if (path === `/v2/sessions/${unopened.id}`) return Response.json(createPlainSessionByIdResponseFixture(unopened));
+      if (path === `/v2/sessions/${removed.id}`) return Response.json(createPlainSessionByIdResponseFixture(currentRecord));
       if (path === `/v1/sessions/${session.id}/turns`) return Response.json(buildSessionTurnsProjectionV1({
         sessionId: session.id, updatedAt: 1, turns: [] }));
       if (path.endsWith('/messages')) {
@@ -379,6 +384,12 @@ describe('VoiceHistoryScreen', () => {
         await route.rerender();
         expect(bodyReads).toEqual([`/v1/sessions/${session.id}/messages`]);
       } finally { await route.unmount(); }
+      await screen.pressByTestIdAsync(`voice-history-conversation-${removed.id}`);
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('voice-history-action-message')?.props.children)
+          .toBe(t('settingsVoice.history.recoveryOpenFailed'));
+      });
+      expect(navigations).toHaveLength(1);
       await screen.pressByTestIdAsync(`voice-history-conversation-${unopened.id}-continue`);
       await vi.waitFor(() => {
         expect(screen.findByTestId('voice-history-action-message')?.props.children)

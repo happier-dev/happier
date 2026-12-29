@@ -37,6 +37,7 @@ import {
 import { storage, useSetting } from '@/sync/domains/state/storage';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
@@ -200,7 +201,8 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     const pluginActionPresentation = useCommandPalettePluginActionPresentation(commandContextSessionId,
         paletteOpen || universalSearchRouteActive, paletteOpen || universalSearchRouteActive || pluginActionShortcutBound);
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
-    const voiceEnabled = useFeatureEnabled('voice');
+    const { enabled: voiceEnabled, showControls: showVoiceControls } = useVoiceTransportAvailability();
+    const voiceEndOnly = showVoiceControls && !voiceEnabled;
     const petsCompanionEnabled = useFeatureEnabled('pets.companion');
     const { available: workflowsEnabled } = useWorkflowsAvailability();
     const configuredWorkflowIds = React.useMemo(() => Object.keys(keyboardShortcutOverridesV1 ?? {}).filter(id => id.startsWith('workflow:')),
@@ -416,7 +418,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
             selectedActionTargets: exactSessionContext ? currentUiContextReader?.readSelectedActionTargets?.() : undefined,
             activeSessionServerId: focusedSessionTargets !== null ? listTarget?.serverId ?? null : requestedScope?.serverId
                 ?? (requestedActiveSessionId === commandContextSessionId ? commandContextServerId : null),
-            features: { executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled },
+            features: { executionRunsEnabled, voiceEnabled, voiceEndOnly, petsCompanionEnabled, workflowsEnabled },
             savedWorkflowCommands: exactSessionContext && workflowsEnabled ? savedWorkflows.build(requestedActiveSessionId && askHappierLifetime
                 ? { serverId: requestedScope?.serverId ?? commandContextServerId ?? askHappierLifetime.scope.serverId, sessionId: requestedActiveSessionId }
                 : undefined) : [],
@@ -477,7 +479,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 await Modal.alertAsync(title, message);
             },
         });
-    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, resolveModelPickerServerId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
+    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, resolveModelPickerServerId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, voiceEndOnly, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
 
     const actionCommandBuilder = React.useRef(buildCommands);
     actionCommandBuilder.current = buildCommands;

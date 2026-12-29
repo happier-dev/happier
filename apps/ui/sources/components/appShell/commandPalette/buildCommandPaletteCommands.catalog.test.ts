@@ -177,6 +177,18 @@ it('labels only the Voice preset that the derived shortcut actually invokes', ()
   expect(presets.map(command => command.shortcut)).toEqual(['Ctrl+Shift+M', undefined]);
 });
 
+it('lists End without Start when only an admitted Voice attempt can be controlled', () => {
+  mockedState = { settings: {} };
+  const features = { executionRunsEnabled: false, voiceEnabled: false, voiceEndOnly: true };
+  const commands = buildCommandPaletteCommands({
+    sessionsById: {}, isDev: false, activeSessionId: null, features,
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+    actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
+  });
+  expect(commands.filter(command => command.actionSpecId?.startsWith('ui.voice_global.'))
+    .map(command => command.actionSpecId)).toEqual(['ui.voice_global.end']);
+});
+
 it('lists available list and Inbox triage commands through their existing keyboard owners', async () => {
   mockedState = { settings: {} };
   const invoked: string[] = [];

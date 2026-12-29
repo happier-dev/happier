@@ -1281,6 +1281,26 @@ describe('AgentInput mounts the Voice composer', () => {
         await screen.unmount();
     });
 
+    it('keeps the composer mark available to End when Voice is unavailable', async () => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'session-1', status: 'connected', mode: 'listening', canStop: true });
+        const screen = await renderSessionComposer();
+        try {
+            expect(screen.findByTestId(PLANET_TEST_ID)?.props.accessibilityLabel).toBe(t('voiceAssistant.endVoice'));
+            await act(async () => {
+                primeServerFeaturesSnapshot({ serverId: composerServerId, snapshot: { status: 'ready',
+                    features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: false } } }),
+                } });
+            });
+            expect(screen.findByTestId(PLANET_TEST_ID)?.props.accessibilityLabel).toBe(t('voiceAssistant.endVoice'));
+            expect(screen.findByTestId(DICTATION_TEST_ID)).toBeNull();
+            await act(async () => {
+                setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
+            });
+            expect(screen.findByTestId(PLANET_TEST_ID)).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('unmounts the composer Voice leaf while a retained Session is hidden, then restores it when presented', async () => {
         voiceSettingState.current = READY_VOICE_SETTING;
         resetReanimatedFrameCallbacks();

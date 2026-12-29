@@ -114,6 +114,27 @@ describe('the open glance and its container', () => {
     }
   });
 
+  it.each(['island', 'orb'] as const)('keeps End on the %s when Voice becomes unavailable', async (container) => {
+    getStorage().setState(state => ({
+      settings: { ...state.settings, voice: voiceSettingsParse({ providerId: 'local_conversation' }) },
+      localSettings: { ...state.localSettings, voicePresenceContainer: container },
+    }));
+    screen = await renderScreen(<SessionCockpitChromeRegistryProvider><VoicePresenceAppShellMount /></SessionCockpitChromeRegistryProvider>);
+    expect(screen.findByTestId('voice-presence-app-shell-root')).not.toBeNull();
+    await act(async () => {
+      primeServerFeaturesSnapshot({ snapshot: {
+        status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { voice: { enabled: false } }, capabilities: {} }),
+      } });
+    });
+    expect(screen.findByTestId('voice-presence-app-shell-root')).not.toBeNull();
+    await act(async () => { expect(setVoiceGlanceOpen(true)).toBe(true); });
+    await act(async () => {
+      setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
+    });
+    expect(screen.findByTestId('voice-presence-app-shell-root')).toBeNull();
+  });
+
   it('does not carry an idle Orb Glance request into the next call', async () => {
     resetVoiceSessionStoreForTests();
     getStorage().setState(state => ({

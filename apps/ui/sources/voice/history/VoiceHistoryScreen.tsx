@@ -362,9 +362,12 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
   })();
   const openConversation = React.useCallback((address: Readonly<{ serverId: string; sessionId: string }>) => {
     setActionMessage(null);
-    void executeAction('ui.voice_global.conversations.open', { conversationSessionAddress: address }).catch(error => {
-      showOperationError(error, t('settingsVoice.history.recoveryOpenFailed'));
-    });
+    const actionId = 'ui.voice_global.conversations.open';
+    const showOpenFailure = (failure: unknown) => showOperationError(failure, t('settingsVoice.history.recoveryOpenFailed'));
+    void executeAction(actionId, { conversationSessionAddress: address }).then(result => {
+      const outcome = VoiceConversationActionOutputSchemas[actionId].parse(result);
+      if (outcome.status === 'unavailable') showOpenFailure(outcome);
+    }).catch(showOpenFailure);
   }, [executeAction, showOperationError]);
   const continueConversation = React.useCallback((address: Readonly<{ serverId: string; sessionId: string }>) => {
     setActionMessage(null);
