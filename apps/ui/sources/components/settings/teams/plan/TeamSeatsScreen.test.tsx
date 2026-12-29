@@ -403,17 +403,19 @@ describe('Team › Seats', () => {
   });
 
   it.each([
-    { ending: false, spare: 'teams.billing.spareSeats(count=1)', nextBill: true },
-    { ending: true, spare: 'teams.billing.spareSeatsEnding(count=1)', nextBill: false },
-  ])('shows the provider’s next bill and spare seats on a paid Team (ending: $ending)', async ({ ending, spare, nextBill }) => {
+    { nextBillSeatCount: 3, ending: false, spare: 'teams.billing.spareSeats(count=1)', nextBill: true },
+    { nextBillSeatCount: 3, ending: true, spare: 'teams.billing.spareSeatsEnding(count=1)', nextBill: false },
+    { nextBillSeatCount: undefined, ending: false, spare: 'teams.billing.spareSeats(count=1)', nextBill: false },
+  ])('shows spare seats and the available next bill on a paid Team (quantity: $nextBillSeatCount, ending: $ending)', async ({ ending, spare, nextBill, nextBillSeatCount }) => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
-    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0, nextBillSeatCount: 3,
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0, nextBillSeatCount,
       billingActions: { ...billingActions, cancellationScheduled: ending } }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
 
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-spare'));
     expect(screen.findByTestId('team-seats-spare')?.props.children).toBe(spare);
     expect(String(screen.findByTestId('team-seats-sub')?.props.children).includes('$72')).toBe(nextBill);
+    expect(ids(screen)).toContain('team-billing-portal');
     await screen.unmount();
   });
 

@@ -296,7 +296,10 @@ export function registerTeamBillingRoutes(
         const subscription = selectTeamPlanSubscription(
             readMonthlyTeamPlanSubscriptions(subscriptions ?? [], teamId, result.productId), result.planSubscriptionId,
         );
-        const nextBillSeatCount = subscription?.pending_update?.units ?? subscription?.units ?? undefined;
+        // The funding subscription still owns the seat quote. One quantity cannot describe several live renewals.
+        const nextBillSeatCount = subscriptions?.length === 1
+            ? subscription?.pending_update?.units ?? subscription?.units ?? undefined
+            : undefined;
         const nextSeatQuote = subscription && monthlyPrice ? readNextTeamSeatQuote(subscription, {
             seated: activeMemberCount - activeGuestCount, price: monthlyPrice, now: new Date(),
         }) : undefined;

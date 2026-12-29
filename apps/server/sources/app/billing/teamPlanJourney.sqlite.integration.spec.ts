@@ -1369,7 +1369,8 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         if (order === "non-monthly first") polar.reverseSubscriptionList();
 
         const quote = await readSeats(teamId, owner);
-        expect.soft(quote).toMatchObject({ nextSeatBuysSeat: true, nextBillSeatCount: 2, checkoutAvailable: false });
+        expect.soft(quote).toMatchObject({ nextSeatBuysSeat: true, checkoutAvailable: false });
+        expect.soft(quote.nextBillSeatCount).toBeUndefined();
         expect.soft(quote.nextSeatDueNowMinor).toBe(SEAT_CENTS / 2);
         await addMember(teamId, owner, applicant);
 
@@ -2614,7 +2615,7 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             const otherCheckout = await open(teamId, owner);
             const original = polar.pay(originalCheckout);
             const other = polar.pay(otherCheckout);
-            other.end += DAY_MS;
+            other.end -= DAY_MS;
             await settle(teamId, owner, originalCheckout);
             const request = await requestSeat(teamId, owner, joining);
             const approvedQuote = await quoteApproval(teamId, owner);
@@ -2626,7 +2627,7 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             const checkQuote = async () => {
                 const seats = TeamSeatsV1Schema.parse(await readSeats(teamId, owner));
                 expect.soft(readTeamSeatPurchaseTermsV1(seats.nextSeatPurchase)?.subscriptionId).toBe(original.id);
-                expect.soft(seats.nextBillSeatCount).toBe(2);
+                expect.soft(seats.nextBillSeatCount).toBeUndefined();
                 expect.soft(seats.billingActions?.periodEndsAt).toBe(new Date(original.end).toISOString());
             };
             await checkQuote();
@@ -2652,6 +2653,14 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             await checkQuote();
             polar.reverseSubscriptionList();
             await checkQuote();
+
+            original.status = "canceled";
+            original.endedAt = Date.now();
+            await settle(teamId, owner, otherCheckout);
+            const remaining = TeamSeatsV1Schema.parse(await readSeats(teamId, owner));
+            expect(remaining.nextBillSeatCount).toBe(1);
+            expect(remaining.billingActions?.periodEndsAt).toBe(new Date(other.end).toISOString());
+            expect(readTeamSeatPurchaseTermsV1(remaining.nextSeatPurchase)?.subscriptionId).toBe(other.id);
         });
 
         it("reduces the selected subscription and cancels both obligations", async () => {

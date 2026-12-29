@@ -298,11 +298,12 @@ describe("Team seats and checkout (database integration)", () => {
             expect(duringRetry.statusCode, duringRetry.body).toBe(200);
             const duringRetrySeats = TeamSeatsV1Schema.parse(duringRetry.json());
             expect(duringRetrySeats).toMatchObject({
-                paidSeats: 2, nextBillSeatCount: 2,
+                paidSeats: 2,
                 billingActions: {
                     cancellationAvailable: true, cancellationPending: true, cancellationScheduled: failure !== "payer fails",
                 },
             });
+            expect(duringRetrySeats.nextBillSeatCount).toBe(failure === "lost response" ? 2 : undefined);
             expect(readTeamSeatPurchaseTermsV1(duringRetrySeats.nextSeatPurchase)).toMatchObject({ subscriptionId: payer });
             expect((await post(owner.id, "cancel")).json()).toEqual({ status: "scheduled" });
             expect(TeamSeatsV1Schema.parse((await seats()).json())).toMatchObject({ billingActions: {

@@ -221,12 +221,14 @@ describe('TeamMemberDetailScreen management source', () => {
     it.each([
         { who: 'a member', role: 'member' as const, platform: 'web' as const, ending: false,
             says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)', 'teams.members.removal.nextBill(amount=$48)'] },
+        { who: 'a member when the Home cannot show one next bill', role: 'member' as const, platform: 'web' as const, ending: false, hideEstimate: true,
+            says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)'] },
         { who: 'a member of a plan that ends', role: 'member' as const, platform: 'web' as const, ending: true,
             says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)'] },
         { who: 'a member, in a native app', role: 'member' as const, platform: 'ios' as const, ending: false,
             says: ['teams.members.removal.seatPaidUntil(count=1,date=DATE)'] },
         { who: 'a guest', role: 'guest' as const, platform: 'web' as const, ending: false, says: [] },
-    ])('tells the billing owner what happens to the paid seat of $who', async ({ role, platform, ending, says }) => {
+    ])('tells the billing owner what happens to the paid seat of $who', async ({ role, platform, ending, says, hideEstimate }) => {
         const { Platform } = await import('react-native');
         const { formatPlanDate } = await import('@/components/plans/planSurfaceCopy');
         const platformOS = Platform.OS;
@@ -239,6 +241,7 @@ describe('TeamMemberDetailScreen management source', () => {
             harness.answer(serverId, MEMBER_GET_PATH, { body: membership });
             const periodEndsAt = '2027-01-24T12:00:00.000Z';
             harness.answer(serverId, '/v1/teams/billing/seats', { body: { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1,
+                ...(hideEstimate ? {} : { nextBillSeatCount: 3 }),
                 monthlyPrice: { amountMinor: 2400, currency: 'usd' }, checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [],
                 billingActions: { portalAvailable: true, cancellationAvailable: !ending, cancellationPending: false, cancellationScheduled: ending, periodEndsAt } } });
             applyTeamMembersPage({ scope: { serverId, accountId: 'account-ada' }, address: { serverId, teamId: 'team-1' },
@@ -264,7 +267,7 @@ describe('TeamMemberDetailScreen management source', () => {
     ])('asks the Home about the seat before a removal question when nothing was read yet: $seats', async ({ says }) => {
         const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners: true }) }));
         harness.answer(serverId, MEMBER_GET_PATH, { body: teamMembershipFixture({ accountId: 'account-grace' }) });
-        harness.answer(serverId, '/v1/teams/billing/seats', says ? { body: { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1,
+        harness.answer(serverId, '/v1/teams/billing/seats', says ? { body: { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1, nextBillSeatCount: 3,
             monthlyPrice: { amountMinor: 2400, currency: 'usd' }, checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [],
             billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationPending: false, cancellationScheduled: false,
                 periodEndsAt: '2027-01-24T12:00:00.000Z' } } }
