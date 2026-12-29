@@ -20,6 +20,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import type { WorkflowActionExecute } from '@happier-dev/protocol/actions/executor/types';
 import { createUiActionExecutorBoundary, createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { openExternalActionInvocationTransportKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -224,7 +225,7 @@ it('uploads a draft picture only after the encrypted Account has allowed a plain
     const { executeAccountHomeCloudAction } = await import('./externalActionAccountTransport');
     const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(41));
     const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'cursor-profile' };
-    const creationKey = 'picture-start';
+    const creationKey = SessionCreationKeyV1Schema.parse('picture-start');
     const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]);
     const uploadId = 'staged-picture';
     const picturePath = '/v1/session-input-pictures';
@@ -7099,6 +7100,7 @@ it.each([false, true])('reads recovery history only when a detached Run list omi
     const selected = retry ? [run, { ...run, runId: 'predecessor-run' }] : [run];
     homes.answer(serverId, actionPath, { select: raw => {
         const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+        if (!executionAuthorization) throw new Error('Expected the signed Run list request');
         const request = ExternalActionRequestEnvelopeV2Schema.parse(envelope);
         const opener = { authorization: executionAuthorization, includeInvocation: true as const,
             machineId, installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(installedEd.secretKey) };
@@ -7115,7 +7117,6 @@ it.each([false, true])('reads recovery history only when a detached Run list omi
                 key: deriveScopedWorkProofKeyV1(keyRoot, scope) })).toBe(true);
         }
         const result = expected.length === 1 && retry ? { runs: [run], runsOmittedForProof: 1 } : { runs: selected };
-        if (!executionAuthorization) throw new Error('Expected the signed Run list request');
         return { body: prepareExternalActionResponseV2({ request, binding: projectExternalActionEncryptionBindingV2(executionAuthorization.binding),
             executedMachineId: machineId, material, randomBytes: getRandomBytes, execution: { ok: true, result } }).response };
     } });

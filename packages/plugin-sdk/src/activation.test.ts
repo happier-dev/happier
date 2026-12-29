@@ -201,8 +201,10 @@ describe('plugin activation contract', () => {
         expectTypeOf<ConnectedAccountsService>().not.toHaveProperty('reportFailure');
         expectTypeOf<ConnectedAccountsService>().not.toHaveProperty('refresh');
         expectTypeOf<keyof PluginConnectedAccountBindingSummary>().toEqualTypeOf<
-            'purpose' | 'service' | 'account' | 'target' | 'credentialRevision' | 'configurationRevision' | 'group'
+            'purpose' | 'service' | 'account' | 'target' | 'secretLocation' | 'credentialRevision' | 'configurationRevision' | 'group'
         >();
+        expectTypeOf<PluginConnectedAccountBindingSummary['secretLocation']>()
+            .toEqualTypeOf<'broker' | undefined>();
         expectTypeOf<PluginConnectedAccountBindingSummary['account']>()
             .toEqualTypeOf<PluginConnectedAccountRef>();
         expectTypeOf<keyof PluginConnectedAccountBindingSummary['target']>().toEqualTypeOf<
@@ -221,7 +223,7 @@ describe('plugin activation contract', () => {
         expectTypeOf<Parameters<ConnectedAccountsService['getBinding']>[0]>()
             .toEqualTypeOf<string>();
         expectTypeOf<Parameters<ConnectedAccountsService['getBinding']>[1]>()
-            .toEqualTypeOf<Readonly<{ signal?: AbortSignal; observation?: true }> | undefined>();
+            .toEqualTypeOf<Readonly<{ signal?: AbortSignal; observation?: true; expectedAccount?: PluginConnectedAccountRef }> | undefined>();
         expectTypeOf<Parameters<ConnectedAccountsService['requestSelection']>[0]>()
             .toEqualTypeOf<Readonly<{ purpose: string; reason: string }>>();
         expectTypeOf<Parameters<ConnectedAccountsService['requestSelection']>[1]>()

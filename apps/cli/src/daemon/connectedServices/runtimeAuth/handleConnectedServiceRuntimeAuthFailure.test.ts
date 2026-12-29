@@ -159,12 +159,17 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
             serviceId: 'happier.agent.claude/claude-subscription', lateByMs: 60_000, recoveryMode: 'switch_or_wait' as const,
             refusalSnapshot: true, session: true,
         },
-    ].map(scenario => ({ consumer: 'session' in scenario ? 'Session' : 'Run', refusalSnapshot: false, textOnlyRepeat: false, ...scenario }));
+    ].map(scenario => ({
+        consumer: 'session' in scenario ? 'Session' : 'Run',
+        refusalSnapshot: false,
+        textOnlyRepeat: false,
+        firstQuotaAnswer: undefined,
+        ...scenario,
+    }));
 
     it.each(recoveryCases)('recovers a $consumer in $recoveryMode when $serviceId restores quota $lateByMs ms after reset (refusal snapshot: $refusalSnapshot, text-only repeat: $textOnlyRepeat)', async ({
-        serviceId, lateByMs, recoveryMode, refusalSnapshot, textOnlyRepeat, consumer, ...scenario
+        serviceId, lateByMs, recoveryMode, refusalSnapshot, textOnlyRepeat, consumer, firstQuotaAnswer
     }) => {
-        const firstQuotaAnswer = 'firstQuotaAnswer' in scenario ? scenario.firstQuotaAnswer : undefined;
         vi.useFakeTimers();
         const resetAtMs = Date.parse('2026-12-29T08:13:00Z');
         const startedAtMs = resetAtMs - 2_000;
