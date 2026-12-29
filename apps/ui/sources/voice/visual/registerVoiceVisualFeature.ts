@@ -1,5 +1,6 @@
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { VoiceWatchSummary } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { presentBrowserRecordingActionFailure, presentRecordingStopOutcome } from '@/components/browser/recording/recordingActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createComputerControlClient, type ComputerOutcome } from '@/sync/domains/computer/computerControlClient';
@@ -123,6 +124,8 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         control: Exclude<DirectedVoicePlaybackControl, 'hang_up' | 'stop_speaking'>,
         options?: Readonly<{ continueOnlyIfHeld: boolean }>,
     ): Promise<boolean | void>;
+    readWatches(): VoiceWatchSummary[];
+    stopWatch(id: string): boolean;
     stopWatching(selection?: VoiceVisualComputerBinding | VoiceVisualSelection): void;
     stopSharing(selection?: VoiceVisualComputerBinding | VoiceVisualSelection): void;
     publishComputerControlResult(selection: VoiceVisualComputerBinding, outcome: ComputerOutcome<ComputerActionResultV1>): void;
@@ -454,17 +457,6 @@ export async function registerVoiceVisualFeature(
         },
         mergeSignals: mergeAbortSignals,
     });
-    const createReportingWatch: typeof registered.createVoiceWatch = (publish, reportCleanupError, signal) =>
-        registered.createVoiceWatch(state => {
-            // A new watch replaces even a finished watch whose result is still waiting for speech.
-            if (state.status === 'watching') {
-                const reports = {};
-                runReports = reports;
-                regionReports = reports;
-                retireBrowserReports();
-            }
-            publish(state);
-        }, reportCleanupError, signal);
     function settleBrowserResult(result: ActionExecuteResult): ActionExecuteResult {
         if (!result.ok) return result;
         const engine = BrowserAutomationActionResultV1Schema.safeParse(result.result);
@@ -650,7 +642,8 @@ export async function registerVoiceVisualFeature(
     let runWatchState: VoiceRunWatchState | null = null;
     let watchedSession: VoiceWatchedSession | null = null;
     let runWatchSpoken = false;
-    const runWatch = createReportingWatch(state => {
+    const runWatch = registered.createVoiceWatch(state => {
+        if (state.status === 'watching') runReports = {};
         const name = watchedSession && !watchedSession.runId ? voiceHooks.readSessionName(watchedSession.address) : undefined;
         runWatchState = name === undefined ? state : { ...state, sessionName: name };
         if (watchedSession) {
@@ -666,6 +659,7 @@ export async function registerVoiceVisualFeature(
     }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceRunWatch.cleanup' }));
     /** The person no longer wants to hear about it, so the general notices don't say it either. */
     const stopRunWatch = () => {
+        runReports = {};
         if (runWatchState?.status !== 'watching') return;
         runWatch.stop();
         if (watchedSession && !watchedSession.runId) voiceHooks.onSessionWatch(watchedSession.address, 'told');
@@ -674,9 +668,9 @@ export async function registerVoiceVisualFeature(
     let watchedBrowser: VoiceVisualSelection | null = null;
     let browserWatchState: VoiceVisualWatchState | null = null;
     let browserWatchSpoken = false;
-    const browserWatch = createReportingWatch(state => {
+    const browserWatch = registered.createVoiceWatch(state => {
         browserWatchState = state;
-        if (state.status === 'stopped') retireBrowserReports();
+        if (state.status === 'stopped' || state.status === 'watching') retireBrowserReports();
         const selection = watchedBrowser;
         if (state.status === 'watching' && selection) {
             browserReportSignal = mergeAbortSignals([browserReports.signal, selection.signal]).signal;
@@ -779,7 +773,8 @@ export async function registerVoiceVisualFeature(
             () => regionReports === reports && (state.status === 'unavailable' || binding?.signal.aborted === false));
         for (const listener of regionWatchListeners) listener();
     };
-    const regionWatch = createReportingWatch(state => {
+    const regionWatch = registered.createVoiceWatch(state => {
+        if (state.status === 'watching') regionReports = {};
         const watched = watchedRegion;
         if (state.status === 'changed' && watched?.continuing) {
             publishRegion({ kind: 'region', status: 'watching', changes: ++watched.changes });
@@ -888,6 +883,31 @@ export async function registerVoiceVisualFeature(
                 case 'stop': return browserWork.work.cancel();
             }
         },
+        readWatches() {
+            const watches: VoiceWatchSummary[] = [];
+            if (watchedRun && runWatchState?.status === 'watching') {
+                const about = watchedSession;
+                const session = about !== null && about.runId === undefined;
+                const label = session ? voiceHooks.readSessionName(about.address) : about?.runId;
+                watches.push({ id: watchedRun, kind: session ? 'session' : 'run', ...(label ? { label } : {}) });
+            }
+            if (watchedBrowser && !watchedBrowser.signal.aborted && browserWatchState?.status === 'watching') {
+                watches.push({ id: 'browser', kind: 'browser' });
+            }
+            if (watchedRegion && !watchedRegion.binding.signal.aborted && regionWatchState?.status === 'watching') {
+                watches.push({ id: 'marked_region', kind: 'marked_region' });
+            }
+            return watches;
+        },
+        stopWatch(id) {
+            const watch = mounted.readWatches().find(watch => watch.id === id);
+            if (!watch) return false;
+            if (watch.kind === 'browser' && watchedBrowser) mounted.stopWatching(watchedBrowser);
+            else if (watch.kind === 'marked_region' && watchedRegion) mounted.stopWatching(watchedRegion.binding);
+            else if (watch.kind === 'session' || watch.kind === 'run') stopRunWatch();
+            else return false;
+            return true;
+        },
         stopWatching(selection) {
             if (!selection || selection === watchedBrowser) {
                 retireBrowserReports();
@@ -897,10 +917,7 @@ export async function registerVoiceVisualFeature(
                 regionReports = {};
                 regionWatch.stop();
             }
-            if (!selection) {
-                runReports = {};
-                stopRunWatch();
-            }
+            if (!selection) stopRunWatch();
         },
         stopSharing(selection) {
             const computer = registered.readComputerShare();

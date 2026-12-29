@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
-import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_LIST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS, VOICE_END_ACTION_ID_V1 } from './voiceConversationActionIdsV1.js';
+import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_LIST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS, VOICE_END_ACTION_ID_V1, VOICE_WATCH_GET_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1, isVoiceWatchActionId } from './voiceConversationActionIdsV1.js';
 export { VOICE_CONVERSATION_ACTION_IDS } from './voiceConversationActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -98,7 +98,9 @@ export const VoiceConversationActionInputSchemas = {
   'ui.voice_global.hold_begin': z.strictObject({ expectedAttempt: z.nullable(IdSchema), target: z.optional(VoiceConversationTargetSchema) }),
   'ui.voice_global.hold_release': AttemptInputSchema,
   'ui.voice_global.hold_cancel': AttemptInputSchema,
-  'ui.voice_global.watch.start': WatchInputSchema,
+  [VOICE_WATCH_GET_ACTION_ID_V1]: z.strictObject({}),
+  [VOICE_WATCH_START_ACTION_ID_V1]: WatchInputSchema,
+  [VOICE_WATCH_STOP_ACTION_ID_V1]: lazyZodSchema(() => z.strictObject({ ...AttemptInputSchema.shape, watchId: IdSchema })),
   'ui.voice_global.brief.request': BriefInputSchema,
   'ui.voice_global.brief.retry': BriefInputSchema,
   'ui.voice_global.brief.stop': BriefInputSchema,
@@ -152,6 +154,14 @@ export const VoiceAfterCallNotificationSchema = z.enum([
   'armed', 'already_finished', 'notifications_off', 'no_device', 'notifications_unavailable',
 ]);
 export type VoiceAfterCallNotification = z.infer<typeof VoiceAfterCallNotificationSchema>;
+const VoiceWatchSummarySchema = lazyZodSchema(() => z.strictObject({
+  id: IdSchema, kind: z.enum(['session', 'run', 'browser', 'marked_region']), label: z.optional(z.string()),
+}));
+export type VoiceWatchSummary = z.infer<typeof VoiceWatchSummarySchema>;
+const VoiceWatchListResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('completed'), voice: VoiceConversationStatusSchema, watches: z.array(VoiceWatchSummarySchema) }),
+  z.strictObject({ status: z.literal('unavailable'), code: IdSchema, voice: VoiceConversationStatusSchema }),
+]));
 const VoiceWatchResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('completed'), voice: VoiceConversationStatusSchema,
     notification: z.optional(VoiceAfterCallNotificationSchema), watchingInCall: z.optional(z.literal(true)) }),
@@ -188,7 +198,9 @@ export const VoiceConversationActionOutputSchemas = {
   'ui.voice_global.hold_begin': VoiceConversationActionResultSchema,
   'ui.voice_global.hold_release': VoiceConversationActionResultSchema,
   'ui.voice_global.hold_cancel': VoiceConversationActionResultSchema,
-  'ui.voice_global.watch.start': VoiceWatchResultSchema,
+  [VOICE_WATCH_GET_ACTION_ID_V1]: VoiceWatchListResultSchema,
+  [VOICE_WATCH_START_ACTION_ID_V1]: VoiceWatchResultSchema,
+  [VOICE_WATCH_STOP_ACTION_ID_V1]: VoiceConversationActionResultSchema,
   'ui.voice_global.brief.request': BriefResultSchema,
   'ui.voice_global.brief.retry': BriefResultSchema,
   'ui.voice_global.brief.stop': BriefResultSchema,
@@ -236,7 +248,9 @@ const VOICE_CONVERSATION_ACTION_SUMMARIES = {
   'ui.voice_global.hold_begin': 'Start speaking in hold-to-talk. At rest this starts Voice for one held turn.',
   'ui.voice_global.hold_release': 'Finish speaking in hold-to-talk and send what you said.',
   'ui.voice_global.hold_cancel': 'Stop speaking in hold-to-talk without sending anything.',
-  'ui.voice_global.watch.start': 'Hear when a Session or Run finishes, when a marked Computer region changes, or when text changes in the shared Browser tab.',
+  [VOICE_WATCH_GET_ACTION_ID_V1]: 'List the active call’s current watches and their IDs.',
+  [VOICE_WATCH_STOP_ACTION_ID_V1]: 'Stop exactly one watch by its listed ID in the active call.',
+  [VOICE_WATCH_START_ACTION_ID_V1]: 'Hear when a Session or Run finishes, when a marked Computer region changes, or when text changes in the shared Browser tab.',
   'ui.voice_global.brief.request': 'Hear a spoken summary of what needs you in your Inbox.',
   'ui.voice_global.brief.retry': 'Ask for the spoken summary again when it failed.',
   'ui.voice_global.brief.stop': 'Stop the spoken summary.',
@@ -288,7 +302,9 @@ function createVoiceConversationActionSpecs() {
     'ui.voice_global.recover': { title: 'Recover Voice conversation' }, 'ui.voice_global.dismiss': { title: 'Dismiss ended or failed Voice attempt' },
     'ui.voice_global.turn_control': { title: 'Control current Voice turn' }, 'ui.voice_global.hold_begin': { title: 'Begin Voice hold-to-talk' },
     'ui.voice_global.hold_release': { title: 'Release Voice hold-to-talk' }, 'ui.voice_global.hold_cancel': { title: 'Cancel Voice hold-to-talk' },
-    'ui.voice_global.watch.start': { title: 'Tell me when it finishes or changes' },
+    [VOICE_WATCH_GET_ACTION_ID_V1]: { title: 'List active Voice watches' },
+    [VOICE_WATCH_START_ACTION_ID_V1]: { title: 'Tell me when it finishes or changes' },
+    [VOICE_WATCH_STOP_ACTION_ID_V1]: { title: 'Stop one Voice watch' },
     'ui.voice_global.brief.request': { title: 'Brief me', titleKey: 'voiceMoments.briefMe' }, 'ui.voice_global.brief.retry': { title: 'Retry Voice brief' },
     'ui.voice_global.brief.stop': { title: 'Stop Voice brief' },
     'ui.voice_global.brief.close': { title: 'Close Voice brief' },
@@ -306,7 +322,7 @@ function createVoiceConversationActionSpecs() {
     'ui.voice_global.history.search': { title: 'Search Voice History' }, 'ui.voice_global.history.load_older': { title: 'Load older Voice History' },
     'ui.voice_global.history.export': { title: 'Export Voice History' }, 'ui.voice_global.history.clear': { title: 'Clear Voice History' },
   }[id],
-  description: id === 'ui.voice_global.watch.start' ? VOICE_WATCH_DESCRIPTION : id === 'ui.voice_global.say.start' || id === 'ui.voice_global.say.stop' || isVoiceHistoryActionId(id) || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
+  description: id === VOICE_WATCH_START_ACTION_ID_V1 ? VOICE_WATCH_DESCRIPTION : isVoiceWatchActionId(id) || id === 'ui.voice_global.say.start' || id === 'ui.voice_global.say.stop' || isVoiceHistoryActionId(id) || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
     || id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id.startsWith('ui.voice_global.conversations.') ? VOICE_CONVERSATION_ACTION_SUMMARIES[id]
     : 'Use the answering client’s existing Voice lifecycle, input, recovery and Inbox Brief owners. Mutations require the captured attempt identity; navigation cannot retarget them. Local Voice and host-tool realtime may decide pending requests when Voice agent can approve requests is enabled (the default); when off, a tap is required. Native Codex Realtime cannot decide: tap the request or switch to Local Voice. Confirm outcomes only from canonical request state.',
   safety: id === 'ui.voice_global.start' || id === 'ui.voice_global.recover' || id === 'ui.voice_global.hold_begin'
@@ -316,7 +332,7 @@ function createVoiceConversationActionSpecs() {
     || id === 'ui.voice_global.history.clear' || id === 'ui.voice_global.say.start'
     || id === 'ui.voice_global.brief.request' || id === 'ui.voice_global.brief.retry' ? 'danger' : 'safe',
   returnsContent: 'none',
-  sideEffectClass: id === 'ui.voice_global.get' || id === 'ui.voice_global.conversations.list' || (isVoiceHistoryActionId(id) && id !== 'ui.voice_global.history.clear') ? 'read' : 'write',
+  sideEffectClass: id === 'ui.voice_global.get' || id === VOICE_WATCH_GET_ACTION_ID_V1 || id === 'ui.voice_global.conversations.list' || (isVoiceHistoryActionId(id) && id !== 'ui.voice_global.history.clear') ? 'read' : 'write',
   requiredAuthority: 'account_automation', executionPlacement: 'client',
   ...(id === VOICE_CONVERSATION_LIST_ACTION_ID_V1 ? {
     executionPlacements: ['client', 'account'],
@@ -327,7 +343,9 @@ function createVoiceConversationActionSpecs() {
   bindings: { mcpToolName: id.replaceAll('.', '_'),
     ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { voiceClientToolName: 'requestVoiceBrief' } : {}),
     ...(id === VOICE_END_ACTION_ID_V1 ? { voiceClientToolName: 'endVoiceCall' } : {}),
-    ...(id === 'ui.voice_global.watch.start' ? { voiceClientToolName: 'startVoiceWatch' } : {}),
+    ...(id === VOICE_WATCH_GET_ACTION_ID_V1 ? { voiceClientToolName: 'getVoiceWatches' } : {}),
+    ...(id === VOICE_WATCH_START_ACTION_ID_V1 ? { voiceClientToolName: 'startVoiceWatch' } : {}),
+    ...(id === VOICE_WATCH_STOP_ACTION_ID_V1 ? { voiceClientToolName: 'stopVoiceWatch' } : {}),
   },
   // The App knows which call Voice speaks in; the model would have to make it up.
   ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { surfaceBindings: { voice: { inputSchema: z.object({}) } } } : {}),
@@ -340,14 +358,29 @@ function createVoiceConversationActionSpecs() {
       toolDescription: 'End this call immediately on the person’s explicit request to end now or a farewell. For a conditional or delayed hang-up, including “hang up when it’s done”, keep the call connected.',
     } },
   } : {}),
-  ...(id === 'ui.voice_global.watch.start' ? {
+  ...(id === VOICE_WATCH_GET_ACTION_ID_V1 ? {
+    prompting: { voiceToolSchema: 'inline' },
+    surfaceBindings: { voice: {
+      inputSchema: z.strictObject({}),
+      toolDescription: 'List active watches when asked or before stopping one. Say what is watched using labels or kinds, without reading IDs aloud.',
+    } },
+  } : {}),
+  ...(id === VOICE_WATCH_STOP_ACTION_ID_V1 ? {
+    prompting: { voiceToolSchema: 'inline' },
+    surfaceBindings: { voice: {
+      inputSchema: z.strictObject({ watchId: IdSchema }),
+      bindInput: (input, context) => ({ watchId: (input as { watchId: string }).watchId, expectedAttempt: context.voiceCallAttemptId }),
+      toolDescription: 'Stop one watch by its ID from getVoiceWatches and keep the call and other watches active. With multiple active watches, “stop watching that” requires a clarifying question naming the choices unless an earlier turn singled out one watch. Wait for the person to choose before calling this tool.',
+    } },
+  } : {}),
+  ...(id === VOICE_WATCH_START_ACTION_ID_V1 ? {
     prompting: { voiceHotPath: true },
     surfaceBindings: { voice: {
       inputSchema: WatchVoiceToolInputSchema,
       toolDescription: 'Wait for the result before promising delivery. In target use session/sessionId or run/sessionId/runId. Omit afterCall for in-call updates. For later alerts set afterCall (finished or needs_you). Only armed allows a later alert. If watchingInCall, say you’ll stay and tell them here, and explain the alert setting. For marked_region or browser, mode once means “when it changes” and continuous means “keep telling me”; use a stable browser locator.',
     } },
   } : {}),
-  surfaces: { ui: true, voice: id === VOICE_END_ACTION_ID_V1 || id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
+  surfaces: { ui: true, voice: id === VOICE_END_ACTION_ID_V1 || id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || isVoiceWatchActionId(id) || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
     || id.startsWith('ui.voice_global.conversations.'), agent: true, mcp: true,
     cli: isVoiceDictationActionId(id) || id === VOICE_CONVERSATION_LIST_ACTION_ID_V1, rpc: false },
   ...(isVoiceDictationActionId(id) || id === VOICE_CONVERSATION_LIST_ACTION_ID_V1
@@ -370,7 +403,12 @@ function createVoiceConversationActionSpecs() {
     ] : id === 'ui.voice_global.continue_conversation' || id === 'ui.voice_global.conversations.open'
       ? [{ path: 'conversationSessionAddress', title: 'Exact Voice conversation', widget: 'json', required: true }]
     : id === 'ui.voice_global.conversations.list' ? []
-    : id === 'ui.voice_global.watch.start' ? [{ path: 'target', title: 'What to watch', description: 'A Session, a Run, a marked Computer region, or text in the shared Browser tab.', widget: 'json', required: true }]
+    : id === VOICE_WATCH_GET_ACTION_ID_V1 ? []
+    : id === VOICE_WATCH_STOP_ACTION_ID_V1 ? [
+      { path: 'expectedAttempt', title: 'Voice conversation', widget: 'text', required: true },
+      { path: 'watchId', title: 'Listed watch ID', widget: 'text', required: true },
+    ]
+    : id === VOICE_WATCH_START_ACTION_ID_V1 ? [{ path: 'target', title: 'What to watch', description: 'A Session, a Run, a marked Computer region, or text in the shared Browser tab.', widget: 'json', required: true }]
     : id.startsWith('ui.voice_global.brief.') ? [{ path: 'expectedAttemptId', title: 'Voice conversation', widget: 'text' }]
     : id === 'ui.voice_global.position.set' ? [
       { path: 'x', title: 'Horizontal position', widget: 'number', required: true },

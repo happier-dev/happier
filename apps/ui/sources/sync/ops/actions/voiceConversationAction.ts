@@ -1,6 +1,7 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
-import { VoiceConversationActionInputSchemas, type VoiceAfterCallNotification, type VoiceConversationActionId, type VoiceConversationStatus } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
+import { VOICE_WATCH_GET_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
+import { VoiceConversationActionInputSchemas, type VoiceAfterCallNotification, type VoiceConversationActionId, type VoiceConversationStatus, type VoiceWatchSummary } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { Platform } from 'react-native';
 import { readMicrophonePermissionState, requestMicrophonePermission, resolveMicrophoneSettingsOpener, type MicrophonePermissionState } from '@/utils/platform/microphonePermissions';
 import { storage } from '@/sync/domains/state/storage';
@@ -226,7 +227,7 @@ export async function executeVoiceConversationAction(
         run?: Readonly<{ scope: ServerAccountScope; sessionId: string | null }>;
         /** The person's controls decide whether to offer a hold, including a configured desktop shortcut. */
         presentUser?: boolean }>,
-): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState; notification?: VoiceAfterCallNotification; watchingInCall?: true }>
+): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState; notification?: VoiceAfterCallNotification; watchingInCall?: true; watches?: VoiceWatchSummary[] }>
     | Readonly<{ status: 'unavailable'; code: string; voice: VoiceConversationStatus; permission?: MicrophonePermissionState; failure?: ActionExecuteFailure }>> {
     const parsed = VoiceConversationActionInputSchemas[actionId].safeParse(input);
     const requested = parsed.success && 'target' in parsed.data ? parsed.data.target : undefined;
@@ -271,7 +272,22 @@ export async function executeVoiceConversationAction(
         catch { return unavailable('voice_system_settings_unavailable'); }
         return { status: 'completed', voice: current.voice };
     }
-    if (actionId === 'ui.voice_global.watch.start') {
+    if (actionId === VOICE_WATCH_GET_ACTION_ID_V1 || actionId === VOICE_WATCH_STOP_ACTION_ID_V1) {
+        const { attemptId, status } = current.voice;
+        if (actionId === VOICE_WATCH_STOP_ACTION_ID_V1 &&
+            (!('expectedAttempt' in value) || value.expectedAttempt !== attemptId || !('watchId' in value))) {
+            return unavailable('stale_voice_attempt');
+        }
+        const feature = attemptId && status === 'connected' ? await getRegisteredVoiceVisualFeature(attemptId) : null;
+        if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
+        if (attemptId && !voiceSessionManager.matchesAttempt(attemptId)) return unavailable('stale_voice_attempt');
+        if (actionId === VOICE_WATCH_GET_ACTION_ID_V1) {
+            return { status: 'completed', voice: current.voice, watches: feature?.available ? feature.readWatches() : [] };
+        }
+        if (!feature?.available || !('watchId' in value) || !feature.stopWatch(value.watchId)) return unavailable('voice_watch_unavailable');
+        return { status: 'completed', voice: current.voice };
+    }
+    if (actionId === VOICE_WATCH_START_ACTION_ID_V1) {
         if (!('target' in value) || !value.target || !('kind' in value.target)) return unavailable('invalid_voice_action_input');
         const target = value.target;
         const { attemptId } = current.voice;

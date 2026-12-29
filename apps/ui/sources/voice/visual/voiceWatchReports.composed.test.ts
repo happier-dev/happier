@@ -1274,6 +1274,72 @@ describe('a Session watched by speaking', () => {
         });
     });
 
+    it('lists two watches, asks which to stop, and stops only the one the person picks', async () => {
+        const run = { runId: 'run_build', callId: 'call_build', sidechainId: 'side_build', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 };
+        const finished = createDeferred<void>();
+        sessionRpc.mockImplementation(async method => {
+            if (method === `${SESSION_ID}:execution.run.get`) return { run: { ...run, status: 'running' } };
+            if (method !== `${SESSION_ID}:execution.run.wait`) return undefined;
+            await finished.promise;
+            return { ok: true, status: 'succeeded', result: { run: { ...run, status: 'succeeded', finishedAtMs: 2 } } };
+        });
+        const share = new AbortController();
+        await withCall(async call => {
+            const { settings } = storage.getState();
+            storage.setState({ settings: { ...settings, voice: {
+                ...settings.voice, visual: { ...settings.voice.visual, observationMode: 'live_watch' },
+            } } });
+            const viewer = await openSharedViewer(share);
+            try {
+                expect(await call.askFor('Tell me when the build is done', 'startVoiceWatch', {
+                    target: { kind: 'run', runId: run.runId, sessionId: SESSION_ID },
+                })).toMatchObject({ ok: true });
+                expect(viewer.feature.runWatch.read()).toMatchObject({ status: 'watching' });
+                call.beginReply('build-watched');
+                call.endReply('build-watched');
+                expect(await call.askFor('Keep watching this display', 'startVoiceWatch', {
+                    target: { kind: 'marked_region', mode: 'continuous' },
+                })).toMatchObject({ ok: true });
+                call.beginReply('display-watched');
+                call.endReply('display-watched');
+                const listed = await call.askFor('What are you watching?', 'getVoiceWatches', {});
+                expect(listed).toMatchObject({ ok: true, watches: [
+                    { kind: 'run', label: run.runId, id: expect.any(String) }, { kind: 'marked_region' },
+                ] });
+                const [runWatch] = listed.watches as { id: string }[];
+                call.beginReply('listed-watches');
+                call.endReply('listed-watches');
+                expect(await call.askFor('Stop watching that', 'getVoiceWatches', {})).toMatchObject({
+                    ok: true, watches: [{ id: runWatch!.id }, { kind: 'marked_region' }],
+                });
+                call.beginReply('which-watch');
+                call.endReply('which-watch', [{ type: 'message', role: 'assistant', content: [
+                    { type: 'audio', transcript: 'Which should I stop watching, the build or the shared display?' },
+                ] }]);
+                expect(viewer.feature.runWatch.read()).toMatchObject({ status: 'watching' });
+                expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'watching' });
+                const stopped = await call.askFor('The build. Stop watching that.', 'stopVoiceWatch', {
+                    watchId: runWatch!.id,
+                });
+                expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true });
+                call.beginReply('stopped-watch');
+                call.endReply('stopped-watch');
+                finished.resolve();
+                await settled();
+                expect(call.spokenTexts()).toEqual([]);
+                expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'watching' });
+                expect(await call.askFor('What are you watching now?', 'getVoiceWatches', {}))
+                    .toMatchObject({ ok: true, watches: [{ kind: 'marked_region' }] });
+            } finally {
+                finished.resolve();
+                share.abort();
+                await viewer.screen.unmount();
+            }
+        });
+    });
+
     it('leaves the name out when Session names are not shared with Voice', async () => {
         await withCall(async call => {
             const { settings } = storage.getState();

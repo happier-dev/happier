@@ -2,7 +2,7 @@ import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSchema, getActionSpec, isVoiceSdkSafeActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
-import { VOICE_END_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
+import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -486,9 +486,9 @@ export function createVoiceToolHandlers(
     invocationExecute = actionExecute,
   ): Promise<string> => {
     let voiceCallAttemptId: string | null = null;
-    if (actionId === VOICE_END_ACTION_ID_V1) {
+    if (actionId === VOICE_END_ACTION_ID_V1 || actionId === VOICE_WATCH_STOP_ACTION_ID_V1) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
-      if (ctx?.turnOrigin !== 'person') return jsonError('voice_tool_requires_user_input');
+      if (actionId === VOICE_END_ACTION_ID_V1 && ctx?.turnOrigin !== 'person') return jsonError('voice_tool_requires_user_input');
       voiceCallAttemptId = getVoiceSessionAttemptId();
       if (!voiceCallAttemptId) return jsonError('stale_voice_attempt');
     }

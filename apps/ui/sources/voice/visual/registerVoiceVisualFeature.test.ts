@@ -686,7 +686,7 @@ it.runIf(packagePresent)('releases mounted Run, Browser and region watch demand 
     }
 });
 
-it.runIf(packagePresent)('redirects Watch across mounted surfaces without letting the old surface stop the new one', async () => {
+it.runIf(packagePresent)('keeps a Run and a Computer region watch active independently', async () => {
     const attempt = new AbortController();
     const feature = await registerVoiceVisualFeature({ attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => null });
     if (!feature.available) throw new Error('Expected the installed visual feature');
@@ -700,10 +700,14 @@ it.runIf(packagePresent)('redirects Watch across mounted surfaces without lettin
     const release = vi.fn();
     run.start(feature.createRunWatchSource(runSurface.signal, wait));
     region.start(heldComputerWatchSource(feature, regionSurface.signal, release));
-    expect(wait.mock.calls[0]?.[0].aborted).toBe(true);
-    expect(runStatus).toHaveBeenLastCalledWith({ kind: 'run', status: 'stopped' });
+    expect(wait.mock.calls[0]?.[0].aborted).toBe(false);
+    expect(runStatus).toHaveBeenLastCalledWith({ kind: 'run', status: 'watching' });
+
     run.stop();
     runSurface.abort();
+    expect(wait.mock.calls[0]?.[0].aborted).toBe(true);
+    expect(runStatus).toHaveBeenLastCalledWith({ kind: 'run', status: 'stopped' });
+    expect(regionStatus).toHaveBeenLastCalledWith({ kind: 'region', status: 'watching' });
     expect(release).not.toHaveBeenCalled();
     region.stop();
     expect(release).toHaveBeenCalledOnce();

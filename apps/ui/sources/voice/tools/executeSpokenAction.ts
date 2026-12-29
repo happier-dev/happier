@@ -1,5 +1,5 @@
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, APPROVAL_REQUEST_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
+import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -232,8 +232,8 @@ export async function executeSpokenAction(
   };
   const invocationContext = withSpokenActionAuthority(context, turnOrigin);
   const carrier = getVoiceSessionSpokenActionConfirmation();
-  // Ending this call is a direct control. Its bound attempt is internal, and there is no confirmation to replay.
-  if (!carrier || decisionTurn?.reviewOnCard || actionId === VOICE_END_ACTION_ID_V1) {
+  // These call controls bind the App's attempt directly through the Action executor.
+  if (!carrier || decisionTurn?.reviewOnCard || actionId === VOICE_END_ACTION_ID_V1 || actionId === VOICE_WATCH_STOP_ACTION_ID_V1) {
     return recordResult(await execute(actionId, input, invocationContext));
   }
 
