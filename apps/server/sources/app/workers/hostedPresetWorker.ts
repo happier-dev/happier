@@ -9,7 +9,7 @@ import {
     runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision, startEnrolledHostedGuest,
 } from './hostedMachineProviderEffectHost';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
-import { isFundedHostedMachine, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readHostedCredentialRef, type HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
+import { isFundedHostedMachine, isHostedBootstrapLoginRetirement, NEVER_REPORTED_MACHINE, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readHostedCredentialRef, type HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import {
@@ -66,8 +66,9 @@ import {
     type PrivateProvisionBrokerOperationCompletionV1,
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
+import { retireHostedBootstrapLogin } from './hostedBootstrapLogin';
 import { findHostedGuestUpdate, startHostedGuest, updateHostedGuest } from './hostedGuestUpdate';
 import { openHostedServerGuest, readHostedHomeAddress, readHostedHomeConnectionDescriptor } from './hostedServerGuest';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -145,6 +146,7 @@ const LASTING_HOSTED_STOP_REFUSAL_CODES = new Set(['resource_absent_under_curren
     'automation_resource_consent_required', 'automation_rearm_required', 'connected_service_credential_reconnect_required']);
 const DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES = new Set<ManagedMachineError['code']>([
     'invalid_request',
+    'admission_unavailable',
     'permission_denied',
     'team_seat_required',
     'home_compute_policy_excluded',
@@ -193,7 +195,7 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
             select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
                 admittedInput: true, observation: true, cleanup: true, allocation: true, archivedAt: true, creationState: true,
                 controllerMachineId: true, controllerInstallationId: true,
-                presetId: true, machinePoolId: true, launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
+                presetId: true, machinePoolId: true, launch: true, machineSetup: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
                 enrolledMachineId: true, desired: true, desiredWhen: true, intentRevision: true,
                 enrolledMachine: { select: { accountId: true, accessClass: true, active: true, lastActiveAt: true, daemonStateVersion: true,
                     managedActivityKind: true, managedActivityIdleSince: true,
@@ -814,6 +816,7 @@ async function settleRunOfEndedPrivateAllocation(row: StoredManagedMachine, end:
 async function runHostedLifecycleSweep(input: Readonly<{
     homeId: string; signal: AbortSignal; fetch: typeof fetch; hearingSince: number;
     machineIds?: readonly string[];
+    retryFailedBootstrapLogins?: ReadonlySet<string>;
     activeRunIds?: ReadonlySet<string>;
     nextRenewAt: Map<string, number>; retryDelayMs: number; providerRefusals: ProviderRefusals;
     guestUpdates: HostedGuestUpdates;
@@ -1494,17 +1497,23 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     await considerStoppedStorage(row, stoppedAt, stopDeleteAt ?? stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS);
                     return;
                 }
-                if (row.desired === 'start' && row.presetId && queuedUnassignedRunIds.has(row.admittedActionRequestId)) {
+                const queuedPresetId = row.desired === 'start' && queuedUnassignedRunIds.has(row.admittedActionRequestId) ? row.presetId : null;
+                if (queuedPresetId) {
                     try {
                         await input.onMachineReady?.({
                             managedId: row.id,
                             runId: row.admittedActionRequestId,
                             requesterAccountId: row.custodianAccountId,
-                            presetId: row.presetId,
+                            presetId: queuedPresetId,
                         });
                     } catch (error) {
                         input.onError(error);
                         consider(Date.now() + input.retryDelayMs);
+                    }
+                } else if (row.desired === 'start' && row.enrolledMachine?.active && row.enrolledMachine.accessClass === 'restricted' && row.machineSetup !== null) {
+                    const retryFailed = row.enrolledMachineId !== null && input.retryFailedBootstrapLogins?.has(row.enrolledMachineId) === true;
+                    if (retryFailed || !input.activeRunIds?.has(row.admittedActionRequestId)) {
+                        await retireHostedBootstrapLogin({ row, retryFailed, signal: input.signal, fetch: input.fetch }).catch(input.onError);
                     }
                 }
                 consider(leaseWakeAt);
@@ -1579,8 +1588,10 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             managedId: managed.id, requesterAccountId: job.requesterAccountId, requestId: job.requestId,
             pluginId: launch.provider.pluginId, localId: launch.provider.localId, credentialRef,
         });
-        // An encrypted Account's own device makes these servers; the Home has no way to finish one for it.
-        if (target.transport === 'ssh' && escrow) throw new ManagedMachineNativeRefusal('automation_hosted_escrow_not_supported');
+        const restrictedServer = target.transport === 'ssh' && escrow !== undefined && escrow !== null;
+        if (restrictedServer && readPrivateDeploymentBrokerOrigin(env)) {
+            throw new ManagedMachineNativeRefusal('automation_hosted_escrow_not_supported');
+        }
         const { PLUGIN: plugin } = provider;
         // Legacy hosted aliases resolve through the bundled target. Retain its
         // canonical identity with the provider's qualified native result.
@@ -1645,7 +1656,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, account),
         });
         const { installation, ...enrollment } = provisioned;
-        return { ...enrollment, hostedInstallation: installation };
+        return { ...enrollment, hostedInstallation: installation, ...(restrictedServer ? { retireBootstrapSsh: true as const } : {}) };
     };
 }
 
@@ -2050,17 +2061,23 @@ export function startHostedPresetWorker(options: Readonly<{
         requesterAccountId: string;
         presetId: string;
         job?: HostedPresetControllerJobCapability;
-        readyPlacement?: HostedReadyPlacementV1;
+        readyPlacement?: NonNullable<Awaited<ReturnType<typeof readHostedPresetReadyPlacementInTx>>>;
         signal?: AbortSignal;
     }>): Promise<'bound' | 'not_bound'> {
         const signal = input.signal ?? controller.signal;
         if (signal.aborted) return 'not_bound';
-        const placement = input.readyPlacement ?? await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
+        const ready = input.readyPlacement ?? await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
             homeId: input.homeId,
             managedId: input.managedId,
             runId: input.runId,
         }));
-        if (!placement || signal.aborted) return 'not_bound';
+        if (!ready || signal.aborted) return 'not_bound';
+        const { bootstrapLoginRetirement, ...placement } = ready;
+        if (bootstrapLoginRetirement) {
+            await retireHostedBootstrapLogin({ row: bootstrapLoginRetirement, retryFailed: false,
+                signal, fetch: options.fetch ?? fetch }).catch(onError);
+            if (signal.aborted) return 'not_bound';
+        }
         let hostedRunGrant: HostedReadyRunGrant | void;
         try {
             // Forward any typed refusal from the ready-placement consumer unchanged without fallback.
@@ -2545,8 +2562,10 @@ export function startHostedPresetWorker(options: Readonly<{
             // its sign-in, so only the ordinary wake below applies to it.
             const enrolledMachineId = admitted.machine.enrolledMachineId;
             const mayResumeNativeEnrollment = enrolledMachineId && admitted.machine.desired === 'start'
-                && (job.hostedEscrowArmingGrantId || await db.machine.count({ where: { id: enrolledMachineId, daemonStateVersion: 0,
-                    signInId: { not: null }, accessClass: 'full' } }) === 1);
+                && (isHostedBootstrapLoginRetirement(admitted.machine.machineSetup)
+                    ? await db.machine.count({ where: { id: enrolledMachineId, ...NEVER_REPORTED_MACHINE } }) === 1
+                    : job.hostedEscrowArmingGrantId || await db.machine.count({ where: { id: enrolledMachineId, daemonStateVersion: 0,
+                        signInId: { not: null }, accessClass: 'full' } }) === 1);
             const readyPlacement = mayResumeNativeEnrollment
                 ? await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
                     homeId, managedId: admitted.machine.id, runId: candidate.runId,
@@ -2849,8 +2868,8 @@ export function startHostedPresetWorker(options: Readonly<{
             if (jobs.has(row.runId)) return;
             await tryEmitReadyPlacementAndBind({ homeId, ...row });
         };
-        const sweep = (machineIds?: readonly string[]) => runHostedLifecycleSweep({ homeId, hearingSince, signal: controller.signal,
-            ...(machineIds ? { machineIds } : {}),
+        const sweep = (filterMachineIds?: readonly string[]) => runHostedLifecycleSweep({ homeId, hearingSince, signal: controller.signal,
+            ...(filterMachineIds ? { machineIds: filterMachineIds } : {}), retryFailedBootstrapLogins: machineIds,
             activeRunIds: new Set(jobs.keys()),
             fetch: options.fetch ?? fetch, nextRenewAt, providerRefusals, guestUpdates, retryDelayMs: recoveryDelayMs,
             now: clockNow, readMachinePresence: options.readMachinePresence, stopHostedMachine: options.stopHostedMachine,

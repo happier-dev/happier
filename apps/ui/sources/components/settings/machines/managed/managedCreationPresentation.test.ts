@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ManagedOpaquePresetMachineV1Schema, type ManagedMachineFullV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT, ManagedOpaquePresetMachineV1Schema, type ManagedMachineFullV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import {
   hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1, reconcileManagedMachine, settleManagedNativeIntent,
 } from '@happier-dev/cli-common/machines/managed';
@@ -1763,6 +1763,22 @@ describe('managed creation presentation', () => {
         machineSetup: setup,
       }),
     ).toMatchObject({ recoveryActions: [] });
+  });
+  it('shows failed temporary SSH login removal without offering guest Setup recovery', () => {
+    expect(managedCreationSetup({
+      ...machine,
+      enrolledMachineId: 'guest',
+      machineSetup: {
+        setup: { scripts: [] },
+        state: 'failed',
+        operation: { operationId: HOSTED_BOOTSTRAP_LOGIN_RETIREMENT },
+        errorCode: 'provider_unavailable',
+      },
+    })).toMatchObject({
+      state: 'failed',
+      errorCode: 'provider_unavailable',
+      recoveryActions: ['delete'],
+    });
   });
   it('calls a sandbox its computer runs ready: Happier never connects from inside it', () => {
     const controller = { machineId: 'controller', installationId: 'installation' };

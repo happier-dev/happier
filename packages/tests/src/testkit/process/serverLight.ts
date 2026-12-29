@@ -797,7 +797,9 @@ export async function startServerLight(params: {
   }
 
   let preparedSourceLaunch: ServerStartLaunchSpec | undefined;
-  if (shouldUseServerSourceEntrypoint(baseEnv) && baseEnv.HAPPIER_DEV_GUEST_CLI_EXPORT === '1') {
+  // A test that supplies its own guest executable can launch the server directly from source.
+  if (shouldUseServerSourceEntrypoint(baseEnv) && baseEnv.HAPPIER_DEV_GUEST_CLI_EXPORT === '1'
+    && !baseEnv.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA) {
     const rootDir = repoRootDir();
     const [producer, launcher] = await Promise.all([
       import(/* @vite-ignore */ pathToFileURL(resolve(rootDir, 'apps/stack/scripts/build/build_source_runtime.mjs')).href),

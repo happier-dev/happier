@@ -268,6 +268,8 @@ export const ManagedMachinePublicFullV1Schema = lazyDefinition(() => createManag
 export type ManagedMachinePublicFullV1 = z.infer<typeof ManagedMachinePublicFullV1Schema>;
 
 /** Opaque preset setup keeps lifecycle progress without retaining private setup content. */
+export const HOSTED_BOOTSTRAP_LOGIN_RETIREMENT = 'hosted-bootstrap-login-retirement';
+
 export const ManagedOpaqueMachineSetupStateV1Schema = lazyDefinition(() => z.strictObject({
   state: z.enum(['pending', 'running', 'succeeded', 'failed', 'skipped']),
   operation: z.optional(z.strictObject({ operationId: id() })),

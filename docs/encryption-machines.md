@@ -1070,7 +1070,8 @@ still requires a verified Account-signed installation binding.
 A guest reached over SSH (a rented Hetzner or DigitalOcean server) gets its sign-in key
 and its host key from `deriveHostedServerSshKeys`: the Home derives each from its own
 secret, a separate purpose and the managed Machine ID, and stores neither. The sign-in
-key stays valid on the server for the server's life, as the key a device makes does.
+key stays valid for ordinary setup. A Home-held personal encrypted preset removes it
+after Restricted enrollment and the first guest report.
 Before its first Agent starts, such a server turns on Agent isolation from its own
 sign-in, naming its creation: the Home admits that only to the server itself and only
 while it has no controller. If the server can't be prepared for isolation, its Machine
@@ -1469,6 +1470,20 @@ app can say who keeps a saved set's access. It holds only the arm's kind
 (`hosted` or `device`) and scope (own or Team). A private broker's arm reads
 back as `hosted`. The arming owner derives it from ids; the read returns no
 grant or sealed bytes.
+
+#### An encrypted Workflow on a personal rented server
+
+On a Home without a private Broker, a scheduled Workflow can use the Home-held
+copy of an approved personal SSH preset. The provider receives the pre-generated
+SSH host identity and the bootstrap public key. The Home pins the host key before
+sending the enrollment code over SSH. Enrollment uses the Restricted guest path
+and the signed, per-Run permission. The Account key stays with the Account.
+
+After the guest registers, the Home removes its bootstrap public key before
+publishing the placement. If removal fails, the Run can proceed. Managed Machine
+setup records the failure and the next guest contact retries it. The Home owns
+provider stop and deletion according to the preset's lifecycle. SSH presets that
+require an interactive administrator password are refused before provisioning.
 
 #### An encrypted Workflow with every device off
 

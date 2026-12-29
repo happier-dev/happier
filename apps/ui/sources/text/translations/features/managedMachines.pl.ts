@@ -654,7 +654,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "Ten termin nie zostanie zapisany w presecie.",
         cloudRunsSection: "Gdy Twoje urządzenia są wyłączone",
         cloudRuns: "Zezwól na uruchomienia w chmurze",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Dzięki temu ${home} może odczytać klucz ${account} i użyć go, aby tworzyć i uruchamiać te maszyny. Bez tego zaplanowane zadania, wiadomości i kontrole nie mogą ich uruchamiać.`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Pozwala ${home} odczytać i użyć klucza ${account}, aby tworzyć, uruchamiać i konfigurować te maszyny bez Twojego udziału, oraz daje dostęp do nich osobie obsługującej ${home}. Bez tego zaplanowane zadania, wiadomości i kontrole nie mogą ich uruchamiać.`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} do uruchomień w chmurze`,
         cloudRunsUnavailable: "Nie udało się sprawdzić, czy uruchomienia w chmurze są dozwolone.",
         cloudRunsFailed: "Nie udało się zezwolić na uruchomienia w chmurze.",

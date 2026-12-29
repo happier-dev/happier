@@ -10,7 +10,7 @@ const SERVER_HOST_PURPOSE = 'happier.managed-server.ssh-host.v1';
 /**
  * The two SSH keys of a server this Home makes by itself: the one it logs in with and the one the server proves itself with.
  * They come from the Home's own secret and the computer's id, so a restart or a lost create answer finds the same keys and
- * nothing is stored. The login key stays valid on the server for its whole life, like on a server a person's device makes.
+ * nothing is stored. Restricted hosted enrollment removes the public login key after the daemon reports.
  * A new server gets the active pair. One made before the Home's key changed keeps the pair of that time, so the Home reaches
  * it as long as that key is still among its previous ones, or is its master secret.
  */

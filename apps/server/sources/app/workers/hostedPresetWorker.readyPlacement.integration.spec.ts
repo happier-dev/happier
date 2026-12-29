@@ -12,7 +12,10 @@ import { backfillPluginCollectionUsageTotalsInTx } from '@/app/plugins/data/coll
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openPluginCollectionPrivatePayloadV1, PluginCollectionContentEnvelopeV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { Readable } from 'node:stream';
@@ -111,6 +114,10 @@ import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machin
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
+import { createHostedServerProviderWeb, hostedServerProviders } from './hostedServerProviderWeb.testkit';
+import { createHostedSshServers } from './hostedServerSsh.testkit';
+import { buildMachineProvisionerCloudInit } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
 import { answerPlatformProbe, withPreparedImage } from './hostedPlainGuest.testkit';
 import { startGrowthWorker } from './growthWorker';
@@ -1295,7 +1302,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         });
     });
 
-    it('arms Home escrow through the existing definition write without a Full controller', async () => {
+    it.each(['sandbox', 'wrong SSH host', 'SSH retirement', 'SSH Broker', 'SSH password'] as const)('arms Home escrow through the existing definition write without a Full controller (%s)', async transport => {
 
         await initEncrypt('test-only-legacy-key', {
             active: { id: 'home-escrow-fixture', secret: 'test-only-home-escrow-key' }, previous: [],
@@ -1304,9 +1311,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const presetId = randomUUID();
         await createHostedPreset(plainAccount.id, presetId);
         const connectFixtureLogin = async (accountId: string) => {
-            const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId };
+            const service = transport === 'sandbox'
+                ? { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }
+                : { pluginId: 'happier.machine.hetzner', localId: 'hetzner-account' };
+            const ref = { service, accountId };
             const connected = await mutateQualifiedConnectedServiceCredential({
-                accountId: plainAccount.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+                accountId: plainAccount.id, ref, expectedCredentialRevision: null, authenticationModeId: transport === 'sandbox' ? 'api-key' : 'token',
                 content: { t: 'plain', v: { token: 'test-only-provider-login' } }, metadata: { scopes: [] },
             });
             if (connected.status !== 'written') throw new Error('Expected connected login fixture');
@@ -1351,11 +1361,17 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const scope = { homeId, accountId: account.accountId, automationId, templateVersion: 1, armingGrantId: randomUUID() };
         const scopedPresetContent = {
             v: 1 as const, name: 'Private armed preset copy',
-            ...withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+            ...(transport !== 'sandbox' ? { launch: {
+                ...hostedServerProviders.hetzner, schemaVersion: 1, name: 'Private armed preset copy',
+            } } :
+                withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
                 schemaVersion: 1, name: 'Private armed preset copy', choices: { templateId: 'base', timeoutSeconds: 300 } },
-                { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }),
+                { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } })),
             hostedProviderSecretRef: { resourceId: pin.resourceId, resourceRevision: pin.resourceRevision },
         };
+        const enrollmentIdentity = transport === 'SSH password' ? {
+            ...MANAGED_SERVER_ENROLLMENT_IDENTITY_V1, adminAccessAtCreation: 'ask' as const, administrator: { username: 'admin' },
+        } : undefined;
         const recipientCensus = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
             ownerAccountId: account.accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
         }));
@@ -1406,7 +1422,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(accountRecipient.publicKey),
                             bindingFingerprint: accountRecipient.bindingFingerprint },
                     },
-                    scopedPreset: { homeId, id: presetId, revision: 0, setupRevision: 0, copyDataKey, content: scopedPresetContent },
+                    scopedPreset: { homeId, id: presetId, revision: 0, setupRevision: 0, copyDataKey, content: { ...scopedPresetContent, ...(enrollmentIdentity ? { enrollmentIdentity } : {}) } },
                     ...(selected.includes(namedLogin) ? { hostedWakeCredential: {
                         ref: namedLogin.ref, credentialRevision: namedLogin.credentialRevision, token: 'test-only-held-wake-token',
                     } } : {}),
@@ -1426,8 +1442,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         registerAutomationV3Routes(app);
         await app.ready();
         try {
+            const scheduledAt = Date.now() - 1_000;
             const payload = {
-                automationId, name: 'Home escrow Workflow', enabled: true, triggers: [], termsAcceptance,
+                automationId, name: 'Home escrow Workflow', enabled: true, termsAcceptance,
+                triggers: transport === 'SSH retirement' ? [{ triggerId: randomUUID(), trigger: {
+                    kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt },
+                } }] : [],
                 executionRecipe: buildEncryptedColdWorkflowRecipe(scope.templateVersion),
                 restrictedArmingGrant: initialArm,
             };
@@ -1486,6 +1506,88 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await start(queued.run.id)).toMatchObject({
                 status: 'available', grant: { issuerMode: 'hosted_escrow', armingGrantId: scope.armingGrantId },
             });
+
+            if (transport !== 'sandbox') {
+                // Both the provider and the OpenSSH programs are boundaries. Retain the real admission and report path.
+                process.env.HAPPIER_PUBLIC_SERVER_URL = legalEnv.HAPPIER_CANONICAL_SERVER_URL;
+                if (transport === 'SSH Broker') process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN = 'https://broker.example.test';
+                const web = createHostedServerProviderWeb('hetzner', 'test-only-held-wake-token');
+                const ssh = await createHostedSshServers(homeId, () => [...web.servers.values()][0]);
+                ssh.state.impostor = transport === 'wrong SSH host';
+                const archive = Buffer.from('fixture guest CLI');
+                const archivePath = join(ssh.directory, 'cli.tar.gz');
+                await writeFile(archivePath, archive);
+                process.env.HAPPIER_DEV_GUEST_CLI_EXPORT = '1';
+                process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA = JSON.stringify({ archives: [
+                    { target: { os: 'linux', arch: 'x64' }, sha256: createHash('sha256').update(archive).digest('hex'), archivePath },
+                ] });
+                const requestGuest: typeof fetch = async (url, init) => new URL(url instanceof Request ? url.url : url).hostname === 'api.happier.dev'
+                    ? new Response(archive) : await web.fetch(url, init);
+                const run = () => db.automationRun.findUniqueOrThrow({ where: { id: queued.run.id },
+                    select: { state: true, errorCode: true, assignments: { select: { machineId: true } } } });
+                ssh.state.onCommand = step => step === 'authorized_keys' ? { status: 1 } : undefined;
+                const worker = startHostedPresetWorker({ redisEnabled: false, fetch: requestGuest });
+                try {
+                    if (transport !== 'SSH retirement') {
+                        await vi.waitFor(async () => {
+                            expect(await run()).toMatchObject({ state: 'failed',
+                                errorCode: transport === 'wrong SSH host' ? 'ssh_host_key_changed'
+                                    : transport === 'SSH Broker' ? 'automation_hosted_escrow_not_supported' : 'admission_unavailable' });
+                        }, { timeout: 20_000 });
+                        expect(web.creates()).toBe(transport === 'wrong SSH host' ? 1 : 0);
+                        expect(ssh.connections.filter(program => program !== 'ssh-keyscan')).toEqual([]);
+                        await vi.waitFor(() => expect(web.servers.size).toBe(0));
+                        return;
+                    }
+
+                    const computer = () => db.managedMachine.findFirstOrThrow({ where: { presetId, homeId } });
+                    await vi.waitFor(async () => {
+                        expect(await computer()).toMatchObject({ machineSetup: { state: 'failed' } });
+                        expect((await run()).assignments).toHaveLength(1);
+                    }, { timeout: 20_000 });
+                    const allocated = await computer();
+                    const [rented] = [...web.servers.values()];
+                    if (!rented || !allocated.enrolledMachineId) throw new Error('Expected the Restricted computer');
+                    expect(await db.machine.findUniqueOrThrow({ where: { id: allocated.enrolledMachineId } }))
+                        .toMatchObject({ accessClass: 'restricted' });
+                    expect(ssh.steps.filter(step => step === 'authorized_keys')).toHaveLength(1);
+                    expect(ssh.authorizedKeys(rented)).toHaveLength(1);
+                    const keys = deriveHostedServerSshKeys(process.env, allocated.id).active;
+                    // The private host key's OpenSSH container has random check bytes even for the same key.
+                    const { hostKey } = ssh.readCloudInit(rented.userData);
+                    const authorizedKey = keys.login.publicKey.split(' ').slice(0, 2).join(' ');
+                    const expectedCloudInit = buildMachineProvisionerCloudInit(authorizedKey, {
+                        publicKey: keys.host.publicKey, privateKey: hostKey.privateKey,
+                    });
+                    expect(rented.userData === expectedCloudInit).toBe(true);
+
+                    await worker.settled();
+                    ssh.state.onCommand = undefined;
+                    emitHostedPresetWake({ kind: 'machine', machineId: allocated.enrolledMachineId });
+                    await worker.settled();
+                    expect(ssh.steps.filter(step => step === 'authorized_keys')).toHaveLength(2);
+                    expect(await computer()).toMatchObject({ machineSetup: { state: 'succeeded' } });
+                    expect(ssh.authorizedKeys(rented)).toHaveLength(0);
+                    const connections = ssh.connections.length;
+                    emitHostedPresetWake({ kind: 'machine', machineId: allocated.enrolledMachineId });
+                    await worker.settled();
+                    expect(ssh.connections).toHaveLength(connections);
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                    const second = await db.automationRun.findFirstOrThrow({ where: { automationId, causeScheduledFor: new Date(scheduledAt) } });
+                    const secondStart = await start(second.id);
+                    expect(secondStart).toMatchObject({ status: 'available', grant: { armingGrantId: scope.armingGrantId } });
+                    await worker.settled();
+                    const later = await db.automationRun.findUniqueOrThrow({ where: { id: second.id }, select: {
+                        claimedByMachineId: true, assignments: { select: { machineId: true } },
+                    } });
+                    expect(later.claimedByMachineId).not.toBe(allocated.enrolledMachineId);
+                    expect(later.assignments.some(assignment => assignment.machineId === allocated.enrolledMachineId)).toBe(false);
+                } finally {
+                    await worker.stop();
+                    await ssh.close();
+                }
+                return;
+            }
 
             // A check the Home runs itself, saved as Add check saves it: off, then its trigger, then on with the arm.
             const checked = { ...scope, automationId: randomUUID(), templateVersion: 3, armingGrantId: randomUUID() };

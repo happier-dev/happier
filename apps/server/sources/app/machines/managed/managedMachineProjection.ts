@@ -1,3 +1,4 @@
+import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import * as z from 'zod/mini';
 
@@ -359,6 +360,12 @@ export function projectManagedMachineOpaque(row: ManagedMachineProjectionRow, ad
 /** Project admitted storage through the generic stored reader, never today's provider declaration. */
 export function projectManagedMachine(row: StoredManagedMachine): ManagedMachineV1 {
     return isStoredOpaquePresetMachine(row) ? projectManagedMachineOpaque(row) : projectManagedMachineFull(row);
+}
+
+/** The Home owns this setup operation. */
+export function isHostedBootstrapLoginRetirement(setup: unknown): boolean {
+    const parsed = ManagedOpaqueMachineSetupStateV1Schema.safeParse(setup);
+    return parsed.success && parsed.data.operation?.operationId === HOSTED_BOOTSTRAP_LOGIN_RETIREMENT;
 }
 
 /** The computer signed in, but its Happier never told this Home anything. */

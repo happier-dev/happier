@@ -1,4 +1,4 @@
-import { classifyManagedMachineAllocationV1, isManagedHomeOwnedControlV1, readManagedBootstrapReasonV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT, classifyManagedMachineAllocationV1, isManagedHomeOwnedControlV1, readManagedBootstrapReasonV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -123,7 +123,9 @@ export function managedCreationSetup(machine: ManagedMachineReadSnapshotV1, oper
     // The guest's existing Setup report admits the operation on the retained row before its effects.
     const retryPending = operation !== undefined && setup.state === 'pending' && !setup.operation && !activeCreation;
     const recoveryActions: readonly ('retrySetup' | 'continueWithoutSetup' | 'delete')[] = !canRecover ? []
-        : setup.state === 'failed' ? ['retrySetup', 'continueWithoutSetup', 'delete'] : retryPending ? ['retrySetup'] : [];
+        : setup.state === 'failed'
+            ? setup.operation?.operationId === HOSTED_BOOTSTRAP_LOGIN_RETIREMENT ? ['delete'] : ['retrySetup', 'continueWithoutSetup', 'delete']
+            : retryPending ? ['retrySetup'] : [];
     return { ...setup, recoveryActions };
 }
 

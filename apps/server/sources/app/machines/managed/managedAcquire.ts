@@ -414,6 +414,10 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                         || escrowCopy.setupRevision !== preset.setupRevision) {
                         throw new ManagedMachineError('automation_rearm_required');
                     }
+                    const identity = escrowCopy.content.enrollmentIdentity;
+                    if (identity?.kind === 'dedicatedDaemonUser' && identity.adminAccessAtCreation === 'ask') {
+                        throw new ManagedMachineError('admission_unavailable');
+                    }
                     const census = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
                         ownerAccountId: selected.custodianAccountId,
                     });

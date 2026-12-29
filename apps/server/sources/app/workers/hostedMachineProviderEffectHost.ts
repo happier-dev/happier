@@ -454,6 +454,20 @@ async function readGuestInstallation(nativeExecutor: HappierJsonExecutor): Promi
 /** Causes that stay the same however often the Home tries again. Everything else, such as a server still starting, is retried. */
 const TERMINAL_SERVER_SETUP_CODES = ['guest_payload_missing', 'guest_architecture_unsupported', 'dedicated_identity_unsupported', 'ssh_host_key_changed'];
 
+/** Select the same host and login pair the provider installed, including across Home key rotation. */
+export async function openHostedServerSsh(input: Omit<Parameters<typeof resolveHostedManagedSshBootstrap>[0], 'guestHostPublicKey'> & Readonly<{
+    keys: NonNullable<HostedGuest['server']>['keys'];
+    channel: ReturnType<typeof resolvePublicReleaseRingLabelForId>;
+}>) {
+    const { keys, channel, signal } = input;
+    const { carrier, trustedHostKey } = await resolveHostedManagedSshBootstrap({ ...input, guestHostPublicKey: keys.active.host.publicKey });
+    const identities = [{ trustedHostKey, ...keys.active.login }, ...keys.previous.flatMap(({ host, login }) => {
+        const earlier = readManagedSshTrustedHostKey(carrier, host.publicKey);
+        return earlier ? [{ trustedHostKey: earlier, ...login }] : [];
+    })];
+    return openHostedManagedSsh({ carrier, identities, channel, signal, homeFetchImpl: input.fetch });
+}
+
 /** Prepare a rented server the way a person's device does: its own user, Happier installed for it, and setup rights. */
 async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGuest, server: NonNullable<HostedGuest['server']>,
     resource: Extract<AcquireResultV1, { kind: 'bound' }>['resource'], execution: ManagedMachinePresetPreparationExecutionV1 | undefined) {
@@ -464,12 +478,7 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
     const enrollmentIdentity = MANAGED_SERVER_ENROLLMENT_IDENTITY_V1;
     let close: (() => Promise<void>) | undefined;
     try {
-        const { carrier, trustedHostKey } = await resolveHostedManagedSshBootstrap({ ...input, resource, credentialRef, guestHostPublicKey: keys.active.host.publicKey });
-        const identities = [{ trustedHostKey, privateKey: keys.active.login.privateKey }, ...keys.previous.flatMap(({ host, login }) => {
-            const earlier = readManagedSshTrustedHostKey(carrier, host.publicKey);
-            return earlier ? [{ trustedHostKey: earlier, privateKey: login.privateKey }] : [];
-        })];
-        const ssh = await openHostedManagedSsh({ carrier, identities, channel, signal, homeFetchImpl: input.fetch });
+        const ssh = await openHostedServerSsh({ ...input, resource, credentialRef, keys, channel });
         close = ssh.close;
         await reportManagedComputerCondition({ managedMachineId: input.managedId, cause: 'ssh_host_key_changed', phase: 'recovered' });
         if (guest.installed) {

@@ -430,6 +430,19 @@ more, delete it: your Home never starts a deleted Workflow, but the Broker can't
 
 If a saved Workflow asks to be saved again, open it and save it once more.
 
+### Schedule a Workflow on a server you rent
+
+In unreleased 0.3 development, a self-hosted Home without a private Broker can
+start a scheduled Workflow on an SSH server preset you own while all your devices
+are off. Allow your Home to start and set up that computer without you. Whoever
+runs your Home can access the computer during setup. If setup needs you to enter
+an administrator password, the Run is refused before a server is rented.
+
+The Home removes its temporary SSH login once the computer checks in. If removal
+fails, the Run can continue and Managed Machines shows that setup needs attention.
+The Home tries removal again when the computer next checks in. The preset's
+retention setting determines when the Home deletes the server.
+
 ### Run a workflow once from a session
 
 In unreleased 0.3 development, ask an Agent with Happier Workflow Actions to

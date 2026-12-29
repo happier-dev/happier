@@ -653,7 +653,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "預設不會儲存此截止時間。",
         cloudRunsSection: "當你的裝置關閉時",
         cloudRuns: "允許雲端執行",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `允許 ${home} 讀取並使用 ${account} 的金鑰來建立和啟動這些機器。否則，排程工作、訊息和檢查無法啟動它們。`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `允許 ${home} 讀取及使用 ${account} 的金鑰，在無需你操作的情況下建立、啟動及設定這些機器，並讓 ${home} 的營運者存取這些機器。否則，排程工作、訊息和檢查無法啟動它們。`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account}（用於雲端執行）`,
         cloudRunsUnavailable: "無法檢查是否允許雲端執行。",
         cloudRunsFailed: "無法允許雲端執行。",

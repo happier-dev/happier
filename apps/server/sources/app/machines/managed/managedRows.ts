@@ -4,7 +4,7 @@ import { ManagedAcquireStartV1Schema, readManagedAcquireRunStartV1, type Managed
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { isStoredOpaquePresetMachine } from './managedMachineProjection';
+import { isHostedBootstrapLoginRetirement, isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { withManagedWakeAvailabilityInTx } from './managedWakeAvailability';
 import { resolvePluginLocalizedStringV2Text } from "@happier-dev/protocol/plugins/contributions/publicTypes";
 import { readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
@@ -986,7 +986,7 @@ export function readManagedCreationSetup(row: StoredManagedMachine): Readonly<{
     const digest = readManagedAcquisitionDigest(readManagedAdmissionState(row.admittedInput));
     // A computer its Home created retains its acquisition digest in hex; signed continuations carry these bytes in base64url.
     return { requestEnvelopeDigest: digest && /^[0-9a-f]{64}$/u.test(digest) ? Buffer.from(digest, 'hex').toString('base64url') : digest, state,
-        runnable: recorded && state !== 'succeeded' && state !== 'skipped', preset };
+        runnable: recorded && state !== 'succeeded' && state !== 'skipped' && !isHostedBootstrapLoginRetirement(machine.machineSetup), preset };
 }
 
 type ManagedPublicationRoles = Awaited<ReturnType<typeof resolveEffectiveMachineAccessForMachinesInTx>>;

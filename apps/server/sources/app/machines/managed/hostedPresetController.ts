@@ -1,3 +1,4 @@
+import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -48,7 +49,7 @@ import { admitManagedAcquire } from './managedAcquire';
 import { issueHostedRestrictedEnrollmentInTx, readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
 import { issueHostedRestrictedInstallationBindingInTx, openHostedArmedWorkflowPresetCopyInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx, type PrivateProvisionStart } from '@/app/automations/automationArmingGrant';
 import { resolveMachinePresetForAcquireInTx } from './machinePresetService';
-import { isNeverReportedMachine, NEVER_REPORTED_MACHINE, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
+import { isHostedBootstrapLoginRetirement, isNeverReportedMachine, NEVER_REPORTED_MACHINE, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
 export { isNeverReportedMachine, NEVER_REPORTED_MACHINE };
 import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBrokerReceipt';
 import {
@@ -412,6 +413,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     nativeResource: Prisma.InputJsonValue;
     installationPublicKey: Uint8Array;
     metadata?: Readonly<Record<string, unknown>>;
+    retireBootstrapSsh?: true;
     /** Exact public facts returned by the Home worker over the pinned native connection. */
     hostedInstallation?: MachineInstallationPublicFactsV1;
     privateProvision?: z.infer<typeof StoredPrivateProvisionBrokerSchema>;
@@ -717,6 +719,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         await bindMachineRegistrationCredentialInTx(tx, createdMachine, credential);
         await assertMachineInstallationSignInBoundInTx(tx, createdMachine.id, signInId);
     }
+    const machineSetup = input.retireBootstrapSsh && hostedPlacement
+        ? { state: 'pending', operation: { operationId: HOSTED_BOOTSTRAP_LOGIN_RETIREMENT } } : undefined;
     const updated = await tx.managedMachine.updateMany({
         where: {
             id: row.id,
@@ -735,6 +739,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             allocation: 'bound',
             ...(resource === undefined && !privateAdmission ? { resource: input.nativeResource } : {}),
             ...(privateAdmission ? { admittedInput: privateAdmission } : {}),
+            ...(machineSetup ? { machineSetup } : {}),
             intentRevision: { increment: 1 },
         },
     });
@@ -749,6 +754,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         allocation: 'bound',
         ...(resource === undefined && !privateAdmission ? { resource: input.nativeResource as StoredManagedMachine['resource'] } : {}),
         ...(privateAdmission ? { admittedInput: privateAdmission } : {}),
+        ...(machineSetup ? { machineSetup } : {}),
         intentRevision: row.intentRevision + 1,
     };
     await invalidateManagedMachineInTx(tx, refreshed);
@@ -910,7 +916,10 @@ export async function readHostedPresetReadyPlacementInTx(tx: Tx, input: Readonly
     managedId: string;
     runId: string;
     placementMode?: HostedReadyPlacementModeV1;
-}>): Promise<HostedReadyPlacementV1 | null> {
+}>): Promise<(HostedReadyPlacementV1 & Readonly<{
+    bootstrapLoginRetirement?: Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAccountId' | 'admittedActionRequestId' |
+        'admittedInput' | 'launch' | 'presetId' | 'bootstrapCredentialRef' | 'machineSetup' | 'enrolledMachineId'>;
+}>) | null> {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
     const managed = await tx.managedMachine.findUnique({
         where: { id: input.managedId },
@@ -927,6 +936,7 @@ export async function readHostedPresetReadyPlacementInTx(tx: Tx, input: Readonly
             allocation: true,
             desired: true,
             enrolledMachineId: true,
+            machineSetup: true,
             enrolledMachine: {
                 select: {
                     id: true,
@@ -1000,7 +1010,7 @@ export async function readHostedPresetReadyPlacementInTx(tx: Tx, input: Readonly
     ) {
         return null;
     }
-    return Object.freeze(HostedReadyPlacementV1Schema.parse({
+    const ready = HostedReadyPlacementV1Schema.parse({
         homeId: managed.homeId,
         accountId: run.accountId,
         managedId: managed.id,
@@ -1011,7 +1021,16 @@ export async function readHostedPresetReadyPlacementInTx(tx: Tx, input: Readonly
         automationRunId: run.id,
         ...(placement.templateVersion === undefined ? {} : { templateVersion: placement.templateVersion }),
         placementMode: input.placementMode ?? 'hosted_offline',
-    }));
+    });
+    if (guest.accessClass === 'restricted' && isHostedBootstrapLoginRetirement(managed.machineSetup)) {
+        const bootstrapLoginRetirement = await tx.managedMachine.findUnique({
+            where: { id: managed.id },
+            select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
+                admittedInput: true, launch: true, presetId: true, bootstrapCredentialRef: true, machineSetup: true, enrolledMachineId: true },
+        });
+        if (bootstrapLoginRetirement) return Object.freeze({ ...ready, bootstrapLoginRetirement });
+    }
+    return Object.freeze(ready);
 }
 
 export type HostedReusableMachineCandidate = Readonly<{
