@@ -62,6 +62,10 @@ export function isPermissionGuardToolName(toolName: string): boolean {
   return SHARED_PERMISSION_GUARD_TOOL_NAMES.includes(normalized as typeof SHARED_PERMISSION_GUARD_TOOL_NAMES[number]);
 }
 
+export function isNativeSkillPermissionToolName(toolName: string): boolean {
+  return normalizePermissionToolName(toolName) === 'skill';
+}
+
 export function isSharedPermissionWriteLikeToolName(toolName: string): boolean {
   const normalized = normalizePermissionToolName(toolName);
   if (!normalized) return true;

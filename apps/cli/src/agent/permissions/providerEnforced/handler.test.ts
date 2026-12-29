@@ -298,19 +298,18 @@ describe('native Agent tool approval policy', () => {
     });
 
     it.each([
-      ['Plan', 'plan', undefined, 'ExitPlanMode'],
-      ['Plan beside Read only', 'read-only', 'plan', 'ExitPlanMode'],
-      ['Default', 'default', undefined, 'ExitPlanMode'],
-      ['Plan beside Full access', 'yolo', 'plan', 'ExitPlanMode'],
-      ['Read only with another tool', 'read-only', undefined, 'Edit'],
-    ] as const)('still asks the person in %s', async (_name, permissionMode, agentMode, toolName) => {
+      ['Plan', 'plan', undefined],
+      ['Plan beside Read only', 'read-only', 'plan'],
+      ['Default', 'default', undefined],
+      ['Plan beside Full access', 'yolo', 'plan'],
+    ] as const)('still asks the person in %s', async (_name, permissionMode, agentMode) => {
       const { session, handler, engine } = planSession(permissionMode, agentMode);
-      const pending = engine.canCallTool(toolName, { plan: 'My plan' }, {
-        // Claude sends this with every plan proposal.
-        toolUseId: 'asked', ...(toolName === 'ExitPlanMode' ? { requireExplicitApproval: true as const } : {}),
+      // Claude sends requireExplicitApproval with every plan proposal.
+      const pending = engine.canCallTool('ExitPlanMode', { plan: 'My plan' }, {
+        toolUseId: 'asked', requireExplicitApproval: true,
       });
       try {
-        await vi.waitFor(() => expect(session.agentState.requests.asked).toMatchObject({ tool: toolName }));
+        await vi.waitFor(() => expect(session.agentState.requests.asked).toMatchObject({ tool: 'ExitPlanMode' }));
       } finally {
         await handler.abortPendingRequestsAndFlush('test cleanup');
         await pending.catch(() => {});
@@ -608,7 +607,7 @@ describe('native Agent tool approval policy', () => {
     } finally { await handler.reset(); }
   });
 
-  it('refuses a previously granted tool when the Session rule excludes it', async () => {
+  it('refuses a previously granted write when the mode or tool list excludes it', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0], { logPrefix: '[Test]' });
     const services = createNativeAgentSessionServices({
@@ -618,7 +617,7 @@ describe('native Agent tool approval policy', () => {
     });
     const tool = {
       kind: 'approval' as const, title: 'Claude permission', allowSessionPersistence: true,
-      subject: { kind: 'tool' as const, name: 'Bash', input: { command: 'echo granted' } },
+      subject: { kind: 'tool' as const, name: 'Bash', input: { command: 'touch granted' } },
     };
     try {
       const request = services.interactions.requestApproval(tool);
@@ -628,6 +627,13 @@ describe('native Agent tool approval policy', () => {
       await expect(request).resolves.toMatchObject({ status: 'approved', persistence: 'session' });
       await expect(services.interactions.requestApproval(tool)).resolves.toMatchObject({ status: 'approved', persistence: 'session' });
 
+      handler.setPermissionMode('read-only');
+      await expect(services.interactions.requestApproval(tool)).resolves.toMatchObject({ status: 'declined' });
+      handler.setPermissionMode('plan');
+      await expect(services.interactions.requestApproval(tool)).resolves.toMatchObject({ status: 'declined' });
+      expect(session.agentState.requests).toEqual({});
+
+      handler.setPermissionMode('default');
       session.metadata = { allowedTools: ['Read'], unlistedTools: 'deny' };
       const refused = services.interactions.requestApproval(tool);
       let answered = false;
@@ -1089,7 +1095,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     }
   });
 
-  it('keeps provider-native operations named writeTextFile under provider enforcement in low-privilege modes', async () => {
+  it('refuses provider-native operations named writeTextFile in restrictive modes', async () => {
     for (const permissionMode of ['read-only', 'plan'] as const) {
       const session = new FakeSession();
       const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });
@@ -1099,7 +1105,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
         handler.handleToolCall(`provider-write-${permissionMode}`, 'writeTextFile', {
           path: 'provider-owned-path',
         }),
-      ).resolves.toEqual({ decision: 'approved' });
+      ).resolves.toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
     }
   });
 
@@ -1325,24 +1331,6 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     })).rejects.toThrow('terminal answer failed');
     expect(await settledState(pending)).toBe('pending');
     expect(session.agentState.requests['dialog-ack-failed']).toBeTruthy();
-  });
-
-  it('does not locally settle a pending provider-native request when switching to Read Only or Plan', async () => {
-    const session = new FakeSession();
-    const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });
-    const pending = handler.handleToolCall('provider-pending', 'Edit', { path: 'provider-owned-path' });
-
-    handler.setPermissionMode('read-only');
-    expect(await settledState(pending)).toBe('pending');
-    handler.setPermissionMode('plan');
-    expect(await settledState(pending)).toBe('pending');
-
-    await session.rpcHandlerManager.handlers.get('permission')?.({
-      id: 'provider-pending',
-      approved: false,
-      decision: 'denied',
-    });
-    await expect(pending).resolves.toEqual({ decision: 'denied', personRefused: true });
   });
 
   it('cancels only pending requests owned by the deactivated plugin', async () => {
@@ -1779,4 +1767,50 @@ describe('observed native occurrence question settlement', () => {
       await handler.abortPendingRequestsAndFlush('test cleanup');
     }
   });
+});
+
+it.each(['read-only', 'plan'] as const)('uses the same workspace policy in a %s Session and Run', mode => {
+  const session = new FakeSession();
+  const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[restrictive mode]' });
+  handler.setPermissionMode(mode);
+  const run = createExecutionRunPermissionHandler({ backendId: 'claude', permissionMode: mode });
+  const calls = [
+    { tool: 'Write', input: { file_path: 'sample', content: 'one' }, decision: 'denied' },
+    { tool: 'Edit', input: { file_path: 'sample', old_string: 'one', new_string: 'two' }, decision: 'denied' },
+    { tool: 'apply_patch', input: { patch: '*** Begin Patch\n*** Add File: sample\n+one\n*** End Patch' }, decision: 'denied' },
+    { tool: 'Bash', input: { command: 'touch sample' }, decision: 'denied' },
+    { tool: 'Bash', input: { command: 'repo-task inspect' }, decision: 'denied' },
+    { tool: 'Bash', input: { command: 'ls' }, decision: 'approved' },
+    { tool: 'WebFetch', input: { url: 'https://example.test' }, decision: 'approved' },
+    { tool: 'mcp__happier__action_spec_search', input: {}, decision: 'approved' },
+  ] as const;
+  const results = calls.map(({ tool, input }) => ({
+    session: handler.getImmediateDecision('tool', tool, input),
+    run: run.getImmediateDecision('tool', tool, input),
+  }));
+  expect(results.map(({ session }) => session?.decision)).toEqual(calls.map(({ decision }) => decision));
+  expect(results.map(({ run }) => run?.decision)).toEqual(calls.map(({ decision }) => decision));
+  expect(results[0]?.session).toMatchObject({ reasonCode: 'permission_exceeds_ceiling' });
+});
+
+it.each(['read-only', 'plan'] as const)('rechecks a waiting write and takes the next input after leaving %s', async mode => {
+  const session = new FakeSession();
+  const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[restrictive mode change]' });
+  const input = { command: 'touch sample' };
+  const write = handler.handleToolCall('write-before-switch', 'Bash', input);
+  const settledWrite = write.catch(() => null);
+  const question = handler.handleToolCall('question-before-switch', 'AskUserQuestion', {});
+  const settledQuestion = question.catch(() => null);
+  try {
+    await vi.waitFor(() => expect(Object.keys(session.agentState.requests)).toHaveLength(2));
+    handler.setPermissionMode(mode);
+    await vi.waitFor(() => expect(session.agentState.requests['write-before-switch']).toBeUndefined());
+    await expect(settledWrite).resolves.toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
+    expect(session.agentState.requests['question-before-switch']).toBeDefined();
+    handler.setPermissionMode('default');
+    expect(handler.getImmediateDecision('write-after-switch', 'Bash', input)).toBeNull();
+  } finally {
+    await handler.abortPendingRequestsAndFlush('test cleanup');
+    await Promise.all([settledWrite, settledQuestion]);
+  }
 });

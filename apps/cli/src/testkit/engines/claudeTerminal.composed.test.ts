@@ -801,6 +801,17 @@ it.each(['Stop hook', 'interrupt row'] as const)('settles the native follow-up a
     }
   }));
 
+it.each(['read-only', 'plan'] as const)('decides Claude terminal workspace requests in %s', mode => withTerminal(async engine => {
+  const conversation = await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await expect(engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } })).resolves.toBe('allowed');
+    await expect(engine.vendor.askForTool({ name: 'Edit', input: { file_path: 'sample', old_string: 'one', new_string: 'two' } }))
+      .resolves.toBe('refused');
+    expect(conversation.asked).toBe(0);
+  } finally { await conversation.dispose(); }
+}));
+
 describeEngine('Claude unified terminal', withTerminal, undefined, withTerminal, {
   name: 'sends, stops, continues, refuses a tool and reopens the same terminal conversation',
   async run({ vendor }, session) {

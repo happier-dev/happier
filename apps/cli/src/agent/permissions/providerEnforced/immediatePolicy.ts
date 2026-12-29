@@ -21,7 +21,12 @@ import { applySessionModePermissionCeiling } from '@happier-dev/agents/sessionMo
 import { resolveCausalPermissionMode } from '../causalPermissionMode';
 import { filterAutomaticPermissionDecision, isNativeSessionAnswerRecorded, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 import { isToolAllowedForSession } from '../permissionToolIdentifier';
-import { isPermissionGuardToolName, isSharedPermissionSafeToolName, isSharedPermissionWriteLikeToolName } from '../permissionTaxonomy';
+import {
+  isNativeSkillPermissionToolName,
+  isPermissionGuardToolName,
+  isSharedPermissionSafeToolName,
+  isSharedPermissionWriteLikeToolName,
+} from '../permissionTaxonomy';
 import { isAgentStructuredQuestionRequest, resolveAgentRequestKind } from '../requestKind';
 import { isDefaultReadOnlyToolName } from '../writeLikeToolNameHeuristics';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
@@ -63,7 +68,6 @@ type SessionToolPolicy = Readonly<{
   readCallerSession: NonNullable<Parameters<typeof resolveProviderPermissionForHappierAction>[0]['readCallerSession']>;
   readConfinement(): 'listed' | 'denied' | undefined;
   acceptsListedToolApproval: boolean;
-  isListed(): boolean;
   isAlwaysAutoApproved(): boolean;
   isTitleDenied(): boolean;
   readWorkspaceWrites(): 'allow' | 'deny' | undefined;
@@ -128,7 +132,7 @@ export function deniesHostMediatedFsWrites(mode: PermissionMode): boolean {
 
 /**
  * Whether an earlier answer for the whole Session may decide this call. Read only and Plan are the person's newer
- * choice, so there it covers only calls known to read; anything else asks until the Session leaves the mode.
+ * choice, so there it covers only calls known to read.
  */
 export function sessionGrantCountsNow(
   facts: Pick<ReturnType<typeof readToolPermissionFacts>, 'effective' | 'sessionModeKind' | 'run'>, toolName: string, toolInput: unknown,
@@ -255,9 +259,26 @@ export function resolveImmediateToolPermission(input: Readonly<{
   if (context?.origin === 'host_acp_fs_write' && toolName === 'writeTextFile') return native({ decision: 'approved' });
 
   const lower = toolName.trim().toLowerCase();
-  if (session && deniesHostMediatedFsWrites(mode) && (confinement === 'listed' || session.isListed()) && !lower.startsWith('mcp__')
-    && isWorkspaceWriteDeniedByRole({ workspaceWrites: 'deny', toolName, toolInput, cwd })) {
-    return native(deny('permission_exceeds_ceiling'));
+  const shell = lower === 'bash' || lower === 'shell' || lower === 'execute';
+  if (deniesHostMediatedFsWrites(mode)) {
+    // Loading a native skill does not write to the workspace, but its own tool permissions can matter.
+    if (!run && isNativeSkillPermissionToolName(toolName)) return null;
+    // Native plan approval and unclassified external MCP offers keep their existing interaction.
+    if (!run && (resolveAgentRequestKind(toolName) === 'user_action' || lower.startsWith('mcp__'))) {
+      return session?.isAlwaysAutoApproved() ? native({ decision: 'approved' }) : null;
+    }
+    if (isSharedPermissionSafeToolName(toolName)) {
+      return native({ decision: listed && context?.runToolPolicy ? 'approved_for_session' : 'approved' });
+    }
+    if (listed && lower.startsWith('mcp__')) return native({ decision: 'approved_for_session' });
+    const command = shell ? extractShellCommand(toolInput) : null;
+    if (command && isReadOnlyWorkspaceShellCommand(command, cwd, toolInput)) {
+      return native({ decision: 'approved' }, 'workspace_read');
+    }
+    if (!lower || isPermissionGuardToolName(lower) || isSharedPermissionWriteLikeToolName(lower)) {
+      return native(session && !run ? deny('permission_exceeds_ceiling') : { decision: 'denied' });
+    }
+    return native({ decision: 'approved' });
   }
   if (!run) {
     if ((mode === 'yolo' || mode === 'bypassPermissions') && resolveAgentRequestKind(toolName) === 'permission') {
@@ -271,14 +292,6 @@ export function resolveImmediateToolPermission(input: Readonly<{
   // With the Agent's own choices, an automatic mode decides a listed tool like an unlisted one.
   const ignoresList = automatic && Boolean(context?.nativeChoices);
   if (!ignoresList && isSharedPermissionSafeToolName(toolName)) return native({ decision: listed && context?.runToolPolicy ? 'approved_for_session' : 'approved' });
-  const shell = lower === 'bash' || lower === 'shell' || lower === 'execute';
-  if (mode === 'read-only' || mode === 'plan') {
-    if (listed && lower.startsWith('mcp__')) return native({ decision: 'approved_for_session' });
-    const command = shell ? extractShellCommand(toolInput) : null;
-    if (command && isReadOnlyWorkspaceShellCommand(command, cwd, toolInput)) return native({ decision: 'approved' }, 'execution_run');
-    return native({ decision: !lower || isPermissionGuardToolName(lower) || isSharedPermissionWriteLikeToolName(lower)
-      ? 'denied' : 'approved' });
-  }
   if (!ignoresList && listed) return native({ decision: 'approved_for_session' });
   if (automatic) {
     if (mode === 'safe-yolo' && shell) {

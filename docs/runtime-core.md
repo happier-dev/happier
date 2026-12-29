@@ -5397,7 +5397,10 @@ doesn't have is refused with that name.
 The birth seed also preapproves listed external MCP calls for admitted Channels
 inputs without producing a reusable remote grant. Later interactive approvals
 remain source-bound; causal, workspace-role and Happier Action ceilings still
-apply. A listed builtin writer does not bypass a read-only ceiling.
+apply. In Read only and Plan, the shared immediate permission policy refuses
+workspace writes before listed tools or remembered approvals can grant them. It
+uses the current Session mode for new requests and for pending requests that the
+mode change can settle.
 
 In 0.3 development source, Claude's SDK permission adapter returns a tool denial
 with a message for mode and policy refusals and for the approval card's Deny

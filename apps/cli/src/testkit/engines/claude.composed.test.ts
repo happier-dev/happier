@@ -46,6 +46,46 @@ it('resumes with Ask first and applies live Mode changes over the Claude SDK tra
 const askFirstEdit = { name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } };
 const askFirstBash = { name: 'Bash', input: { command: 'mv draft.txt revised.txt' } };
 
+it.each(['read-only', 'plan'] as const)('decides Claude SDK workspace requests in %s', mode => withClaudeEngine(async engine => {
+  const conversation = await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await expect(engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } })).resolves.toBe('allowed');
+    await expect(engine.vendor.askForTool(askFirstEdit)).resolves.toBe('refused');
+    expect(conversation.asked).toBe(0);
+  } finally { await conversation.dispose(); }
+}));
+
+it.each(['read-only', 'plan'] as const)('keeps a native project skill request pending for the person in %s',
+  mode => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const conversation = await openSession(engine, 'Load the project skill', undefined, undefined, undefined, mode);
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      // Claude Code 2.1.358 emitted this with a Skill ask rule in its settings.
+      await vendor.replay!([{
+        type: 'control_request',
+        request_id: 'skill-permission',
+        request: {
+          subtype: 'can_use_tool',
+          tool_name: 'Skill',
+          display_name: 'Skill',
+          input: { skill: 'romode-probe' },
+          decision_reason_type: 'rule',
+          decision_reason_rule_source: 'flagSettings',
+          server_policy_ask_only: false,
+          tool_use_id: 'toolu_skill',
+        },
+      }]);
+      await vi.waitFor(() => expect(conversation.pendingAsks.toolu_skill).toMatchObject({
+        tool: 'Skill',
+        arguments: { skill: 'romode-probe' },
+      }));
+      await conversation.answer('approved');
+      await vendor.replay!([]); // The vendor must receive the person's allow response.
+    } finally { await conversation.dispose(); }
+  }));
+
 it('returns to Build after the person allows a plan once', () => withClaudeEngine(async engine => {
   const { vendor } = engine;
   const conversation = await openSession(engine, 'Plan the draft revision', createTestMetadata({

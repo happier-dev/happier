@@ -1676,3 +1676,28 @@ it.each([
     await run.dispose();
   }
 }));
+
+it.each([
+  ['read-only', 'on'], ['read-only', 'off'], ['plan', 'on'], ['plan', 'off'],
+] as const)('decides Codex shell requests in %s with native sandbox %s', (mode, nativeSandbox) => withCodexEngine(async engine => {
+  const sessions = engine.runtime.sessions;
+  if (!sessions) throw new Error('Expected the Codex App Server Session runtime');
+  const session = await openSession({
+    ...engine,
+    runtime: { ...engine.runtime, sessions: { ...sessions, open(request, context) {
+      if (!request.configuration) throw new Error('Expected the host Session configuration');
+      return sessions.open({ ...request, configuration: { ...request.configuration, nativeSandbox } }, context);
+    } } },
+  }, 'Inspect the workspace', undefined, undefined, undefined, mode);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const [thread] = engine.vendor.permissionRequests('thread/start');
+    const sandbox = nativeSandbox === 'off' ? 'danger-full-access' : mode === 'read-only' ? ':read-only' : 'workspace-write';
+    expect(thread?.permissions ?? thread?.sandbox).toBe(sandbox);
+    const read = engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } });
+    await expect(read).resolves.toBe('allowed');
+    const write = engine.vendor.askForTool({ name: 'Bash', input: { command: 'touch sample' } });
+    await expect(write).resolves.toBe('refused');
+    expect(session.asked).toBe(0);
+  } finally { await session.dispose(); }
+}));

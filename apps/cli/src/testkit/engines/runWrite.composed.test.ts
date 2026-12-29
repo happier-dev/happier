@@ -95,6 +95,25 @@ it.each(scopes.flatMap(scope => modes.flatMap(mode =>
   })),
 );
 
+it.each(['read-only', 'plan'] as const)('decides native ACP workspace requests in a %s Session', mode => withGrokEngine(async engine => {
+  const session = await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const request = engine.vendor.requestAcpExtension!;
+    await expect(request('session/request_permission', {
+      toolCall: { toolCallId: 'inspect', kind: 'execute', title: 'Run ls', rawInput: { command: 'ls' } },
+      options,
+    })).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow' } });
+    await expect(request('session/request_permission', {
+      toolCall: { toolCallId: 'edit-note', kind: 'edit', title: 'Edit notes.txt', rawInput: { path: 'notes.txt' } },
+      options,
+    })).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'deny' } });
+    expect(session.asked).toBe(0);
+    expect(Object.values(session.readAppTranscriptSources().agentState.completedRequests ?? {}))
+      .toContainEqual(expect.objectContaining({ reason: 'permission_exceeds_ceiling' }));
+  } finally { await session.dispose(); }
+}));
+
 it.each(['attached Run', 'detached kept Run', 'one-time Run'] as const)(
   'reports the Pi write refusal when a read-only %s ends without an answer', { timeout: 25_000 },
   scope => withPiEngine(async engine => {
@@ -119,14 +138,15 @@ it.each(['attached Run', 'detached kept Run', 'one-time Run'] as const)(
   }),
 );
 
-it('shows the declined Pi tool in a completed Session turn and fails a fresh empty turn', { timeout: 25_000 },
-  () => withPiEngine(async engine => {
-    const session = await open(engine, 'Session', 'read_only');
+it.each(['read-only', 'plan'] as const)('shows the declined Pi tool in a completed %s Session turn and fails a fresh empty turn', { timeout: 25_000 },
+  mode => withPiEngine(async engine => {
+    const session = await openSession(engine, 'Write a short note', undefined, undefined, undefined, mode);
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       const path = join(engine.cwd, 'notes.txt');
       await expect(engine.vendor.askForTool({ name: 'write_file', input: { path, content: 'Workspace note.' } }))
         .resolves.toBe('refused');
+      expect(session.asked).toBe(0);
       await engine.vendor.finishTurn();
       expect(await session.outcome()).toEqual({ status: 'completed', reason: '' });
 

@@ -245,7 +245,6 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
         readCallerSession: () => ({ sessionId: session.sessionId, serverId: session.getServerBinding().serverId }),
         readConfinement: () => this.readSessionToolConfinement(toolName, input),
         acceptsListedToolApproval,
-        isListed: () => this.isAllowedBySessionToolPolicy(toolName, input),
         isAlwaysAutoApproved: () => this.isAlwaysAutoApprove(toolName),
         readWorkspaceWrites: () => this.readWorkspaceWrites(),
         isTitleDenied: () => shouldDenyAgentSessionTitleToolCall({

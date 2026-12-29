@@ -25,6 +25,22 @@ const withOpenCodeV2Engine: typeof withOpenCodeEngine = run => withOpenCodeEngin
 describeEngine('OpenCode', withOpenCodeEngine, undefined, withOpenCodeEngine, { name: 'V2', withEngine: withOpenCodeV2Engine });
 describeEngineEffort('OpenCode V2', withOpenCodeV2Engine, 'default');
 
+it.each([
+  { version: 'v1', withEngine: withOpenCodeEngine, mode: 'read-only' },
+  { version: 'v1', withEngine: withOpenCodeEngine, mode: 'plan' },
+  { version: 'v2', withEngine: withOpenCodeV2Engine, mode: 'read-only' },
+  { version: 'v2', withEngine: withOpenCodeV2Engine, mode: 'plan' },
+] as const)('decides OpenCode $version workspace requests in $mode', ({ withEngine, mode }) => withEngine(async engine => {
+  const session = await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await expect(engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } })).resolves.toBe('allowed');
+    await expect(engine.vendor.askForTool({ name: 'Write', input: { filePath: 'sample', content: 'one' } }))
+      .resolves.toBe('refused');
+    expect(session.asked).toBe(0);
+  } finally { await session.dispose(); }
+}));
+
 describe.each([
   { executable: 'opencode', shape: 'release' },
   { executable: 'opencode2', shape: 'release' },
