@@ -1,6 +1,6 @@
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -176,7 +176,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       ...(chosenSkills.length > 0 ? { startSkills: { chosen: chosenSkills,
         contents: new Map(skills?.kind === 'startSkills' ? skills.skills.map(skill => [skill.skillId, skill]) : []) } } : {}) });
   };
-  const readMissing = (missing: readonly (typeof credentials)[number][]): MissingSessionGrants | null => {
+  const readMissing = (missing: readonly MachineSessionSecretGrantSubjectV1['credential'][]): MissingSessionGrants | null => {
     // The person's device can bring their Project again, so the caller learns when it is all that is missing.
     if (missing.every(({ kind }) => kind === 'startProject')) return { projectMissing: true };
     if (missing.some(({ kind }) => kind === 'teamCredential')) return { teamCredentialMissing: true };

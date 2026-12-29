@@ -1,3 +1,4 @@
+import { createElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginUiJsonValueV1Schema, PluginUiUpdateEntityDragDropResultV1Schema, type PluginUiJsonValueV1, type PluginUiEntityDragDropStateV1 } from '@happier-dev/protocol/plugins/ui';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
@@ -41,6 +42,13 @@ describe('hosted entity coordinates and mount retirement', () => {
         expect(PluginUiJsonValueV1Schema.safeParse(destinations).success).toBe(true);
         expect(PluginUiUpdateEntityDragDropResultV1Schema.parse(destinations).description).toEqual({ title: 'Issue', subtitle: 'Board' });
         expect(runtime.describeSource(binding.runtimeMountId('source'))?.renderMark).toBe(renderMark);
+        // An App place carries its own mark, which a hosted page can't receive.
+        const composer = runtime.registerTarget({ id: 'composer', scope, acceptedKinds: descriptor.acceptedKinds, getBounds: () => null,
+            listDestinations: () => [{ destination: null, label: 'Mention in composer', place: 'Checkout figures', icon: createElement('mark') }],
+            resolve: target.resolve, execute: async () => ({ status: 'applied' }) });
+        const withComposer = PluginUiUpdateEntityDragDropResultV1Schema.parse(await readDestinations()).destinations;
+        expect(withComposer?.find(place => place.targetId === 'composer')).toMatchObject({ label: 'Mention in composer', group: 'Checkout figures' });
+        composer();
         description = { title: 'Issue', renderMark };
         expect(PluginUiUpdateEntityDragDropResultV1Schema.parse(await readDestinations()).description).toEqual({ title: 'Issue' });
         description = null;
