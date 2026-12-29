@@ -162,6 +162,28 @@ export function readBrowserElementRole(element: BrowserLocatorElement): string {
   return implicit[tag] || tag;
 }
 
+/** Determine a native field's accepted value without touching the live control. Serialized by both page runtimes. */
+export function prepareBrowserFieldValue(
+  field: Readonly<{ cloneNode(deep: boolean): unknown }>, value: string, valuePrototype: object,
+): Readonly<{ value: string; set: (this: unknown, value: string) => void }> | null {
+  const set = Object.getOwnPropertyDescriptor(valuePrototype, 'value')?.set;
+  if (!set) return null;
+  const copy = field.cloneNode(false) as Readonly<{ value: string }>;
+  try {
+    set.call(copy, value);
+    const expected = copy.value;
+    if (expected === '' && value !== '') {
+      if (value.trim() !== '') return null;
+      // Some text controls trim whitespace. A field that also rejects ordinary text did not accept the input.
+      set.call(copy, 'x');
+      if (copy.value === '') return null;
+    }
+    return { value: expected, set };
+  } catch {
+    return null;
+  }
+}
+
 /** Resolve an edit at the point of effect. Serialized by both page runtimes. */
 export function resolveBrowserPointerTarget<E extends Readonly<{
   getClientRects(): ArrayLike<Readonly<{ width: number; height: number }>>;

@@ -3,7 +3,7 @@ import { INJECTED_REACT_CONTEXT_RUNTIME } from './react.js';
 import { INJECTED_AUTOMATION_DIALOG_RUNTIME } from './dialogs.js';
 import { isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
-import { normalizeBrowserAutomationLocator, parseLocator, readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
+import { normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserElementContext, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
@@ -314,6 +314,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   }
 
   var parseLocator = ${parseLocator.toString()};
+  var prepareBrowserFieldValue = ${prepareBrowserFieldValue.toString()};
   var normalizeBrowserAutomationLocator = ${normalizeBrowserAutomationLocator.toString()};
   var readBrowserElementContext = ${readBrowserElementContext.toString()};
   var readBrowserElementName = ${readBrowserElementName.toString()};
@@ -367,16 +368,16 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function setAutomationValue(node, value, append, locateReplacement) {
+  function setAutomationValue(node, value, append, prepared, locateReplacement) {
     var readValue = function (element) {
       return String(('value' in element ? element.value : element.textContent) || '');
     };
-    var nextText = (append ? readValue(node) : '') + value;
+    var nextText = prepared ? prepared.value : (append ? readValue(node) : '') + value;
     try {
       if ('value' in node) node.value = nextText;
       else node.textContent = nextText;
       // The DOM may normalize the value. Verify what it accepted after the page handles the events.
-      var expected = readValue(node);
+      var expected = prepared ? prepared.value : readValue(node);
       var notified = dispatchAutomationEvent(node, 'input');
       notified = dispatchAutomationEvent(node, 'change') && notified;
       if (!notified) return 'runtime_unavailable';
@@ -436,8 +437,17 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
         return;
       }
+      var prepared = null;
+      if (directEdit && (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement)) {
+        var prototype = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        prepared = prepareBrowserFieldValue(node, text, prototype);
+        if (!prepared) {
+          postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
+          return;
+        }
+      }
       if (typeof node.focus === 'function') node.focus();
-      var errorCode = setAutomationValue(node, text, append, function () {
+      var errorCode = setAutomationValue(node, text, append, prepared, function () {
         return automationEditTarget(payload, directEdit).element;
       });
       if (errorCode) {

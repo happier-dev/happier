@@ -326,6 +326,22 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     expect(await run('setValue', unreadable.selector, '6')).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
                     expect(await observations()).toEqual(['1', '4', 'fixture-focus', []]);
 
+
+                    await evaluatePage(`replacement.querySelector('input').type = 'number'`);
+                    for (const invalid of ['bad number', '  ']) {
+                        await resetFocus();
+                        expect.soft(await run('setValue', '[data-fixture="staging"] input', invalid))
+                            .toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+                        expect.soft(await observations()).toEqual(['1', '4', 'fixture-focus', []]);
+                    }
+                    expect(await run('setValue', '[data-fixture="staging"] input', '5')).toMatchObject({ ok: true });
+                    expect(await observations()).toEqual(['1', '5', installed ? 'staging' : 'fixture-focus',
+                        [...(installed ? [['focusin', 'staging']] : []), ['input', 'staging'], ['change', 'staging']]]);
+                    await resetFocus();
+                    expect(await run('setValue', '[data-fixture="staging"] input', '')).toMatchObject({ ok: true });
+                    expect(await observations()).toEqual(['1', '', installed ? 'staging' : 'fixture-focus',
+                        [...(installed ? [['focusin', 'staging']] : []), ['input', 'staging'], ['change', 'staging']]]);
+
                     await evaluatePage(`document.body.insertAdjacentHTML('beforeend', \`
                         <ul>
                             <li><h3>List Production</h3><input value="1"></li>

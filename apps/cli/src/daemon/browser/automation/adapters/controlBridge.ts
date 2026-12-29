@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserActiveTargetV1Schema, normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
 import { browserViewContextId, browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { normalizeBrowserAutomationLocator, parseLocator, resolveBrowserPointerTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, resolveBrowserPointerTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { readBrowserCheckUrl, synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 import type { BrowserAutomationSecretFillRequestV1, BrowserAutomationActionRequestV1, BrowserAutomationJavaScriptDialogSummaryV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
@@ -180,19 +180,11 @@ const setValueBody = `
     const isField = el => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
     if (!isField(el) || el.readOnly || el.matches(':disabled')) return 'field_value_rejected';
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-    const copy = el.cloneNode(false);
-    try { setter.call(copy, value); } catch { return 'field_value_rejected'; }
-    const expected = copy.value;
-    if (expected === '' && value !== '') {
-      if (value.trim() !== '') return 'field_value_rejected';
-      // Whitespace can normalize to empty in text fields. A control that also
-      // discards ordinary text is rejecting the input, not trimming it.
-      setter.call(copy, 'x');
-      if (copy.value === '') return 'field_value_rejected';
-    }
+    const prepared = (${prepareBrowserFieldValue.toString()})(el, value, proto);
+    if (!prepared) return 'field_value_rejected';
+    const expected = prepared.value;
     if (el.value === expected) return true;
-    setter.call(el, expected);
+    prepared.set.call(el, expected);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
     const current = el.isConnected ? el : locate().element;
