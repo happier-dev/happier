@@ -55,13 +55,13 @@ const refusedOperation = (errorCode: string): QualifiedActionOperation => ({
     } as unknown as ActionOperationSnapshotV1,
 } as QualifiedActionOperation);
 
-const passwordQuestion = (): QualifiedActionOperation => ({
+const passwordQuestion = (adminUsername: string): QualifiedActionOperation => ({
     serverId: 'specimen',
     snapshot: {
         version: 1, operationId: 'machine-repair-specimen', revision: 1, actionId: 'machines.setup.apply', state: 'running',
         scope: { accountId: 'specimen', machineId: 'specimen' }, title: 'Setup', createdAt: Date.now(), startedAt: Date.now(), cancellation: 'supported',
         domainRef: { kind: 'machineSetup', serverId: 'specimen', machineId: 'specimen', preset: null, steps: [],
-            setupTask: { id: 'specimen-task', taskKind: 'machine.setup.apply.v1', prompt: { kind: 'sudo.password', adminUsername: 'deploy' } } },
+            setupTask: { id: 'specimen-task', taskKind: 'machine.setup.apply.v1', prompt: { kind: 'sudo.password', adminUsername } } },
     } as unknown as ActionOperationSnapshotV1,
 } as QualifiedActionOperation);
 
@@ -73,15 +73,19 @@ const SHEETS: Readonly<Record<string, SheetState>> = {
     setup: { mode: 'install', phase: form(null) },
     again: { mode: 'install', phase: form(null), replacesAccess: true },
     running: { mode: 'install', phase: running(() => null) },
-    password: { mode: 'install', phase: running(passwordQuestion) },
+    password: { mode: 'install', phase: running(() => passwordQuestion('deploy')) },
     refused: { mode: 'install', phase: form('unsupported_sshd_configuration') },
     'admin-off': { mode: 'install', phase: form('mode_none') },
     'turn-off': { mode: 'remove', phase: form(null) },
     'turn-off-offline': { mode: 'remove', phase: form(null), online: false },
     leftover: { mode: 'remove', phase: () => ({ kind: 'leftover', refusal: null }), online: false },
 };
-const INBOX_REFUSED = 'inbox-refused';
-export const MACHINE_REPAIR_SPECIMEN_SHEETS = [...Object.keys(SHEETS), INBOX_REFUSED];
+/** The same setup opened from the Inbox; its password question is long enough to wrap, as it is with a computer's name. */
+const INBOX: Readonly<Record<string, () => QualifiedActionOperation>> = {
+    'inbox-refused': () => refusedOperation('unsupported_sshd_configuration'),
+    'inbox-password': () => passwordQuestion('administrator on hetzner-vps'),
+};
+export const MACHINE_REPAIR_SPECIMEN_SHEETS = [...Object.keys(SHEETS), ...Object.keys(INBOX)];
 
 function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ sheet: string }>) {
     const { mode, phase, online = true, replacesAccess = false } = SHEETS[props.sheet]!;
@@ -100,7 +104,8 @@ export function MachineRepairSpecimen(props: Readonly<{ sheet: string | null }>)
     const { sheet } = props;
     React.useEffect(() => {
         if (sheet === null) return;
-        if (sheet === INBOX_REFUSED) return openActionOperationDetail(refusedOperation('unsupported_sshd_configuration'));
+        const inboxOperation = INBOX[sheet];
+        if (inboxOperation) return openActionOperationDetail(inboxOperation());
         const id = Modal.show({ component: SpecimenSheet, props: { sheet }, webPlacement: 'top', closeOnBackdrop: false });
         return () => Modal.hide(id);
     }, [sheet]);

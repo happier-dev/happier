@@ -3,7 +3,7 @@ import * as React from 'react';
 
 import { MACHINE_REPAIR_SPECIMEN_SHEETS, MachineRepairSpecimen } from '@/components/dev/machines/MachineRepairSpecimen';
 
-/** Dev-only: repair over SSH on the Machine page. `?sheet=setup|again|running|password|refused|admin-off|turn-off|turn-off-offline|leftover|inbox-refused`. */
+/** Dev-only: repair over SSH on the Machine page. `?sheet=setup|again|running|password|refused|admin-off|turn-off|turn-off-offline|leftover|inbox-refused|inbox-password`. */
 export default function MachineRepairDevScreen() {
     const params = useLocalSearchParams<{ sheet?: string }>();
     return <MachineRepairSpecimen sheet={MACHINE_REPAIR_SPECIMEN_SHEETS.find(sheet => sheet === params.sheet) ?? null} />;
