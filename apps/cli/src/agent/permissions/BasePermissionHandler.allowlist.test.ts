@@ -4762,6 +4762,8 @@ describe('BasePermissionHandler allowlist', () => {
       ok: false,
       errorCode: 'permission_request_not_found',
       requestId: 'present-completed-retry',
+      errorMessage: 'Already answered: approved',
+      details: { decision: 'approved' },
     });
     await expect(retryRpc!({
       id: 'present-completed-retry',
@@ -4771,6 +4773,8 @@ describe('BasePermissionHandler allowlist', () => {
       ok: false,
       errorCode: 'permission_request_not_found',
       requestId: 'present-completed-retry',
+      errorMessage: 'Already answered: approved',
+      details: { decision: 'approved' },
     });
 
     expect(session.agentState.completedRequests['present-completed-retry']).toEqual(expect.objectContaining({
