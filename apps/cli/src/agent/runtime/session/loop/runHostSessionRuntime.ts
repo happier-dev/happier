@@ -5140,7 +5140,8 @@ async function runHostedSessionRuntime(
       runtimeState,
       registerProviderAcceptedEffect,
       prepareAcceptedTitleInput: (input) => {
-        const credentials = sessionOpenContext.credentials;
+        // A Full share can bring a scoped sign-in while the requester's encrypted Settings stay withheld.
+        const credentials = protectedRequesterLaunch?.projection.settingsWithheld ? null : sessionOpenContext.credentials;
         const behavior = resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.();
         if (!behavior || (credentials && !isSessionOpenAccountCurrent())) return;
         const target = session;
@@ -5149,7 +5150,7 @@ async function runHostedSessionRuntime(
         // Another person's Session is created before its process starts, so here it is never new; a title it has stays.
         if (firstPromptOnly && ((credentials && !sessionIsNew) || target.sessionId !== initialSessionId || firstBackgroundTitleInputAccepted)) return;
         if (!credentials) {
-          // Another person's Session: no Account to ask a model with, so its first message names it.
+          // The Session key is enough to store the first message as its title.
           if (!firstPromptOnly) return;
           return () => {
             if (firstBackgroundTitleInputAccepted || session !== target) return;
