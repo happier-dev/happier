@@ -5,10 +5,11 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { Switch } from '@/components/ui/forms/Switch';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { t } from '@/text';
-import { useSettingMutable } from '@/sync/domains/state/storage';
+import { useSetting, useSettingMutable } from '@/sync/domains/state/storage';
 import { normalizeTranscriptMotionPreset } from '@/components/sessions/transcript/motion/TranscriptMotionContext';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
+import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { TRANSCRIPT_ADVANCED_SETTINGS } from '@/components/settings/session/transcriptAdvancedSettings';
 
@@ -23,20 +24,19 @@ function formatInteger(value: unknown): string {
 function IntegerSettingRow(props: Readonly<{
     setting: SettingRef;
     value: unknown;
-    onCommit: (next: number) => void;
     disabled?: boolean;
     testID?: string;
     showDivider?: boolean;
 }>) {
+    const { setting } = props;
     const saved = formatInteger(props.value);
-    const { onCommit } = props;
+    const { setSetting } = useSettingActionFeedback();
     const commit = React.useCallback((draft: string) => {
         const value = Number(draft);
         if (!Number.isFinite(value)) return saved;
         const next = Math.max(0, Math.trunc(value));
-        if (String(next) !== saved) onCommit(next);
-        return String(next);
-    }, [onCommit, saved]);
+        return String(next) === saved ? saved : setSetting(setting, next);
+    }, [saved, setSetting, setting]);
     return (
         <SettingAnchor setting={props.setting} showDivider={props.showDivider}>
             <FieldValueItem
@@ -56,23 +56,23 @@ export const TranscriptRenderingAdvancedSettingsView = React.memo(function Trans
     const settings = TRANSCRIPT_ADVANCED_SETTINGS.settings;
 
     const [transcriptStreamingCoalesceEnabled, setTranscriptStreamingCoalesceEnabled] = useSettingMutable('transcriptStreamingCoalesceEnabled');
-    const [transcriptStreamingCoalesceWindowMs, setTranscriptStreamingCoalesceWindowMs] = useSettingMutable('transcriptStreamingCoalesceWindowMs');
-    const [transcriptStreamingCoalesceMaxBatchSize, setTranscriptStreamingCoalesceMaxBatchSize] = useSettingMutable('transcriptStreamingCoalesceMaxBatchSize');
+    const transcriptStreamingCoalesceWindowMs = useSetting('transcriptStreamingCoalesceWindowMs');
+    const transcriptStreamingCoalesceMaxBatchSize = useSetting('transcriptStreamingCoalesceMaxBatchSize');
     const [transcriptStreamingPartialOutputEnabled, setTranscriptStreamingPartialOutputEnabled] = useSettingMutable('transcriptStreamingPartialOutputEnabled');
-    const [transcriptThinkingPulseStaleMs, setTranscriptThinkingPulseStaleMs] = useSettingMutable('transcriptThinkingPulseStaleMs');
+    const transcriptThinkingPulseStaleMs = useSetting('transcriptThinkingPulseStaleMs');
 
     const [transcriptMotionPreset] = useSettingMutable('transcriptMotionPreset');
     const normalizedMotionPreset = normalizeTranscriptMotionPreset(transcriptMotionPreset);
 
-    const [transcriptMotionFreshnessMs, setTranscriptMotionFreshnessMs] = useSettingMutable('transcriptMotionFreshnessMs');
+    const transcriptMotionFreshnessMs = useSetting('transcriptMotionFreshnessMs');
     const [transcriptAnimateNewItemsEnabled, setTranscriptAnimateNewItemsEnabled] = useSettingMutable('transcriptAnimateNewItemsEnabled');
     const [transcriptAnimateToolExpandCollapseEnabled, setTranscriptAnimateToolExpandCollapseEnabled] = useSettingMutable('transcriptAnimateToolExpandCollapseEnabled');
     const [transcriptAnimateToolExpandCollapseFreshOnly, setTranscriptAnimateToolExpandCollapseFreshOnly] = useSettingMutable('transcriptAnimateToolExpandCollapseFreshOnly');
     const [transcriptAnimateThinkingEnabled, setTranscriptAnimateThinkingEnabled] = useSettingMutable('transcriptAnimateThinkingEnabled');
 
-    const [transcriptScrollPinOffsetThresholdPx, setTranscriptScrollPinOffsetThresholdPx] = useSettingMutable('transcriptScrollPinOffsetThresholdPx');
+    const transcriptScrollPinOffsetThresholdPx = useSetting('transcriptScrollPinOffsetThresholdPx');
     const [transcriptScrollAutoFollowWhenPinned, setTranscriptScrollAutoFollowWhenPinned] = useSettingMutable('transcriptScrollAutoFollowWhenPinned');
-    const [transcriptScrollJumpToBottomMinNewCount, setTranscriptScrollJumpToBottomMinNewCount] = useSettingMutable('transcriptScrollJumpToBottomMinNewCount');
+    const transcriptScrollJumpToBottomMinNewCount = useSetting('transcriptScrollJumpToBottomMinNewCount');
     const [transcriptScrollJumpToBottomAnimateScroll, setTranscriptScrollJumpToBottomAnimateScroll] = useSettingMutable('transcriptScrollJumpToBottomAnimateScroll');
 
     // Motion timing only matters while transcript animations are on.
@@ -100,13 +100,11 @@ export const TranscriptRenderingAdvancedSettingsView = React.memo(function Trans
                     setting={settings.coalesceWindow}
                     testID="settings-transcript-advanced-coalesce-window"
                     value={transcriptStreamingCoalesceWindowMs}
-                    onCommit={(next) => setTranscriptStreamingCoalesceWindowMs(next as any)}
                 />
                 <IntegerSettingRow
                     setting={settings.coalesceMaxBatch}
                     testID="settings-transcript-advanced-coalesce-max-batch"
                     value={transcriptStreamingCoalesceMaxBatchSize}
-                    onCommit={(next) => setTranscriptStreamingCoalesceMaxBatchSize(next as any)}
                 />
                 <SettingRow
                     setting={settings.streamingPartialOutput}
@@ -123,7 +121,6 @@ export const TranscriptRenderingAdvancedSettingsView = React.memo(function Trans
                     setting={settings.thinkingPulseStale}
                     testID="settings-transcript-advanced-thinking-stale"
                     value={transcriptThinkingPulseStaleMs}
-                    onCommit={(next) => setTranscriptThinkingPulseStaleMs(next as any)}
                 />
             </ItemGroup>
 
@@ -138,7 +135,6 @@ export const TranscriptRenderingAdvancedSettingsView = React.memo(function Trans
                     testID="settings-transcript-advanced-freshness"
                     value={transcriptMotionFreshnessMs}
                     disabled={!canAdjustMotion}
-                    onCommit={(next) => setTranscriptMotionFreshnessMs(next as any)}
                 />
                 <SettingRow
                     setting={settings.animateNewItems}
@@ -215,7 +211,6 @@ export const TranscriptRenderingAdvancedSettingsView = React.memo(function Trans
                     setting={settings.pinOffset}
                     testID="settings-transcript-advanced-pin-offset"
                     value={transcriptScrollPinOffsetThresholdPx}
-                    onCommit={(next) => setTranscriptScrollPinOffsetThresholdPx(next as any)}
                 />
                 <SettingRow
                     setting={settings.autoFollow}
@@ -232,7 +227,6 @@ export const TranscriptRenderingAdvancedSettingsView = React.memo(function Trans
                     setting={settings.jumpMinNewCount}
                     testID="settings-transcript-advanced-jump-min-count"
                     value={transcriptScrollJumpToBottomMinNewCount}
-                    onCommit={(next) => setTranscriptScrollJumpToBottomMinNewCount(next as any)}
                 />
                 <SettingRow
                     setting={settings.jumpAnimateScroll}
