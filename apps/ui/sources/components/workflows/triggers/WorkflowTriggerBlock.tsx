@@ -218,6 +218,7 @@ export function WorkflowTriggerBlock(
     eventEdit?: Readonly<{ automationId: string; triggerId: string }>;
     eventSourceIssue?: string;
     retainedEvent?: React.ComponentProps<typeof TriggerPluginEventRows>['retainedEvent'];
+    readPreviewDefinition?: React.ComponentProps<typeof TriggerPluginEventRows>['readPreviewDefinition'];
     initialEventSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventSeed'];
     selectedStartLabel?: string;
     initialEventEditSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventEditSeed'];
@@ -300,6 +301,7 @@ export function WorkflowTriggerBlock(
       accountLifetime={props.accountLifetime}
       eventEdit={props.eventEdit}
       retainedEvent={props.retainedEvent}
+      readPreviewDefinition={props.readPreviewDefinition}
       initialEventSeed={props.initialEventSeed}
       initialEventEditSeed={props.initialEventEditSeed}
       onEditSeedApplied={props.onEditSeedApplied}

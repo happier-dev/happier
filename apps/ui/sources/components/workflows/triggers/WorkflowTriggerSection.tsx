@@ -314,6 +314,7 @@ function useSavedFolderEditSeeds(set: WorkflowTriggerSetV1 | null, accountLifeti
  */
 export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): React.ReactElement {
     const router = useRouter();
+    const readPreviewDefinition = useEventCallback(() => props.definitionSource?.get() ?? props.definition);
     const rows = React.useMemo(() => projectWorkflowTriggerRows(props.set, props.draft), [props.draft, props.set]);
     const folderSeeds = useSavedFolderEditSeeds(props.set, props.accountLifetime);
     const folderSeedForRow = (row: WorkflowTriggerRowModel) => {
@@ -651,6 +652,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     workspaceRefId={runsOn?.workspaceRefId}
                     accountLifetime={props.accountLifetime}
                     retainedEvent={props.retainedEvent}
+                    readPreviewDefinition={readPreviewDefinition}
                     eventSourceIssue={eventSourceIssues[index]}
                     sessionId={lifetimeSessionId}
                     sessionContext={sessionContext}

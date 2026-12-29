@@ -4,6 +4,8 @@ import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MACHINE_RESTRICTED_TRIGGER_REASON_V1, type AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import type { AutomationEventAdmitUnresolvedStatusV1 } from '@happier-dev/protocol/automations/automationEventAdmitStatusV1';
+import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -23,6 +25,7 @@ import { isSpentOnceSchedule, presentSpentOnceSchedule, type OnceScheduleSource 
 import { useReportTriggerHistoryRuns } from './SessionTriggerHistoryScope';
 import { AutomationHistoryGapRecoveryAction } from '@/components/automations/screens/AutomationHistoryGapRecoveryAction';
 import { useAutomation, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { sync } from '@/sync/sync';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -36,10 +39,14 @@ import { useMcpServerCatalogForServer, useOtherMcpHomeId } from '@/components/se
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { createWorkflowFailedStepEditRoute, createWorkflowRunAgainRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
-import { describeKnownWorkflowRunFailure, formatWorkflowRunMissedCause } from '../presentation/workflowProblemPresentation';
-import { WorkflowSkippedReasonV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { describeKnownWorkflowRunFailure, formatWorkflowRunMissedCause, resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { WorkflowSkippedReasonV1Schema, type WorkflowInvocationDetailV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
-import { useWorkflowInlineRunControls } from '../run/useWorkflowInlineRunControls';
+import { useWorkflowInlineRunControls, useWorkflowInlineRunInvocations } from '../run/useWorkflowInlineRunControls';
+import { describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
+import { useOpenedWorkflowRunDetail } from '../run/useOpenedWorkflowRunDetail';
+import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { formatWorkflowInputValue } from '@/sync/domains/workflows/workflowInputText';
 import { TriggerEventDiagnostic } from './TriggerEventDiagnostic';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
@@ -319,6 +326,12 @@ const dispositionStyles = StyleSheet.create((theme) => ({
         minWidth: 0,
         gap: theme.space.s2,
     },
+    invocationOutcomes: {
+        gap: theme.space.s10,
+    },
+    invocationOutcome: {
+        gap: theme.space.s2,
+    },
     subjectText: {
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
@@ -501,6 +514,70 @@ function DispositionFailedRecovery(props: Readonly<{
 
 function noRunStarted(): void {}
 
+function DispositionInvocationOutcome({ invocation, definition }: Readonly<{
+    invocation: WorkflowInvocationDetailV1;
+    definition: WorkflowDefinitionV1;
+}>) {
+    const { index, progress } = invocation;
+    const { blockId } = progress.invocationPath;
+    const block = progress.blockKind === 'root' ? null : findWorkflowBlock(definition, blockId);
+    const label = progress.blockKind === 'root' ? t('structuredResult.result')
+        : block === null ? blockId : workflowBlockReferenceLabel(block);
+    const lifecycle = describeWorkflowInvocationLifecycle(index.lifecycle, { blockKind: progress.blockKind });
+    const branch = progress.container?.kind === 'if' ? progress.container.selected : null;
+    const note = progress.reason
+        ? describeKnownWorkflowRunFailure(progress.reason.code, progress.reason.message)?.message ?? progress.reason.message : null;
+    return <View style={dispositionStyles.invocationOutcome}>
+        <Text style={dispositionStyles.subjectText}>
+            {label}
+        </Text>
+        <Text style={dispositionStyles.detailText}>
+            {[lifecycle.label, branch === null ? null : t(`workflows.sentence.${branch}`)].filter(Boolean).join(' · ')}
+        </Text>
+        {note ? <Text style={dispositionStyles.detailText}>{note}</Text> : null}
+        {progress.result !== undefined ? <Text style={dispositionStyles.detailText}>
+            {formatWorkflowInputValue(progress.result)}
+        </Text> : null}
+    </View>;
+}
+
+function DispositionRunInvocations({ runId, accountLifetime, testID }: Readonly<{
+    runId: string;
+    accountLifetime: ServerAccountScopeLifetime;
+    testID: string;
+}>) {
+    const tracker = useOptionalPluginUiScrollActivityTracker();
+    const node = React.useRef<View>(null);
+    const { near, measure } = useMeasuredNearViewport(tracker, node, true, runId);
+    const [attempt, setAttempt] = React.useState(0);
+    const [detailError, setDetailError] = React.useState<WorkflowProblemPresentation | null>(null);
+    const reportFailure = React.useCallback((error: unknown) => {
+        setDetailError(resolveWorkflowProblemPresentation(error, 'run'));
+    }, []);
+    const detail = useOpenedWorkflowRunDetail(runId, accountLifetime, { attempt, reportFailure, enabled: near });
+    const read = useWorkflowInlineRunInvocations({ runIds: [runId], accountLifetime, enabled: near });
+    const definition = detail?.definition;
+    const invocations = read.byRunId.get(runId);
+    const error = definition === undefined ? detailError : read.errors[runId];
+    const retry = () => {
+        if (definition !== undefined) {
+            read.retry(runId);
+            return;
+        }
+        setDetailError(null);
+        setAttempt(value => value + 1);
+    };
+    return <View ref={node} collapsable={false} onLayout={measure} style={dispositionStyles.invocationOutcomes}>
+        {error ? <SurfaceFreshnessLine testID={testID} tone="warning" reason={error.message}
+            action={{ label: t('workflows.retry'), onPress: retry }} /> : null}
+        {definition && invocations?.filter(item => item.progress.blockKind !== 'root').map(invocation =>
+            <DispositionInvocationOutcome key={invocation.index.id} invocation={invocation} definition={definition} />)}
+        {definition && invocations?.filter(item => item.progress.blockKind === 'root'
+            && (item.progress.result !== undefined || item.progress.reason !== undefined)).map(invocation =>
+            <DispositionInvocationOutcome key={invocation.index.id} invocation={invocation} definition={definition} />)}
+    </View>;
+}
+
 const EMPTY_OPEN_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 
 type WorkflowTriggerRunHistoryProps = Readonly<{
@@ -567,6 +644,8 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         ? observation.watcher?.machineId
         : undefined;
     const isMcpEvent = eventTrigger?.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
+    const observingMachine = useMachinePresenceSummary(sourceHomeId,
+        isMcpEvent && eventTrigger.enabled && automation?.enabled ? observingMachineId : null, read.accountLifetime ?? props.accountLifetime);
     const mcpCatalog = useMcpServerCatalogForServer(sourceHomeId, isMcpEvent);
     const mcpMachineId = observation?.kind === 'durablePush' ? observation.endpointMaterializationRef?.machineId : observingMachineId;
     // Undefined until the catalog has been read; null if no server offers the saved event identity.
@@ -575,10 +654,17 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const mcpEventUnavailable = mcpSource === null || Boolean(mcpMachineId && mcpSource?.offered === false);
     // A computer that may no longer watch the event has nothing left to report it with, so the server's own row says it.
     const webhookWarning = eventTrigger?.webhookRenewalWarning || eventTrigger?.webhookDeliveryAttention;
-    const observationWarning = !webhookWarning && mcpEventUnavailable && eventTrigger?.enabled && automation?.enabled
-        ? [t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention'),
-            formatAutomationSourceStatusCode(MCP_EVENT_SOURCE_UNAVAILABLE)].join(' · ')
-        : formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled, renewalMachineId ? machineNames[renewalMachineId] : undefined);
+    const watchingPaused = observingMachine.presenceOnline === false && !mcpEventUnavailable;
+    // Settings help an offline watcher only where the event can also arrive by webhook.
+    const offersMcpSettings = !watchingPaused || mcpSource?.supportsWebhook === true;
+    const observationWarning = watchingPaused
+        ? joinSentences(t('workflows.triggers.activity.history.mcpWatcherOffline', {
+            machine: observingMachine.sentenceName ?? t('machine.thisMachineInSentence'),
+        }), mcpSource?.supportsWebhook === true ? t('workflows.triggers.activity.history.mcpWatcherWebhook') : null)
+        : !webhookWarning && mcpEventUnavailable && eventTrigger?.enabled && automation?.enabled
+            ? [t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention'),
+                formatAutomationSourceStatusCode(MCP_EVENT_SOURCE_UNAVAILABLE)].join(' · ')
+            : formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled, renewalMachineId ? machineNames[renewalMachineId] : undefined);
     const isCurrentRoute = useEventCallback(() => read.accountLifetime?.isCurrent() === true);
     const rereadAutomationStatus = React.useCallback(async () => {
         await sync.refreshAutomationDefinitionDetail(props.automationId, { afterTriggerMutation: true });
@@ -624,10 +710,10 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         {automation ? <AutomationHistoryGapRecoveryAction automation={automation} triggerId={props.triggerId}
             isCurrentRoute={isCurrentRoute} rereadAutomationStatus={rereadAutomationStatus} /> : null}
         {observationWarning ? <SurfaceFreshnessLine testID={`session-work-trigger-history:${props.automationId}-observation`}
-            tone="warning" reason={observationWarning} action={mcpSource && otherMcpHomeId ? {
+            tone="warning" reason={observationWarning} action={offersMcpSettings && mcpSource && otherMcpHomeId ? {
                 label: t('capabilities.notice.openMcp'),
                 onPress: () => { if (isCurrentRoute()) router.push(mcpServerRoute(mcpSource.serverId, { homeId: otherMcpHomeId }) as never); },
-            } : mcpSettingsAvailable && mcpSource !== undefined ? {
+            } : offersMcpSettings && mcpSettingsAvailable && mcpSource !== undefined ? {
                 label: t('capabilities.notice.openMcp'),
                 onPress: () => { if (isCurrentRoute()) router.push((mcpSource ? mcpServerRoute(mcpSource.serverId) : MCP_COLLECTION_ROUTE) as never); },
             } : observingMachineId && sourceHomeId ? {
@@ -809,6 +895,8 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                 {open ? (
                                     <View style={[dispositionStyles.why, isWide ? dispositionStyles.whyWide : null]}>
                                         <DispositionChain entry={entry} quietOutcome={quietOutcome} testID={`${rowTestId}-chain`} />
+                                        {linkedRunId && read.accountLifetime ? <DispositionRunInvocations
+                                            key={linkedRunId} runId={linkedRunId} accountLifetime={read.accountLifetime} testID={`${rowTestId}-outcomes`} /> : null}
                                         {linkedRunId && serverId !== null ? <ToolbarButton
                                             testID={`${rowTestId}-open-run`} label={t('workflows.events.openRun')}
                                             onPress={() => router.push(createWorkflowRunRoute({ kind: 'occurrence',

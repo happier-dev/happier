@@ -56,6 +56,7 @@ export function TriggerPluginEventRows(props: Readonly<{
     eventEdit?: Readonly<{ automationId: string; triggerId: string }>;
     activityEvent?: AutomationRunPluginEventTriggerEvidenceV1;
     retainedEvent?: WorkflowRetainedEventDraftRef;
+    readPreviewDefinition?: Extract<React.ComponentProps<typeof TriggerEventDiagnostic>, { kind: 'retained' }>['readPreviewDefinition'];
     editing?: boolean;
     onEditingChange?: (editing: boolean) => void;
     editorMaxHeight?: number;
@@ -157,7 +158,8 @@ export function TriggerPluginEventRows(props: Readonly<{
             ? <TriggerCheckNowRow key={`${props.eventEdit.automationId}:${props.eventEdit.triggerId}`} testID={`${props.testID}-check-now`}
                 automationId={props.eventEdit.automationId} triggerId={props.eventEdit.triggerId} accountLifetime={props.accountLifetime} /> : null}
         {matchesRetained ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="retained"
-            retainedEvent={retained} trigger={source} serverId={props.serverId} accountLifetime={props.accountLifetime} disabled={editing} />
+            retainedEvent={retained} trigger={source} serverId={props.serverId} accountLifetime={props.accountLifetime}
+            readPreviewDefinition={props.readPreviewDefinition} disabled={editing} />
             : props.activityEvent ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="evidence"
             evidence={props.activityEvent} trigger={props.when.value} serverId={props.serverId} accountLifetime={props.accountLifetime} disabled={editing} /> : null}
     </>;

@@ -1537,6 +1537,70 @@ describe('Run a workflow trigger inputs', () => {
             expect(submit.mock.calls[0]?.[1]).not.toHaveProperty('observationOnly');
         }
     });
+    it('describes the edited draft after matching a chosen event without starting any work', async () => {
+        const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
+        const { deriveAutomationOccurrenceKeyV1, buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+        const { AutomationRunCauseSchema, AutomationV3RunDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { createWorkflowDefinitionFixture, createAutomationRunFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const connection = await restoreServerAccountForTest({ serverUrl: getActiveServerSnapshot().serverUrl,
+            accountId: 'account-a', request: home.request,
+            credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) } });
+        onTestFinished(() => connection.dispose());
+        const automationId = 'issue-workflow';
+        const runId = 'retained-issue';
+        const triggerId = AutomationTriggerIdSchema.parse('issue-opened');
+        const eventRef = { pluginId: 'acme.github', localId: 'issue-opened' };
+        const selection = { eventRef, sourceInstanceId: 'repository:42', sourceContractVersion: 3 };
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, occurrenceId: 'issue-7',
+            occurredAt: 100, sourceSelectorId: '11111111-1111-4111-8111-111111111111', payload: { action: 'opened' } });
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1,
+            triggerId, occurredAt: 100, occurrenceKey, evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+        const route = `/v3/automations/${automationId}/runs/${runId}`;
+        home.answer(serverId, route, { body: AutomationV3RunDetailSchema.parse({
+            ...createAutomationRunFixture({ id: runId, automationId, cause, triggerId, state: 'succeeded' }),
+            triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }), executionInputEnvelope: null,
+            resultEnvelope: null, errorDetailEnvelope: null, legacySummaryCiphertext: null,
+            executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [],
+        }) });
+        const trigger = AutomationTriggerDefinitionInputSchema.parse({ kind: 'pluginEvent', enabled: true, ...selection,
+            sourceConfig: { repository: 'acme/widgets' }, displayLabel: 'acme/widgets',
+            filter: { v: 1, all: [{ field: '/action', op: 'eq', value: 'opened' }] }, maximumObservationAgeMs: null,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                machineId: 'machine-1', pluginId: 'acme.github', materializationId: 'github-1',
+            } },
+        });
+        const definition = (stepName: string) => createWorkflowDefinitionFixture({ blocks: [{
+            kind: 'if', id: 'has-issue', when: { kind: 'exists', value: { kind: 'literal', value: 'Issue label' } },
+            then: [{ kind: 'wait', id: 'triage', name: stepName, document: { text: 'Review issue', references: [], attachments: [] } }],
+        }] });
+        const definitionSource = createWorkflowEditorReadable(definition('Old triage'));
+        const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="chosen-event" set={null}
+            draft={{ adds: [{ clientId: 'issue', trigger }], updates: {}, removes: [] }}
+            retainedEvent={{ ...selection, automationId, runId, occurrenceKey }}
+            accountLifetime={captureActiveServerAccountScopeLifetime()}
+            definitionSource={definitionSource} onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()}
+            whereTarget={null} whereSummary={null} inputs={[]} />);
+        const testId = 'chosen-event-trigger:new:issue-test';
+        expect(home.requestsFor(route)).toHaveLength(0);
+        await act(async () => definitionSource.set(definition('Review security labels')));
+        await screen.pressByTestIdAsync(testId);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.activity.matched'));
+        expect(screen.findByTestId(`${testId}-preview`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.triggers.activity.previewDecide');
+        expect(screen.getTextContent()).toContain('Issue label');
+        expect(screen.getTextContent()).toContain('workflows.triggers.activity.previewThen');
+        expect(screen.getTextContent()).toContain('review security labels');
+        expect(screen.getTextContent()).not.toContain('old triage');
+        expect(home.requestsFor(route)).toHaveLength(1);
+        expect(home.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
+    });
+
     it.each(['actionRefused', 'changedDraft', 'changedAccount'] as const)(
         'does not publish a diagnostic for %s', async (change) => {
             const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');

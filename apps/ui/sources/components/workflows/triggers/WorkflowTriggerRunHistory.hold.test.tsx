@@ -70,12 +70,31 @@ let previous = storage.getState();
 let applied = getAppliedActiveServerSnapshot();
 let available = isAppliedActiveServerRuntimeAvailable();
 
+function runDetailBody(
+  run: ReturnType<typeof createWorkflowRunSummaryFixture>,
+  stored: Awaited<ReturnType<typeof createWorkflowRunListStorageFixture>>,
+) {
+  return { run, acceptedEnvelope: stored.acceptedEnvelopesByRunId[run.id],
+    keyCensus: stored.keyCensusByRunId[run.id], checkpointEnvelope: null, resultEnvelope: null };
+}
+
 function answerDispositions(
   triggerDispositions: readonly AutomationTriggerDispositionEntryV1[],
   runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[] = [],
 ) {
-  home.answer(serverId, route, { select: input => {
-    const request = (input as { request?: Record<string, unknown> })?.request;
+  home.answer(serverId, route, { select: async input => {
+    const direct = input as Record<string, unknown>;
+    const request = (direct.request as Record<string, unknown> | undefined) ?? direct;
+    if (request.operation === 'get') {
+      const run = runs.find(run => run.id === request.runId);
+      if (run) {
+        const stored = await createWorkflowRunListStorageFixture({ runs: [run], definition: createWorkflowDefinitionFixture() });
+        return { body: runDetailBody(run, stored) };
+      }
+    }
+    if (request.operation === 'invocations.list') {
+      return { body: { invocations: [], parentRevision: runs.find(run => run.id === request.runId)?.revision ?? 1 } };
+    }
     return { body: { runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
       ...(request?.triggerId === triggerId && request.includeTriggerDispositions === true ? { triggerDispositions } : {}) } };
   } });
@@ -468,6 +487,50 @@ it.each([
   expect(storage.getState().settingsScope).toEqual(settingsScope);
 });
 
+it.each([
+  { transport: 'checkpointedPull', delivery: ['poll'], webhook: false },
+  { transport: 'socket', delivery: ['push', 'webhook'], webhook: true },
+] as const)('explains that the offline MCP $transport watcher stopped watching for new events', async ({ transport, delivery, webhook }) => {
+  const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
+    await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+  const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
+  const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { buildMcpEventContributionLocalId, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } = await import('@happier-dev/protocol/mcp/protocol2026V1');
+  const mcpServerId = 'shop';
+  const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: buildMcpEventContributionLocalId(mcpServerId, 'orders.created') };
+  const watcher = { machineId: 'shop-machine', pluginId: eventRef.pluginId, materializationId: 'mcp-watcher' };
+  const trigger = createWorkflowAutomationTriggerDetailFixture('hourly', { triggerId, trigger: {
+    kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'orders', sourceContractVersion: 1, displayLabel: 'Orders',
+    sourceConfig: { serverId: mcpServerId, eventName: 'orders.created' }, filter: null, maximumObservationAgeMs: null,
+    observationTransport: { kind: transport, watcherMaterializationRef: watcher },
+  } }, 1);
+  const fixture = { ...createWorkflowAutomationDetailFixture({ id: 'hourly', revision: 1 }), triggers: [trigger] };
+  const page = selectWorkflowAutomationListFixture([fixture], {});
+  home.answer(serverId, '/v3/automations', { body: page });
+  home.answer(serverId, '/v1/account/entity-rows/mcp', { body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1,
+    servers: [{ id: mcpServerId, name: 'shop', transport: 'http', remote: { url: 'https://shop.example.test/mcp', headers: {} },
+      env: {}, createdAt: 1, updatedAt: 1, toolsSnapshot: { checkedAt: 1, machineId: watcher.machineId, tools: [], events: {
+        v: 1, configUpdatedAt: 1, descriptors: [{ name: 'orders.created', delivery: [...delivery] }],
+      } } }],
+    bindings: [{ id: 'shop-on', serverId: mcpServerId, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }],
+  } } } });
+  const machine = createMachineFixture({ id: watcher.machineId, active: false, metadata: createMachineMetadataFixture({ displayName: 'Shop computer' }) });
+  storage.getState().applyMachines([machine], true, { sourceServerId: serverId, sourceAccountId: 'account-a' });
+  storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
+
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const observation = 'session-work-trigger-history:hourly-observation';
+  await waitForHomeGovernance(() => {
+    expect(screen.findByTestId(observation)).not.toBeNull();
+    expect(screen.getTextContent()).toContain("Shop computer is offline. It isn't watching for new events.");
+    if (webhook) expect(screen.getTextContent()).toContain('A webhook can receive events while it’s offline.');
+  });
+  if (!webhook) expect(screen.getTextContent()).not.toContain('A webhook can receive events while it’s offline.');
+  storage.getState().applyMachines([{ ...machine, active: true, activeAt: Date.now() }], true,
+    { sourceServerId: serverId, sourceAccountId: 'account-a' });
+  await waitForHomeGovernance(() => expect(screen.findByTestId(observation)).toBeNull());
+});
+
 it('shows which Machine must return and when its webhook grant expires', async () => {
   const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
     await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
@@ -665,6 +728,74 @@ it('renders compact trigger disposition rows when present and omits them when em
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d3')).not.toBeNull();
 });
 
+it.each(['available', 'retry'] as const)('reads exact Run outcomes only when a History row is opened (%s)', async mode => {
+  const run = createWorkflowRunSummaryFixture({ id: 'release-workflow-run', ownerAccountId: 'account-a',
+    state: 'succeeded', origin: { kind: 'automation', automationId: 'hourly' } });
+  const disposition = (id: string, runId: string): AutomationTriggerDispositionEntryV1 => ({
+    v: 1, id, runId, triggerId, automationId: 'hourly', disposition: 'admitted_ran', observedAt: 10_000, contentLocked: true,
+  });
+  const definition = createWorkflowDefinitionFixture({ blocks: [
+    { kind: 'wait', id: 'confirm-release', name: 'Approve the announcement', document: { text: 'Confirm release', references: [], attachments: [] } },
+  ] });
+  const stored = await createWorkflowRunListStorageFixture({ runs: [run], definition });
+  const root = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'completed' });
+  const step = createWorkflowInvocationIndexFixture({ id: 'release-approval', runId: run.id, sequence: '1',
+    parentRecordId: root.id, lifecycle: 'completed' });
+  const sealProgress = (index: typeof root, blockId: string, blockKind: 'root' | 'wait', result?: string) =>
+    serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,
+        recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+        memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind, invocationPath: { blockId, scope: [] },
+        attempt: index.attempt, logicalInvocationRecordId: index.id, ...(result === undefined ? {} : { result }) },
+    }));
+  let detailReads = 0;
+  home.answer(serverId, route, { select: input => {
+    const direct = input as Record<string, unknown>;
+    const request = (direct.request as Record<string, unknown> | undefined) ?? direct;
+    if (request.operation === 'get') {
+      expect(request).toMatchObject({ runId: run.id });
+      detailReads += 1;
+      if (mode === 'retry' && detailReads === 1) return { status: 503, body: { error: 'unavailable' } };
+      return { body: runDetailBody(run, stored) };
+    }
+    if (request.operation === 'invocations.list') {
+      expect(request).toMatchObject({ runId: run.id, progressEnvelopes: true });
+      return { body: { invocations: [root, step], parentRevision: run.revision, keyCensus: stored.keyCensusByRunId[run.id],
+        progressEnvelopesByInvocationId: {
+          [root.id]: sealProgress(root, '$root', 'root', 'Release notes published'),
+          [step.id]: sealProgress(step, 'confirm-release', 'wait'),
+        } } };
+    }
+    return { body: { ...stored, triggerDispositions: [
+      disposition('release', run.id), disposition('another', 'another-run'),
+    ] } };
+  } });
+
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const row = 'session-work-trigger-history:hourly-disposition:release';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-toggle`)).not.toBeNull());
+  const requests = () => home.requestsFor(route).map(request => request.input);
+  expect(requests()).toEqual([expect.objectContaining({ operation: 'list' })]);
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  if (mode === 'retry') {
+    const retry = `${row}-outcomes-action`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(retry)).not.toBeNull());
+    expect(screen.getTextContent()).not.toContain('Release notes published');
+    expect(screen.getTextContent()).not.toContain('Approve the announcement');
+    await screen.pressByTestIdAsync(retry);
+  }
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Release notes published'));
+  expect(screen.getTextContent()).toContain('Approve the announcement');
+  expect(screen.getTextContent()).not.toContain('confirm-release');
+  const get = expect.objectContaining({ operation: 'get', runId: run.id });
+  expect(requests()).toEqual([expect.objectContaining({ operation: 'list' }),
+    get, expect.objectContaining({ operation: 'invocations.list', runId: run.id, progressEnvelopes: true }),
+    ...(mode === 'retry' ? [get] : [])]);
+  expect(screen.findByTestId(`${row}-outcomes-action`)).toBeNull();
+});
+
 it('opens a disposition row into its Source → Match → Decision → Effect chain, the failed row open by default', async () => {
   const entry = (id: string, disposition: 'admitted_ran' | 'filter_rejected' | 'failed', observedAt: number) => ({
     v: 1 as const, id, triggerId, automationId: 'hourly', disposition, observedAt, contentLocked: false,
@@ -798,7 +929,15 @@ it('shows a linked quiet occurrence once and keeps a quiet Run without a disposi
     progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] },
       attempt: index.attempt, logicalInvocationRecordId: index.id, reason: { code: 'no_work', message: authoredSummary } },
   }));
-  home.answer(serverId, route, { body: {
+  home.answer(serverId, route, { select: input => {
+    const request = input as Record<string, unknown>;
+    if (request.operation === 'get') return { body: runDetailBody(linked, stored) };
+    if (request.operation === 'invocations.list') {
+      return { body: { invocations: [index], parentRevision: linked.revision,
+        keyCensus: stored.keyCensusByRunId[linked.id],
+        progressEnvelopesByInvocationId: { [index.id]: contentEnvelope } } };
+    }
+  }, body: {
     ...stored, runs: [linked, legacy],
     rootProgressByRunId: { [linked.id]: { index, contentEnvelope } },
     triggerDispositions: [{
@@ -823,6 +962,8 @@ it('shows a linked quiet occurrence once and keeps a quiet Run without a disposi
   );
   expect(home.requestsFor(route).map(request => request.input)).toEqual([
     expect.objectContaining({ operation: 'list' }),
+    expect.objectContaining({ operation: 'get', runId: linked.id }),
+    expect.objectContaining({ operation: 'invocations.list', runId: linked.id }),
   ]);
 });
 
@@ -871,11 +1012,13 @@ it('shows a stopped matched Run in History and opens the linked Run', async () =
 });
 
 it('explains a typed Run failure while keeping the observed Event private', async () => {
+  const run = createWorkflowRunSummaryFixture({ id: 'run-invalid-template', ownerAccountId: 'account-a',
+    state: 'failed', origin: { kind: 'automation', automationId: 'hourly' } });
   answerDispositions([{
     v: 1, id: 'invalid-template', triggerId, automationId: 'hourly',
-    disposition: 'failed', observedAt: 10_000, runId: 'run-invalid-template',
+    disposition: 'failed', observedAt: 10_000, runId: run.id,
     reasonCode: 'invalid_template', contentLocked: true, payloadExcerpt: 'private event body',
-  }]);
+  }], [run]);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
 
   await waitForHomeGovernance(() => {
@@ -885,7 +1028,7 @@ it('explains a typed Run failure while keeping the observed Event private', asyn
   expect(screen.getTextContent()).not.toContain('private event body');
 });
 
-it('opens failed-step editing for the exact occurrence without loading its body in History', async () => {
+it('offers Edit step and Retry for the exact failed occurrence in History', async () => {
   const run = createWorkflowRunSummaryFixture({ id: 'run-edit-failed', ownerAccountId: 'account-a', state: 'failed',
     sourceArtifactId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', origin: { kind: 'automation', automationId: 'hourly' } });
   answerDispositions([{
@@ -894,13 +1037,19 @@ it('opens failed-step editing for the exact occurrence without loading its body 
   }], [run]);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
 
-  const editStep = 'session-work-trigger-history:hourly-disposition:edit-failed-edit-step';
-  await waitForHomeGovernance(() => expect(screen.findByTestId(editStep)).not.toBeNull());
+  const row = 'session-work-trigger-history:hourly-disposition:edit-failed';
+  const editStep = `${row}-edit-step`;
+  await waitForHomeGovernance(() => {
+    expect(screen.findByTestId(editStep)).not.toBeNull();
+    expect(screen.findByTestId(`${row}-retry`)).not.toBeNull();
+  });
   await screen.pressByTestIdAsync(editStep);
   expect(routerPush).toHaveBeenCalledExactlyOnceWith(
     `/workflows/runs/${run.id}?target=occurrence&automationId=hourly&serverId=${encodeURIComponent(serverId)}&editFailedStep=1`,
   );
-  expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({ operation: 'list' })]);
+  expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({ operation: 'list' }),
+    expect.objectContaining({ operation: 'get', runId: run.id }),
+    expect.objectContaining({ operation: 'invocations.list', runId: run.id })]);
 });
 
 it('opens the exact managed Run for repeat review from trigger history without starting', async () => {
@@ -916,7 +1065,9 @@ it('opens the exact managed Run for repeat review from trigger history without s
   await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-retry`)).not.toBeNull());
   await screen.pressByTestIdAsync(`${row}-retry`);
   expect(routerPush).toHaveBeenLastCalledWith(`/workflows/runs/${run.id}?serverId=${encodeURIComponent(serverId)}&runAgain=1`);
-  expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({ operation: 'list' })]);
+  expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({ operation: 'list' }),
+    expect.objectContaining({ operation: 'get', runId: run.id }),
+    expect.objectContaining({ operation: 'invocations.list', runId: run.id })]);
 });
 
 it('keeps the dated offline-files explanation in trigger History after an ordinary refresh', async () => {
