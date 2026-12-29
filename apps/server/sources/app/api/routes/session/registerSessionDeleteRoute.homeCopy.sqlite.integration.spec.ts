@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
-import { queryUsageAnalytics } from '@/app/usage/usageQueryService';
+import { finishUsageCountDiscovery, querySettledUsage, seedCountedUsageReport } from '@/app/usage/counted/usageCount.testkit';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
@@ -28,7 +28,10 @@ function released02Metadata(remoteSessionId: string) {
 
 describe('deleting the Home’s copy of a conversation that stays with the Agent', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'session-home-copy-', initAuth: true, initEncrypt: true }); }, 120_000);
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'session-home-copy-', initAuth: true, initEncrypt: true });
+        await finishUsageCountDiscovery();
+    }, 120_000);
     afterAll(async () => { await harness.close(); });
 
     async function seed(accountId: string, id: string, data: Readonly<Record<string, unknown>> = {}) {
@@ -123,9 +126,9 @@ describe('deleting the Home’s copy of a conversation that stays with the Agent
         await db.account.create({ data: { id: 'usage-owner', encryptionMode: 'plain' } });
         await seed('usage-owner', 'used');
         // The only usage record released 0.2 keeps.
-        await db.usageReport.create({ data: { accountId: 'usage-owner', sessionId: 'used', key: 'claude-session',
+        await seedCountedUsageReport({ data: { accountId: 'usage-owner', sessionId: 'used', key: 'claude-session',
             data: { tokens: { total: 120, input: 100, output: 20 }, cost: { total: 3 } } } });
-        const total = async () => (await queryUsageAnalytics('usage-owner', UsageAnalyticsQueryRequestSchema.parse({}))).totals.tokens.total;
+        const total = async () => (await querySettledUsage('usage-owner', UsageAnalyticsQueryRequestSchema.parse({}))).totals.tokens.total;
         const before = await total();
         await withAuthenticatedTestApp(app => registerSessionDeleteRoute(app), async app => {
             expect((await app.inject({ method: 'DELETE', url: SESSION_RETENTION_COPY_DELETE_PATH_V1.replace(':sessionId', 'used'),

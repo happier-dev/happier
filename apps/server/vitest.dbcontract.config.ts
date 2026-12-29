@@ -49,7 +49,11 @@ export default defineConfig({
             "sources/app/billing/teamPlanJourney.sqlite.integration.spec.ts",
             "sources/app/teams/directory/directoryProjectionRepository.sqlite.integration.spec.ts",
             "sources/app/teams/memberships/memberAdministration.sqlite.integration.spec.ts",
-            "sources/app/usage/query/sweepUsageHistory.sqlite.integration.spec.ts",
+            ...(process.env.HAPPIER_DB_PROVIDER === 'postgres' ? [
+                "sources/app/usage/query/usageActivitySummary.integration.spec.ts",
+                "sources/app/usage/usageQueryService.integration.spec.ts",
+                "sources/app/usage/usageQueryService.composed.integration.spec.ts",
+            ] : []),
             "sources/app/teams/labelEnvelopes.sqlite.composed.integration.spec.ts",
             "sources/app/session/access/sessionAccessMembershipImpact.sqlite.integration.spec.ts",
             "sources/app/session/pending/pendingRequesterBootstrap.sqlite.integration.spec.ts",

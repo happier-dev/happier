@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { seedCountedUsageEvents } from '@/app/usage/counted/usageCount.testkit';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
 import { db, getDbProviderFromEnv } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
@@ -85,6 +87,7 @@ describe('Team usage sharing', () => {
             const response = await post('/v2/usage-events', accountId, event);
             expect(response.statusCode, response.body).toBe(200);
         }
+        await settleUsageCount(accountId);
         return { privateIds: [session.id, machine.id, ...(await db.usageEvent.findMany({ where: { accountId } })).map(row => row.id)] };
     }
 
@@ -106,7 +109,7 @@ describe('Team usage sharing', () => {
         expect((await share(sharing.id, teamId, 'none')).statusCode).toBe(200);
         const after = await readShared(owner.id, teamId);
         expect([...after.members.values()].map(member => member.usage)).toEqual([null, null, null]);
-        expect(after.text).not.toMatch(/tokens|cost|3300/);
+        expect(after.text).not.toMatch(/"(?:tokens|cost)"\s*:|:\s*3300\b/);
     });
 
     it('lists one member\'s Sessions without their context', async () => {
@@ -122,7 +125,7 @@ describe('Team usage sharing', () => {
         expect(shown.text).not.toMatch(/latestContext|"context"|77777/);
     });
 
-    it('reads the sharing member across portions with the same unknown cost as their own page', async () => {
+    it('reads the sharing member’s counted turns with the same unknown cost as their own page', async () => {
         const [owner, silent, sharing] = [await account(), await account(), await account()];
         const { id: teamId } = await team({ [owner.id]: 'owner', [silent.id]: 'member', [sharing.id]: 'member' });
         const count = 1_003;
@@ -134,23 +137,21 @@ describe('Team usage sharing', () => {
             ...inHappier, accountId, sessionId, observedAt: new Date(START + index), source: 'runtime',
             agentId: 'claude', scope: 'turn_delta', turnId: `turn-${index}`, modelId: 'fixture-with-no-published-price', totalTokens,
         });
-        await db.usageEvent.createMany({ data: [
+        await seedCountedUsageEvents({ data: [
             ...Array.from({ length: count }, (_, index) => row(sharing.id, sharedSession.id, index, 7)),
             row(silent.id, privateSession.id, 0, 19),
         ] });
         expect((await share(sharing.id, teamId)).statusCode).toBe(200);
-        const accountScopes: string[] = [];
+        await settleUsageCount(sharing.id);
+        await settleUsageCount(silent.id);
+        let rawUsageReads = 0;
         const stop = observePrismaRequests(db, { before(request) {
-            if (request.model === 'UsageEvent' && request.action === 'findMany') accountScopes.push(JSON.stringify(request.args));
+            if (request.model === 'UsageEvent' || /\bUsageEvent\b/.test(request.rawSql ?? '')) rawUsageReads += 1;
         } });
         const shared = await readShared(owner.id, teamId).finally(stop);
         const usage = shared.members.get(sharing.id)?.usage;
         expect(shared.members.get(silent.id)?.usage).toBeNull();
-        expect(accountScopes.length).toBeGreaterThan(1);
-        for (const scope of accountScopes) {
-            expect(scope).toContain(sharing.id);
-            expect(scope).not.toContain(silent.id);
-        }
+        expect(rawUsageReads).toBe(0);
         expect(usage?.totals).toMatchObject({ eventCount: count, tokens: { total: count * 7 } });
         expect(usage?.totals.cost.effectiveUsd ?? null).toBeNull();
         const own = await readOwnPage(sharing.id, 'happier');
@@ -165,34 +166,31 @@ describe('Team usage sharing', () => {
         const day = (offset: number) => new Date(today + offset * DAY).toISOString().slice(0, 10);
         for (const { id: accountId } of [projects, totals]) {
             const { id: sessionId } = await db.session.create({ data: { accountId, tag: 'Agent week', encryptionMode: 'plain', metadata: '{}' } });
-            await db.usageEvent.createMany({ data: [
+            await seedCountedUsageEvents({ data: [
                 [-15, 'codex', 500], [-14, 'codex', 10], [-8, 'claude', 20],
                 [-7, 'codex', 30], [-1, 'claude', 40], [0, 'codex', 900],
             ].map(([offset, agentId, totalTokens], index) => ({
                 ...inHappier, accountId, sessionId, observedAt: new Date(today + Number(offset) * DAY), source: 'runtime',
                 agentId: String(agentId), scope: 'turn_delta', turnId: `agent-week-${index}`, totalTokens: Number(totalTokens),
             })) });
+            await settleUsageCount(accountId);
             expect((await share(accountId, teamId)).statusCode).toBe(200);
         }
         vi.useFakeTimers({ toFake: ['Date'], now: today });
         try {
             const measure = async (length: number, accountId?: string, lastDay = day(-1)) => {
-                let eventReads = 0;
-                let eventRows = 0;
-                const stop = observePrismaRequests(db, { after(request, result) {
-                    if (request.model !== 'UsageEvent' || request.action !== 'findMany') return;
-                    eventReads += 1;
-                    if (Array.isArray(result)) eventRows += result.length;
+                let rawUsageReads = 0;
+                const stop = observePrismaRequests(db, { before(request) {
+                    if (request.model === 'UsageEvent' || /\bUsageEvent\b/.test(request.rawSql ?? '')) rawUsageReads += 1;
                 } });
                 const response = await post('/v1/teams/usage/shared', owner.id,
                     { v: 1, teamId, firstDay: day(-length), lastDay, ...(accountId ? { accountId } : {}) }).finally(stop);
                 expect(response.statusCode, response.body).toBe(200);
                 const body = TeamSharedUsageResponseV1Schema.parse(response.json());
-                return { members: new Map(body.members.map(({ accountId, usage }) => [accountId, usage])), eventReads, eventRows };
+                expect(rawUsageReads).toBe(0);
+                return { members: new Map(body.members.map(({ accountId, usage }) => [accountId, usage])) };
             };
             expect((await share(projects.id, teamId, 'projects')).statusCode).toBe(200);
-            const baselineLong = [await measure(30, projects.id), await measure(30, totals.id)];
-            const baselineWeek = [await measure(7, projects.id), await measure(7, totals.id)];
             const long = await measure(30);
             const week = await measure(7);
             const clampedWeek = await measure(7, undefined, day(0));
@@ -206,13 +204,6 @@ describe('Team usage sharing', () => {
                 const weeks = week.members.get(id)?.agentWeeks;
                 expect([weeks?.current.agents.length, weeks?.previous.agents.length]).toEqual([2, 2]);
             }
-            // These weeks share a Session. Each shorter projection already reads its earlier accounting evidence.
-            expect(long.eventReads).toBe(baselineLong.reduce((sum, read) => sum + read.eventReads, 0));
-            expect(long.eventRows).toBe(baselineLong.reduce((sum, read) => sum + read.eventRows, 0));
-            expect(week.eventReads).toBe(baselineWeek.reduce((sum, read) => sum + read.eventReads, 0));
-            expect(week.eventRows).toBe(baselineWeek.reduce((sum, read) => sum + read.eventRows, 0));
-            expect(clampedWeek.eventReads).toBe(week.eventReads);
-            expect(clampedWeek.eventRows).toBe(week.eventRows);
             expect((await measure(30, projects.id)).members.get(projects.id)).not.toHaveProperty('agentWeeks');
             expect((await share(projects.id, teamId, 'none')).statusCode).toBe(200);
             expect((await measure(30)).members.get(projects.id)).toBeNull();
@@ -275,6 +266,7 @@ describe('Team usage sharing', () => {
                 cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' } });
             expect(response.statusCode, response.body).toBe(200);
         }
+        await settleUsageCount(member.id);
         const oneDay = (day: string) => readShared(owner.id, teamId, { firstDay: day, lastDay: day })
             .then(({ members }) => members.get(member.id)!.usage!);
         expect((await oneDay('2026-11-02')).days.map(day => day.tokens.total)).toEqual([11]);
@@ -310,6 +302,7 @@ describe('Team usage sharing', () => {
             // The first moment of today, and half a day later.
             await record(START + 2 * DAY, 10);
             await record(START + 2 * DAY + DAY / 2, 1);
+            await settleUsageCount(member.id);
             expect(await readAll()).toEqual(before);
             expect(before.map(usage => [usage.totals.tokens.total, usage.agents])).toEqual(periods.map(() => [0, []]));
             vi.setSystemTime(START + 3 * DAY - 1);
@@ -336,7 +329,7 @@ describe('Team usage sharing', () => {
         }
         vi.useFakeTimers({ toFake: ['Date'], now: START + 2 * DAY - 1 });
         const stop = observePrismaRequests(db, { after(request) {
-            if (request.model === 'UsageEvent' && request.action === 'findMany') vi.setSystemTime(START + 2 * DAY);
+            if (/\bUsageCounted\b/.test(request.rawSql ?? '')) vi.setSystemTime(START + 2 * DAY);
         } });
         try {
             const { members } = await readShared(owner.id, teamId);
@@ -421,7 +414,7 @@ describe('Team usage sharing', () => {
         expect((await post('/v1/teams/usage/shared', owner.id, { v: 1, teamId: otherTeamId, ...days })).json()).toEqual({ error: 'team_forbidden' });
     });
 
-    // Only SQLite can hold a text in a number column.
+    // Only SQLite can store invalid JSON in this column.
     it.runIf(getDbProviderFromEnv(process.env, 'sqlite') === 'sqlite')('shows the others when one member\'s usage can\'t be read, and says that something is missing', async () => {
         const [owner, readable, broken] = [await account(), await account(), await account()];
         const { id: teamId } = await team({ [owner.id]: 'owner', [readable.id]: 'member', [broken.id]: 'member' });
@@ -429,8 +422,9 @@ describe('Team usage sharing', () => {
             await recordUsage(member.id);
             await share(member.id, teamId);
         }
-        // A damaged row: the database refuses this member's read.
-        await db.$executeRaw`UPDATE "UsageEvent" SET "inputTokens" = 'private-damage' WHERE "accountId" = ${broken.id}`;
+        // A damaged counted row must fail only this member's read.
+        await db.$executeRaw`UPDATE "UsageCounted" SET "costBreakdown" = 'private-damage'
+            WHERE "accountId" = ${broken.id} AND "contributionId" IS NOT NULL`;
 
         const { text, members } = await readShared(owner.id, teamId);
         expect(members.get(readable.id)?.usage?.totals.tokens.total).toBe(3300);

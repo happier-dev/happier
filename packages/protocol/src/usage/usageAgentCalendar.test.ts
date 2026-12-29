@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { UsageAnalyticsQueryResponseSchema, type UsageAnalyticsContribution } from './usageAnalyticsContracts.js';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsContribution } from './usageAnalyticsContracts.js';
 import { createEmptyUsageTokens } from './usageAggregation.js';
+import { projectUsageAnalyticsSummary } from './usageSummary.js';
 import { projectUsageWorkIntervals } from './usageWorkIntervals.js';
 import { projectUsageAgentAccountingCalendar,
     projectUsageAgentCalendar, UsageAgentCalendarSchema } from './usageAgentCalendar.js';
@@ -33,6 +34,23 @@ describe('measured calendar accounting', () => {
         expect(result.periodSummary.totals).toMatchObject({ tokens: 8, tokensFromParts: true, sessions: 1, eventCount: 2 });
         expect(result.hourOfDayBuckets[0]?.totals).toMatchObject({ tokens: 8, sessions: 1 });
         expect(measurements).toBe(contributions.length);
+    });
+
+    it('counts account usage on the calendar when only Session-turn evidence is delivered', () => {
+        const period = { startMs: 0, endMs: 86_400_000 };
+        const tokens = createEmptyUsageTokens();
+        const cost = { reportedUsd: 1, estimatedUsd: null, currency: 'USD' };
+        const base = { observedAtMs: 500, agentId: 'codex', modelId: null, machineId: null, projectKey: null,
+            workspaceId: null, source: 'runtime', eventCount: 1, cost } as const;
+        const turn = { ...base, id: 'turn', sessionId: 'session', turnId: 'turn', tokens: { ...tokens, total: 15 } };
+        const outside = { ...base, id: 'outside', sessionId: null, turnId: null, tokens: { ...tokens, total: 60 } };
+        const accounting = UsageAnalyticsQueryResponseSchema.parse({ v: 1, contributions: [turn, outside],
+            totals: { eventCount: 2, tokens: { ...tokens, total: 75 }, cost } });
+        const summary = projectUsageAnalyticsSummary(accounting, UsageAnalyticsQueryRequestSchema.parse({ dateRange: period, includeActivity: true }));
+        expect(summary.summary?.accountingCalendar?.value.periodSummary.totals.tokens).toBe(75);
+        const input = { accounting: { ...summary, contributions: [turn] }, period, timeZoneOffsetMinutes: 0 };
+        expect(projectUsageAgentAccountingCalendar(input).projection.periodSummary.totals.tokens).toBe(75);
+        expect(projectUsageAgentCalendar(input).days[0]?.totals.tokens).toBe(75);
     });
 
     it('preserves ordered addition for fractional measurements in retained contributions', () => {

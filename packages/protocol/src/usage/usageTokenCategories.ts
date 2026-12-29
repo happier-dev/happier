@@ -1,12 +1,21 @@
 import type { UsageAccountingMetadata, UsageAnalyticsTokens, UsageObservationTokens, UsageTokenCategories } from './usageAnalyticsContracts.js';
 
 export type MeasuredUsageTokenCategories = UsageTokenCategories & Record<Exclude<keyof UsageObservationTokens, 'total'>, number>;
-type MeasuredUsageInputTokenCategories = Record<'input' | 'cacheRead' | 'cacheWrite', number>;
+export type UsageInputTokenCategories = Pick<UsageTokenCategories, 'input' | 'cacheRead' | 'cacheWrite'>;
+type MeasuredUsageInputTokenCategories = Record<keyof UsageInputTokenCategories, number>;
 
-export function hasMeasuredUsageInputTokenCategories<T extends UsageObservationTokens>(
+export function hasMeasuredUsageInputTokenCategories<T extends UsageInputTokenCategories>(
   tokens: T | null | undefined,
 ): tokens is T & MeasuredUsageInputTokenCategories {
   return tokens != null && tokens.input !== null && tokens.cacheRead !== null && tokens.cacheWrite !== null;
+}
+
+export function addCompleteUsageInputTokenCategories(left: UsageInputTokenCategories,
+  right: UsageInputTokenCategories | null | undefined): UsageInputTokenCategories {
+  if (!right) return { input: null, cacheRead: null, cacheWrite: null };
+  const add = (a: number | null, b: number | null) => a === null || b === null ? null : a + b;
+  return { input: add(left.input, right.input), cacheRead: add(left.cacheRead, right.cacheRead),
+    cacheWrite: add(left.cacheWrite, right.cacheWrite) };
 }
 
 /** A tariff needs each disjoint component; the vendor total is independent. */
@@ -36,7 +45,7 @@ export function readUsagePricingTokenCategories(contribution: Readonly<{
 }
 
 /** Zero measured parts establish no usage only without a positive reported total. */
-export function hasZeroUsageTokens(tokens: UsageObservationTokens | null | undefined): boolean {
+export function hasZeroUsageTokens(tokens: (Pick<UsageObservationTokens, 'total'> & Partial<UsageObservationTokens>) | null | undefined): boolean {
   return tokens != null && (tokens.total === null || tokens.total === 0)
     && tokens.input === 0 && tokens.output === 0 && tokens.reasoning === 0
     && tokens.cacheRead === 0 && tokens.cacheWrite === 0;

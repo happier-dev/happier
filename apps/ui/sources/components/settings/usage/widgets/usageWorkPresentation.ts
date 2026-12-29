@@ -2,6 +2,7 @@ import { addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMe
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
+import { readUsageContributionCount } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import type { RepositoryCheckpointCommitEvidence } from '@happier-dev/protocol/sessions/changes/types';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageQueryResultSlice, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -655,7 +656,8 @@ export function summarizeUsageWork(
     outcomeByContribution.set(contribution.id, row);
     accumulate(total, row, basis, hasReportedTotalScope, admittedSelection);
     addPart(agentAmounts, contribution.agentId, row, basis, hasReportedTotalScope, admittedSelection);
-    if (basis.metric === 'cost' && missing) missingMoneyCount += 1;
+    const missingCount = missing ? readUsageContributionCount(contribution) : 0;
+    if (basis.metric === 'cost') missingMoneyCount += missingCount;
     const projectKey = displayProjectKey(contribution.projectKey);
     const state = row.reason === 'allocated' && row.outcome ? readUsageWorkPullRequestState(row.outcome.pullRequest) : null;
     const projectPart = projectKey === null ? 'n' : `s${projectKey.length}:${projectKey}`;
@@ -665,7 +667,7 @@ export function summarizeUsageWork(
     const flow = flowRows.get(flowKey) ?? { agentId: contribution.agentId, projectKey, state, amount: newAmount(), missingCount: 0 };
     accumulate(flow.amount, scopedCost ? { contribution: { ...contribution, cost: scopedCost } } : row,
       basis, false, scopedSelection ?? admittedSelection);
-    if (missing) flow.missingCount += 1;
+    flow.missingCount += missingCount;
     flowRows.set(flowKey, flow);
     const project = projectRows.get(projectKey) ?? {
       amount: newAmount(),

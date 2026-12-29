@@ -20,6 +20,8 @@ import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInst
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { accountUsageRoutePaths } from "@/app/api/routes/account/accountUsageRoutePaths";
 import { registerAccountUsageRoutes } from "@/app/api/routes/account/registerAccountUsageRoutes";
+import { readUsageCountState, settleUsageCount } from "@/app/usage/counted/usageCount";
+import { discoverFirstUsageCountPage, initializeUsageCount } from "@/app/usage/counted/usageCountProgress";
 import { readSettledPaidAutomaticWorkMonthInTx } from "@/app/usage/usageQueryService";
 import { PAID_AUTOMATIC_WORK_USAGE_SOURCE } from "@/app/usage/usageSourceClassifier";
 import { automationRoutes } from "./automationRoutes";
@@ -198,12 +200,31 @@ describe("Workflow paid automatic work settlement (SQLite)", () => {
                     id: "bigquery:test-project:US:provider-job-2", reportedCostUsd: 0.19999999999999998 },
             });
             expect(second.statusCode, second.body).toBe(200);
-            const precise = await postSigned(WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+            const exactMonth = () => postSigned(WORKFLOW_RUN_STORAGE_HTTP_PATH, {
                 operation: "usage.month", publisherMachineId: machineId, runId, parentAttempt,
             });
+            const precise = await exactMonth();
             expect(precise.statusCode, precise.body).toBe(200);
             expect(precise.json()).toEqual({ settledUsd: { units: "29999999999999998", scale: 17 } });
             expect(remainingUsageCostUsd(0.3, deserializeUsageCostUsd(precise.json().settledUsd))).toEqual({ units: 2n, scale: 17 });
+
+            if (recipeKind === "action-v1") {
+                expect(await readUsageCountState(requester.id)).toEqual({ complete: false });
+                await initializeUsageCount();
+                expect(await discoverFirstUsageCountPage()).toBe(true);
+                expect(await readUsageCountState(requester.id)).toEqual({ complete: false });
+                const during = await exactMonth();
+                expect(during.statusCode, during.body).toBe(200);
+                expect(during.json()).toEqual(precise.json());
+                while (await discoverFirstUsageCountPage()) {
+                    // Advance remaining discovery pages before settling this requester.
+                }
+                await settleUsageCount(requester.id);
+                expect(await readUsageCountState(requester.id)).toEqual({ complete: true });
+                const after = await exactMonth();
+                expect(after.statusCode, after.body).toBe(200);
+                expect(after.json()).toEqual(precise.json());
+            }
 
             const ordinaryUsage = await app.inject({
                 method: "POST", url: accountUsageRoutePaths.analyticsEventsIngest,

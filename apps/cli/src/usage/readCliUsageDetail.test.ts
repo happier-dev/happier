@@ -46,6 +46,7 @@ import { db } from '../../../server/sources/storage/db';
 import { withAuthenticatedTestApp } from '../../../server/sources/app/api/testkit/sqliteFastify';
 import { currentAccountStoredContentCompatibilityHeaders } from '../../../server/sources/app/api/testkit/accountStoredContentCompatibility';
 import { registerAccountUsageRoutes } from '../../../server/sources/app/api/routes/account/registerAccountUsageRoutes';
+import { settleUsageCount } from '../../../server/sources/app/usage/counted/usageCount';
 import { auth } from '../../../server/sources/app/auth/auth';
 import { registerAccountEncryptionRoutes } from '../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountSettingsRoutes } from '../../../server/sources/app/api/routes/account/registerAccountSettingsRoutes';
@@ -873,6 +874,7 @@ describe('CLI Usage Session evidence demand', () => {
                         cost: { reportedUsd: 0, estimatedUsd: null, currency: 'USD' } } });
                 const first = await writeUsage('first', 130);
                 expect(first.statusCode, first.body).toBe(200);
+                await settleUsageCount(owner.id);
                 const close = installAxiosFastifyAdapter({ app, origin });
                 try {
                     const ports = createAccountServerActionDeps({ token, serverId: 'recap-home',
@@ -909,6 +911,7 @@ describe('CLI Usage Session evidence demand', () => {
                         .toMatchObject({ kind: 'composed', facts, coverage: { pending: true } });
                     const second = await writeUsage('second', 150);
                     expect(second.statusCode, second.body).toBe(200);
+                    await settleUsageCount(owner.id);
                     expect((await compose(['parallel', 'night', 'rhythm'])).result).toMatchObject({ kind: 'composed', unavailableFields: [], facts: {
                         ...facts, night: { observedBusyMs: 60, recordedActivityCount: 2 },
                         rhythm: { calendarDays: [{ date: '1970-01-01', eventCount: 2 }],
@@ -951,6 +954,7 @@ describe('CLI Usage Session evidence demand', () => {
                                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
                         expect(ingest.statusCode, ingest.body).toBe(200);
                     }
+                    await settleUsageCount(account.id);
                     const deliveredAccounting = await readUsageAccountingSnapshots({
                         reads: resolveUsagePageAccountingReads([activity, work], 200), nowMs: 200,
                         post: async (path, body, accept) => {

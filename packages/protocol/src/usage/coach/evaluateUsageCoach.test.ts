@@ -7,9 +7,10 @@ import { USAGE_COACH_DETECTOR_IDS, UsageCoachEvaluationSchema, type UsageCoachEv
 import type { UsagePromptComposition } from './usagePromptComposition.js';
 import type { UsageMcpBindingUsage } from './usageMcpBindingUsage.js';
 import { getUsageQueryKey, normalizeUsageQuery } from '../../inputs/usageQuery.js';
+import { projectUsageAnalyticsSummary } from '../usageSummary.js';
 import { UsageCoachRemedySchema } from './coachRemedy.js';
 import { SessionSpawnNewInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
-import { UsageAnalyticsQueryResponseSchema, UsageRequestAttributionSchema } from '../usageAnalyticsContracts.js';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageRequestAttributionSchema, type UsageAnalyticsQueryResponse } from '../usageAnalyticsContracts.js';
 
 const base: UsageCoachEvaluationInput = { queryKey: 'q', period: { startMs: 0, endMs: 1000 }, asOfMs: 1000, currentness: 'current' };
 const result = (input: Partial<UsageCoachEvaluationInput>, id: UsageCoachDetectorId) =>
@@ -315,51 +316,55 @@ describe('evidence-bound usage coach', () => {
     });
     it('names actual outside-Happier native accounting without calling it unwanted or cron', () => {
         const tokens = { input: 100, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 100 };
-        const accounting = { v: 1 as const, totals: { eventCount: 1, tokens,
+        const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1, tokens,
             cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
             coverage: { status: 'complete' as const, reasons: [], missingDimensions: [],
                 sources: [{ source: 'collector', path: 'native' as const, status: 'available' as const, asOfMs: 1000, eventCount: 1 }],
                 range: { startMs: 0, endMs: 1000, complete: true }, ranked: [] },
             contributions: [{ id: 'a', observedAtMs: 20, sessionId: null, turnId: null, agentId: 'agent', modelId: 'model',
                 machineId: 'm', projectKey: null, workspaceId: null, source: 'collector', tokens,
-                sourceContext: { path: 'native' as const, execution: 'outside' as const },
+                sourceContext: { path: 'native' as const, execution: 'outside' },
                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }] };
-        expect(result({ accounting }, 'outside_usage')).toMatchObject({ status: 'finding', finding: {
-            summaryCode: 'outside_happier_usage_observed', measurements: [{ metric: 'outside_tokens', value: 100, unit: 'tokens' }] } });
-        let partsReads = 0;
-        let otherReads = 0;
-        const mixed = result({ accounting: { ...accounting, contributions: [
-            { ...accounting.contributions[0]!, id: 'parts', get tokens() { partsReads++; return { ...tokens, total: null }; } },
-            { ...accounting.contributions[0]!, id: 'aggregate', tokens: { ...tokens, total: 10, measured: { total: 60, fromParts: true } } },
-            { ...accounting.contributions[0]!, id: 'zero', tokens: { ...tokens, total: 0 } },
-            { ...accounting.contributions[0]!, id: 'unknown', tokens: { input: null, output: null, reasoning: null,
-                cacheRead: null, cacheWrite: null, total: null } },
-            { ...accounting.contributions[0]!, id: 'happier', sourceContext: { path: 'native', execution: 'happier' },
-                get tokens() { otherReads++; return tokens; } },
-        ] } }, 'outside_usage');
-        expect(mixed).toMatchObject({ status: 'finding', finding: {
-            measurements: [{ metric: 'outside_tokens', value: 160, unit: 'tokens' }],
-            evidenceSeries: [{ metric: 'outside_tokens', points: [
-                { evidenceId: 'aggregate', value: 60 }, { evidenceId: 'parts', value: 100 }, { evidenceId: 'zero', value: 0 },
-            ] }],
-        } });
-        expect([partsReads, otherReads]).toEqual([1, 0]);
-        expect(result({ accounting: { ...accounting, coverage: undefined } }, 'outside_usage').status).toBe('insufficient_evidence');
-        const readExecution = (execution: 'happier' | 'outside' | 'unknown') => result({ accounting: { ...accounting,
-            contributions: [{ ...accounting.contributions[0]!, sourceContext: { path: 'native', execution } }] } }, 'outside_usage');
-        expect(readExecution('happier').status).toBe('no_finding');
-        expect(readExecution('unknown').status).toBe('insufficient_evidence');
-        expect(result({ accounting: { ...accounting, contributions: [{ ...accounting.contributions[0]!,
-            sourceContext: undefined }] } }, 'outside_usage').status).toBe('insufficient_evidence');
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: base.period });
+        const row = accounting.contributions![0]!;
+        const summarize = (contributions: NonNullable<typeof accounting.contributions>) =>
+            projectUsageAnalyticsSummary({ ...accounting, contributions }, query, contributions);
+        const initialAccounting = summarize([row]);
+        const finding = (evaluation: ReturnType<typeof evaluateUsageCoach>) => evaluation.findings.find(row => row.detectorId === 'outside_usage')!;
+        const evaluate = (input: typeof initialAccounting) => evaluateUsageCoach({ ...base, accounting: input }, bundledUsageModelPriceCatalog);
+        const initial = finding(evaluate(initialAccounting));
+        expect(initial).toMatchObject({ summaryCode: 'outside_happier_usage_observed',
+            measurements: [{ metric: 'outside_tokens', value: 100, unit: 'tokens' }] });
 
-        const evaluate = (input: typeof accounting) => evaluateUsageCoach({ ...base, accounting: input }, bundledUsageModelPriceCatalog);
-        const finding = (result: ReturnType<typeof evaluate>) => result.findings.find(row => row.detectorId === 'outside_usage')!;
-        const initial = finding(evaluate(accounting));
+        const mixed = summarize([
+            { ...row, id: 'parts', tokens: { ...tokens, total: null } },
+            { ...row, id: 'aggregate', tokens: { ...tokens, total: 10, measured: { total: 60, fromParts: true } } },
+            { ...row, id: 'zero', tokens: { ...tokens, total: 0 } },
+            { ...row, id: 'happier', sourceContext: { path: 'native', execution: 'happier' } },
+        ]);
+        expect(finding(evaluate(mixed))).toMatchObject({
+            measurements: [{ metric: 'outside_tokens', value: 160, unit: 'tokens' }],
+            evidenceSeries: [{ metric: 'outside_tokens', points: [{ value: 160 }] }],
+        });
+        expect(result({ accounting: { ...initialAccounting, coverage: undefined } }, 'outside_usage').status).toBe('insufficient_evidence');
+        const readExecution = (execution: 'happier' | 'unknown' | undefined, complete = true) => {
+            const summarized = summarize([{ ...row, sourceContext: { path: 'native', execution } }]);
+            return result({ accounting: { ...summarized, coverage: { ...accounting.coverage!,
+                range: { ...accounting.coverage!.range, complete } } } }, 'outside_usage');
+        };
+        expect(readExecution('happier').status).toBe('no_finding');
+        expect(readExecution('happier', false).status).toBe('insufficient_evidence');
+        expect(readExecution('unknown').status).toBe('insufficient_evidence');
+        expect(readExecution(undefined).status).toBe('insufficient_evidence');
+
+        const tokensNotMeasured = summarize([{ ...row, tokens: { input: null, output: null, reasoning: null,
+            cacheRead: null, cacheWrite: null, total: null } }]);
+        expect(finding(evaluate(tokensNotMeasured))).toMatchObject({ evidence: [expect.objectContaining({ kind: 'accounting' })],
+            measurements: [] });
         const stored = JSON.stringify({ suppressions: [{ kind: 'dismissed', evidenceKey: initial.evidenceKey }] });
-        const reloaded: typeof accounting = JSON.parse(JSON.stringify(accounting));
+        const reloaded = UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify(initialAccounting)));
         expect(finding(applyUsageCoachPreferences(evaluate(reloaded), JSON.parse(stored), 1_000)).state.dismissed).toBe(true);
-        // More work outside Happier is no news for somebody who hid this.
-        const later = { ...reloaded, contributions: [...reloaded.contributions, { ...reloaded.contributions[0]!, id: 'later' }] };
+        const later = summarize([row, { ...row, id: 'later' }]);
         const grown = finding(applyUsageCoachPreferences(evaluate(later), JSON.parse(stored), 1_000));
         expect(grown.measurements[0]!.value).toBeGreaterThan(initial.measurements[0]!.value);
         expect(grown.state.dismissed).toBe(true);

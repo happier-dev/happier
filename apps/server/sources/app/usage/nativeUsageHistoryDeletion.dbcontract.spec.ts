@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageSourceDeleteResultV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import { createNativeUsageCollector } from '../../../../cli/src/usage/collector/nativeUsageCollector';
 import { createNativeUsageCaptureStore } from '../../../../cli/src/usage/collector/nativeUsageCaptureState';
@@ -18,6 +18,8 @@ import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationH
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import { observePrismaRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { db } from '@/storage/db';
+import { settleUsageCount } from './counted/usageCount';
+import { queryUsageAnalytics } from './usageQueryService';
 import { nativeUsageCoverageKey } from './nativeUsageSourceCoverage';
 
 const deletePath = accountUsageRoutePaths.nativeHistoryDelete;
@@ -119,12 +121,21 @@ describe('native Usage history deletion through the collector and Home', () => {
                 publishNativeBatch: publisher.publishNativeBatch,
                 deleteHistory: (source, dateRange) => deleteHistory(source.sourceId, dateRange),
             });
+            const usageQuery = UsageAnalyticsQueryRequestSchema.parse({
+                dateRange: { startMs: firstDay, endMs: secondDay + 86_399_999 },
+            });
+            const countedTokens = async () => {
+                await settleUsageCount(account.id);
+                return (await queryUsageAnalytics(account.id, usageQuery, undefined, false)).totals.tokens.total;
+            };
+            expect(await countedTokens()).toBe(0);
             const [source] = await collector.discover();
             await collector.setConsent(source!.sourceId, true);
             await collector.flushPending();
             const times = async () => (await db.usageEvent.findMany({ where: { accountId: account.id },
                 orderBy: { observedAt: 'asc' }, select: { observedAt: true } })).map(row => row.observedAt.getTime());
             expect(await times()).toEqual([firstDay + 100, secondDay + 100]);
+            expect(await countedTokens()).toBe(10);
 
             let writerPaused = false;
             let deletionPaused = false;
@@ -156,6 +167,7 @@ describe('native Usage history deletion through the collector and Home', () => {
                 await lateHandled.promise;
                 await stopping;
                 expect(await times(), 'the disconnected singleton restored deleted history').toEqual([]);
+                expect(await countedTokens()).toBe(0);
                 return;
             }
             pauseWrite = true;
@@ -187,6 +199,7 @@ describe('native Usage history deletion through the collector and Home', () => {
             await lateHandled.promise;
             await collector.flushPending();
             expect(await times()).toEqual(scope === 'whole source' ? [] : [secondDay + 100, secondDay + 200]);
+            expect(await countedTokens()).toBe(scope === 'whole source' ? 0 : 10);
             const fact = await db.usageAccountingProjection.findUnique({ where: { recordKey: nativeUsageCoverageKey(account.id, sourceCoverage) } });
             expect(fact?.validFromMs, 'the disconnected request restored source coverage').not.toBe(BigInt(sourceCoverage.sequence));
         } finally {

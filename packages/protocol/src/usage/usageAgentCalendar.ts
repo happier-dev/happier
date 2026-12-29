@@ -224,7 +224,7 @@ export function projectUsageAgentAccountingCalendar(input: Pick<UsageAgentCalend
 /** A host with other requests hands back between the rows and cells of a long calendar. */
 export function* projectUsageAgentAccountingCalendarSteps(input: Parameters<typeof projectUsageAgentAccountingCalendar>[0],
     shouldYield?: () => boolean): Generator<void, UsageAgentAccountingCalendar, void> {
-    const carried = input.accounting?.contributions === undefined ? input.accounting?.summary?.accountingCalendar?.value : undefined;
+    const carried = input.accounting?.summary?.accountingCalendar?.value;
     const projection = carried?.period.startMs === input.period.startMs && carried.period.endMs === input.period.endMs
         && carried.timeZoneOffsetMinutes === input.timeZoneOffsetMinutes && carried.costMode === (input.costMode ?? 'auto') ? carried : undefined;
     return { accounting: input.accounting, period: { ...input.period }, timeZoneOffsetMinutes: input.timeZoneOffsetMinutes,
@@ -362,7 +362,7 @@ function projectWeeklyAgentMix(weeks: UsageAgentCalendar['weeks']): UsageAgentCa
 
 /** Compose private evidence onto a read-owned accounting reduction without folding its rows again. */
 export function projectUsageAgentCalendar(input: UsageAgentCalendarInput): UsageAgentCalendar {
-    const carried = input.accountingCalendar ?? (input.accounting?.contributions === undefined && input.accounting?.summary?.accountingCalendar
+    const carried = input.accountingCalendar ?? (input.accounting?.summary?.accountingCalendar
         ? projectUsageAgentAccountingCalendar(input) : undefined);
     if (!carried || carried.accounting !== input.accounting || carried.period.startMs < input.period.startMs
         || carried.period.endMs !== input.period.endMs || carried.timeZoneOffsetMinutes !== input.timeZoneOffsetMinutes

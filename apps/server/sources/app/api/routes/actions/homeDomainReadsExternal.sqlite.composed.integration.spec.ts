@@ -107,6 +107,9 @@ import { createAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolId
 import { createHomeCloudPublication } from '@/app/session/cloud/homeCloudPublication';
 import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
+import { queryUsageAnalytics } from '@/app/usage/usageQueryService';
+import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
@@ -4061,6 +4064,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 if (branch === 'startup') {
                     const turn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-1' } });
                     await expect(db.usageEvent.count({ where: { sessionId } })).resolves.toBe(0);
+                    const startMs = Date.now() - 3_600_000;
+                    await settleUsageCount(owner.id);
                     await vi.waitFor(async () => {
                         const session = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { latestReadyEventSeq: true } });
                         expect(session.latestReadyEventSeq).toBeGreaterThan(0);
@@ -4072,6 +4077,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                             turnId: true, inputTokens: true, outputTokens: true, totalTokens: true,
                         } })).resolves.toEqual([{ turnId: turn.turnId, inputTokens: 7, outputTokens: 3, totalTokens: 10 }]);
                     });
+                    await settleUsageCount(owner.id);
+                    const counted = await queryUsageAnalytics(owner.id, UsageAnalyticsQueryRequestSchema.parse({
+                        dateRange: { startMs, endMs: Date.now() + 1 },
+                    }));
+                    expect(counted.totals.tokens.total).toBe(10);
+                    expect(counted.contributions).toMatchObject([{ sessionId, turnId: turn.turnId, tokens: { total: 10 } }]);
                     expect(vendorRequests.filter(path => path === agentPath + '/usage')).toHaveLength(1);
                 }
                 expect(vendorSubmissions).toHaveLength(1);

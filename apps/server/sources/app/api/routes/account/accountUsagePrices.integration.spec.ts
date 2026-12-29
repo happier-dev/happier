@@ -5,6 +5,8 @@ import { UsageAnalyticsQueryBatchResponseSchema } from '@happier-dev/protocol/us
 import { UsageModelPriceCatalogSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { USAGE_MODEL_PRICE_CACHE_KEY as cacheKey } from '@/app/usage/usageModelPriceCatalog';
+import { seedCountedUsageEvents } from '@/app/usage/counted/usageCount.testkit';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
 import { db } from '@/storage/db';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -78,13 +80,15 @@ describe('Account Usage public model prices', () => {
         const startMs = Date.UTC(2026, 0, 1);
         const nextDayMs = Date.UTC(2026, 0, 2);
         for (const [at, tokens] of [[startMs + 1, 1_000_000], [nextDayMs + 1, 17]] as const) {
-            await db.usageEvent.create({ data: { accountId: account.id, sessionId: session.id,
+            await seedCountedUsageEvents({ data: { accountId: account.id, sessionId: session.id,
                 observedAt: new Date(at), agentId: 'codex', modelId: 'catalog-model',
                 source: 'runtime', scope: 'turn_delta', isCumulative: false, inputTokens: tokens,
                 outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
                 totalTokens: tokens, reportedCostUsd: 9, estimatedCostUsd: 7, costSource: 'provider_reported',
                 metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } } } });
         }
+
+        await settleUsageCount(account.id);
 
         // A prior Home writer may have been ahead of this Home's clock.
         const initialVersion = new Date(Date.now() + 60_000);

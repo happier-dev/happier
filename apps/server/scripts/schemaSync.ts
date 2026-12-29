@@ -105,7 +105,7 @@ function generateProviderSchemaFromPostgres(
         body = stripRelationMapArguments(body);
         // SQLite String already maps to TEXT and has no native @db.Text annotation.
         body = body.replace(/[ \t]+@db\.Text\b/g, "");
-        body = body.replace(/^model\s+UsageAccountingProjection\s+\{[\s\S]*?^\}/gm,
+        body = body.replace(/^model\s+Usage(?:AccountingProjection|Counted(?:Conversation|Source)?)\s+\{[\s\S]*?^\}/gm,
             model => model.replace(/[ \t]+@db\.VarChar\(\d+\)/g, "").replace(/[ \t]+$/gm, ""));
     }
 

@@ -30,7 +30,7 @@ import {
     type ScopedUsageEventDbRow,
 } from '@/app/usage/query/scopedUsageEventRow';
 import { assertUsageReaderOpen, completeUsageAnalyticsProjection } from '@/app/usage/query/projectUsageAnalyticsDemands';
-import { readUsageCursorPages } from '@/app/usage/query/sweepUsageHistory';
+import { readUsageCursorPages } from '@/app/usage/query/readUsageCursorPages';
 import { inUsageAnalyticsSlices } from '@/app/usage/query/usageAnalyticsSlices';
 import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { projectTeamCredentialUsageLimitV1, projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';

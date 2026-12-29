@@ -25,6 +25,8 @@ import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_M
 import { expireSessionPublisherCandidates } from "@/app/presence/sessionPublisherPresence";
 import { applySessionTurnMutation, updateSessionAgentState } from "@/app/session/sessionWriteService";
 import { ingestNativeUsageEvents, ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
+import { seedCountedUsageEvents } from "@/app/usage/counted/usageCount.testkit";
+import { settleUsageCount } from "@/app/usage/counted/usageCount";
 import { queryUsageAnalytics } from "@/app/usage/usageQueryService";
 import { UsageAnalyticsQueryRequestSchema } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 import { projectUsagePageCost } from "@happier-dev/protocol/usage/usageCostFacts";
@@ -678,6 +680,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         const secondReceipt = await ingestUsageEvent(current.accountId, costUsage(current, "step-two"));
         expect(secondReceipt.status).toBe(200);
         expect(secondReceipt).not.toEqual(firstReceipt);
+        await settleUsageCount(current.accountId);
         const { amountUsd } = projectUsagePageCost(await queryUsageAnalytics(current.accountId, UsageAnalyticsQueryRequestSchema.parse({
             costMode: "auto", filters: { sessionIds: [current.sessionId] }, includeSeries: false,
         })), "auto");
@@ -720,7 +723,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             kind: "native" as const, machineId: machine.id, agent: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude,
             sourceRootKey: "test-root", nativeSessionKey: source.suffix,
         };
-        await db.usageEvent.create({
+        await seedCountedUsageEvents({
             data: { accountId: source.accountId, sessionId: source.sessionId, machineId: machine.id,
                 agentId: "claude", source: "claude-runtime", scope: "turn_delta", isCumulative: false,
                 observedAt: new Date(), metadata: { captureOrigin: "runtime", accountingSubject: subject } },

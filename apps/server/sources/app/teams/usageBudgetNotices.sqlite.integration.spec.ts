@@ -7,6 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
+import { finishUsageCountDiscovery, seedCountedUsageEvents } from '@/app/usage/counted/usageCount.testkit';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
@@ -23,6 +25,7 @@ describe('Team usage budget notices', () => {
 
     beforeAll(async () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-team-usage-budget-notices-', initAuth: false, initEncrypt: true, env });
+        await finishUsageCountDiscovery();
         app = createAuthenticatedTestApp();
         registerTeamRoutes(app);
         registerAccountUsageRoutes(app);
@@ -40,12 +43,15 @@ describe('Team usage budget notices', () => {
     };
     const account = (username: string) => db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain',
         username: `${username}-${crypto.randomUUID().slice(0, 8)}`, name: username } });
-    const spend = async (accountId: string, day: string, usd: number) => post('/v2/usage-events', accountId, {
-        sessionId: (await db.session.create({ data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } })).id,
-        metadata: { usageAccounting: { path: 'runtime', status: 'unknown', asOfMs: at(day).getTime() } }, source: 'runtime', isCumulative: false,
-        observedAt: at(day).getTime(), agentId: 'claude', modelId: 'claude-haiku-4-5', scope: 'turn_delta', turnId: crypto.randomUUID(),
-        tokens: { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 },
-        cost: { reportedUsd: usd, estimatedUsd: null, currency: 'USD' } });
+    const spend = async (accountId: string, day: string, usd: number) => {
+        await post('/v2/usage-events', accountId, {
+            sessionId: (await db.session.create({ data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } })).id,
+            metadata: { usageAccounting: { path: 'runtime', status: 'unknown', asOfMs: at(day).getTime() } }, source: 'runtime', isCumulative: false,
+            observedAt: at(day).getTime(), agentId: 'claude', modelId: 'claude-haiku-4-5', scope: 'turn_delta', turnId: crypto.randomUUID(),
+            tokens: { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 },
+            cost: { reportedUsd: usd, estimatedUsd: null, currency: 'USD' } });
+        await settleUsageCount(accountId);
+    };
     const noticesOf = async (accountId: string) => (await db.artifact.findMany({ where: { accountId }, orderBy: { createdAt: 'asc' } }))
         .map(row => AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(openArtifactStoredContentBytes({
             accountId, artifactId: row.id, field: 'header', mode: 'plain', content: row.header, dataEncryptionKey: row.dataEncryptionKey })!)));
@@ -197,11 +203,13 @@ describe('Team usage budget notices', () => {
             reportedCostUsd: usd, costSource: 'provider_reported',
             metadata: { usageAccounting: { path: 'native', nativeSessionKey, status: 'available', historyComplete } },
         });
-        await db.usageEvent.createMany({ data: [
+        await seedCountedUsageEvents({ data: [
             checkpoint(partial.ada.id, 'a'.repeat(64), '2026-04-03', 50, true),
             checkpoint(partial.ada.id, 'a'.repeat(64), day, 10, true),
             checkpoint(lowerBound.ada.id, 'b'.repeat(64), day, 50, false),
         ] });
+        await settleUsageCount(partial.ada.id);
+        await settleUsageCount(lowerBound.ada.id);
         for (const [team, bound] of [[partial, 'partial'], [lowerBound, 'at_least']] as const) {
             const response = await post('/v1/teams/usage/shared', team.owner.id, { v: 1, teamId: team.teamId, firstDay: '2026-04-01', lastDay: day });
             const { members } = TeamSharedUsageResponseV1Schema.parse(response.json());

@@ -11,6 +11,8 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerAccountUsageRoutes } from "@/app/api/routes/account/registerAccountUsageRoutes";
 import { accountUsageRoutePaths } from "@/app/api/routes/account/accountUsageRoutePaths";
 import { inTx, type Tx } from "@/storage/inTx";
+import { settleUsageCount } from "./counted/usageCount";
+import { discoverFirstUsageCountPage, initializeUsageCount } from "./counted/usageCountProgress";
 import { readSettledPaidAutomaticWorkMonthInTx } from "./usageQueryService";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { recordTeamCredentialExternalProviderTerminalUsageInTx } from "@/app/teams/credentials/externalProviderBrokerAdmission";
@@ -18,6 +20,7 @@ import {
     recordTeamCredentialAdmissionUsageEventInTx,
     recordTeamCredentialExternalTerminalUsageEventInTx,
     recordUsageEvent,
+    recordWorkflowPaidWorkUsageInTx,
     type TeamCredentialUsageWriteAuthority,
 } from "./usageWriteService";
 
@@ -36,6 +39,7 @@ describe("usageWriteService Team credential attribution", () => {
     afterEach(async () => {
         harness.resetEnv();
         await harness.resetDbTables([
+            () => db.usageCountProgress.deleteMany(),
             () => db.usageEvent.deleteMany(),
             () => db.session.deleteMany(),
             () => db.team.deleteMany(),
@@ -63,6 +67,33 @@ describe("usageWriteService Team credential attribution", () => {
         await expect(inTx(tx => readSettledPaidAutomaticWorkMonthInTx(tx, { accountId: account.id, now }))).resolves.toEqual({
             settledUsd: { units: 3n, scale: 1 }, resetsAt: new Date("2027-01-01T00:00:00.000Z"),
         });
+    });
+
+    it("keeps paid automatic work exact and outside the counted table throughout the first count", async () => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const now = new Date("2026-12-20T00:00:00.000Z");
+        await db.usageEvent.create({ data: {
+            accountId: account.id, observedAt: now, agentId: "database", source: "paid_automatic_work",
+            scope: "turn_delta", externalKey: "bigquery:pre-upgrade", currency: "USD", reportedCostUsd: 1.25,
+        } });
+        const readCount = () => db.usageCounted.aggregate({ where: { accountId: account.id }, _sum: { reportedPicoUsd: true } });
+        expect(await inTx(tx => recordWorkflowPaidWorkUsageInTx(tx, {
+            accountId: account.id, sessionId: null, machineId: 'workflow-machine',
+            observation: { id: 'bigquery:live', observedAt: now.getTime(), reportedCostUsd: 0.25 },
+        }))).toMatchObject({ ok: true });
+
+        await initializeUsageCount();
+        await settleUsageCount(account.id);
+        expect((await readCount())._sum.reportedPicoUsd).toBeNull();
+        await expect(inTx(tx => readSettledPaidAutomaticWorkMonthInTx(tx, { accountId: account.id, now })))
+            .resolves.toMatchObject({ settledUsd: { units: 15n, scale: 1 } });
+
+        await discoverFirstUsageCountPage();
+        await settleUsageCount(account.id);
+        expect((await readCount())._sum.reportedPicoUsd).toBeNull();
+        expect(await db.usageCountedConversation.count({ where: { accountId: account.id } })).toBe(0);
+        await expect(inTx(tx => readSettledPaidAutomaticWorkMonthInTx(tx, { accountId: account.id, now })))
+            .resolves.toMatchObject({ settledUsd: { units: 15n, scale: 1 } });
     });
 
     async function createTeamFixture() {
@@ -265,6 +296,10 @@ describe("usageWriteService Team credential attribution", () => {
             requestCount: 0, totalTokens: null, inputTokens: null, reportedCostUsd: null,
             estimatedCostUsd: null, invoiceCostUsd: null,
         });
+        expect(await db.usageCountedConversation.count({ where: { accountId: fixture.storageAccount.id } })).toBe(0);
+        await initializeUsageCount();
+        while (await discoverFirstUsageCountPage()) { /* Discover the genuine broker facts too. */ }
+        expect(await db.usageCountedConversation.count({ where: { accountId: fixture.storageAccount.id } })).toBe(0);
     });
 
     it("derives ordinary Agent attribution from the immutable turn witness and copies only admitted budget Groups", async () => {
@@ -411,6 +446,9 @@ describe("usageWriteService Team credential attribution", () => {
                 .map((teamGroupId) => ({ teamGroupId })),
         });
         expect(agentRow?.teamCredentialGroupAttributions).not.toContainEqual({ teamGroupId: currentOnlyGroup.id });
+        await settleUsageCount(fixture.storageAccount.id);
+        expect(await db.usageCounted.aggregate({ where: { accountId: fixture.storageAccount.id },
+            _sum: { totalTokens: true, events: true } })).toMatchObject({ _sum: { totalTokens: 12, events: 1 } });
     });
 
     it("derives attached Execution Run terminal attribution from its admitted Run-local turn witness", async () => {
@@ -634,7 +672,7 @@ describe("usageWriteService Team credential attribution", () => {
         const transaction = db.$transaction;
         // Both the Fastify parser and a direct safeParse run the same schema.
         const parse = vi.spyOn(UsageEventIngestRequestSchema._zod, "run");
-        const counts: Record<string, { total: number; admissionReads: number; usageEventWrites: number; teamScans: number; parses: number; accountingPublications: number }> = {};
+        const counts: Record<string, { total: number; admissionReads: number; usageEventWrites: number; teamScans: number; parses: number; accountingPublications: number; countedHeads: number }> = {};
         try {
             // Trace SQL at the storage boundary while exercising the real request handler.
             db.$transaction = new Proxy(transaction, { apply(_target, _receiver, args) {
@@ -665,6 +703,7 @@ describe("usageWriteService Team credential attribution", () => {
                         teamScans: sql.filter(({ query }) => /GROUP BY .*teamCredentialResourceId/i.test(query)).length,
                         accountingPublications: sql.filter(({ query, params }) => /INSERT INTO (?:main\.)?AccountChange\b/i.test(query)
                             && params.includes(USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1)).length,
+                        countedHeads: sql.filter(({ query }) => /^\s*INSERT INTO (?:main\.)?UsageCountedConversation\b/i.test(query)).length,
                     };
                 }
             });
@@ -705,9 +744,9 @@ describe("usageWriteService Team credential attribution", () => {
         })).resolves.toMatchObject({ sessionId: personalSession.id, teamCredentialResourceId: null, executionRunId: null });
         console.info("USAGE_INGEST_SQL", JSON.stringify(counts));
         expect(counts, JSON.stringify(counts)).toEqual({
-            "multi-observation": { total: 16, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
-            "personal-observation": { total: 7, admissionReads: 1, usageEventWrites: 0, teamScans: 0, parses: 1, accountingPublications: 1 },
-            "personal-session-observation": { total: 7, admissionReads: 1, usageEventWrites: 0, teamScans: 0, parses: 1, accountingPublications: 1 },
+            "multi-observation": { total: 16, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 0, countedHeads: 1 },
+            "personal-observation": { total: 7, admissionReads: 1, usageEventWrites: 0, teamScans: 0, parses: 1, accountingPublications: 0, countedHeads: 1 },
+            "personal-session-observation": { total: 7, admissionReads: 1, usageEventWrites: 0, teamScans: 0, parses: 1, accountingPublications: 0, countedHeads: 1 },
         });
     });
 

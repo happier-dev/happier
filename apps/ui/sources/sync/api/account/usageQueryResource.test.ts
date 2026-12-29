@@ -14755,6 +14755,50 @@ describe('Usage compact fact publication', () => {
 
 
 describe('Usage projected batch settlement', () => {
+  it('publishes the Coach slice totals from its own stream while its turn evidence is held', async () => {
+    const finishDetail = createDeferred<void>();
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeAccounting: true,
+      includeSessionEvidence: true, includeCoach: true, includeWorkEvidence: false,
+      includeTranscriptEvidence: false, includeComparison: false, includeQuota: false });
+    const captured = await context(request => {
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      const demand = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      const frames = [...projectUsageAnalyticsBatchDelivery({ v: 1, results: demand.queries.map(request => ({
+        query: request, value: { ...value, contributions: [workContribution] },
+      })) }, demand, true, 'evidence')];
+      const detail = frames.pop()!;
+      expect(detail.contributionPages?.[0]?.rows).toHaveLength(1);
+      const encoder = new TextEncoder();
+      const encode = (frame: unknown) => encoder.encode(JSON.stringify(frame) + '\n');
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { for (const frame of frames) controller.enqueue(encode(frame)); },
+        async pull(controller) {
+          await finishDetail.promise;
+          controller.enqueue(encode(detail));
+          controller.close();
+        },
+      }), { headers: { 'Content-Type': 'application/x-ndjson' } });
+    });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const read = () => {
+      const shown = entry.getSnapshot().value;
+      return shown && decodeUsageQueryResource(shown).results[0];
+    };
+    const requests = () => home!.httpRequests.filter(request => request.path === '/v2/usage/query-batch');
+    const release = entry.subscribe(() => {}, false);
+    const refreshing = entry.refresh();
+    try {
+      await expect.poll(() => read()?.accounting?.totals).toMatchObject(value.totals);
+      expect(read()?.pending).toBe(true);
+      expect(read()?.accounting?.contributions).toBeUndefined();
+      expect(requests()).toHaveLength(1);
+    } finally { finishDetail.resolve(); await refreshing; release(); }
+    expect(read()?.accounting?.totals).toMatchObject(value.totals);
+    expect(read()?.pending).toBe(false);
+    expect(requests()).toHaveLength(1);
+  });
+
   it('publishes the exact summary from one stream while a sibling still awaits contribution detail', async () => {
     const finishDetail = createDeferred<void>();
     const period = { startMs: 0, endMs: 1000 };

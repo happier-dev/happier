@@ -5,7 +5,7 @@ import type { UsagePricingReuse } from './usagePricingReuse.js';
 import { hasUnresolvedUsageReportedTotalScope, resolveUsageCostBasis, resolveUsageCostFacts, serializeUsageCostBasis, type UsageCostMode } from './usageCostFacts.js';
 import { createUsageSourceCostFacts } from './usageCostFactTotals.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
-import { readJoinedUsageContributions } from './usageJoinedContributions.js';
+import { readUsageContributionCount } from './usageJoinedContributions.js';
 import { hasZeroUsageTokens, readUsagePricingTokenCategories } from './usageTokenCategories.js';
 import { addUsageMoney, createUsageMoneyAccumulator, subtractUsageMoney, readUsageMoney, usageMoneyFromNumber, usageMoneyToNumber, withUsageMoney, type ExactUsageMoney } from './usageMoney.js';
 
@@ -72,6 +72,12 @@ function pricingKeyPart(value: string | null | undefined): string {
     return value == null ? '-' : `${value.length}:${value}`;
 }
 
+/** Token states that cannot share a pricing population even when all amount fields are present. */
+export function usagePricingTokenState(categories: UsageObservationTokens | null, tokens: Pick<UsageObservationTokens, 'cacheRead'>): number {
+    return Number((categories?.cacheRead ?? 0) > 0) | (Number((categories?.cacheWrite ?? 0) > 0) << 1)
+        | (Number(hasZeroUsageTokens(categories)) << 2) | (Number(tokens.cacheRead === 0) << 3);
+}
+
 function groupKey(modelId: string | null, categories: UsageObservationTokens | null, tokens: UsageObservationTokens,
     raw: UsageObservationCost, states: Group['selection']) {
     let categoryKey = '-';
@@ -80,11 +86,11 @@ function groupKey(modelId: string | null, categories: UsageObservationTokens | n
         for (let index = 0; index < tokenFields.length; index++) {
             if (categories[tokenFields[index]!] === null) missingFields |= 1 << index;
         }
-        categoryKey = `${Number((categories.cacheRead ?? 0) > 0)}${Number((categories.cacheWrite ?? 0) > 0)}${Number(hasZeroUsageTokens(categories))}${missingFields}:`;
+        categoryKey = `${missingFields}:`;
     }
     // A measured zero can complete savings even when the row has no tariff.
     // The measured-token fold would otherwise hide an unknown cache read beside it.
-    let key = Number(tokens.cacheRead === 0) + pricingKeyPart(modelId) + categoryKey + pricingKeyPart(raw.currency)
+    let key = `${usagePricingTokenState(categories, tokens)}:` + pricingKeyPart(modelId) + categoryKey + pricingKeyPart(raw.currency)
         + pricingKeyPart(raw.costSource) + pricingKeyPart(raw.billingContext)
         + pricingKeyPart(states.auto) + pricingKeyPart(states.reported) + pricingKeyPart(states.estimated);
     for (const fact of resolveUsageCostFacts(raw)) {
@@ -186,7 +192,7 @@ function* prepareUsagePricingPopulationSteps(rows: readonly UsagePricingOperand[
         api?: ReturnType<typeof createUsageMoneyAccumulator>; allPriced: boolean; source?: string }>();
     for (const row of rows) {
         const { categories, cost, raw, states, signature, selected } = admit(row);
-        const contributionCount = readJoinedUsageContributions(row)?.count ?? 1;
+        const contributionCount = readUsageContributionCount(row);
         resolvedCosts?.add(cost, selected);
         const partition = grouped.get(signature);
         const api = includePrices && cost.apiEquivalentUsd !== undefined

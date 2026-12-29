@@ -11,18 +11,14 @@ import {
 } from "./query/buildUsagePremiumSections";
 import { hasCompleteUsageCostEvidence, readUsagePageCostProjectionBasis, repriceUsageAnalyticsCoverage, repriceUsageAnalyticsResponseSteps } from '@happier-dev/protocol/usage/usageCost';
 import { projectUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
-import { resolveCapturedUsageModelPriceCatalog, type CapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
-import { type ScopedUsageReplayContext } from "./query/resolveScopedUsageContributions";
 import { createEmptyUsageCost } from "./usageMetrics";
-import type { UsageQueryEvent } from "./query/loadUsageEventsForQuery";
-import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
+import { projectUsageCoverageEvidence, type NativeUsageCoverageFacts } from './query/projectUsageCoverageEvidence';
 import { buildUsageResultProjectionSteps } from "./query/buildUsageResultProjection";
-import { projectUsageContributionTotalsSteps, projectUsageRecordedActivity } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
+import { projectUsageContributionTotalsSteps, projectUsageRecordedActivity, type UsageContextRow } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
-import { projectUsageAnalyticsPopulation, type UsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
+import type { UsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
 import type { UsageQueryTiming } from './query/usageQueryTiming';
-import type { ScopedUsageEvidenceRow } from './query/scopedUsageEventRow';
-import { captureUsageAnalyticsBatch, captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
+import { captureUsageAnalyticsBatch, projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
 import { inUsageAnalyticsSlices } from './query/usageAnalyticsSlices';
 import { getUsageAnalyticsScopeKeyDimensions, selectUsageScopeKeys } from '@happier-dev/protocol/usage/usageFilterOptions';
 
@@ -30,10 +26,12 @@ import { getUsageAnalyticsScopeKeyDimensions, selectUsageScopeKeys } from '@happ
 function* buildSeriesFromGrouped(
     groupedBuckets: readonly UsageContributionBucketGroup<UsageAnalyticsContribution>[],
     shouldYield: () => boolean,
+    contexts?: ReadonlyMap<number, readonly UsageContextRow[]>,
 ): Generator<void, UsageAnalyticsSeriesBucket[], void> {
     const series: UsageAnalyticsSeriesBucket[] = [];
     for (const { bucketStartMs, bucketEndMs, rows } of groupedBuckets) {
-        const { eventCount, tokens, cost, context } = yield* projectUsageContributionTotalsSteps(rows, createEmptyUsageCost(), shouldYield);
+        const { eventCount, tokens, cost, context } = yield* projectUsageContributionTotalsSteps(rows, createEmptyUsageCost(), shouldYield,
+            contexts ? contexts.get(bucketStartMs) ?? [] : undefined);
         series.push({
             bucketStartMs,
             bucketEndMs,
@@ -86,30 +84,11 @@ function onlyUsageAnalyticsResult({ results: [result], priceCatalog }: Awaited<R
     return { ...result.value, priceCatalog };
 }
 
-/** All standalone reads share the batch owner's accounting and supporting snapshots. */
-export async function captureUsageAnalytics(accountId: string, request: UsageAnalyticsQueryRequest,
-    isReaderClosed?: () => boolean): Promise<UsageAnalyticsSnapshot> {
-    const captured = await captureUsageAnalyticsBatch(accountId, [request], isReaderClosed);
-    return captured.snapshots.get(getUsageAnalyticsQueryRequestKey(request))!;
-}
-
-export interface UsageAnalyticsSnapshot {
-    rows: Array<Omit<UsageQueryEvent, 'agentId'> & Pick<ScopedUsageEvidenceRow, 'agentId'>>;
-    nativeCoverage?: import('./query/projectUsageCoverageEvidence').NativeUsageCoverageFacts;
-    /** PostgreSQL capture leaves historical metadata opaque until the read completes. */
-    rawEvidenceRows?: readonly import('./query/scopedUsageEventRow').ScopedUsageEvidenceDbRow[];
-    evidenceRows?: readonly ScopedUsageEvidenceRow[];
-    normalizedEvidenceById?: ReadonlyMap<string, ScopedUsageEvidenceRow>;
-    replayContext?: ScopedUsageReplayContext;
-    /** The canonical replay owner has already prepared this exact captured request. */
-    preparedQueryKey?: string;
-    legacyReports: Array<{ id: string; sessionId: string | null; key: string; data: unknown; createdAt: Date; updatedAt: Date }>;
-    priceCatalog: CapturedUsageModelPriceCatalog;
+/** Output projection borrows captured Session counts and native coverage. */
+export interface UsageAnalyticsProjectionContext {
     messageCountsBySession: ReadonlyMap<string, number> | undefined;
+    nativeCoverage?: NativeUsageCoverageFacts;
 }
-
-/** Output projection borrows captured Session counts and any source facts Coverage still needs. */
-export type UsageAnalyticsProjectionContext = Pick<UsageAnalyticsSnapshot, 'messageCountsBySession' | 'nativeCoverage'>;
 
 /** A captured Session count is admitted only for selected private, unfiltered execution membership. */
 export function selectUsageMessageCounts(
@@ -121,34 +100,6 @@ export function selectUsageMessageCounts(
         || messageCountsBySession === undefined) return undefined;
     return { messageCount: sessionIds.reduce((count, sessionId) =>
         count + (messageCountsBySession.get(sessionId) ?? 0), 0) };
-}
-
-/** Composing readers retain the caller's snapshot; standalone entry points use captureUsageAnalytics. */
-export async function captureUsageAnalyticsInTx(
-    tx: Tx,
-    accountId: string,
-    request: UsageAnalyticsQueryRequest,
-    isReaderClosed?: () => boolean,
-): Promise<UsageAnalyticsSnapshot> {
-    const captured = await captureUsageAnalyticsBatchInTx(tx, accountId, [request], isReaderClosed);
-    return captured.snapshots.get(getUsageAnalyticsQueryRequestKey(request))!;
-}
-
-/** Live scalar requests use the batch owner's cooperative fold, pricing and projection. */
-export async function projectUsageAnalyticsAsync(snapshot: UsageAnalyticsSnapshot,
-    request: UsageAnalyticsQueryRequest, isReaderClosed?: () => boolean): Promise<UsageAnalyticsQueryResponse> {
-    const batch = await projectUsageAnalyticsBatch({
-        snapshots: new Map([[getUsageAnalyticsQueryRequestKey(request), snapshot]]),
-        priceCatalog: snapshot.priceCatalog,
-    }, [request], true, false, undefined, undefined, isReaderClosed);
-    return onlyUsageAnalyticsResult(batch);
-}
-
-/** Pure synchronous consumers drain the same projection steps without retaining a pooled connection. */
-export function projectUsageAnalytics(snapshot: UsageAnalyticsSnapshot, request: UsageAnalyticsQueryRequest,
-    priceCatalog: UsageModelPriceCatalog = resolveCapturedUsageModelPriceCatalog(snapshot.priceCatalog),
-    population: UsageAnalyticsPopulation = projectUsageAnalyticsPopulation(snapshot, request)): UsageAnalyticsQueryResponse {
-    return prepareUsageAnalyticsProjection(snapshot, request, priceCatalog, population).value;
 }
 
 interface PreparedUsageAnalyticsProjection {
@@ -172,24 +123,24 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     const { totalContributions, evidenceRows, costMode } = population;
     const publicPopulation = request.population === 'public_eligible_personal';
     const rankedDimensions = getUsageAnalyticsRankedDimensions(request);
-    const grouped = groupPrices && !publicPopulation && rankedDimensions.size === 0 && !hasUsageTimelineDemand(request);
+    const grouped = groupPrices && !population.chartContributions && !publicPopulation && rankedDimensions.size === 0 && !hasUsageTimelineDemand(request);
     const scope = new Set(publicPopulation ? [] : getUsageAnalyticsScopeKeyDimensions(request));
     const { contributions: rows, coverage, projectCoverage, tokenCategories, scopeKeys } = yield* inUsageAnalyticsSlices(shouldYield =>
         buildUsageResultProjectionSteps({
             contributions: totalContributions, coverageReasons: population.coverageReasons, evidenceRows,
             coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(evidenceRows, request.dateRange, snapshot.nativeCoverage, request.filters),
-            request, scope,
+            request, scope, dimensionRows: population.dimensionRows,
         }, shouldYield));
     const totals = yield* inUsageAnalyticsSlices(shouldYield =>
-        projectUsageContributionTotalsSteps(rows, createEmptyUsageCost(), shouldYield));
+        projectUsageContributionTotalsSteps(rows, createEmptyUsageCost(), shouldYield, population.contextRows));
     yield;
-    const sessions = new Set<string>();
-    for (const row of rows) if (row.sessionId) sessions.add(row.sessionId);
-    const sessionIds = [...sessions];
+    const sessionIds = population.sessionIds ?? [...new Set(rows.flatMap(row => row.sessionId === null ? [] : [row.sessionId]))];
     // Whole-Session counts cannot prove membership in a selected execution population.
     const messageCounts = selectUsageMessageCounts(request, sessionIds, snapshot.messageCountsBySession);
+    const chartRows = population.chartContributions ?? rows;
     const insights = request.includeInsights && messageCounts
-        ? buildUsageInsights(rows, messageCounts, request.timeZoneOffsetMinutes, population.modelOrder)
+        ? buildUsageInsights(chartRows, messageCounts, { sessionCount: sessionIds.length, modelChangeCount: population.modelChangeCount ?? 0 },
+            request.timeZoneOffsetMinutes)
         : undefined;
     const messageStats = messageCounts
         ? {
@@ -204,19 +155,22 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     // Bucket rows once per projection using fixed-width arithmetic where valid;
     // series, model timeline, and engine timeline all reuse this partition.
     const groupedBuckets = needsTimeBuckets
-        ? groupUsageContributionsByBucket(rows, request.granularity, request.timeZoneOffsetMinutes)
+        ? groupUsageContributionsByBucket(chartRows, request.granularity, request.timeZoneOffsetMinutes)
         : undefined;
     const timelineBuckets = groupedBuckets?.length ? groupedBuckets.map(({ bucketStartMs, bucketEndMs }) => ({
         bucketStartMs, bucketEndMs, leaders: [],
     })) : undefined;
     const modelTimeline = request.includeModelTimeline ? timelineBuckets : undefined;
     const engineTimeline = includeEngineTimeline ? timelineBuckets : undefined;
+    const seriesContexts = request.includeSeries && population.contextRows
+        ? new Map(groupUsageContributionsByBucket(population.contextRows, request.granularity, request.timeZoneOffsetMinutes)
+            .map(bucket => [bucket.bucketStartMs, bucket.rows] as const)) : undefined;
     const series = request.includeSeries && groupedBuckets
-        ? yield* inUsageAnalyticsSlices(shouldYield => buildSeriesFromGrouped(groupedBuckets, shouldYield))
+        ? yield* inUsageAnalyticsSlices(shouldYield => buildSeriesFromGrouped(groupedBuckets, shouldYield, seriesContexts))
         : undefined;
     if (request.includeSeries) yield;
     const activity = request.includeActivity
-        ? projectUsageRecordedActivity(rows, request.activityResolution, request.timeZoneOffsetMinutes)
+        ? projectUsageRecordedActivity(chartRows, request.activityResolution, request.timeZoneOffsetMinutes)
         : undefined;
     if (request.includeActivity) yield;
     const raw: UsageAnalyticsQueryResponse = {
@@ -243,7 +197,8 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     const operands = grouped ? yield* inUsageAnalyticsSlices(shouldYield => projectUsageAnalyticsSummarySteps({ ...raw, priceCatalog }, request, undefined, shouldYield)) : raw;
     const priced = yield* inUsageAnalyticsSlices(shouldYield => repriceUsageAnalyticsResponseSteps(operands, priceCatalog, {}, costMode, request,
         shouldYield, undefined, { groupRankedPrices: groupPrices && !grouped && !publicPopulation,
-            projectedRows: grouped ? undefined : rows }), timing, 'price');
+            projectedRows: grouped ? undefined : rows, rankedRows: population.rankedContributions,
+            chartRows: population.chartContributions, contextRows: population.contextRows, includeCalendar: request.includeActivity }), timing, 'price');
     // The delivery owner still consumes admitted row identity for Session/turn
     // membership. These unpriced rows cannot reach a requested detail page.
     const value = grouped ? { ...priced, contributions: raw.contributions } : priced;

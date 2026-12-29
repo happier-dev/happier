@@ -377,6 +377,10 @@ describe('resolveUsagePageAggregation', () => {
       coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [], sources: [],
         range: { startMs: 100, endMs: 1_000, complete: true } },
     });
+    const request = usageQueryToAnalyticsRequest(query, 1_000);
+    const summarize = (contributions: NonNullable<typeof value.contributions>) =>
+      ({ ...projectUsageAnalyticsSummary({ ...value, contributions }, request, contributions), contributions });
+    const withSummary = summarize(value.contributions!);
     let accountingVisits = 0;
     let intervalVisits = 0;
     let workVisits = 0;
@@ -402,7 +406,7 @@ describe('resolveUsagePageAggregation', () => {
       agentId: 'claude', machineId: null, kind: 'busy' as const, startMs: 110, endMs: 160,
     }));
     const inputs = { queries: [query], nowMs: 1_000,
-      accounting: [{ query, value, status: 'available' as const, asOfMs: 1_000 }],
+      accounting: [{ query, value: withSummary, status: 'available' as const, asOfMs: 1_000 }],
       work: [{ query, status: 'available' as const, evidence }],
       howYouWork: [{ query, asOfMs: 1_000, detail: { status: 'available' as const, facts } }],
     };
@@ -439,7 +443,7 @@ describe('resolveUsagePageAggregation', () => {
     expect(retained.results[0]!.howYouWork!.intervals).toEqual(original.howYouWork!.intervals);
 
     const changed = resolveUsagePageAggregation({ ...inputs, previous,
-      accounting: [{ ...inputs.accounting[0]!, value: { ...value, contributions: value.contributions!.slice(1, 2) } }],
+      accounting: [{ ...inputs.accounting[0]!, value: summarize(value.contributions!.slice(1, 2)) }],
     }, bundledUsageModelPriceCatalog);
     expect(accountingVisits).toBeGreaterThan(0);
     expect(changed.results[0]!.work!.allocations).toHaveLength(1);
@@ -1086,14 +1090,15 @@ describe('resolveUsagePageAggregation', () => {
         agentId: 'claude', source: 'native', observedAtMs: 150 + index * 50, eventCount: 1,
         machineId: null, projectKey: null, workspaceId: null, tokens: requestTokens, tokenCategories: requestTokens, cost };
     }) });
+    const compact = projectUsageAnalyticsSummary(rich, usageQueryToAnalyticsRequest(query, 300), rich.contributions);
+    const observed = { ...compact, contributions: rich.contributions };
     const evidence = { query, asOfMs: 300, detail: { status: 'partial' as const },
       coachSessionCoverage: { selected: 1, admitted: 1 } };
     const first = resolveUsagePageAggregation({ queries: [query], nowMs: 300,
-      accounting: [{ query, value: rich, status: 'available', asOfMs: 300 }], howYouWork: [evidence],
+      accounting: [{ query, value: observed, status: 'available', asOfMs: 300 }], howYouWork: [evidence],
     }, bundledUsageModelPriceCatalog);
     const original = first.results[0]!.coach!;
     expect(original.findings.map(row => row.detectorId)).toEqual(['context_bloat', 'cache_economics']);
-    const compact = projectUsageAnalyticsSummary(rich, usageQueryToAnalyticsRequest(query, 300));
     const previous = { ...first, results: first.results.map(slice => ({ ...slice, accounting: compact })) };
     const failedRead = { queries: [query], nowMs: 310, previous,
       accounting: [{ query, status: 'error' as const, errorCode: 'database_transaction_timeout' }],
@@ -1113,9 +1118,10 @@ describe('resolveUsagePageAggregation', () => {
     const withdrawn = resolveUsagePageAggregation({ ...failedRead,
       howYouWork: [{ query, asOfMs: 310, detail: { status: 'unknown' }, coachSessionCoverage: { selected: 1, admitted: 0 } }],
     }, bundledUsageModelPriceCatalog).results[0]!;
-    expect(withdrawn.coach?.findings).toEqual([]);
+    expect(withdrawn.coach?.findings).toMatchObject([{ detectorId: 'cache_economics', currentness: 'stale',
+      cacheCauses: [], evidence: [{ kind: 'accounting', observedAtMs: 100 }] }]);
     const recovered = resolveUsagePageAggregation({ ...failedRead, previous: failedBatch,
-      accounting: [{ query, status: 'available', value: rich, asOfMs: 310 }],
+      accounting: [{ query, status: 'available', value: observed, asOfMs: 310 }],
     }, bundledUsageModelPriceCatalog).results[0]!;
     expect(recovered.coach).toMatchObject({ currentness: 'current', asOfMs: 310,
       findings: original.findings.map(finding => ({ evidenceKey: finding.evidenceKey, currentness: 'current' })) });

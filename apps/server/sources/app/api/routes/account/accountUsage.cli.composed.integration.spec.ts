@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/protocol';
 
 import { auth } from '@/app/auth/auth';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
@@ -96,6 +97,7 @@ describe('usage.query CLI HTTP → Account routes → SQLite accounting', () => 
             expect(response.status, JSON.stringify(await response.json())).toBe(200);
         }
         expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(2);
+        await settleUsageCount(account.id);
 
         let current = true;
         const makeExecutor = (bearer: string) => createActionExecutor({

@@ -17,17 +17,13 @@ it("counts published messages across distinct Session ceilings beyond SQLite's b
             id, accountId, tag: id, encryptionMode: 'e2ee', metadata: 'ciphertext',
             currentStorageState: 'server_partial', acceptedThroughServerSeq: ceiling, seq: ceiling + 1,
         })) });
-        await db.usageEvent.createMany({ data: population.map(({ id }) => ({
-            accountId, sessionId: id, observedAt: new Date(150), agentId: 'codex',
-            source: 'codex_app_server', scope: 'turn_delta', totalTokens: 1,
-        })) });
         await db.sessionMessage.createMany({ data: population.flatMap(({ id, ceiling }) => [ceiling, ceiling + 1].map(seq => ({
             sessionId: id, seq, content: { t: 'encrypted', c: 'ciphertext' }, createdAt: new Date(160),
         }))) });
         const request = UsageAnalyticsQueryRequestSchema.parse({
             includeMessageStats: true, dateRange: { startMs: 100, endMs: 200 },
         });
-        const readCounts = (sessionIds?: string[]) => inTx(tx =>
+        const readCounts = (sessionIds = population.map(({ id }) => id)) => inTx(tx =>
             loadUsageMessageCountsBySessionInTx(tx, accountId, request, sessionIds), { readOnly: true });
         expect(await readCounts([population[0]!.id])).toEqual(new Map([[population[0]!.id, 1]]));
         const expected = new Map(population.map(({ id }) => [id, 1]));

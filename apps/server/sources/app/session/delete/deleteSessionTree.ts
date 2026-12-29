@@ -1,6 +1,8 @@
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { eventRouter } from '@/app/events/eventRouter';
+import { noteUsageWritten } from '@/app/usage/counted/noteUsageWritten';
+import { usageCountEventIdentitySelect } from '@/app/usage/counted/usageCountedSubject';
 import type { Prisma } from '@prisma/client';
 import { notifySessionHumanPresenceAccessChanged } from '../humanPresence/sessionHumanPresenceService';
 import { notifySessionTranscriptMutationAfterCommit } from '../sessionTranscriptMutationObserver';
@@ -164,9 +166,22 @@ function publishSessionTreeRemovalAfterCommit(tx: Tx, sessionId: string): void {
     afterTx(tx, () => notifySessionHumanPresenceAccessChanged({ sessionId }));
 }
 
-async function deleteSessionTranscriptRowsInTx(tx: Tx, sessionIds: string[]) {
+async function deleteSessionTranscriptRowsInTx(tx: Tx, sessionIds: string[], detachUsage: boolean) {
     await deleteSessionMessageReactionsForSessionsInTx(tx, sessionIds);
     const where = { sessionId: { in: sessionIds } };
+    const reports = await tx.usageReport.findMany({ where, select: { accountId: true, sessionId: true, key: true } });
+    const events = detachUsage ? await tx.usageEvent.findMany({
+        where, select: { ...usageCountEventIdentitySelect, accountId: true },
+    }) : [];
+    const accounts = new Map<string, { rows: typeof events; reports: typeof reports }>();
+    const forAccount = (accountId: string) => {
+        let changes = accounts.get(accountId);
+        if (!changes) accounts.set(accountId, changes = { rows: [], reports: [] });
+        return changes;
+    };
+    for (const row of events) forAccount(row.accountId).rows.push(row, { ...row, sessionId: null });
+    for (const report of reports) forAccount(report.accountId).reports.push(report);
+    for (const [accountId, changes] of accounts) await noteUsageWritten(tx, accountId, changes.rows, changes.reports);
     const deletedMessages = await tx.sessionMessage.deleteMany({ where });
     const deletedReports = await tx.usageReport.deleteMany({ where });
     return { deletedMessages: deletedMessages.count, deletedReports: deletedReports.count };
@@ -200,7 +215,7 @@ export async function deleteRetiredAccountSessionTreesInTx(
             const placement = readRetainedCommittedSessionInputMachineTarget(session);
             return placement && 'kind' in placement ? [session.id] : [];
         });
-        await deleteSessionTranscriptRowsInTx(tx, ids);
+        await deleteSessionTranscriptRowsInTx(tx, ids, true);
         await deleteSessionTreeAccessKeysInTx(tx, ids);
         await tx.accountLiveActivityTarget.deleteMany({ where: { accountId, sessionId: { in: ids } } });
         const result = await tx.session.deleteMany({ where: { accountId, id: { in: ids } } });
@@ -231,7 +246,7 @@ export async function deleteSessionTranscriptChildren(
             select: { id: true, creatorAccountId: true, machineId: true },
         });
 
-    const counts = await deleteSessionTranscriptRowsInTx(tx, [sessionId]);
+    const counts = await deleteSessionTranscriptRowsInTx(tx, [sessionId], keptAccountId === undefined);
 
     let revokedRunnerAccessKeys = 0;
     if (runnerActivation) {

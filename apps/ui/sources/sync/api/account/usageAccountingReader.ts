@@ -59,21 +59,29 @@ export function createUsageAccountingReader(context: Readonly<{
             });
         },
         async read(request: UsageAnalyticsQueryRequest, signal?: AbortSignal, includeContributions = true, includeSessionIds = false, projection?: UsageContributionProjection,
-            onIssued?: () => void): Promise<UsageAnalyticsQueryResponse> {
+            onIssued?: () => void, onSummary?: (value: UsageAnalyticsQueryResponse) => void): Promise<UsageAnalyticsQueryResponse> {
             const cancellation = mergeAbortSignals([signal, ownerSignal]);
             const key = getUsageAccountingReadKey(request, includeContributions, includeSessionIds, projection);
+            const summaryKey = onSummary && includeContributions ? getUsageAccountingReadKey(request, false) : undefined;
+            const keys = summaryKey ? [key, summaryKey] : [key];
+            const publishSummary = (id: string, value: UsageAccountingBatchValue) => {
+                if (id === summaryKey && !(value instanceof UsageAccountingBatchAdmissionError) && !('error' in value)) {
+                    onSummary?.(value);
+                }
+            };
             const read: Parameters<typeof pending.run>[2] = async (keys, physicalSignal, publish, issued) => {
                 // Keys are this reader's own canonical serialization of admitted
                 // requests, not external strings or another input grammar.
                 const selected = new Map<string, { query: UsageAnalyticsQueryRequest; detail: boolean; sessions: boolean; keys: string[] }>();
-                let contributionProjection: UsageContributionProjection | undefined = 'work';
+                const detailProjections = new Set<UsageContributionProjection | undefined>();
                 for (const key of keys) {
                     const [queryKey, detail, sessions, projection] = JSON.parse(key) as [string, boolean, boolean, UsageContributionProjection?];
-                    if (detail && (projection === undefined || contributionProjection === 'work')) contributionProjection = projection;
+                    if (detail) detailProjections.add(projection);
                     const entry = selected.get(queryKey);
                     if (entry) { entry.detail ||= detail; entry.sessions ||= sessions; entry.keys.push(key); }
                     else selected.set(queryKey, { query: JSON.parse(queryKey) as UsageAnalyticsQueryRequest, detail, sessions, keys: [key] });
                 }
+                const contributionProjection = detailProjections.size === 1 ? [...detailProjections][0] : undefined;
                 const queries = [...selected.values()].map(entry => entry.query);
                 const contributionQueries = [...selected.values()].filter(entry => entry.detail).map(entry => entry.query);
                 const sessionQueries = [...selected.values()].filter(entry => entry.sessions).map(entry => entry.query);
@@ -118,9 +126,15 @@ export function createUsageAccountingReader(context: Readonly<{
             };
             // Opaque invocation closures retain their exact proof/cancellation
             // owner. Only captured neutral bindings may borrow pending work.
-            const values = await (captured ? pending.run(captured.binding, [key], read, {
-                scope: captured.transport.scope ?? captured.binding, signal: cancellation.signal, onIssued,
-            }) : read([key], cancellation.signal, () => {}, () => onIssued?.()))
+            const binding = captured && { scope: captured.transport.scope ?? captured.binding, signal: cancellation.signal, onIssued };
+            const acquisition = captured && binding
+                ? summaryKey
+                    ? pending.reserve(captured.binding, binding).run(keys, read, cancellation.signal, publishSummary)
+                    : pending.run(captured.binding, keys, read, binding)
+                : read(keys, cancellation.signal, chunk => {
+                    for (const [id, value] of chunk) publishSummary(id, value);
+                }, () => onIssued?.());
+            const values = await acquisition
                 .catch(error => { throw toUsageReadFailure(error); }).finally(cancellation.dispose);
             const result = values.get(key)!;
             if (result instanceof UsageAccountingBatchAdmissionError) throw toUsageReadFailure(result);

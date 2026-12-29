@@ -5,6 +5,8 @@ import { applyMachineAccessImpactsInTx, captureMachineAccessImpactsInTx } from '
 import type { DeleteAccountForErasureResult } from '@/app/plugins/data/accountDataErase';
 import { deleteRetiredAccountSessionsInTx } from '@/app/session/delete/deleteOwnedSession';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
+import { noteUsageWritten } from '@/app/usage/counted/noteUsageWritten';
+import { usageCountEventIdentitySelect } from '@/app/usage/counted/usageCountedSubject';
 import { readDatabaseTransactionTimeoutsFromEnv } from '@/config/databaseTransactions';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -84,8 +86,9 @@ const stages: readonly Stage[] = [
     } },
     { name: 'usage_events', begin: (tx, { accountId }) => async limit => {
         const rows = await tx.usageEvent.findMany({ where: { accountId }, take: limit,
-            select: { id: true, teamCredentialResourceId: true, observedAt: true } });
+            select: { ...usageCountEventIdentitySelect, observedAt: true } });
         await tx.usageEvent.deleteMany({ where: { id: { in: rows.map(row => row.id) } } });
+        await noteUsageWritten(tx, accountId, rows);
         const shared = rows.filter(row => row.teamCredentialResourceId !== null);
         await refreshTeamCredentialUsageCountersInTx(tx, {
             resourceIds: [...new Set(shared.map(row => row.teamCredentialResourceId!))],

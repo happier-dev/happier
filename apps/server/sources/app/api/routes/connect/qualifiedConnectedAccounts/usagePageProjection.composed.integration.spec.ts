@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { db } from '@/storage/db';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
 import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
@@ -568,6 +569,9 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
         const day = PROVIDER_ACCOUNT_USAGE_DAY_MS;
         const windowStart = Math.floor(Date.now() / day) * day;
         const now = windowStart + 3_600_000;
+        // Use the fixture clock for Home admission and the App projection.
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        onTestFinished(() => clock.mockRestore());
         const days = [12, 10, 8, 6, 4, 2, 0].map(offset => windowStart - offset * day);
         const samplesByDay = days.map((start, index) => [0, 1].map(offset => {
             const fetchedAt = start === windowStart ? now - (1 - offset) * 100 : start + 1_000 + offset * 100;
@@ -664,6 +668,7 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
                             cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
                     expect(written.statusCode, written.body).toBe(200);
                 }
+                await settleUsageCount(owner.id);
             };
             await ingest(0, 4);
             const restore = await installRealActionExecutorModuleLoader();

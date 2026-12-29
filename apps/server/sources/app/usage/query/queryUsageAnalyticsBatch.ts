@@ -2,13 +2,13 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryBatchRequest,
     type UsageAnalyticsQueryBatchResponse, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { captureUsageAnalyticsBatch, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
+import { captureUsageAnalyticsBatch, projectUsageAnalyticsBatch, type UsageAnalyticsBatchSnapshot } from './readUsageAnalyticsBatch';
 import { assertUsageReaderOpen } from './projectUsageAnalyticsDemands';
-import type { UsageContributionPageSource } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import type { UsageContributionPageSource, UsageContributionProjection } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { UsageQueryTiming } from './usageQueryTiming';
 
 interface RunningUsageBatch {
-    readers: Set<() => boolean>;
+    addReader: (isClosed: () => boolean, signal?: AbortSignal) => void;
     isReaderClosed: () => boolean;
     timing: UsageQueryTiming;
     result: Promise<UsageAnalyticsQueryBatchResponse>;
@@ -30,28 +30,56 @@ function createProgressDeferred() {
 
 /** Share only running computation, after each caller's own authentication and admission. */
 export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalyticsQueryBatchRequest,
-    admittedQueries: readonly UsageAnalyticsQueryRequest[], isReaderClosed: () => boolean) {
+    admittedQueries: readonly UsageAnalyticsQueryRequest[], isReaderClosed: () => boolean,
+    { joinedWork, projection, stream, timeoutMs, signal }: Readonly<{ joinedWork?: boolean; projection?: UsageContributionProjection;
+        stream?: boolean; timeoutMs?: number; signal?: AbortSignal }> = {}) {
+    signal?.throwIfAborted();
     assertUsageReaderOpen(isReaderClosed);
     const admittedQueryKeys = admittedQueries.map(getUsageAnalyticsQueryRequestKey);
+    const detail = new Set(body.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
+    // The single-Session autopsy uses individual rows even in an opted-in Work batch.
+    const work = joinedWork ? new Set(admittedQueryKeys.filter((queryKey, index) => {
+        if (!detail.has(queryKey)) return false;
+        const sessionIds = admittedQueries[index]!.filters?.sessionIds;
+        return !sessionIds?.length || sessionIds.some(id => id !== sessionIds[0]);
+    })) : undefined;
+    const singles = work?.size ? new Set([...detail].filter(queryKey => !work.has(queryKey))) : detail;
+    const hasSingles = admittedQueryKeys.some(queryKey => singles.has(queryKey));
+    const evidenceOnly = projection === 'evidence' && hasSingles;
+    const publishBeforeDetails = stream === true && hasSingles;
     const key = createCanonicalJsonSigningInput(projectNativeJsonValueForTransport({ accountId, body,
-        admittedQueries: admittedQueryKeys }));
+        admittedQueries: admittedQueryKeys, ...(work?.size ? { joinedWork: true } : {}),
+        ...(evidenceOnly ? { evidenceOnly: true } : {}), ...(publishBeforeDetails ? { publishBeforeDetails: true } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}) }));
     let running = runningBatches.get(key);
     // A new reader must not revive work whose last reader has already closed.
     if (running?.isReaderClosed()) running = undefined;
-    if (running) running.readers.add(isReaderClosed);
-    else {
-        const readers = new Set([isReaderClosed]);
+    if (!running) {
+        const readers = new Map<() => boolean, () => void>();
+        const cancellation = signal ? new AbortController() : undefined;
         const sharedTiming = new UsageQueryTiming();
         const pageSources = new Map<string, UsageContributionPageSource>();
         const remove = () => {
-            if (runningBatches.get(key)?.readers === readers) runningBatches.delete(key);
+            if (runningBatches.get(key)?.addReader === addReader) runningBatches.delete(key);
         };
         const allReadersClosed = () => {
-            for (const closed of readers) if (closed()) readers.delete(closed);
+            for (const [closed, detach] of readers) {
+                if (!closed()) continue;
+                detach();
+                readers.delete(closed);
+            }
             if (readers.size) return false;
             remove();
+            cancellation?.abort();
             return true;
         };
+        const addReader = (closed: () => boolean, readerSignal?: AbortSignal) => {
+            const isClosed = () => readerSignal?.aborted === true || closed();
+            const abort = () => { allReadersClosed(); };
+            readerSignal?.addEventListener('abort', abort, { once: true });
+            readers.set(isClosed, () => readerSignal?.removeEventListener('abort', abort));
+        };
+        addReader(isReaderClosed, signal);
         let projected: UsageAnalyticsQueryBatchResponse | undefined;
         let progress: ReturnType<typeof createProgressDeferred> | null = createProgressDeferred();
         const slices = async function* (): AsyncGenerator<UsageAnalyticsQueryBatchResponse, void> {
@@ -70,11 +98,21 @@ export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalytics
         };
         const result = (async () => {
             const readStarted = performance.now();
-            let snapshot;
-            const detail = new Set(body.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
-            try { snapshot = await captureUsageAnalyticsBatch(accountId, admittedQueries, allReadersClosed,
-                detail, new Set(body.sessionQueries?.map(getUsageAnalyticsQueryRequestKey))); }
-            finally { sharedTiming.durations.read += performance.now() - readStarted; }
+            const summary = publishBeforeDetails ? Promise.withResolvers<UsageAnalyticsBatchSnapshot>() : undefined;
+            const updateReadTiming = () => { sharedTiming.durations.read = performance.now() - readStarted; };
+            const capture = captureUsageAnalyticsBatch(accountId, admittedQueries, allReadersClosed,
+                singles, new Set(body.sessionQueries?.map(getUsageAnalyticsQueryRequestKey)), work, {
+                    evidenceOnly,
+                    timeoutMs,
+                    signal: cancellation?.signal,
+                    onSummariesCaptured: summary && (snapshot => {
+                        updateReadTiming();
+                        summary.resolve(snapshot);
+                    }),
+                }).finally(updateReadTiming);
+            // Open the existing summary publisher outside the DB callback.
+            // Detail pages remain tied to that read snapshot.
+            const snapshot = await (summary ? Promise.race([summary.promise, capture]) : capture);
             const aggregateQueries: UsageAnalyticsQueryRequest[] = [];
             const detailQueries: UsageAnalyticsQueryRequest[] = [];
             for (let index = 0; index < admittedQueries.length; index += 1) {
@@ -83,23 +121,30 @@ export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalytics
             }
             // One capture and the same union projections serve both deliveries;
             // independent aggregate populations get the first projection slots.
-            return projectUsageAnalyticsBatch(snapshot, [...aggregateQueries, ...detailQueries],
+            const projection = projectUsageAnalyticsBatch(snapshot, [...aggregateQueries, ...detailQueries],
                 body.contributionQueries !== undefined,
                 body.contributionQueries !== undefined, sharedTiming, body, allReadersClosed, batch => {
                     projected = batch;
                     progress?.resolve();
                     progress = createProgressDeferred();
                 }, pageSources);
+            const [projectedBatch, capturedBatch] = await Promise.allSettled([projection, capture]);
+            if (capturedBatch.status === 'rejected') throw capturedBatch.reason;
+            if (projectedBatch.status === 'rejected') throw projectedBatch.reason;
+            return projectedBatch.value;
         })().finally(() => {
             remove();
+            for (const detach of readers.values()) detach();
             readers.clear();
             progress?.resolve();
             progress = null;
         });
         // The stream can close before its iterator reaches the terminal result.
         void result.catch(() => {});
-        running = { readers, isReaderClosed: allReadersClosed, timing: sharedTiming, result, pageSources, slices };
+        running = { addReader, isReaderClosed: allReadersClosed, timing: sharedTiming, result, pageSources, slices };
         runningBatches.set(key, running);
+    } else {
+        running.addReader(isReaderClosed, signal);
     }
     return running;
 }

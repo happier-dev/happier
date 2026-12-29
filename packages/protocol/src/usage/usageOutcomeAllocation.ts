@@ -6,6 +6,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { ScmBranchWorkEvidenceSchema, ScmBranchWorkIdentitySchema, type ScmBranchWorkEvidence } from '../scm/branches.js';
 import { resolveUsageBucketBounds } from './usageCalendar.js';
+import { readUsageContributionCount } from './usageJoinedContributions.js';
 
 /** Resolved A inputs; this projection never ingests or reconciles accounting. */
 export type UsageWorkContribution = UsageAnalyticsContribution;
@@ -20,7 +21,7 @@ export type UsageWorkAllocation = Readonly<{
   evidence: UsageWorkEvidence[];
 }>;
 export type UsageWorkProjection = Readonly<{
-  /** One allocation of each kind per accounting contribution, in accounting order. */
+  /** One allocation of each kind per delivered accounting row, in accounting order. */
   allocations: UsageWorkAllocation[]; outcomes: UsageWorkOutcome[];
   branchAllocations: UsageWorkBranchAllocation[]; branches: UsageWorkBranch[];
 }>;
@@ -131,16 +132,20 @@ export function projectUsageWorkSummary(outcomes: readonly Pick<UsageWorkOutcome
   const { work, contributions } = detail;
   const sessions = new Set<string>();
   const mergedSessions = new Set<string>();
+  let contributionCount = 0;
   let allocatedContributionCount = 0;
   for (const [index, row] of work.allocations.entries()) {
-    const { sessionId } = contributions[index]!;
+    const contribution = contributions[index]!;
+    const { sessionId } = contribution;
+    const count = readUsageContributionCount(contribution);
+    contributionCount += count;
     if (sessionId !== null) sessions.add(sessionId);
     if (row.outcome === null) continue;
-    allocatedContributionCount++;
+    allocatedContributionCount += count;
     if (pullRequestsRead && sessionId !== null && row.outcome.pullRequest.state === 'merged') mergedSessions.add(sessionId);
   }
   return { ...summary, ...(pullRequestsRead ? { mergedSessionCount: mergedSessions.size } : {}),
-    sessionCount: sessions.size, contributionCount: work.allocations.length, allocatedContributionCount };
+    sessionCount: sessions.size, contributionCount, allocatedContributionCount };
 }
 
 /** Consumes the canonical allocation; usage timestamps never stand in for merge dates. */
@@ -152,8 +157,9 @@ export function summarizeUsageMergedOutcomes(input: Readonly<{
   for (const [index, allocation] of input.work.allocations.entries()) {
     if (!allocation.outcome || allocation.outcome.pullRequest.state !== 'merged') continue;
     const counts = countsByOutcome.get(allocation.outcome.key) ?? new Map<string | null, number>();
-    const { agentId } = input.contributions[index]!;
-    counts.set(agentId, (counts.get(agentId) ?? 0) + 1);
+    const contribution = input.contributions[index]!;
+    const { agentId } = contribution;
+    counts.set(agentId, (counts.get(agentId) ?? 0) + readUsageContributionCount(contribution));
     countsByOutcome.set(allocation.outcome.key, counts);
   }
   const summary: UsageMergedOutcomeSummary = {
@@ -287,7 +293,7 @@ export function allocateUsageOutcomes(input: Readonly<{
     const outcome = outcomes.get(admission.outcome.key) ?? { ...admission.outcome, contributionIds: [] };
     outcome.contributionIds.push(contribution.id);
     outcomes.set(outcome.key, outcome);
-    // Complete memberships live once in outcomes, never once per allocation.
+    // The graph links each delivered row once. Its represented count belongs to summaries of those links.
     return { contributionId: contribution.id, outcome: admission.outcome, reason: admission.reason, evidence: admission.evidence };
   });
   const branchKey = (witness: ScmBranchWorkEvidence) => JSON.stringify([witness.repositoryKey, witness.branch.ref, witness.branch.headSha]);

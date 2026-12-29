@@ -636,6 +636,11 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             });
         }
 
+        if (role !== 'worker' || workerRoles.has('runtime_worker')) {
+            const { startUsageCounter } = await import('@/app/usage/counted/usageCount');
+            onShutdown('usage-counter', startUsageCounter().stop);
+        }
+
         if (roleWork) {
             const stopRoleWork = await roleWork.start(apiListenerOwner ?? undefined);
             onShutdown('keepAlive:server-role-work', stopRoleWork);

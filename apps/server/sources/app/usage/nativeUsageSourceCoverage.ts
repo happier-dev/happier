@@ -7,7 +7,7 @@ import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/proto
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { isPrismaUniqueConstraintError } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { prismaRuntime } from '@/storage/prisma';
+import { storageSql } from '@/storage/storageSql';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 
 /** One small fact per source, current whatever its age: retention keeps it, so it always turns older news away. */
@@ -32,25 +32,6 @@ export function nativeUsageCoverageKey(accountId: string, source: NativeUsageCov
     return hash([...nativeUsageCoveragePrefix(accountId), ...nativeUsageCoverageSourceParts(source)]);
 }
 
-/** Packed PostgreSQL capture uses the writer's tuple and hashes distinct sources in SQL. */
-export function nativeUsageCoverageSourceSql(metadata: Prisma.Sql): Prisma.Sql {
-    const { sql, join } = prismaRuntime;
-    const subject = sql`(${metadata}) -> 'accountingSubject'`;
-    const parts = nativeUsageCoverageSourceParts({
-        machineId: sql`(${subject}) ->> 'machineId'`,
-        agent: { pluginId: sql`(${subject}) #>> '{agent,pluginId}'`, localId: sql`(${subject}) #>> '{agent,localId}'` },
-        sourceRootKey: sql`(${subject}) ->> 'sourceRootKey'`,
-    });
-    return sql`CASE WHEN (${metadata}) #>> '{usageAccounting,path}' = 'native'
-        THEN ARRAY[${join(parts)}] END`;
-}
-
-export function nativeUsageCoverageKeySql(accountId: string, source: Prisma.Sql): Prisma.Sql {
-    // PostgreSQL array_to_json emits compact JSON string arrays, as JSON.stringify does above.
-    return prismaRuntime.sql`encode(sha256(convert_to(
-        array_to_json(CAST(${nativeUsageCoveragePrefix(accountId)} AS text[]) || (${source}))::text, 'UTF8')), 'hex')`;
-}
-
 /** An allowed source that is not read to its end. Its fact names the Machine and Agent, because it may have no row that does. */
 export type PartialNativeUsageSource = Readonly<{ machineId: string; agentId: string }>;
 
@@ -67,18 +48,6 @@ const partialNativeUsageWhere = { kind: nativeUsageCoverageKind, payload: { star
 /** Reads what coveragePayload wrote. */
 export function decodePartialNativeUsageSource(payload: string): PartialNativeUsageSource {
     return JSON.parse(payload.slice(partialPayloadPrefix.length)) as PartialNativeUsageSource;
-}
-
-/** The packed PostgreSQL capture reads the same facts as readPartialNativeUsageSources, inside its one statement. */
-export function partialNativeUsagePayloadsSql(accountId: string): Prisma.Sql {
-    const { sql } = prismaRuntime;
-    const isPartial = sql`starts_with(p."payload", ${partialPayloadPrefix}::text)`;
-    return sql`SELECT p."payload" FROM "UsageAccountingProjection" p
-        WHERE p."accountId" = ${accountId} AND p."kind" = ${nativeUsageCoverageKind} AND ${isPartial}
-            AND EXISTS (SELECT 1 FROM "Machine" m WHERE m."accountId" = p."accountId"
-                AND m."revokedAt" IS NULL AND m."replacedByMachineId" IS NULL
-                AND m."id" = CASE WHEN ${isPartial}
-                    THEN CAST(substr(p."payload", ${partialPayloadPrefix.length + 1}::int) AS jsonb) ->> 'machineId' END)`;
 }
 
 /** The Account's allowed sources on current Machines that still miss usage. */
@@ -162,15 +131,11 @@ export async function dropNativeUsageSourceCoverage(tx: Tx, accountId: string, m
     return result.count > 0;
 }
 
-export async function readCompleteNativeUsageCoverageKeys(tx: Tx, accountId: string,
-    representedKeys: ReadonlySet<string>): Promise<Set<string>> {
-    const completeKeys = new Set<string>();
-    for (const keys of portableQueryChunks({ values: [...representedKeys], bindingsPerValue: 1, fixedBindings: 5 })) {
-        const rows = await tx.usageAccountingProjection.findMany({
-            where: { accountId, kind: nativeUsageCoverageKind, payload: 'complete', recordKey: { in: [...keys] } },
-            select: { recordKey: true },
-        });
-        for (const row of rows) completeKeys.add(row.recordKey);
-    }
-    return completeKeys;
+/** Complete facts in the selected Account, each joined at most once by recordKey. */
+export function completeNativeUsageCoverageKeysSql(accountId: string) {
+    const { sql, identifier: col } = storageSql();
+    return sql.sql`SELECT ${col('recordKey')} AS ${col('completeNativeKey')}
+        FROM ${col('UsageAccountingProjection')}
+        WHERE ${col('accountId')} = ${accountId} AND ${col('kind')} = ${nativeUsageCoverageKind}
+            AND ${col('payload')} = 'complete'`;
 }

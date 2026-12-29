@@ -1,7 +1,6 @@
 import type { UsageAccountingCoverageReason, UsageAnalyticsCoverage, UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { nativeUsageCoverageKey, type PartialNativeUsageSource } from '../nativeUsageSourceCoverage';
 import { canHoldUnreadUsage } from './usageQueryFilters';
-import type { CapturedUsageAccountingRow } from './loadUsageAccountingRowsForQuery';
 import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
 import { readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
 import { usageRowRecordCount } from '../usageSum';
@@ -41,9 +40,9 @@ function publishCoverageSource(identity: UsageCoverageIdentity, facts: UsageCove
         ...(facts.historyComplete !== undefined ? { historyComplete: facts.historyComplete } : {}) };
 }
 
-type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
+export type CoverageWitness = Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
     & Partial<Pick<ScopedUsageEventRow, 'scope' | 'observedAt' | 'createdAt' | 'id'>>
-    & Partial<Pick<Extract<CapturedUsageAccountingRow, { captureKind: 'body' }>, 'captureKind'>>;
+    & { nativeSourceKey?: string | null; nativeHistoryComplete?: boolean; recordCount?: number };
 
 /** Current native facts: the sources read to their end, and the allowed ones that are not. */
 export type NativeUsageCoverageFacts = Readonly<{ accountId: string; completeKeys: ReadonlySet<string>;
@@ -95,7 +94,7 @@ export function createUsageCoverageEvidence(dateRange: UsageAnalyticsQueryReques
     let firstIncompleteHistory: OrderedWitness | undefined;
     const isBefore = (order: OrderedWitness, first: OrderedWitness | undefined) => first === undefined || compareWitnesses(order, first) < 0;
 
-    const add = (row: CoverageWitness, isStoredRow = row.captureKind !== undefined): void => {
+    const add = (row: CoverageWitness, isStoredRow = false): void => {
         const order = orderOf(row, isStoredRow);
         added++;
         if (row.scope === usageRetentionBoundaryScope) {
@@ -110,10 +109,10 @@ export function createUsageCoverageEvidence(dateRange: UsageAnalyticsQueryReques
         let historyComplete = accounting?.historyComplete;
         let status = path === 'legacy' ? 'partial' : accounting?.status ?? 'unknown';
         if (path === 'native') {
-            const key = subject && JSON.stringify([subject.machineId, subject.agent.pluginId, subject.agent.localId, subject.sourceRootKey]);
-            let complete = key ? completeBySource.get(key) : undefined;
-            if (complete === undefined && key && native && subject) {
-                complete = native.completeKeys.has(nativeUsageCoverageKey(native.accountId, subject));
+            const key = row.nativeSourceKey ?? (subject && JSON.stringify([subject.machineId, subject.agent.pluginId, subject.agent.localId, subject.sourceRootKey]));
+            let complete = row.nativeHistoryComplete ?? (key ? completeBySource.get(key) : undefined);
+            if (complete === undefined && key && native) {
+                complete = native.completeKeys.has(row.nativeSourceKey ?? (subject && nativeUsageCoverageKey(native.accountId, subject)) ?? '');
                 completeBySource.set(key, complete);
             }
             historyComplete = complete === true;
@@ -125,7 +124,7 @@ export function createUsageCoverageEvidence(dateRange: UsageAnalyticsQueryReques
         const previous = sources.get(key);
         const asOfMs = accounting?.asOfMs;
         const witnessTime = boundedEnd === undefined || asOfMs === undefined || asOfMs <= boundedEnd ? asOfMs : undefined;
-        const facts = accumulateCoverageFacts(previous?.facts, usageRowRecordCount(row), witnessTime, historyComplete);
+        const facts = accumulateCoverageFacts(previous?.facts, row.recordCount ?? usageRowRecordCount(row), witnessTime, historyComplete);
         if (previous) {
             if (compareWitnesses(order, previous.first) < 0) previous.first = order;
         } else {

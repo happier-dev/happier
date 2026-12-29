@@ -7,6 +7,11 @@ import { EphemeralUpdateSchema } from "@happier-dev/protocol/updates";
 import { eventRouter } from "@/app/events/eventRouter";
 
 import { auth } from "@/app/auth/auth";
+import { noteUsageWritten } from '@/app/usage/counted/noteUsageWritten';
+import { finishUsageCountDiscovery, seedCountedUsageEvents } from '@/app/usage/counted/usageCount.testkit';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
+import { USAGE_SUM_QUARTER_MS as quarterMs } from '@/app/usage/usageSum';
+import { inTx } from '@/storage/inTx';
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createApiCorsOptions } from '../../api';
@@ -56,6 +61,7 @@ describe("accountRoutes v2 usage", () => {
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-account-usage-", initAuth: true });
+        await finishUsageCountDiscovery();
         // Spy after the real route graph initializes, preserving its payload builders.
         vi.spyOn(eventRouter, "emitEphemeral").mockImplementation(emitEphemeral);
     }, 120_000);
@@ -113,7 +119,7 @@ describe("accountRoutes v2 usage", () => {
 
     it('keeps vendor API-equivalent provenance out of the authenticated Reported subtotal', async () => {
         const account = await db.account.create({ data: { publicKey: 'pk-usage-reported-bases' } });
-        await db.usageEvent.createMany({ data: [
+        await seedCountedUsageEvents({ data: [
             { accountId: account.id, observedAt: new Date(100), agentId: 'claude', source: 'runtime',
                 scope: 'turn_delta', inputTokens: 7, totalTokens: 7, reportedCostUsd: 2,
                 costSource: 'provider_reported_api_equivalent' },
@@ -121,6 +127,7 @@ describe("accountRoutes v2 usage", () => {
                 scope: 'turn_delta', inputTokens: 11, totalTokens: 11, reportedCostUsd: 1,
                 costSource: 'provider_reported' },
         ] });
+        await settleUsageCount(account.id);
         await withAuthenticatedTestApp(accountRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v2/usage/query',
                 headers: { 'x-test-user-id': account.id }, payload: { costMode: 'reported' } });
@@ -138,16 +145,17 @@ describe("accountRoutes v2 usage", () => {
         const account = await db.account.create({ data: { publicKey: 'pk-usage-reported-checkpoints' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-reported-checkpoints', metadata: '{}', agentState: '{}' } });
         const checkpoints = [
-            [100, 10, 2, 'provider_reported_api_equivalent', 'USD'],
-            [200, 20, 3, 'provider_reported', 'USD'],
-            [300, 30, 5, 'provider_reported', 'EUR'],
-            [400, 40, 4, 'provider_reported', 'USD'],
+            [quarterMs, 10, 2, 'provider_reported_api_equivalent', 'USD'],
+            [2 * quarterMs, 20, 3, 'provider_reported', 'USD'],
+            [3 * quarterMs, 30, 5, 'provider_reported', 'EUR'],
+            [4 * quarterMs, 40, 4, 'provider_reported', 'USD'],
         ] as const;
-        await db.usageEvent.createMany({ data: checkpoints.map(([observedAt, totalTokens, reportedCostUsd, costSource, currency]) => ({
+        await seedCountedUsageEvents({ data: checkpoints.map(([observedAt, totalTokens, reportedCostUsd, costSource, currency]) => ({
             accountId: account.id, sessionId: session.id, observedAt: new Date(observedAt), agentId: 'claude', source: 'runtime',
             scope: 'session_cumulative', isCumulative: true, inputTokens: totalTokens, totalTokens, reportedCostUsd, costSource, currency,
             metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
         })) });
+        await settleUsageCount(account.id);
         await withAuthenticatedTestApp(accountRoutes, async app => {
             const query = async (startMs: number, endMs: number) => {
                 const response = await app.inject({ method: 'POST', url: '/v2/usage/query',
@@ -155,11 +163,11 @@ describe("accountRoutes v2 usage", () => {
                 expect(response.statusCode).toBe(200);
                 return UsageAnalyticsQueryResponseSchema.parse(response.json());
             };
-            const first = await query(200, 300);
+            const first = await query(2 * quarterMs, 3 * quarterMs);
             expect(first.totals).toMatchObject({ tokens: { total: 10 }, cost: { reportedUsd: 3, effectiveUsd: 3, currency: 'USD' } });
             expect(first.coverage?.range.complete).toBe(true);
-            expect((await query(300, 400)).totals.cost).toMatchObject({ reportedUsd: 5, effectiveUsd: 5, currency: 'EUR' });
-            expect((await query(400, 500)).totals.cost).toMatchObject({ reportedUsd: 1, effectiveUsd: 1, currency: 'USD' });
+            expect((await query(3 * quarterMs, 4 * quarterMs)).totals.cost).toMatchObject({ reportedUsd: 5, effectiveUsd: 5, currency: 'EUR' });
+            expect((await query(4 * quarterMs, 5 * quarterMs)).totals.cost).toMatchObject({ reportedUsd: 1, effectiveUsd: 1, currency: 'USD' });
         });
     });
 
@@ -168,19 +176,20 @@ describe("accountRoutes v2 usage", () => {
         const session = await db.session.create({ data: {
             accountId: account.id, tag: 'usage-reported-exact', metadata: '{}', agentState: '{}',
         } });
-        await db.usageEvent.createMany({ data: [
-            { observedAt: new Date(100), scope: 'session_cumulative', isCumulative: true, totalTokens: 10, reportedCostUsd: 0.00004 },
-            { observedAt: new Date(150), scope: 'turn_delta', isCumulative: false, totalTokens: 5, reportedCostUsd: 0.00002 },
-            { observedAt: new Date(200), scope: 'session_cumulative', isCumulative: true, totalTokens: 20, reportedCostUsd: 0.00431 },
+        await seedCountedUsageEvents({ data: [
+            { observedAt: new Date(quarterMs), scope: 'session_cumulative', isCumulative: true, totalTokens: 10, reportedCostUsd: 0.00004 },
+            { observedAt: new Date(quarterMs + 1), scope: 'turn_delta', isCumulative: false, totalTokens: 5, reportedCostUsd: 0.00002 },
+            { observedAt: new Date(2 * quarterMs), scope: 'session_cumulative', isCumulative: true, totalTokens: 20, reportedCostUsd: 0.00431 },
         ].map(reading => ({ ...reading, accountId: account.id, sessionId: session.id, agentId: 'claude', source: 'runtime',
             costSource: 'provider_reported', currency: 'USD',
             metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
         })) });
+        await settleUsageCount(account.id);
 
         await withAuthenticatedTestApp(accountRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v2/usage/query',
                 headers: { 'x-test-user-id': account.id },
-                payload: { costMode: 'reported', dateRange: { startMs: 200, endMs: 300 } } });
+                payload: { costMode: 'reported', dateRange: { startMs: 2 * quarterMs, endMs: 3 * quarterMs } } });
             expect(response.statusCode).toBe(200);
             const result = UsageAnalyticsQueryResponseSchema.parse(response.json());
             expect(result.totals).toMatchObject({ tokens: { total: 5 }, cost: { reportedUsd: 0.00425, effectiveUsd: 0.00425 } });
@@ -188,11 +197,18 @@ describe("accountRoutes v2 usage", () => {
     });
 
     it.each(['/v1/usage/query', '/v2/usage/query', '/v2/usage/query-batch'])(
-        'reads raw Usage without building a projection through %s', async url => {
+        'serves the last counted Usage without advancing it through %s', async url => {
         const account = await db.account.create({ data: { publicKey: `pk-usage-lazy-${url}` } });
         const unrelated = await db.account.create({ data: { publicKey: `pk-usage-unvisited-${url}` } });
-        await db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(100),
+        await seedCountedUsageEvents({ data: { accountId: account.id, observedAt: new Date(100),
             agentId: 'codex', source: 'runtime', scope: 'turn_delta', inputTokens: 7, totalTokens: 7 } });
+        await settleUsageCount(account.id);
+        await seedCountedUsageEvents({ data: [
+            { accountId: account.id, observedAt: new Date(200), agentId: 'codex', source: 'runtime',
+                scope: 'turn_delta', inputTokens: 9, totalTokens: 9 },
+            { accountId: unrelated.id, observedAt: new Date(100), agentId: 'codex', source: 'runtime',
+                scope: 'turn_delta', inputTokens: 100, totalTokens: 100 },
+        ] });
         await withAuthenticatedTestApp(accountRoutes, async app => {
             const response = await app.inject({ method: 'POST', url,
                 headers: { 'x-test-user-id': account.id },
@@ -201,16 +217,16 @@ describe("accountRoutes v2 usage", () => {
             const body = response.json();
             expect(url.endsWith('query-batch') ? body.results[0].value.totals.tokens.total
                 : url.startsWith('/v1/') ? body.usage[0]?.tokens.total : body.totals.tokens.total).toBe(7);
-            expect(await db.usageAccountingProjection.count({ where: { accountId: account.id } })).toBe(0);
-            expect(await db.usageAccountingProjection.count({ where: { accountId: unrelated.id } })).toBe(0);
+            expect(await db.usageCounted.count({ where: { accountId: unrelated.id } })).toBe(0);
         });
     });
 
     it.each(['/v1/usage/query', '/v2/usage/query', '/v2/usage/query-batch'])(
         'does no row projection after the HTTP reader closes during capture through %s, and serves the next reader', async url => {
         const account = await db.account.create({ data: { publicKey: `pk-usage-aborted-${url}` }, select: { id: true } });
-        await db.usageEvent.createMany({ data: [1, 2, 3].map(index => ({ accountId: account.id,
+        await seedCountedUsageEvents({ data: [1, 2, 3].map(index => ({ accountId: account.id,
             observedAt: new Date(index), agentId: 'codex', source: 'runtime', scope: 'turn_delta', inputTokens: index, totalTokens: index })) });
+        await settleUsageCount(account.id);
         let readStarted!: () => void;
         let readFailed!: (error: Error) => void;
         let releaseRead!: () => void;
@@ -226,18 +242,19 @@ describe("accountRoutes v2 usage", () => {
         // Pause only the genuine persistence boundary. Real admission, accounting,
         // projection and HTTP lifecycle remain exercised beneath the route.
         databaseFault.onSnapshot = reader => new Proxy(reader, { get(target, key, receiver) {
-            if (key !== 'usageEvent') return Reflect.get(target, key, receiver);
-            return new Proxy(target.usageEvent, { get(eventReader, method, eventReceiver) {
-                if (method !== 'findMany') return Reflect.get(eventReader, method, eventReceiver);
-                return async (...args: Parameters<typeof eventReader.findMany>) => {
-                    const rows = await eventReader.findMany(...args);
-                    if (pause) { pause = false; readStarted(); await released; }
-                    return rows.map(row => new Proxy(row, { get(value, property, valueReceiver) {
-                        projectedRows++;
-                        return Reflect.get(value, property, valueReceiver);
-                    } }));
-                };
-            } });
+            if (key !== '$queryRaw') return Reflect.get(target, key, receiver);
+            return async (...args: Parameters<typeof target.$queryRaw>) => {
+                const value: unknown = await target.$queryRaw(...args);
+                const [query] = args;
+                if (typeof query !== 'object' || !('sql' in query) || !Array.isArray(value)) return value;
+                const sql = String(query.sql);
+                if (!/\bUsageCounted\b/.test(sql) || !/\b0 AS shape\b/.test(sql)) return value;
+                if (pause) { pause = false; readStarted(); await released; }
+                return value.map(row => new Proxy(row, { get(value, property, valueReceiver) {
+                    projectedRows++;
+                    return Reflect.get(value, property, valueReceiver);
+                } }));
+            };
         } });
         try {
             await withAuthenticatedTestApp(app => {
@@ -311,8 +328,9 @@ describe("accountRoutes v2 usage", () => {
 
     it('reports zero for empty model/Machine selections on scalar and batch routes', async () => {
         const account = await db.account.create({ data: { publicKey: 'qa-usage-acct-1030-empty', encryptionMode: 'plain' }, select: { id: true } });
-        await db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(), agentId: 'codex',
+        await seedCountedUsageEvents({ data: { accountId: account.id, observedAt: new Date(), agentId: 'codex',
             modelId: 'a-different-model', source: 'runtime', scope: 'turn_delta', inputTokens: 7, totalTokens: 7 } });
+        await settleUsageCount(account.id);
         const common = { machines: ['ae694c29-6fe7-4324-b7d3-0bff5a8961e0'], breakdown: ['model'], includeQuotaHistory: false,
             includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, timeZoneOffsetMinutes: 0 };
         const counters = ['qa-usage-acct-1030-counter-a', 'qa-usage-acct-1030-counter-b'];
@@ -405,11 +423,12 @@ describe("accountRoutes v2 usage", () => {
             const headers = { 'x-test-user-id': account.id };
             for (let index = 0; index < 5; index++) {
                 const ingested = await app.inject({ method: 'POST', url: '/v2/usage-events', headers,
-                    payload: { sessionId: session.id, observedAt: 100 + index, agentId: 'codex', source: 'runtime', scope: 'turn_delta', isCumulative: false,
+                    payload: { sessionId: session.id, turnId: `turn-${index}`, observedAt: 100 + index, agentId: 'codex', source: 'runtime', scope: 'turn_delta', isCumulative: false,
                         modelId: 'gpt-5.4', tokens: { input: 10, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 },
                         cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
                 expect(ingested.statusCode, ingested.body).toBe(200);
             }
+            await settleUsageCount(account.id);
             const read = (contributionQueries: typeof query[], contributionOffset = 0) => app.inject({ method: 'POST',
                 url: '/v2/usage/query-batch', headers, payload: { queries: [query], contributionQueries, contributionOffset } });
             const compact = await read([]);
@@ -446,16 +465,27 @@ describe("accountRoutes v2 usage", () => {
             expect(streamedPages[0]).toMatchObject({ query: { topLimit: query.topLimit }, offset: 0, totalCount: 5, nextOffset: null });
             expect(streamedPages[0]?.rows.map(row => row.id)).toEqual(rows);
             const aggregate = { ...query, topLimit: 3 };
-            let eventRows = 0;
+            let rawReads = 0;
+            let detailReads = 0;
+            let detailRows = 0;
             const stop = observePrismaRequests(db, { after(request, rows) {
-                if (request.model === 'UsageEvent' && request.action === 'findMany' && Array.isArray(rows)) eventRows += rows.length;
+                const sql = request.rawSql ?? '';
+                if (request.model === 'UsageEvent' || /\bUsageEvent\b/.test(sql)) rawReads++;
+                const orderedCountedPage = /\bUsageCounted\b/.test(sql) && /\bORDER BY[\s\S]+\bLIMIT\b/.test(sql)
+                    && /\bcontributionId\b/.test(sql);
+                const loadedCountedRows = request.model === 'UsageCounted' && request.action === 'findMany';
+                if (!orderedCountedPage && !loadedCountedRows) return;
+                detailReads++;
+                if (Array.isArray(rows)) detailRows += rows.filter(row => row && Object.hasOwn(row, 'inputTokens')).length;
             } });
             try {
                 const mixed = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
                     headers: { ...headers, accept: formatUsageAnalyticsBatchAccept() },
                     payload: { queries: [query, aggregate], contributionQueries: [query] } });
                 expect(mixed.statusCode, mixed.body).toBe(200);
-                expect(eventRows, "aggregate and detail slices share the event page").toBe(5);
+                expect(rawReads, 'aggregate and detail slices read counted data').toBe(0);
+                expect(detailRows, 'only requested contribution detail loads individual rows').toBe(5);
+                expect(detailReads, 'one snapshot statement reads a page with no subsequent fetch by ID').toBe(1);
                 const frames = mixed.body.trim().split('\n')
                     .map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
                 expect(frames.slice(0, 3).map(frame => frame.results.map(result => result.query)))
@@ -525,8 +555,9 @@ describe("accountRoutes v2 usage", () => {
         const query = usageQueryToAnalyticsRequest(normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 },
             includeSessionEvidence: false, includeWorkEvidence: false, includeSeries: false }));
         const event = (index: number) => ({ accountId: account.id, sessionId: session.id, observedAt: new Date(index + 1),
-            agentId: 'claude', source: 'runtime', scope: 'turn_delta', inputTokens: index + 1, totalTokens: index + 1 });
-        await db.usageEvent.createMany({ data: Array.from({ length: 520 }, (_, index) => event(index)) });
+            agentId: 'claude', source: 'runtime', scope: 'turn_delta', turnId: `turn-${index}`, inputTokens: index + 1, totalTokens: index + 1 });
+        await seedCountedUsageEvents({ data: Array.from({ length: 520 }, (_, index) => event(index)) });
+        await settleUsageCount(account.id);
         let wroteDuringDelivery = false;
         await withAuthenticatedTestApp(app => {
             app.addHook('onSend', async (_request, _reply, payload: unknown) => {
@@ -536,7 +567,8 @@ describe("accountRoutes v2 usage", () => {
                         if (!wroteDuringDelivery && typeof line === 'string') {
                             const frame = UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line));
                             if (frame.contributionPages?.length) {
-                                await db.usageEvent.create({ data: event(520) });
+                                await seedCountedUsageEvents({ data: event(520) });
+                                await settleUsageCount(account.id);
                                 wroteDuringDelivery = true;
                             }
                         }
@@ -587,8 +619,9 @@ describe("accountRoutes v2 usage", () => {
             encryptionMode: "plain", metadata: "{}" }, select: { id: true } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
             accountId: reader.id, accessLevel: "view", canApprovePermissions: false } });
-        await db.usageEvent.create({ data: { accountId: owner.id, sessionId: session.id, observedAt: new Date(1000),
+        await seedCountedUsageEvents({ data: { accountId: owner.id, sessionId: session.id, observedAt: new Date(1000),
             agentId: "claude", source: "runtime", scope: "turn_delta", inputTokens: 10, totalTokens: 10 } });
+        await settleUsageCount(owner.id);
         await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, content: { t: "plain", v: {} } } });
         await withAuthenticatedTestApp(accountRoutes, async app => {
             const query = (accountId: string) => app.inject({ method: "POST", url: "/v2/usage/query",
@@ -611,10 +644,10 @@ describe("accountRoutes v2 usage", () => {
     });
 
     it("uses a private Session replay baseline without publishing its coverage in shared Session usage", async () => {
-        const [owner, viewer] = await Promise.all(["owner", "viewer"].map(role =>
+        const [owner, viewer, outsider] = await Promise.all(["owner", "viewer", "outsider"].map(role =>
             db.account.create({ data: { publicKey: `pk-usage-replay-${role}`, encryptionMode: "plain" } })));
         const [privateSession, sharedSession] = await Promise.all(["private", "shared"].map(tag =>
-            db.session.create({ data: { accountId: owner.id, tag, encryptionMode: "plain", metadata: "{}" } })));
+            db.session.create({ data: { id: `CountedUsage-${tag}`, accountId: owner.id, tag, encryptionMode: "plain", metadata: "{}" } })));
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: sharedSession.id,
             createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "view" } });
         const accounting = (path: 'native' | 'runtime', asOfMs: number, historyComplete: boolean) => ({
@@ -623,24 +656,35 @@ describe("accountRoutes v2 usage", () => {
         const common = { accountId: viewer.id, agentId: 'claude', scope: 'session_cumulative',
             isCumulative: true, machineId: 'usage-replay-machine', projectKey: 'usage-replay-project',
             outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-        const privateReading = await db.usageEvent.create({ data: { ...common, sessionId: privateSession.id, source: 'native',
+        const [privateReading] = await seedCountedUsageEvents({ data: { ...common, sessionId: privateSession.id, source: 'native',
             observedAt: new Date(100), inputTokens: 5, totalTokens: 5, modelId: 'private-model',
             metadata: { usageAccounting: accounting('native', 100, false) } } });
-        const visible = await db.usageEvent.create({ data: { ...common, sessionId: sharedSession.id, source: 'runtime',
+        const [visible] = await seedCountedUsageEvents({ data: { ...common, sessionId: sharedSession.id, source: 'runtime',
             observedAt: new Date(200), inputTokens: 12, totalTokens: 12, modelId: 'shared-model',
             reportedCostUsd: 1, metadata: { usageAccounting: accounting('runtime', 200, true) } } });
-        const token = await auth.createToken(viewer.id, undefined, { signIn: { none: 'readiness' },
-            kind: 'account', authority: 'present_user' });
+        await settleUsageCount(viewer.id);
+        expect(await db.usageCounted.findMany({
+            where: { accountId: viewer.id, contributionId: { not: null }, totalTokens: { not: null } },
+            orderBy: { sessionId: 'asc' }, select: { sessionId: true, totalTokens: true },
+        })).toEqual([
+            { sessionId: privateSession.id, totalTokens: 5 }, { sessionId: sharedSession.id, totalTokens: 7 },
+        ]);
+        const [token, outsiderToken] = await Promise.all([viewer, outsider].map(person => auth.createToken(person.id,
+            undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })));
         await withAuthenticatedTestApp(accountRoutes, async app => {
-            const query = (filters?: { sessionIds?: string[]; projectKeys?: string[] }) => app.inject({
-                method: "POST", url: "/v2/usage/query", headers: { authorization: `Bearer ${token}` },
+            const query = (filters?: { sessionIds?: string[]; projectKeys?: string[] }, bearer = token) => app.inject({
+                method: "POST", url: "/v2/usage/query", headers: { authorization: `Bearer ${bearer}` },
                 payload: { filters, breakdowns: ['model'] },
             });
             const response = await query({ sessionIds: [sharedSession.id] });
             expect(response.statusCode, response.body).toBe(200);
             expect((await query({ sessionIds: [privateSession.id] })).statusCode).toBe(404);
+            expect((await query({ sessionIds: [sharedSession.id] }, outsiderToken)).statusCode).toBe(404);
+            expect((await query({ sessionIds: [sharedSession.id.toLowerCase()] })).statusCode).toBe(404);
+            expect((await query({ sessionIds: [sharedSession.id.toLowerCase()] }, outsiderToken)).statusCode).toBe(404);
             const result = UsageAnalyticsQueryResponseSchema.parse(response.json());
             expect(result.totals.tokens.total).toBe(7);
+            expect(result.totals.cost.reportedUsd).toBe(1);
             expect(response.body).not.toContain('private-model');
             expect.soft(result.coverage?.sources).toEqual([
                 expect.objectContaining({ source: 'runtime', eventCount: 1, asOfMs: 200, historyComplete: true }),
@@ -669,21 +713,29 @@ describe("accountRoutes v2 usage", () => {
             expect(batched.statusCode).toBe(200);
             expect(batched.json().results[0].value?.totals.tokens.total).toBe(7);
             expect(batched.json().results[0].value?.coverage).toEqual(result.coverage);
-            expect.soft(batched.body).not.toContain(privateReading.id);
+            expect.soft(batched.body).not.toContain(privateReading!.id);
 
-            await db.usageEvent.create({ data: { ...common, sessionId: privateSession.id, source: 'native',
+            await seedCountedUsageEvents({ data: { ...common, sessionId: privateSession.id, source: 'native',
                 observedAt: new Date(50), inputTokens: 8, totalTokens: 8, modelId: 'private-model',
                 metadata: { usageAccounting: accounting('native', 50, true) } } });
+            await settleUsageCount(viewer.id);
             const afterPrivateReset = await query({ sessionIds: [sharedSession.id] });
             expect(afterPrivateReset.statusCode).toBe(200);
             const resetResult = UsageAnalyticsQueryResponseSchema.parse(afterPrivateReset.json());
             expect(resetResult.totals.tokens.total).toBe(7);
             expect.soft(resetResult.coverage?.reasons).not.toContain('counter_discontinuity');
             expect.soft(resetResult.coverage?.range.complete).toBe(true);
+            const resetAccount = await readTotal();
+            expect(resetAccount.coverage?.reasons).toContain('counter_discontinuity');
+            expect(resetAccount.coverage?.range.complete).toBe(false);
 
-            await db.usageEvent.update({ where: { id: visible.id }, data: {
-                metadata: { usageAccounting: accounting('runtime', 200, false) },
-            } });
+            await inTx(async tx => {
+                const updated = await tx.usageEvent.update({ where: { id: visible!.id }, data: {
+                    metadata: { usageAccounting: accounting('runtime', 200, false) },
+                } });
+                await noteUsageWritten(tx, viewer.id, [updated]);
+            });
+            await settleUsageCount(viewer.id);
             const partial = await query({ sessionIds: [sharedSession.id] });
             expect(partial.statusCode).toBe(200);
             const partialResult = UsageAnalyticsQueryResponseSchema.parse(partial.json());
@@ -697,12 +749,13 @@ describe("accountRoutes v2 usage", () => {
         const account = await db.account.create({ data: { publicKey: "pk-query-boundary" }, select: { id: true } });
         const session = await db.session.create({ data: { accountId: account.id, tag: "query-boundary",
             encryptionMode: "e2ee", metadata: "ciphertext" }, select: { id: true } });
-        await db.usageEvent.createMany({ data: [
+        await seedCountedUsageEvents({ data: [
             { observedAt: new Date(999), totalTokens: 5, inputTokens: 5 },
             { observedAt: new Date(1000), totalTokens: 10, inputTokens: 10 },
             { observedAt: new Date(2000), totalTokens: 20, inputTokens: 20 },
-        ].map(event => ({ ...event, accountId: account.id, sessionId: session.id, agentId: "claude", source: "runtime",
+        ].map((event, index) => ({ ...event, accountId: account.id, sessionId: session.id, agentId: "claude", source: "runtime", turnId: `turn-${index}`,
             scope: "turn_delta", isCumulative: false })) });
+        await settleUsageCount(account.id);
         await db.sessionMessage.createMany({ data: [999, 1000, 2000].map((instant, seq) => ({
             sessionId: session.id, seq: seq + 1, content: { t: "encrypted", c: "ciphertext" }, createdAt: new Date(instant),
         })) });
@@ -769,6 +822,7 @@ describe("accountRoutes v2 usage", () => {
                 expect(replay.statusCode).toBe(200);
                 expect(replay.json()).toEqual(result.json());
             }
+            await settleUsageCount(account.id);
             const query = await app.inject({ method: "POST", url: "/v2/usage/query", headers, payload: {
                 dateRange: { startMs: Date.parse("2026-07-02T00:00:00Z"), endMs: Date.parse("2026-07-03T00:00:00Z") },
                 filters: { sessionIds: [session.id] }, breakdowns: ["model", "source"], includeSeries: true,
@@ -860,6 +914,7 @@ describe("accountRoutes v2 usage", () => {
                 data: { tokens: { total: 10, prompt: 5 }, cost: { total: 0.1 } },
             }),
         );
+        await settleUsageCount(account.id);
         const deliveries = emitEphemeral.mock.calls.map(([delivery]) => ({
             ...delivery,
             payload: EphemeralUpdateSchema.parse(delivery.payload),
@@ -958,6 +1013,7 @@ describe("accountRoutes v2 usage", () => {
                 });
                 expect(delta?.reportedCostUsd).toBe(0.05);
 
+                await settleUsageCount(account.id);
                 const query = await app.inject({
                     method: "POST",
                     url: "/v2/usage/query",
@@ -1030,6 +1086,7 @@ describe("accountRoutes v2 usage", () => {
                     },
                 });
 
+                await settleUsageCount(account.id);
                 const query = await app.inject({
                     method: "POST",
                     url: "/v2/usage/query",
@@ -1145,10 +1202,10 @@ describe("accountRoutes v2 usage", () => {
                     },
                     timestamp: expect.any(Number),
                 });
+                await settleUsageCount(account.id);
                 expect(await db.accountChange.count({
                     where: { accountId: account.id, kind: 'account', entityId: USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 },
                 })).toBe(1);
-
                 const query = await app.inject({
                     method: "POST",
                     url: "/v2/usage/query",
@@ -1278,6 +1335,7 @@ describe("accountRoutes v2 usage", () => {
                     expect(ingest.statusCode).toBe(200);
                 }
 
+                await settleUsageCount(account.id);
                 const query = await app.inject({
                     method: "POST",
                     url: "/v2/usage/query",
@@ -1297,7 +1355,10 @@ describe("accountRoutes v2 usage", () => {
                 });
 
                 expect(query.statusCode).toBe(200);
-                expect(query.json()).toMatchObject({
+                const analytics = query.json();
+                // Each Session used one model. Switching between Sessions is not a model change.
+                expect(analytics.insights?.favoriteModelChangeCount).toBe(0);
+                expect(analytics).toMatchObject({
                     v: 1,
                     totals: {
                         eventCount: 2,
@@ -1314,7 +1375,6 @@ describe("accountRoutes v2 usage", () => {
                         longestStreakDays: 2,
                         sessionsUsed: 2,
                         modelsTried: 2,
-                        favoriteModelChangeCount: 1,
                     },
                     activity: {
                         calendarDays: [

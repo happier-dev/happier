@@ -3923,6 +3923,23 @@ Compact NDJSON consumers already identify slices by their query. They can now
 receive settled aggregate results before detail results. The catalog still
 precedes results and result frames precede their contribution pages.
 
+## Joined Usage Work contributions (unreleased 0.3)
+
+A Work batch client advertises `joined-contributions=1` alongside
+`contribution-projection=work` in `Accept`. Its contribution pages can contain
+joined rows with an optional `representedCount` field. An omitted count means
+one counted contribution. A joined row keeps the first row's identity and
+reports the last observation time in the group. Page offsets and counts
+describe delivered rows.
+
+Homes send the established row shape to clients that omit the new parameter.
+An earlier Home ignores the parameter and still serves the existing Work
+projection. The Coach evidence projection keeps individual rows with both a
+Session and a turn. Its outside-usage series, priced totals and Cache Economics
+categories come from the grouped result, which may settle before the evidence
+pages. No released 0.2 client uses this media parameter. Explicit detail and export reads and requests
+filtered to one Session retain their exact individual rows.
+
 ## Usage selected cost coverage (unreleased 0.3)
 
 Compact usage cost projections carry optional `selectedBasis.missing` evidence

@@ -11,6 +11,7 @@ function rankModels(rows: readonly (Omit<UsageLeaderContribution, "eventCount"> 
 }
 
 describe("buildUsagePremiumSections", () => {
+    const membership = { sessionCount: 1, modelChangeCount: 0 };
     it("ranks insight labels by per-contribution measured tokens while preserving reported zero", () => {
         const base = { sessionId: "session", agentId: "codex", backendMode: null,
             projectKey: null, workspaceId: null, source: "runtime", eventCount: 1,
@@ -21,7 +22,7 @@ describe("buildUsagePremiumSections", () => {
             { ...base, modelId: "parts", observedAtMs: Date.parse("2026-02-02T02:00:00Z"), tokens: { ...base.tokens, input: 50 } },
             { ...base, modelId: "parts", observedAtMs: Date.parse("2026-02-02T02:00:00Z"), tokens: { ...base.tokens, total: 40 } },
             { ...base, modelId: "zero", observedAtMs: Date.parse("2026-03-03T03:00:00Z"), tokens: { ...base.tokens, input: 1000, total: 0 } },
-        ], { messageCount: 0 });
+        ], { messageCount: 0 }, membership);
         expect(result).toMatchObject({ favoriteModel: { key: "parts" }, busiestMonth: { key: "2026-02" },
             busiestDay: { key: "2026-02-02" }, busiestHour: { key: "02:00" } });
     });
@@ -34,7 +35,7 @@ describe("buildUsagePremiumSections", () => {
         const result = buildUsageInsights([
             { ...base, modelId: "a-unknown" },
             { ...base, modelId: "z-zero", tokens: { ...base.tokens, input: 0, total: 0 } },
-        ], { messageCount: 0 });
+        ], { messageCount: 0 }, membership);
         expect(result.modelsTried).toBe(2);
         expect(result.favoriteModel?.key).toBe("z-zero");
     });
@@ -47,18 +48,18 @@ describe("buildUsagePremiumSections", () => {
         expect(buildUsageInsights([
             { ...base, observedAtMs: Date.parse("2026-01-01T01:00:00Z") },
             { ...base, observedAtMs: Date.parse("2026-01-02T01:00:00Z"), eventCount: 0 },
-        ], { messageCount: 0 })).toMatchObject({ activeDays: 1, longestStreakDays: 1 });
+        ], { messageCount: 0 }, membership)).toMatchObject({ activeDays: 1, longestStreakDays: 1 });
     });
 
-    it("does not count the real QA snapshot alias as a different model or model switch", () => {
+    it("combines the model and its snapshot alias when ranking favorite models", () => {
         const rows = ["claude-haiku-4-5-20251001", "claude-haiku-4-5", "claude-haiku-5-5"].map((modelId, index) => ({
             sessionId: "session", observedAtMs: 1791720000000 + index, agentId: "claude", backendMode: null,
             modelId, projectKey: null, workspaceId: null, source: "runtime", eventCount: 1,
             tokens: { input: 10, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 },
             cost: { reportedUsd: 0, estimatedUsd: 0, currency: "USD" },
         }));
-        expect(buildUsageInsights(rows, { messageCount: 0 })).toMatchObject({
-            modelsTried: 2, favoriteModel: { key: "claude-haiku-4-5" }, favoriteModelChangeCount: 1,
+        expect(buildUsageInsights(rows, { messageCount: 0 }, membership)).toMatchObject({
+            modelsTried: 2, favoriteModel: { key: "claude-haiku-4-5" },
         });
     });
     it("partitions reconciled timeline sources without classifying linked native replay as outside", () => {

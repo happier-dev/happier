@@ -21,10 +21,13 @@ import { withAuthenticatedTestApp } from '../api/testkit/sqliteFastify';
 import { ingestNativeUsageEvents } from './ingestUsageEvent';
 import { applyPostgresMigrations } from '../../../scripts/prismaMigrations';
 import { db, initDbPglite, shutdownDbPglite } from '@/storage/db';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inTx } from '@/storage/inTx';
+import { noteUsageWritten } from './counted/noteUsageWritten';
+import { settleUsageCount } from './counted/usageCount';
+import { finishUsageCountDiscovery } from './counted/usageCount.testkit';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
-import { captureUsageAnalyticsInTx, projectUsageAnalytics, queryUsageAnalytics } from './usageQueryService';
+import { queryUsageAnalytics } from './usageQueryService';
 import { recordUsageEvent } from './usageWriteService';
 
 const day = 86_400_000;
@@ -49,10 +52,13 @@ async function writeReleasedReport(session: Session, threadId: string, input: nu
     // The released writer upserted this scalar payload, without a UsageEvent.
     const at = new Date(start + day - 1_000);
     const data = { tokens: { input, output, cache_read: Math.floor(input / 2), thought: 0, total: input + output }, cost: { total: 0 } };
-    await db.usageReport.upsert({
-        where: { accountId_sessionId_key: { accountId: session.accountId, sessionId: session.sessionId, key } },
-        create: { accountId: session.accountId, sessionId: session.sessionId, key, data, createdAt: at, updatedAt: at },
-        update: { data, updatedAt: at },
+    await inTx(async tx => {
+        await tx.usageReport.upsert({
+            where: { accountId_sessionId_key: { accountId: session.accountId, sessionId: session.sessionId, key } },
+            create: { accountId: session.accountId, sessionId: session.sessionId, key, data, createdAt: at, updatedAt: at },
+            update: { data, updatedAt: at },
+        });
+        await noteUsageWritten(tx, session.accountId, [], [{ sessionId: session.sessionId, key }]);
     });
 }
 
@@ -111,21 +117,14 @@ function usageQuery(session: Session, startMs: number, scoped: boolean) {
     });
 }
 
-async function expectReaders(session: Session, expected: number, { startMs = start, scoped = false, days }: {
+async function expectUsage(session: Session, expected: number, { startMs = start, scoped = false, days }: {
     startMs?: number; scoped?: boolean; days?: number[];
 } = {}) {
-    const request = usageQuery(session, startMs, scoped);
-    const page = await queryUsageAnalytics(session.accountId, request, undefined, false);
-    const snapshot = await inReadSnapshot(tx => captureUsageAnalyticsInTx(tx, session.accountId, request));
-    const captured = projectUsageAnalytics(snapshot, request);
-    expect([page.totals.tokens.total, captured.totals.tokens.total]).toEqual([expected, expected]);
-    if (days) {
-        expect(page.series?.map(bucket => bucket.tokens.total)).toEqual(days);
-        expect(captured.series?.map(bucket => bucket.tokens.total)).toEqual(days);
-    }
-    expect(captured.totals.tokens).toEqual(page.totals.tokens);
-    expect(captured.totals.cost).toEqual(page.totals.cost);
-    return { page, captured };
+    await settleUsageCount(session.accountId);
+    const page = await queryUsageAnalytics(session.accountId, usageQuery(session, startMs, scoped), undefined, false);
+    expect(page.totals.tokens.total).toBe(expected);
+    if (days) expect(page.series?.map(bucket => bucket.tokens.total)).toEqual(days);
+    return page;
 }
 
 describe.each(['sqlite', 'pglite'] as const)('released Codex usage on %s', provider => {
@@ -138,6 +137,7 @@ describe.each(['sqlite', 'pglite'] as const)('released Codex usage on %s', provi
         root = await mkdtemp(join(tmpdir(), 'released-codex-upgrade-'));
         if (provider === 'sqlite') {
             sqlite = await createLightSqliteHarness({ tempDirPrefix: 'released-codex-sqlite-' });
+            await finishUsageCountDiscovery();
             return;
         }
         const databaseDir = join(root, 'pglite');
@@ -151,6 +151,7 @@ describe.each(['sqlite', 'pglite'] as const)('released Codex usage on %s', provi
         applyEnvValues({ HAPPIER_DB_PROVIDER: 'pglite', HAPPIER_SERVER_LIGHT_DB_DIR: databaseDir });
         await initDbPglite();
         await db.$connect();
+        await finishUsageCountDiscovery();
     }, 120_000);
 
     afterAll(async () => {
@@ -167,29 +168,27 @@ describe.each(['sqlite', 'pglite'] as const)('released Codex usage on %s', provi
         const session = await createSession();
         await writeReleasedReport(session, 'old-provider-thread', 80, 20);
         await publish(session, 'old-provider-thread', [100, 30], [20, 10], exact);
-        const { page } = await expectReaders(session, 130, { days: [100, 30] });
+        const page = await expectUsage(session, 130, { days: [100, 30] });
         expect(page.totals.tokens).toMatchObject({ input: 100, cacheRead: 50, output: 30 });
         expect(page.totals.cost.reportedUsd).toBeNull();
-        await expectReaders(session, 130, { scoped: true });
-        const late = await expectReaders(session, 30, { startMs: today, scoped: true, days: [30] });
+        await expectUsage(session, 130, { scoped: true });
+        const late = await expectUsage(session, 30, { startMs: today, scoped: true, days: [30] });
         const continuationPrice = estimateUsageModelCost('gpt-5', {
             input: 10, cacheRead: 10, cacheWrite: 0, output: 10, reasoning: 0, total: 30,
         });
         expect(continuationPrice?.estimatedUsd).toBeGreaterThan(0);
-        for (const result of [late.page, late.captured]) {
-            expect(result.totals.tokens).toMatchObject({ input: 20, cacheRead: 10, output: 10 });
-            expect(result.totals.cost.reportedUsd).toBeNull();
-            expect(result.totals.cost.estimatedUsd).toBeCloseTo(continuationPrice!.estimatedUsd, 10);
-            expect(result.coverage.reasons).not.toContain('missing_baseline');
-        }
+        expect(late.totals.tokens).toMatchObject({ input: 20, cacheRead: 10, output: 10 });
+        expect(late.totals.cost.reportedUsd).toBeNull();
+        expect(late.totals.cost.estimatedUsd).toBeCloseTo(continuationPrice!.estimatedUsd, 10);
+        expect(late.coverage.reasons).not.toContain('missing_baseline');
     });
 
     it('keeps the unexplained part of an earlier balance greater than the report', async () => {
         const session = await createSession();
         await writeReleasedReport(session, 'old-provider-thread', 80, 20);
         await publish(session, 'old-provider-thread', [116, 34], [20, 10], false);
-        await expectReaders(session, 150, { days: [100, 50] });
-        await expectReaders(session, 50, { startMs: today, days: [50] });
+        await expectUsage(session, 150, { days: [100, 50] });
+        await expectUsage(session, 50, { startMs: today, days: [50] });
     });
 
     it('uses each of two reports and two continuations once', async () => {
@@ -198,7 +197,7 @@ describe.each(['sqlite', 'pglite'] as const)('released Codex usage on %s', provi
         await writeReleasedReport(session, 'other-provider-thread', 15, 5);
         await publish(session, 'old-provider-thread', [100, 30], [20, 10], true);
         await publish(session, 'other-provider-thread', [45, 15], [30, 10], false);
-        await expectReaders(session, 190, { days: [120, 70] });
+        await expectUsage(session, 190, { days: [120, 70] });
     });
 
     it.each([
@@ -208,15 +207,15 @@ describe.each(['sqlite', 'pglite'] as const)('released Codex usage on %s', provi
         const session = await createSession();
         await writeReleasedReport(session, 'old-provider-thread', 80, 20);
         await publish(session, threadId, [...total], [...last], exact);
-        await expectReaders(session, expected, { days: [100, expected - 100] });
+        await expectUsage(session, expected, { days: [100, expected - 100] });
     });
 
     it('treats the released Codex zero as unknown and keeps another writer’s zero', async () => {
         const session = await createSession();
         await writeReleasedReport(session, 'old-provider-thread', 80, 20);
-        expect((await expectReaders(session, 100)).page.totals.cost.reportedUsd).toBeNull();
+        expect((await expectUsage(session, 100)).totals.cost.reportedUsd).toBeNull();
         await writeReleasedReport(session, 'unused', 7, 3, 'claude-inference:message');
-        expect((await expectReaders(session, 110)).page.totals.cost.reportedUsd).toBe(0);
+        expect((await expectUsage(session, 110)).totals.cost.reportedUsd).toBe(0);
     });
 
     it('combines the released report with a subsequently consented import of the same history', async () => {
@@ -270,8 +269,8 @@ describe.each(['sqlite', 'pglite'] as const)('released Codex usage on %s', provi
                 await collector.flushPending();
                 expect(await db.usageEvent.findFirst({ where: { accountId: session.accountId, source: 'codex-native-accounting' } }))
                     .toMatchObject({ sessionId: session.sessionId, totalTokens: 100 });
-                await expectReaders(session, 130, { scoped: true, days: [100, 30] });
-                await expectReaders(session, 30, { scoped: true, startMs: today });
+                await expectUsage(session, 130, { scoped: true, days: [100, 30] });
+                await expectUsage(session, 30, { scoped: true, startMs: today });
             } finally {
                 await collector.dispose();
             }
@@ -286,6 +285,7 @@ describe.each(['sqlite', 'pglite'] as const)('released Codex usage on %s', provi
             accountId: recipient.id, accessLevel: 'view', principalKind: 'account' } });
         await writeReleasedReport(session, 'old-provider-thread', 80, 20);
         await publish(session, 'old-provider-thread', [100, 30], [20, 10], true);
+        await settleUsageCount(session.accountId);
         await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
             const query = (accountId: string) => app.inject({ method: 'POST', url: accountUsageRoutePaths.analyticsQuery,
                 headers: { 'x-test-user-id': accountId }, payload: usageQuery(session, start, true) });

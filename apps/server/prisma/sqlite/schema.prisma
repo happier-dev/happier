@@ -191,6 +191,8 @@ model Account {
     AuthPairingSession     AuthPairingSession[]
     UsageReport            UsageReport[]
     UsageEvent             UsageEvent[]
+    usageCountedConversations UsageCountedConversation[]
+    usageCountedSources UsageCountedSource[]
     Machine                Machine[]
     machinePools           MachinePool[]
     UploadedFile           UploadedFile[]
@@ -3080,6 +3082,121 @@ model UsageAccountingProjection {
     @@index([accountId, kind, subjectHash])
     @@index([accountId, kind, sessionId])
     @@index([accountId, kind, itemKey])
+}
+
+/// Rebuildable accounting work. The waiting index is owned by the provider migrations.
+model UsageCountedConversation {
+    id        String  @id
+    accountId String
+    account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    subject   String
+    generation String
+    written   Int
+    counted   Int
+    firstCount Boolean
+
+    rows UsageCounted[]
+
+    @@index([accountId, firstCount])
+}
+
+/// First-count position for this Home and the current set of counting rules.
+model UsageCountProgress {
+    id        Int      @id
+    version   Int
+    phase     Int
+    cursorAt  DateTime?
+    cursorId  String?
+}
+
+/// The folded contribution or coverage witness at its first observation.
+model UsageCountedSource {
+    id              Int      @id @default(autoincrement())
+    accountId       String
+    account         Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    identity        String
+    agentId         String?
+    modelId         String?
+    backendMode     String?
+    projectKey      String?
+    workspaceId     String?
+    machineId       String?
+    source          String?
+    path            String
+    execution       String?
+    billingContext  String?
+    costSource      String?
+    currency        String?
+    providerId      String?
+    providerConnectionId String?
+    providerAttribution String?
+    providerSource  String?
+    connectedAccount Json?
+    publicEligible Boolean
+    nativeSourceKey String?
+    amountMask      Int
+    rows            UsageCounted[]
+
+    @@unique([accountId, identity])
+    @@unique([accountId, id])
+}
+
+model UsageCounted {
+    id              Int      @id @default(autoincrement())
+    conversationId  String
+    conversation    UsageCountedConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+    accountId       String
+    sourceId        Int
+    description     UsageCountedSource @relation(fields: [accountId, sourceId], references: [accountId, id], onDelete: Cascade)
+    contributionId  String?
+    observedAt      DateTime
+    createdAt       DateTime
+    lastAt          DateTime
+    contextCreatedAt DateTime?
+    contextOrderId  String?
+    sessionId       String?
+    turnId          String?
+    inputTokens     Float?
+    outputTokens    Float?
+    reasoningTokens Float?
+    cacheReadTokens Float?
+    cacheWriteTokens Float?
+    totalTokens     Float?
+    measuredTokens  Float?
+    categoryInputTokens Float?
+    categoryOutputTokens Float?
+    categoryReasoningTokens Float?
+    categoryCacheReadTokens Float?
+    categoryCacheWriteTokens Float?
+    categoryTotalTokens Float?
+    longCacheWriteTokens Float?
+    reportedPicoUsd BigInt?
+    estimatedPicoUsd BigInt?
+    invoicePicoUsd  BigInt?
+    costBreakdown   Json?
+    reportedTotalId String?
+    reportedTotalContributionIds Json?
+    contextUsedTokens Float?
+    contextWindowTokens Float?
+    events          Int
+    contributions   Int
+    modelChanges    Int      @default(0)
+    coverageReasons Json?
+    status          String?
+    records         Int?
+    asOfMs          BigInt?
+    historyComplete Boolean?
+    retentionBoundary Boolean  @default(false)
+    affectedSinceMs BigInt?
+    // Typed native witness used to apply current source completeness.
+    evidenceAt      DateTime?
+    evidenceCreatedAt DateTime?
+    evidenceOrderId String?
+
+    @@index([accountId, observedAt])
+    @@index([conversationId])
+    @@index([accountId, sessionId])
+    @@index([accountId, sourceId, observedAt], map: "UsageCounted_source_time_idx")
 }
 
 model UsageReport {

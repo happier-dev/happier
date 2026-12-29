@@ -28,9 +28,9 @@ import { withPiEngine } from '../../../../cli/src/testkit/engines/pi';
 import { withCodexEngine } from '../../../../cli/src/testkit/engines/codex';
 import { startRun } from '../../../../cli/src/testkit/engines/host';
 import type { SimulatedEngine, VendorUse, WithSimulatedEngine } from '../../../../cli/src/testkit/engines/types';
+import { finishUsageCountDiscovery, querySettledUsage } from './counted/usageCount.testkit';
 import { ingestNativeUsageEvents, ingestUsageEvent } from './ingestUsageEvent';
 import { deleteNativeUsageHistory } from './usageWriteService';
-import { queryUsageAnalytics } from './usageQueryService';
 
 // The fixture runs the host in-process. Its separate Machine control port prepares a fresh requester home.
 const requestRequesterHome = vi.hoisted(() => vi.fn<
@@ -54,6 +54,7 @@ beforeAll(async () => {
     vi.stubEnv('HAPPIER_HOME_DIR', cliHome);
     reloadConfiguration();
     harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-finite-run-usage-', initAuth: false });
+    await finishUsageCountDiscovery();
 }, 120_000);
 afterAll(async () => {
     await harness.close();
@@ -197,7 +198,7 @@ async function reply(engine: SimulatedEngine, home: { accountId: string; machine
 async function expectUsage(accountId: string, receipts: number, native: number, shown: number) {
     await expect.poll(async () => {
         const rows = await db.usageEvent.findMany({ where: { accountId }, select: { metadata: true, totalTokens: true } });
-        const total = (await queryUsageAnalytics(accountId, UsageAnalyticsQueryRequestSchema.parse({}))).totals.tokens.total ?? 0;
+        const total = (await querySettledUsage(accountId, UsageAnalyticsQueryRequestSchema.parse({}))).totals.tokens.total ?? 0;
         const isNative = (row: typeof rows[number]) => UsageNativeAccountingSubjectSchema.safeParse(
             row.metadata && typeof row.metadata === 'object' && 'accountingSubject' in row.metadata ? row.metadata.accountingSubject : undefined,
         ).success;

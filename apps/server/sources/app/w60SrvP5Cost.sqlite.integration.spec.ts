@@ -14,7 +14,6 @@ import { listSessionPersonalEventRecipientsInTx } from "@/app/session/personal/e
 import { readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { withdrawDiscussionInputRepliesInTx } from "@/app/session/messages/sessionMessageReply";
 import { settleSessionFollowInputFromReceiptInTx } from "@/app/session/follow/sessionFollowRuleProgress";
-import { loadRetainedLegacyUsageReports } from "@/app/usage/query/loadUsageEventsForQuery";
 import { readNativeUsageImportCoverage } from "@/app/usage/query/readNativeUsageImportCoverage";
 import { runSessionSidechainMessageRetentionRule } from "@/app/retention/rules/sessionSidechainMessageRetentionRule";
 import { removeHostedDataViewsForArtifactInTx } from "@/app/dataViews/hostedDataViewRemovalService";
@@ -351,55 +350,11 @@ describe("W60-SRV-P5 Server Scale-to-500k SQL N+1, Duplicate Reads & SQLite P202
         expect(countTableVerb(followSummary!, "SELECT", "SessionFollowEdge")).toBe(1);
     });
 
-    it("3. Usage loadRetainedLegacyUsageReports and readNativeUsageImportCoverage survive 1,050 IDs with exact ordering and aggregation", async () => {
+    it("3. Native usage import coverage survives 1,050 IDs with exact aggregation", async () => {
         const account = await db.account.create({
             data: { publicKey: `w60-usage-acct-${randomUUID()}`, encryptionMode: "plain" },
             select: { id: true },
         });
-        const sessEarly = await db.session.create({
-            data: { accountId: account.id, tag: `w60-u-early-${randomUUID()}`, encryptionMode: "plain", metadata: "{}" },
-            select: { id: true },
-        });
-        const sessLate = await db.session.create({
-            data: { accountId: account.id, tag: `w60-u-late-${randomUUID()}`, encryptionMode: "plain", metadata: "{}" },
-            select: { id: true },
-        });
-        await db.usageReport.createMany({
-            data: [
-                {
-                    id: "w60-ur-early",
-                    accountId: account.id,
-                    sessionId: sessEarly.id,
-                    key: "k-early",
-                    data: { tokens: { total: 10 }, cost: { total: 1 } },
-                    createdAt: new Date("2026-12-01T00:00:00.000Z"),
-                    updatedAt: new Date("2026-12-01T00:00:00.000Z"),
-                },
-                {
-                    id: "w60-ur-late",
-                    accountId: account.id,
-                    sessionId: sessLate.id,
-                    key: "k-late",
-                    data: { tokens: { total: 20 }, cost: { total: 2 } },
-                    createdAt: new Date("2026-12-08T00:00:00.000Z"),
-                    updatedAt: new Date("2026-12-08T00:00:00.000Z"),
-                },
-            ],
-        });
-        const sessionIds = [
-            sessEarly.id,
-            ...Array.from({ length: 1048 }, (_, i) => `w60-u-pad-${String(i).padStart(4, "0")}`),
-            sessLate.id,
-        ];
-        const { result: reports, summary: reportSummary } = await captureSqlTelemetry(() =>
-            inTx((tx) => loadRetainedLegacyUsageReports(tx, account.id, {
-                filters: { sessionIds },
-            })),
-        );
-        // Canonical order is updatedAt DESC, createdAt DESC, id DESC -> late chunk row must sort first
-        expect(reports.map((r) => r.id)).toEqual(["w60-ur-late", "w60-ur-early"]);
-        expect(countTableVerb(reportSummary!, "SELECT", "UsageReport")).toBeGreaterThanOrEqual(2);
-
         const machineEarly = "w60-m-0000";
         const machineLate = "w60-m-1049";
         await db.usageEvent.createMany({

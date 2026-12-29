@@ -8,7 +8,8 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { UsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
-import { formatUsageAnalyticsBatchAccept, formatUsageAnalyticsBatchPath, isUsagePriceCatalogRetained } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { formatUsageAnalyticsBatchAccept, formatUsageAnalyticsBatchPath, isUsagePriceCatalogRetained,
+    USAGE_ANALYTICS_BATCH_TIMEOUT_MS } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 
 /** Accounting batches retain their caller's Home transport and finite read lifetime. */
 export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
@@ -25,7 +26,7 @@ export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
         Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json',
         Accept: formatUsageAnalyticsBatchAccept(contributionProjection),
     }, body: JSON.stringify(wireInput) };
-    return options.readTransport.read(path, init, { includeAuth: false, onIssued: options.onIssued }, async response => {
+    return options.readTransport.read(path, init, { includeAuth: false, onIssued: options.onIssued, timeoutMs: USAGE_ANALYTICS_BATCH_TIMEOUT_MS }, async response => {
         throwIfAborted(options.signal);
         if (!response.ok) {
             const body: unknown = await response.json().catch(() => null);

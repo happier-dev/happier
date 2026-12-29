@@ -3903,35 +3903,25 @@ inputs consume this inventory; the client Project display-key owner folds unname
 anchors and absent Project usage into the same “No project name” group as the
 Work ledger. Inventory stays summary-only, without per-event contributions.
 
-The 0.3 development query owner captures coherent `UsageEvent` and retained
-`UsageReport` facts for the direct service, v1, v2 and batch routes. Ordinary
-PostgreSQL batches use one accounting statement, without an interactive
-transaction. Bounded queries capture thin pre-end history and a conservative set
-of complete candidate histories; unbounded queries capture full history. SQL
-uses raw storage hints only to overselect candidates. Metadata admission, replay
-and body projection run after the read, and the replay owner alone decides
-historical subject membership. Tariff configuration and catalog bytes are read
-independently of accounting, using the Home configuration snapshot owner and a
-direct catalog read. Transcript publication/message counts use a separate short
-snapshot only when requested; Session access is admitted before capture.
-Historical identity and coverage evidence preserve legacy
-suppression and global replay order. Only accounting subjects that can contribute
-to the requested windows and Session or dimension filters enter body projection,
-including unattributed snapshot residuals. Each selected subject keeps its pre-range
-counter baselines and replay witnesses, and historical source coverage remains
-unpruned. On PostgreSQL, independent out-of-window coverage is grouped by
-the existing filter dimensions and query ends. Candidate bodies are read
-by ID. Compact Activity uses the same accounting capture for its calendar
-and any requested Session membership.
+The unreleased 0.3 accounting reader uses a rebuildable projection of
+`UsageEvent` and retained `UsageReport` data. The counter reconciles a
+conversation and writes quarter-hour contributions by turn and description.
+The first count of retained history resumes after restart. Coverage reports
+incomplete history while an Account's first count is underway. A filtered
+period admits a counted contribution by its first observation. Session
+admission happens before capture. Transcript counts stay with the
+publication and message reader and use Sessions found in counted usage.
 
-Development pages and CLI/agent Usage Actions acquire their distinct
-accounting slices through `POST /v2/usage/query-batch`. The server admits each
-selection once and captures ordinary PostgreSQL accounting inputs in one
-statement, with independent tariff and publication/count reads as described
-above. All reads finish before aggregation, pricing, projection and
-serialization. Identical queries are returned once. One ordinary capture supplies the common accounting
-population, and the batch shares captured tariff inputs; each query keeps its own range, filters, publication-bounded message
-counts and Session access admission. An unreadable Session selection returns
+Development pages and CLI/agent Usage Actions acquire accounting slices
+through `POST /v2/usage/query-batch`. Each admitted selection captures a
+consistent counted snapshot and shares the tariff catalog within the batch.
+The database rolls up descriptions for totals and filter inventories, and
+time buckets for requested charts. Coverage reads grouped counted evidence
+and native coverage status. Recap adds model switches observed within each
+conversation, so concurrent conversations using different models do not
+count as switches. The server returns identical queries once. Each selection
+keeps its own range, filters, publication-bounded message counts and Session
+access admission. An unreadable Session selection returns
 `{ query, error: 'not_found' }` without withholding readable siblings.
 In 0.3 development, identical overlapping batch requests from the same Account
 share running capture and projection through `queryUsageAnalyticsBatch`.
@@ -3942,25 +3932,29 @@ to each reader. Closing one reader leaves other readers running; closing all
 readers releases the entry and stops work at the next cooperative boundary.
 Success and failure both release the entry, so a later request captures fresh
 facts rather than reusing a finished response.
-Accounting totals and series buckets reuse the event counts from reconciliation
-and yield within long projections so other Home requests can make progress.
-Replay releases captured history after the last conversation and report lookup.
-Contribution pages and totals use the folded operands from that point on.
-Ordered contribution detail finishes each quarter-hour join before moving to the
-next quarter, preserving the read's time-zone boundaries.
-History visits normalize the stored accounting identity and project each full
-event directly from its database row. Repeated native subjects share the
-request's admitted identity.
-Raw contributions default to omitted. Presence of `contributionQueries` opts into
-compact slice delivery: an empty list requests no raw rows; a subset of `queries`
+Accounting totals and series use counted event totals. Context comes from
+the newest matching reading for each requested card or series bucket.
+Detail, evidence and export read individual counted contributions, at the
+quarter-hour and turn granularity. Pricing and projection yield within long
+operations so other Home requests can make progress.
+The response omits contribution rows by default. Presence of `contributionQueries` opts into
+compact slice delivery: an empty list requests no rows; a subset of `queries`
 requests detail only for those slices. Each compact result retains its rendered
 aggregates, rankings and requested series, preserving the producer's exact prices
 rather than contribution identities. Summary `observationRange` retains exact
 first/last observation bounds for all-time presentation without event rows.
-For detail pages, the optional `contribution-projection=evidence` media parameter
-keeps private accounting and Coach source witnesses and exact monetary operands.
-Per-event context and cost-breakdown fields remain available to full detail
-readers. The existing `work` projection additionally omits account attribution.
+For Coach detail pages, the optional NDJSON `contribution-projection=evidence`
+media parameter delivers only counted rows with both a Session and a turn. Those
+rows retain the exact operands for matching cache evidence and compared requests.
+The grouped summary carries outside-execution tokens and exact Cache Economics
+input, cache-read and cache-write totals and buckets on the requested time grid.
+An unmeasured part leaves its aggregate category unknown. Context Bloat can
+confirm an absence of findings when history is complete, the delivered turns
+are measured, and the summary accounts for all measured usage in those turns.
+The Home can publish the settled summary before opening the detail cursor on
+the same captured snapshot.
+Full detail readers retain per-event context and cost-breakdown fields. The
+existing `work` projection omits account attribution.
 Named All queries carry only an end bound. Their accounting calendar starts on
 the first observed local day in the selected population; an empty population
 has no calendar history. Explicit start bounds, including epoch zero, keep their
@@ -3991,10 +3985,13 @@ Previous-period comparison defaults to available for explicit queries; the
 host-only `includeComparison: false` omits that read for consumers that do not
 render it, including public-profile preparation and exports.
 Omitting `contributionQueries` retains the existing `includeContributions` behavior.
-Work-only detail requests add `contribution-projection=work` to the NDJSON Accept
-header. Its row pages omit context windows and connected-account/connection
-decorations, retaining allocation identities, historical membership and exact
-pricing operands. Older Homes may ignore this parameter and return full rows.
+Work-only detail requests add `contribution-projection=work` to the NDJSON
+Accept header. Work readers may also advertise `joined-contributions=1`.
+The Home can then combine rows with the same allocation identities and
+compatible pricing. The optional `representedCount` carries the number of
+contributions and the row's observation time is the latest in the group.
+An omitted count represents one contribution. A single Session query and
+Coach evidence keep individual rows. Older Homes ignore the new parameter.
 Clients also opt into `contribution-encoding=dictionary` on the NDJSON Accept
 header. Each contribution page then carries `rows: { fields, values, indices }`:
 `fields` names the contribution members, `values` holds page-local JSON values,

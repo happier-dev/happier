@@ -4,6 +4,7 @@ import { projectUsageAnalyticsSummary } from './usageSummary.js';
 import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from './usageAccountingMembership.js';
 
 export type UsageContributionProjection = 'work' | 'evidence';
+export const USAGE_ANALYTICS_BATCH_TIMEOUT_MS = 5 * 60_000;
 export const USAGE_PRICE_CATALOG_VERSION_QUERY = 'priceCatalogVersion';
 export const USAGE_PRICE_CATALOG_RETAINED = 'price-catalog=retained';
 
@@ -29,22 +30,30 @@ function readUsageBatchAcceptParameters(accept: string | undefined | null): Set<
   return new Set(accept?.split(',').flatMap(media => media.split(';').slice(1).map(parameter => parameter.trim())));
 }
 
-export function readUsageContributionProjection(accept: string | undefined | null): UsageContributionProjection | undefined {
+const USAGE_JOINED_WORK_ACCEPT = 'joined-contributions=1';
+
+export function readUsageAnalyticsBatchContributionDelivery(accept: string | undefined | null) {
   const parameters = readUsageBatchAcceptParameters(accept);
-  if (parameters.has('contribution-projection=evidence')) return 'evidence';
-  if (parameters.has('contribution-projection=work')) return 'work';
+  const projection: UsageContributionProjection | undefined = parameters.has('contribution-projection=evidence') ? 'evidence'
+    : parameters.has('contribution-projection=work') ? 'work' : undefined;
+  const encoding: UsageContributionEncoding | undefined = parameters.has('contribution-encoding=dictionary-v2') ? 'dictionary-v2'
+    : parameters.has('contribution-encoding=dictionary') ? 'dictionary' : undefined;
+  return { projection, encoding, joinedWork: projection === 'work' && parameters.has(USAGE_JOINED_WORK_ACCEPT) };
+}
+
+export function readUsageContributionProjection(accept: string | undefined | null): UsageContributionProjection | undefined {
+  return readUsageAnalyticsBatchContributionDelivery(accept).projection;
 }
 
 export function readUsageContributionEncoding(accept: string | undefined | null): UsageContributionEncoding | undefined {
-  const parameters = readUsageBatchAcceptParameters(accept);
-  if (parameters.has('contribution-encoding=dictionary-v2')) return 'dictionary-v2';
-  if (parameters.has('contribution-encoding=dictionary')) return 'dictionary';
+  return readUsageAnalyticsBatchContributionDelivery(accept).encoding;
 }
 
 /** Earlier Homes recognize the incumbent dictionary or return ordinary rows. */
 export function formatUsageAnalyticsBatchAccept(projection?: UsageContributionProjection): string {
   const detail = projection ? `; contribution-projection=${projection}` : '';
-  return `application/x-ndjson; contribution-encoding=dictionary-v2${detail}, application/x-ndjson; contribution-encoding=dictionary${detail}`;
+  const joined = projection === 'work' ? `; ${USAGE_JOINED_WORK_ACCEPT}` : '';
+  return `application/x-ndjson; contribution-encoding=dictionary-v2${detail}${joined}, application/x-ndjson; contribution-encoding=dictionary${detail}${joined}`;
 }
 
 /** Encode one already-projected line; the canonical response schema admits it back to ordinary rows. */

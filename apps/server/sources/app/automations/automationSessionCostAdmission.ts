@@ -3,6 +3,7 @@ import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/us
 import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts';
 
 import { resolveCurrentSessionRecipientAccountIdsInTx } from '@/app/session/access/sessionRecipients';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
 import { queryUsageAnalytics } from '@/app/usage/usageQueryService';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 
@@ -56,10 +57,11 @@ export async function admitSessionCostAutomationRuns(
         return { sourceSession, sourceTurnId, recipientAccountIds: await resolveCurrentSessionRecipientAccountIdsInTx(tx, { sessionId }) };
     });
     if (!pending) return;
+    await settleUsageCount(accountId, [sessionId]);
     // The same amount the person reads on this Session's usage page.
     const { amountUsd } = projectUsagePageCost(await queryUsageAnalytics(accountId, UsageAnalyticsQueryRequestSchema.parse({
         costMode: 'auto', filters: { sessionIds: [sessionId] }, includeSeries: false,
-    })), 'auto');
+    }), undefined, false), 'auto');
     if (amountUsd === null) return;
     const presetPoolSelections = transport
         ? await prepareSessionLifecyclePoolSelections({ sessionId, event: 'costThresholdReached', transport }) : undefined;

@@ -325,6 +325,8 @@ export async function withSqliteReadSnapshot<T>(
     read: (reader: TransactionClient) => Promise<T>,
     options: Readonly<{
         deadlineAtMs?: number;
+        timeoutMs?: number;
+        signal?: AbortSignal;
         /** The read issues exactly one statement: SQLite runs it as its own snapshot, with no BEGIN/ROLLBACK frame. */
         singleStatement?: boolean;
     }> = {},
@@ -332,6 +334,7 @@ export async function withSqliteReadSnapshot<T>(
     const state = sqliteReadSnapshot;
     if (!state) throw new Error("SQLite database client is not initialized.");
     return await state.lock.inLock(async () => {
+        options.signal?.throwIfAborted();
         if (sqliteReadSnapshot !== state) throw new Error("SQLite database client is shutting down.");
         if (!state.client) {
             const { client } = await createGeneratedPrismaClient("sqlite", state.databaseUrl, runtimeClientOptions());
@@ -345,6 +348,7 @@ export async function withSqliteReadSnapshot<T>(
             }
         }
         const client = state.client;
+        options.signal?.throwIfAborted();
         // An autocommit statement is atomic and sees one committed state; the read-only
         // connection keeps it off the writer queue either way.
         if (options.singleStatement) return await read(client);
@@ -352,12 +356,15 @@ export async function withSqliteReadSnapshot<T>(
         // share this snapshot rather than attempting a second BEGIN on the connection.
         // Reuse the transaction owner's budgets instead of Prisma's shorter defaults.
         const { maxWaitMs, timeoutMs } = readDatabaseTransactionTimeoutsFromEnv(process.env, "sqlite");
-        const readInTransaction = isSqlTelemetryEnabled() ? (tx: TransactionClient) => {
-            recordSqlTransaction();
-            return read(tx);
-        } : read;
-        return await client.$transaction(readInTransaction, {
-            isolationLevel: "Serializable", maxWait: maxWaitMs, timeout: timeoutMs,
+        const useSqlTelemetry = isSqlTelemetryEnabled();
+        return await client.$transaction(async tx => {
+            if (useSqlTelemetry) recordSqlTransaction();
+            options.signal?.throwIfAborted();
+            const result = await read(tx);
+            options.signal?.throwIfAborted();
+            return result;
+        }, {
+            isolationLevel: "Serializable", maxWait: maxWaitMs, timeout: options.timeoutMs ?? timeoutMs,
         });
     }, options);
 }

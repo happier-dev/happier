@@ -3,6 +3,8 @@ import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inp
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import {
   allocateUsageOutcomes,
+  projectUsageWorkSummary,
+  summarizeUsageMergedOutcomes,
   type UsageWorkContribution,
   type UsageWorkEvidence,
 } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
@@ -151,6 +153,58 @@ describe('Work coverage details', () => {
 });
 
 describe('Work display grouping of the canonical allocation', () => {
+  it('preserves Work totals, Agent attribution and Session recency when rows represent joined contributions', () => {
+    const first = { ...contribution('first', 'session', 'turn'), observedAtMs: 100 };
+    const second = { ...first, id: 'second', observedAtMs: 850 };
+    const otherAgent = { ...contribution('other', 'session', 'turn'), agentId: 'codex',
+      cost: { reportedUsd: 2, estimatedUsd: null, currency: 'EUR' } };
+    const unknownPrice = { ...contribution('no-price-1', 'session', null),
+      cost: { reportedUsd: null, estimatedUsd: null, currency: null } };
+    const anotherUnknownPrice = { ...unknownPrice, id: 'no-price-2' };
+    const detached = { ...contribution('detached', '', null, null), sessionId: null };
+    const part1 = { ...contribution('part-1', 'reported-session', 'reported-turn'),
+      cost: { reportedUsd: 2, estimatedUsd: 2, currency: 'USD', reportedTotalId: 'reported-total' } };
+    const part2 = { ...part1, id: 'part-2', cost: { ...part1.cost, reportedUsd: 3, estimatedUsd: 3 } };
+    const total = { ...part1, id: 'reported-total',
+      tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      cost: { reportedUsd: 4.5, estimatedUsd: 0, currency: 'USD', reportedTotalContributionIds: [part1.id, part2.id] } };
+    const doubledTokens = { input: 20, output: 8, reasoning: 2, cacheRead: 4, cacheWrite: 0, total: 28 };
+    const firstGroup = { ...first, representedCount: 2, observedAtMs: second.observedAtMs, tokens: doubledTokens,
+      cost: { reportedUsd: 6, estimatedUsd: 8, currency: 'USD' } };
+    const missingGroup = { ...unknownPrice, representedCount: 2, tokens: doubledTokens };
+    const detachedGroup = { ...detached, representedCount: 2, tokens: doubledTokens,
+      cost: { reportedUsd: 6, estimatedUsd: 8, currency: 'USD' } };
+    const witnesses = [evidence('session', 'turn', 1)];
+    const singles = allocate({ contributions: [first, second, otherAgent, unknownPrice, anotherUnknownPrice,
+      detached, { ...detached, id: 'detached-2' }, part1, part2, total], evidence: witnesses });
+    const joined = allocate({ contributions: [firstGroup, otherAgent, missingGroup, detachedGroup, part1, part2, total], evidence: witnesses });
+
+    const workSummary = (work: typeof singles) => projectUsageWorkSummary(work.outcomes, true, {
+      work, contributions: work.fixtureContributions,
+    });
+    expect(workSummary(singles)).toMatchObject({ allocatedContributionCount: 3, contributionCount: 10, sessionCount: 2 });
+    expect.soft(workSummary(joined)).toEqual(workSummary(singles));
+    const mergedSummary = (work: typeof singles) => summarizeUsageMergedOutcomes({
+      work, contributions: work.fixtureContributions, period: { startMs: 0, endMs: 1_000 },
+      timeZoneOffsetMinutes: 0, pullRequestsRead: true,
+    });
+    expect(mergedSummary(singles).outcomes[0]?.leadingAgentIds).toEqual(['claude']);
+    expect.soft(mergedSummary(joined)).toEqual(mergedSummary(singles));
+
+    expect.soft(joined.allocations.map(({ contributionId, reason }) => [contributionId, reason]))
+      .toEqual(singles.allocations.filter(row => joined.fixtureContributions.some(contribution => contribution.id === row.contributionId))
+        .map(({ contributionId, reason }) => [contributionId, reason]));
+    const tokenSummary = summarize(joined, { metric: 'tokens', costBasis: 'auto' });
+    expect(tokenSummary.sessions.find(row => row.sessionId === 'session')?.lastObservedAtMs).toBe(850);
+    expect.soft(tokenSummary).toEqual(summarize(singles, { metric: 'tokens', costBasis: 'auto' }));
+    for (const costBasis of ['auto', 'reported', 'estimated'] as const) {
+      const basis = { metric: 'cost', costBasis } as const;
+      const singleSummary = summarize(singles, basis);
+      expect(singleSummary.missingMoneyCount).toBeGreaterThanOrEqual(2);
+      expect.soft(summarize(joined, basis)).toEqual(singleSummary);
+    }
+  });
+
   it('carries measured-floor provenance beside reported totals through Work groups and turns', () => {
     const parts = { ...contribution('parts', 'session', 'turn'),
       tokens: { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null } };

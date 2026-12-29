@@ -50,8 +50,8 @@ export function projectUsageSummaryObservationRange(rows: readonly Pick<UsageAna
 }
 
 /** Canonical non-monetary totals; folded source identities are disjoint across admitted contributions. */
-type UsageTotalsRow = Pick<UsageAnalyticsContribution, 'eventCount' | 'context'> &
-    Partial<Pick<UsageAnalyticsContribution, 'observedAtMs'>> & { tokens: UsageAnalyticsTokens };
+export type UsageContextRow = Pick<UsageAnalyticsContribution, 'context'> & Partial<Pick<UsageAnalyticsContribution, 'observedAtMs'>>;
+type UsageTotalsRow = UsageContextRow & Pick<UsageAnalyticsContribution, 'eventCount'> & { tokens: UsageAnalyticsTokens };
 
 export function projectUsageContributionTotals(rows: readonly UsageTotalsRow[],
     cost: UsageAnalyticsQueryResponse['totals']['cost']): UsageAnalyticsQueryResponse['totals'] {
@@ -61,15 +61,13 @@ export function projectUsageContributionTotals(rows: readonly UsageTotalsRow[],
 }
 
 export function* projectUsageContributionTotalsSteps(rows: Iterable<UsageTotalsRow>,
-    cost: UsageAnalyticsQueryResponse['totals']['cost'], shouldYield?: () => boolean):
+    cost: UsageAnalyticsQueryResponse['totals']['cost'], shouldYield?: () => boolean, contextRows?: Iterable<UsageContextRow>):
     Generator<void, UsageAnalyticsQueryResponse['totals'], void> {
     let tokens: UsageAnalyticsTokens | undefined;
     let eventCount = 0;
     let context: Totals['context'];
     let contextOrder: UsageContributionOrder | undefined;
-    for (const row of rows) {
-        tokens = addUsageMeasuredTokens(tokens ?? createEmptyUsageTokens(), row.tokens);
-        eventCount += row.eventCount ?? 1;
+    function recordContext(row: UsageContextRow) {
         if (row.context && (row.context.usedTokens != null || row.context.windowTokens != null)) {
             const order = readUsageContextOrder(row, row.observedAtMs ?? Infinity);
             if (!contextOrder || compareUsageContributionOrder(order, contextOrder) >= 0) {
@@ -77,6 +75,15 @@ export function* projectUsageContributionTotalsSteps(rows: Iterable<UsageTotalsR
                 contextOrder = order;
             }
         }
+    }
+    for (const row of rows) {
+        tokens = addUsageMeasuredTokens(tokens ?? createEmptyUsageTokens(), row.tokens);
+        eventCount += row.eventCount ?? 1;
+        if (!contextRows) recordContext(row);
+        if (shouldYield?.()) yield;
+    }
+    if (contextRows) for (const row of contextRows) {
+        recordContext(row);
         if (shouldYield?.()) yield;
     }
     return { eventCount, tokens: tokens ?? { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost, context };

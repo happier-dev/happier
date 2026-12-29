@@ -69,12 +69,14 @@ export type InTxOptions = Readonly<{
     deadlineAtMs?: number;
     signal?: AbortSignal;
     transactionClass?: string;
+    /** A read snapshot can replay only before its caller publishes captured data. */
+    canReplay?: () => boolean;
     /** Refresh before each attempt; the returned fence precedes callback reads. */
     prepare?: () => Promise<(tx: Tx) => Promise<void>>;
 }>;
 
 /** A coherent read view, without certifying a serial ordering with writers. */
-export function inReadSnapshot<T>(read: (tx: Tx) => Promise<T>, options?: Pick<InTxOptions, "transactionClass" | "singleStatementRead" | "signal">): Promise<T> {
+export function inReadSnapshot<T>(read: (tx: Tx) => Promise<T>, options?: Pick<InTxOptions, "transactionClass" | "singleStatementRead" | "timeoutMs" | "signal" | "canReplay">): Promise<T> {
     // A snapshot captures caller-owned data; only write transaction results
     // participate in terminal publication projection.
     const provider = getDbProviderFromEnv(process.env, "postgres");
@@ -440,6 +442,7 @@ async function runTransaction<T>(
             return projectTransactionResult ? resolveTransactionResult(result) : result as ResolvedTransactionResult<T>;
         }, {
             deadlineAtMs: options?.deadlineAtMs, singleStatement: options?.singleStatementRead === true,
+            timeoutMs: options?.timeoutMs, signal,
         });
     }
     if (isReadOnly && options?.singleStatementRead) {
@@ -659,6 +662,7 @@ async function runTransaction<T>(
                     ? runWithPostgresTransactionFrame({
                         readOnly: isReadOnly,
                         statementTimeoutMs: framedStatementTimeoutMs,
+                        signal: isReadOnly ? signal : undefined,
                     }, runDbTransaction)
                     : runDbTransaction();
                 return webLatencyTraceEnabled
@@ -776,7 +780,7 @@ async function runTransaction<T>(
                 }
                 throw e;
             };
-            if (signal?.aborted && e === signal.reason) throw e;
+            if (signal?.aborted && (isReadOnly || e === signal.reason)) throw signal.reason;
             if (provider === "postgres" && (confirmedRollback || acquisitionTimeout)
                 && (!retryable || (deadlineAtMs !== undefined && Date.now() >= deadlineAtMs))) {
                 // Execution/admission exhaustion never opens another window.
@@ -794,7 +798,7 @@ async function runTransaction<T>(
             if (retryable) {
                 transactionConfig ??= readDatabaseTransactionConfigFromEnv(process.env, provider);
             }
-            if (retryable && transactionConfig && counter < transactionConfig.maxRetries) {
+            if (retryable && transactionConfig && counter < transactionConfig.maxRetries && options?.canReplay?.() !== false) {
                 const nextAttempt = counter + 1;
                 const retryDelayMs = resolveTransactionRetryDelayMs({
                     attempt: nextAttempt,
