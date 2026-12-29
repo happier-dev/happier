@@ -5780,6 +5780,7 @@
     "src/testkit/backends/permissionHandler.test.ts",
     "src/testkit/backends/requesterCurrentnessSocketHarness.test.ts",
     "src/testkit/backends/sessionFixtures.test.ts",
+    "src/testkit/engines/countedGroups.composed.integration.test.ts",
     "src/testkit/env/envScope.test.ts",
     "src/testkit/env/envSnapshot.test.ts",
     "src/testkit/fs/executableShim.test.ts",

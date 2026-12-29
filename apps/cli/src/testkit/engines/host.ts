@@ -413,6 +413,7 @@ type EngineSessionConversation = EngineConversation & {
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
   openTerminal(): Promise<void>;
   reopen(text: string | null): Promise<EngineSessionConversation>;
+  readActiveTurnAdmissionWitness(): AgentInvocationTurnAdmissionWitness | null;
 };
 
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
@@ -799,6 +800,7 @@ export async function openSession(
       read = outcomes.length;
       return outcomes.at(-1)!;
     }, { timeout: 5_000 }),
+    readActiveTurnAdmissionWitness: () => operations.readActiveTurnAdmissionWitness?.() ?? null,
     dispose: close,
   };
 }

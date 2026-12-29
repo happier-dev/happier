@@ -34,6 +34,7 @@ import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuth
 import type { Metadata, SessionCreateOrLoadResult } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { sealSessionMessageContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from './apiSessionSocketHarness';
 import { createPlainSessionFixture, createSessionRecordFixture } from './sessionFixtures';
@@ -115,6 +116,8 @@ export async function createProtectedFirstInputHomeHarness() {
             pairedTerminal?: boolean;
             deliverSocketReply?: (packet: SessionSocketReply) => unknown | Promise<unknown>;
             sealedStart?: true | 'terminal';
+            encrypted?: boolean;
+            loopbackHomeUrl?: string;
             metadata?: Partial<Metadata>;
             start?: ProtectedSessionStart;
         }> = {}) {
@@ -122,7 +125,7 @@ export async function createProtectedFirstInputHomeHarness() {
             if (options.sealedStart && (!options.start || !options.pairedTerminal)) {
                 throw new Error('A sealed Start needs the paired Machine and signed Start');
             }
-            const encryption = options.sealedStart ? { type: 'legacy' as const, secret: randomBytes(32) } : null;
+            const encryption = options.sealedStart || options.encrypted ? { type: 'legacy' as const, secret: randomBytes(32) } : null;
             const enrollment = encryption ? createSignedAccountContentBinding(
                 tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(encryption.secret)).publicKey,
                 tweetnacl.sign.keyPair.fromSeed(encryption.secret),
@@ -138,6 +141,8 @@ export async function createProtectedFirstInputHomeHarness() {
                 const signInId = (await auth.verifyToken(token))?.signIn?.id;
                 if (!signInId) throw new Error('Expected a signed-in terminal token');
                 terminalBinding = { signInId, installationId: `inst-${machineId}`, homeId: await getOrCreateServerIdentityId() };
+            } else if (options.encrypted) {
+                token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
             }
             const machineCredentials: StoredCredentials = { token, encryption, credentialProvenance: 'stored_session' };
             const machineCodec = encryption ? createMachineContentCodec({ encryptionMode: 'e2ee',
@@ -328,9 +333,17 @@ export async function createProtectedFirstInputHomeHarness() {
             } else {
                 sessionId = randomUUID();
                 metadata = createTestMetadata({ machineId, permissionMode: 'default', ...options.metadata });
-                const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token, encryption: null },
-                    accountEncryptionMode: 'plain', metadata, agentState: null, storedContentMode: 'plain' });
-                await db.session.create({ data: { id: sessionId, accountId: account.id, tag: randomUUID(), encryptionMode: 'plain',
+                const plainSession = createPlainSessionFixture({ id: sessionId, metadata });
+                birthSession = encryption ? { ...plainSession, encryptionMode: 'e2ee', encryptionKey: encryption.secret,
+                    encryptionVariant: 'legacy' } : plainSession;
+                const mode = birthSession.encryptionMode;
+                const fields = buildSessionMetadataEnvelopeFields({
+                    writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), credentials: machineCredentials,
+                    accountEncryptionMode: mode, metadata, agentState: null,
+                    ...(birthSession.encryptionMode === 'e2ee' ? { storedContentMode: 'e2ee' as const, preparedFinalSessionId: sessionId,
+                        encryptionKey: birthSession.encryptionKey, encryptionVariant: birthSession.encryptionVariant } : { storedContentMode: 'plain' as const }),
+                });
+                await db.session.create({ data: { id: sessionId, accountId: account.id, tag: randomUUID(), encryptionMode: mode,
                     metadata: fields.sharedMetadata.ciphertext, metadataLayoutVersion: 1,
                     ownerMetadata: JSON.stringify(fields.ownerMetadata), metadataVersion: 0, agentState: null, agentStateVersion: 0,
                     ...(terminalBinding ? { runtimeMachineTarget: { homeId: terminalBinding.homeId, accountId: account.id,
@@ -350,11 +363,15 @@ export async function createProtectedFirstInputHomeHarness() {
             }) => {
                 const actorUserId = options?.actorAccountId ?? account.id;
                 const requestedAction = options?.requestedAction ?? { v: 1, kind: 'enqueue' };
-                const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: inputText }, meta: {
+                const payload = { role: 'user', content: { type: 'text', text: inputText }, meta: {
                     ...options?.messageMeta, sentFrom: 'ui', [SESSION_INPUT_REQUEST_META_KEY]: options?.narrower
                         ? { ...admission.request, permission: { requestedPermissionCeiling: options.narrower } } : admission.request,
                     [SESSION_MESSAGE_PROVENANCE_META_KEY]: admission.provenance,
-                } } } as const;
+                } } as const;
+                const content = birthSession?.encryptionMode === 'e2ee'
+                    ? sealSessionMessageContent({ mode: 'e2ee', ctx: { encryptionKey: birthSession.encryptionKey,
+                        encryptionVariant: birthSession.encryptionVariant }, payload })
+                    : { t: 'plain' as const, v: payload };
                 if (enqueueViaAccountHttp) {
                     // A paired terminal has Machine reach to enqueue its automation input.
                     const enqueueToken = options?.automation && terminalBinding && actorUserId === account.id
@@ -411,15 +428,17 @@ export async function createProtectedFirstInputHomeHarness() {
                 socket.trigger('update', buildPendingChangedUpdate({ sessionId, pendingVersion: state.pendingVersion,
                     pendingCount: state.pendingCount, pendingBlockedCount: state.pendingBlockedCount }, state.seq, randomUUID()));
             };
+            const loopbackGet = axios.get;
             const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
-            const pendingApp = createAuthenticatedTestApp(terminalBinding ? { authentication: 'real' } : {});
-            const authHeaders = terminalBinding ? { authorization: `Bearer ${token}` } : { 'x-test-user-id': account.id };
+            const realAuthentication = Boolean(terminalBinding || options.encrypted);
+            const pendingApp = createAuthenticatedTestApp(realAuthentication ? { authentication: 'real' } : {});
+            const authHeaders = realAuthentication ? { authorization: `Bearer ${token}` } : { 'x-test-user-id': account.id };
             sessionPendingRoutes(pendingApp);
             registerSessionMessageRoutes(pendingApp);
             registerSessionTurnMutationRoute(pendingApp);
             registerAccountEncryptionRoutes(pendingApp);
             registerSessionPatchRoute(pendingApp);
-            if (options.sealedStart) registerSessionListingRoutes(pendingApp);
+            if (encryption) registerSessionListingRoutes(pendingApp);
             await pendingApp.ready();
             const priorPatch = axios.patch;
             const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, payload, ...args) => {
@@ -465,8 +484,9 @@ export async function createProtectedFirstInputHomeHarness() {
             });
             const priorGet = vi.mocked(axios.get).getMockImplementation();
             const get = vi.spyOn(axios, 'get').mockImplementation(async (url, ...args) => {
-                const pathname = new URL(String(url)).pathname;
-                if (options.sealedStart && pathname === `/v2/sessions/${sessionId}`) {
+                const { origin, pathname } = new URL(String(url));
+                if (origin === options.loopbackHomeUrl) return await loopbackGet(url, ...args);
+                if (encryption && pathname === `/v2/sessions/${sessionId}`) {
                     const response = await pendingApp.inject({ method: 'GET', url: pathname,
                         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } });
                     if (response.statusCode !== 200) throw new Error(`The E2EE Session read returned HTTP ${response.statusCode}`);
