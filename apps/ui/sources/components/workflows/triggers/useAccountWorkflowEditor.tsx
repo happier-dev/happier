@@ -21,7 +21,7 @@ import {
     withdrawWorkflowEnvironmentSchedule,
     writeAccountTriggerEnabled,
 } from '@/sync/domains/workflows/workflowTriggerActions';
-import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 
 import { accountTriggerRemoval, type AccountTriggerRow } from './accountTriggerRows';
@@ -283,6 +283,8 @@ export function useAccountWorkflowEditor(props: Readonly<{
             }
             reconcileWrite(write.set);
             publishWorkflowTriggerPostWriteFailure(write);
+            const refusal = readWorkflowTriggerWebhookRefusal(write);
+            if (refusal) throw refusal;
         } catch (error) {
             void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
         } finally {

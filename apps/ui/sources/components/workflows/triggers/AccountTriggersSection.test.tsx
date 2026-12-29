@@ -3920,6 +3920,47 @@ describe('Account Workflow Library and settings', () => {
         }
     });
 
+    it('shows the webhook enrollment refusal after committing an Account trigger switch', async () => {
+        const set = fixture();
+        const triggerId = AutomationTriggerIdSchema.parse('webhook-trigger');
+        const sourceConfig = { serverId: 'linear', eventName: 'issues.opened', delivery: 'webhook' as const };
+        const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+            localId: buildMcpEventContributionLocalId(sourceConfig.serverId, sourceConfig.eventName) };
+        const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
+        const webhook = createWorkflowAutomationTriggerDetailFixture(set.automationId, {
+            triggerId,
+            trigger: { kind: 'pluginEvent', enabled: false, eventRef, sourceInstanceId, sourceConfig,
+                sourceContractVersion: 1, filter: null, displayLabel: 'Webhook event', maximumObservationAgeMs: null,
+                observationTransport: {
+                    kind: 'durablePush', webhookEndpointId: `wh_ep_${'A'.repeat(22)}`,
+                    endpointMaterializationRef: { machineId: project.machineId, pluginId: eventRef.pluginId, materializationId: 'events' },
+                    webhookRoutingSourceInstanceId: sourceInstanceId,
+                },
+            },
+        }, 1);
+        serve(WorkflowTriggerSetV1Schema.parse({ ...set, triggers: [webhook] }));
+        installRow(set.automationId, { managedSep3415Webhooks: [{ triggerId,
+            result: { kind: 'unavailable', code: 'mcp_sign_in_required' } }] });
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        const switchId = `workflows-column:trigger:${set.automationId}-switch`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(switchId)?.props.value).toBe(false));
+        await act(async () => screen.findByTestId(switchId)?.props.onValueChange(true));
+        await waitForHomeGovernance(() => expect(storage.getState().workflowTriggerSetsById[set.automationId])
+            .toMatchObject({ revision: 2, triggers: [{ id: triggerId, enabled: true }] }));
+        expect(screen.findByType(WebAlertModal)?.props.config).toMatchObject({
+            title: t('workflows.triggers.section.saveFailed'),
+        });
+        await screen.pressByTestIdAsync('web-modal-button-0');
+
+        installRow(set.automationId);
+        await act(async () => screen.findByTestId(switchId)?.props.onValueChange(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(switchId)?.props.value).toBe(false));
+        await act(async () => screen.findByTestId(switchId)?.props.onValueChange(true));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(switchId)?.props.value).toBe(true));
+        expect(writes().map(write => write.expectedTemplateVersion)).toEqual([1, 2, 3]);
+        expect(screen.findAllByType(WebAlertModal)).toHaveLength(0);
+    });
+
     it('toggles the trigger through its Action and edits Runs on through the same writer', async () => {
         answerMachine('m2');
         const set = fixture(false, [trigger('t1'), trigger('t2', 19)]); serve(set);
