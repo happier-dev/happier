@@ -1506,12 +1506,13 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
 it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'failed recovery', 'never alarmed',
   'partial delivery', 'partial delivery with removed recipient', 'partial delivery with added recipient', 'partial delivery after cooldown', 'recovery after quiet hours',
   'threshold above', 'threshold below', 'skipped anomaly', 'skipped percentage change', 'skipped threshold',
-  'partial recovery with selected destinations', 'partial recovery with default destinations', 'called alert', 'sibling called alerts',
+  'partial recovery with selected destinations', 'partial recovery with default destinations', 'called alert', 'sibling called alerts', 'restart during reviewed recovery',
 ] as const)('carries alert observations through a later interruption (%s)', async scenario => {
   const finishesWithNoWork = scenario.startsWith('skipped');
   const defaultRecovery = scenario === 'partial recovery with default destinations';
   const selectedRecovery = scenario === 'partial recovery with selected destinations';
-  const calledAlerts = scenario === 'called alert' || scenario === 'sibling called alerts';
+  const restartDuringRecovery = scenario === 'restart during reviewed recovery';
+  const calledAlerts = scenario === 'called alert' || scenario === 'sibling called alerts' || restartDuringRecovery;
   const thresholdDirection = scenario === 'threshold above' || scenario === 'skipped threshold' || calledAlerts ? 'above'
     : scenario === 'threshold below' ? 'below' : undefined;
   const seriesAction = thresholdDirection === undefined && !finishesWithNoWork && !defaultRecovery && !selectedRecovery
@@ -1587,6 +1588,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     return {};
   });
   const notify = vi.spyOn(notificationDeps, 'notificationsNotifyMe');
+  let pauseAlertForReview = false;
   const definition = (destination = routedDestinations[0]!): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
     conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
@@ -1597,6 +1599,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       : { ...onlyStep, id: 'metric', result: { kind: 'json', schema: { type: 'object' } } },
     { ...onlyStep, id: 'alarm-text' },
     { kind: 'action', id: 'alert', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+      ...(pauseAlertForReview ? { pauseForReview: true } : {}),
       input: { title: { kind: 'literal', value: 'Metric changed' },
         ...(thresholdDirection
           ? { channelDestinations: { kind: 'literal', value: [destination] } }
@@ -1615,7 +1618,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
         seasonality: 'none', cooldownMs: repeatAfterCooldown ? 0 : 7 * day } },
     finishesWithNoWork ? { kind: 'finish', id: 'quiet', outcome: 'no_work' } : { ...onlyStep, id: 'follow-up' },
   ] });
-  const children = new Map((calledAlerts ? routedDestinations.slice(0, scenario === 'called alert' ? 1 : 2) : [])
+  const children = new Map((calledAlerts ? routedDestinations.slice(0, scenario === 'sibling called alerts' ? 2 : 1) : [])
     .map(destination => [randomUUID(), definition(destination)] as const));
   const history: ReturnType<typeof createWorkflowRunStorageTestkit>[] = [];
   const runAt = async (period: number, metric: number, interrupt: boolean, viewId = 'view-a', scheduleOffset = 0,
@@ -1703,7 +1706,10 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
           : interrupt ? { kind: 'terminal_no_result', reason: 'missing_final_assistant_text' } : { kind: 'final_text', text: 'done' },
       }),
     });
-    const coordinate = createProductionWorkflowRunCoordinator({ token: credentials.token, accountId, machineId, storage,
+    const interruptedClaim = new AbortController();
+    const restart = restartDuringRecovery && pauseAlertForReview;
+    const coordinate = (runStorage = storage) => createProductionWorkflowRunCoordinator({
+      token: credentials.token, accountId, machineId, storage: runStorage,
       workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
       resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
@@ -1727,12 +1733,41 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
           observeRun: async () => { throw new Error('No detached Run expected'); } },
         detachedRun: { ...execution.detachedRun, actionExecutor: { execute: readHistory } } },
     });
-    const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, automationId, automationCause,
+    const claim = { runId, attempt: 0, expectedRevision: 0, automationId, automationCause,
       accountCurrentness, causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
         inlineDefinition: calledAlerts ? { version: 1, blocks: [...children.keys()].map((workflowRef, index) => ({
           kind: 'workflow', id: `check-${index}`, workflowRef, input: {},
         })) } : definition(), workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
-      } }) });
+      } }) };
+    if (restart) {
+      // Home retains the terminal leaf before the daemon can advance the enclosing Workflow.
+      const storageDuringRestart = { ...storage, async execute(...args: Parameters<typeof storage.execute>) {
+        interruptedClaim.signal.throwIfAborted();
+        const [operation] = args;
+        const result = await storage.execute(...args);
+        if (operation.operation === 'invocations.fact' && operation.lifecycle === 'completed') {
+          const retained = storage.rowById(operation.invocationId)!;
+          const { id, sequence, parentRecordId, memberOrdinal, attempt } = retained.index;
+          const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+            envelope: parseWorkflowStoredContentEnvelopeV1(retained.contentEnvelope),
+            binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id,
+              sequence, parentRecordId, memberOrdinal, attempt },
+          });
+          if (opened.kind === 'available' && opened.content.invocationPath.blockId === 'alert') {
+            interruptedClaim.abort(new Error('automation_claim_lease_expired'));
+            interruptedClaim.signal.throwIfAborted();
+          }
+        }
+        return result;
+      } };
+      await expect(coordinate(storageDuringRestart)({ ...claim, signal: interruptedClaim.signal }))
+        .rejects.toThrow('automation_claim_lease_expired');
+      expect(interruptedClaim.signal.aborted).toBe(true);
+    }
+    const result = restart
+      ? await coordinate()({ runId, attempt: 1, expectedRevision: storage.run().revision, accountCurrentness,
+        acceptedEnvelope: storage.acceptedEnvelope()! })
+      : await coordinate()(claim);
     const expectedState = finishesWithNoWork ? 'skipped' : interrupt || expectDeliveryFailure ? 'interrupted' : 'succeeded';
     expect(result, 'reason' in result ? result.reason : undefined).toMatchObject({ state: expectedState });
     expect(storage.run().state).toBe(expectedState);
@@ -1781,6 +1816,15 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     ]);
     await runAt(8, 10, false);
     expect(sends()).toHaveLength(5);
+    return;
+  }
+  if (restartDuringRecovery) {
+    await runAt(6, 60, false);
+    pauseAlertForReview = true;
+    const childRef = [...children.keys()][0]!;
+    children.set(childRef, definition());
+    await runAt(7, 10, false);
+    expect(send.mock.calls.map(([{ title }]) => title)).toEqual(['Metric changed', 'Back to normal: Metric changed']);
     return;
   }
   if (calledAlerts) {

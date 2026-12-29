@@ -3433,7 +3433,13 @@ async function executeActionBlock(
     if (holdReadiness(row) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
   }
   if (row?.lifecycle === 'completed') {
-    if (leaf.pauseForReview) requireHoldAnswer(row);
+    if (leaf.pauseForReview) {
+      // A recovery notice completes without an alarm result or a review.
+      const completedRecovery = leaf.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
+        && isWorkflowSeriesCondition(leaf.onlyWhen) && row.execution?.kind === 'action'
+        && row.result === undefined && row.review === undefined;
+      if (!completedRecovery) requireHoldAnswer(row);
+    }
     const result = row.result ?? null;
     return result;
   }
