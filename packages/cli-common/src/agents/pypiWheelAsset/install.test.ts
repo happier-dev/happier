@@ -101,6 +101,21 @@ describe('installPypiWheelAsset', () => {
     tempDirs.clear();
   });
 
+  it('rejects a declared probe without a runner before downloading or staging the wheel', async () => {
+    const wheelBytes = createZip([{ name: 'google/antigravity/bin/localharness', data: 'candidate' }]);
+    const installRoot = await createInstallRoot();
+    const fetchWheel = vi.fn(async () => wheelBytes);
+
+    await expect(installPypiWheelAsset({
+      installRoot, distribution: 'google-antigravity', versionSpecifier: '>=0.1.3,<0.2.0', assetPathByPlatform,
+      platform: 'darwin-arm64', executable: true, index: indexFor(wheelBytes), fetchWheel,
+      compatibilityProbe: 'antigravity-localharness-v1',
+    })).rejects.toMatchObject({ code: 'compatibility_probe_failed' });
+
+    expect(fetchWheel).not.toHaveBeenCalled();
+    await expect(stat(installRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('reports actual wheel bytes and cancels before extraction without keeping a candidate', async () => {
     const wheelBytes = createZip([{ name: 'google/antigravity/bin/localharness', data: 'candidate' }]);
     const installRoot = await createInstallRoot();
