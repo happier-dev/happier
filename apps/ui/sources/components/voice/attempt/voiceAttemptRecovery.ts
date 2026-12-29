@@ -216,9 +216,11 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
         }
         if (recoveryAction === 'select_speech_engine') {
             const recovery = resolveVoiceSurfaceRecovery(recoveryAction, params.errorReason);
-            await navigate(recovery?.kind === 'install_model'
-                ? resolveVoiceSettingsRecoveryTarget('install_model')
-                : buildSettingHref(SETTINGS_ROUTES.voiceConversations, VOICE_CONVERSATIONS_SETTINGS.settings.sttProvider));
+            if (recovery?.kind === 'install_model') {
+                await navigate(resolveVoiceSettingsRecoveryTarget('install_model'));
+                return true;
+            }
+            await navigate(buildSettingHref(SETTINGS_ROUTES.voiceConversations, VOICE_CONVERSATIONS_SETTINGS.settings.sttProvider));
             return true;
         }
         if (recoveryAction === 'open_settings' || recoveryAction === 'open_settings_then_reconnect') {
