@@ -15,6 +15,7 @@ import { ReviewStartInputSchema, deriveAdmittedDetachedReviewIdV1, reviewReviewe
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
+import { createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
 import { ReviewHumanActionStateV1Schema, ReviewReviewersSetInputV1Schema } from '../reviews/reviewHumanV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { dispatchReviewDispatch2 } from './executor/review/dispatch.js';
@@ -1108,6 +1109,46 @@ describe('createActionExecutor (review.start)', () => {
     expect(result).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
     expect(launch).toMatchObject({ sessionId: 's1', round: { reviewId, roundOrdinal: 1 } });
     expect((await records.read(reviewId))?.rounds[0]).toBeDefined();
+  });
+  it('carries the encrypted guest’s admitted Review to its model Workflow', async () => {
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'review.plugin', localId: 'reviewer' } } as const;
+    const modelSelection = { v: 1, updatedAt: 1, ref: { agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+      providerConnectionId: 'pc_guest', modelId: 'review-model' } } as const;
+    const target = { kind: 'machine', machineId: 'machine-1' } as const;
+    const binding = { accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 7 },
+      serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation',
+      actionId: 'review.start', requestId: 'detached-review', requestEnvelopeDigest: 'a'.repeat(43),
+      target, accountEncryptionMode: 'e2ee', restrictedReviewStartCodec: true } as const;
+    const index = vi.fn(async () => { throw Object.assign(new Error('Home refused the index request'), { status: 403 }); });
+    const workflowAction = vi.fn<NonNullable<ActionExecutorDeps['workflowAction']>>(async invocation => {
+      const request = WorkflowRunStartRequestV1Schema.parse(invocation.input);
+      expect(request.source.kind).toBe('inline');
+      expect(request.inputs?.reviewer_1_1).toMatchObject({ kind: 'model', launch: { modelSelection } });
+      expect(invocation.context.externalActionExecutionAuthorization?.binding).toMatchObject({
+        accountId: 'guest', custodianAccountId: 'owner', target,
+      });
+      return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+    });
+    const executor = createActionExecutor({ workflowAction,
+      actionAutomations: createActionAutomationPortV1({ accountId: 'guest', seed: index, settle: async () => {} }),
+      projectWorkspaceRefs: async () => ({ workspaceRefs: [] }),
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      agentsBackendsList: async () => ({ items: [
+        { targetKey: buildBackendTargetKeyV2(agentTarget), agentTarget, label: 'Reviewer', enabled: true },
+      ] }),
+    });
+    const result = await executor.execute('review.start', { target: { kind: 'detached' }, cwd: '/repo',
+      source: { kind: 'workingTree', area: 'pending' }, instructions: 'Review.',
+      reviewers: [{ kind: 'model', launch: { agentTarget, modelSelection,
+        executionTarget: { serverId: 'home', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' } } }],
+    }, { surface: 'ui', authority: 'account_automation', externalActionContinuation: true,
+      runtimeAccountId: 'guest', serverId: 'home', serverIdentityId: 'home', executionRunTargetMachineId: 'machine-1',
+      externalActionTarget: target, externalActionExecutionAuthorization:
+        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed', binding }),
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+    expect(workflowAction).toHaveBeenCalledOnce();
+    expect(index).not.toHaveBeenCalled();
   });
   it('admits a durable Review before starting reviewers, including clean results', async () => {
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;

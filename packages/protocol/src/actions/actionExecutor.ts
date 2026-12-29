@@ -5636,8 +5636,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Session RPC also binds a declared nested Start to its exact method; the SDK
     // does not inherit this private marker when admitting a new nested Action.
     const rootActionId = ctx.externalActionExecutionAuthorization?.binding.actionId;
+    const isAdmittedReviewWorkflowContinuation = rootActionId === REVIEW_START_ACTION_ID_V1
+      && actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && requesterPolicyRoot?.actionId === rootActionId;
     const isSameExternalActionContinuation = ctx.externalActionContinuation === true && rootActionId !== undefined
-      && (rootActionId === actionId || isExecutionRunStartActionPurpose(rootActionId, actionId));
+      && (rootActionId === actionId || isExecutionRunStartActionPurpose(rootActionId, actionId)
+        || isAdmittedReviewWorkflowContinuation);
     const hookableEffect = !estimatingBoardDigest && isActionEffectHookableV1(spec.sideEffectClass);
     const requiresExternalActionAutomationAdmission = !existingAdmission
       && !isSameExternalActionContinuation
