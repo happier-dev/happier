@@ -1892,8 +1892,8 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(result).toMatchObject({
             ok: true,
             view: 'awareness', projectionVersion: 1, nextCursor: null, hasNext: false,
-            metadataUpgradeRequiredCount: 1,
-            sessions: [{ sessionId: 'voice-awareness', lifecycle: 'failed', address: { serverId: home.id, sessionId: 'voice-awareness' } }],
+            metadataUpgradeRequiredCount: 1, serverId: home.id,
+            sessions: [{ sessionId: 'voice-awareness', lifecycle: 'failed' }],
         });
         storage.setState({ socketStatus: 'connected' });
         const { acquireAdmittedSessionReferenceCorpusOptions } = await import('@/voice/tools/actionImpl/admittedSessionReferenceCorpus');
