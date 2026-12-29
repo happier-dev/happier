@@ -14,7 +14,7 @@ export function WallpaperHaze(
   props: Readonly<{
     source: NonNullable<React.ComponentProps<typeof BackdropCanvas>['source']>;
     size: { width: number; height: number };
-    job: ReturnType<typeof pictureBackdropProps> & Pick<BackdropCanvasProps, 'resettle'>;
+    job: ReturnType<typeof pictureBackdropProps> & Pick<BackdropCanvasProps, 'resettle' | 'resettlePaused'>;
     focus: { x: number; y: number };
     /** Its layers and veil (`resolveWallpaperHaze`). */
     haze: WallpaperHazeComposition;
