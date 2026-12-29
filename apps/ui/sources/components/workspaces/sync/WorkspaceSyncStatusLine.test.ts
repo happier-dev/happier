@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { t } from '@/text';
 import type { WorkspaceSyncRelationshipStateLabelKey } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
@@ -31,7 +31,7 @@ describe('presentWorkspaceSyncStatusLine', () => {
     it('names the offline computer when the status read got no answer, and only then', () => {
         const offlineMachineName = 'Alpha Mac';
         const failed = (code: string) => Object.assign(new Error('read failed'), { code });
-        for (const code of ['controller_unavailable', 'outcome_unknown', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE]) {
+        for (const code of ['controller_unavailable', 'outcome_unknown', MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES.METHOD_NOT_AVAILABLE]) {
             expect(present('workspaceSync.state.controllerUnavailable', { readError: failed(code), offlineMachineName }))
                 .toMatchObject({ text: t('sessionAgentActivity.roster.machineOffline', { machine: offlineMachineName }), action: 'retry' });
         }
