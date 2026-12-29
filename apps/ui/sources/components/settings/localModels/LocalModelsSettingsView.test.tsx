@@ -427,6 +427,18 @@ describe('LocalModelsSettingsView', () => {
         expect(screen.getTextContent().split(size)).toHaveLength(2);
     });
 
+    it('names a pack’s use and size before its licence on a phone', async () => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+        await restore();
+        const screen = await renderScreen(<LocalModelsSettingsView />);
+        await settle();
+
+        const pack = getModelPackCatalogEntry(BIREFNET_GENERAL_MODEL_PACK_ID)!;
+        const facts = String(screen.findAllByTestId(`local-model-${pack.packId}`)
+            .find(node => 'subtitle' in node.props)?.props.subtitle).split(' · ');
+        expect(facts.slice(1)).toEqual([formatHappierDataBytes(pack.sizeBytes!, { kind: 'storage' }), pack.license!.title]);
+    });
+
     it('explains device and Machine ownership when the phone target picker opens', async () => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
         const { serverId } = await restore();

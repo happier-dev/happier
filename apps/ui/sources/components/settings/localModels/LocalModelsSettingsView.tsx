@@ -413,7 +413,7 @@ const LocalModelsPageHeader = React.memo(function LocalModelsPageHeader(props: R
     />;
 });
 
-/** One pack: use glyph, name, use · licence, catalog size, and the available controls. */
+/** One pack: use glyph, name, use, catalog size, licence, and the available controls. */
 function LocalModelItem(props: Readonly<{
     model: LocalModelRow;
     compact: boolean;
@@ -434,8 +434,8 @@ function LocalModelItem(props: Readonly<{
     const installLabel = retrying ? t('common.retry') : t('localModels.download');
     const accessibleInstallLabel = retrying || size === null
         ? installLabel : t('settingsVoice.local.models.downloadSize', { size });
-    const use = [task && taskLabel(task), licenseLabel].filter(Boolean).join(' · ');
-    const subtitle = [[use, props.compact && !downloading ? size : null].filter(Boolean).join(' · '),
+    // The licence is the longest fact and the least compared: it wraps last, never ahead of the size.
+    const subtitle = [[task && taskLabel(task), props.compact ? size : null, licenseLabel].filter(Boolean).join(' · '),
         row.state === 'error' ? row.lastError
             : row.state === 'stopped' || row.state === 'unsupported' ? modelCatalogStateLabel(row.state) : null].filter(Boolean).join('\n');
 
