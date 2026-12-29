@@ -689,7 +689,12 @@ describe('Project Open rendered choices', () => {
         projectOpenAccountActionBoundary.opened = { kind: 'refused', code: 'approval_stale', effectAttempted: false,
             failureCause: { phase: 'workspace_sync.target_bootstrap.approval', errorClass: 'Error',
                 errorCode: 'approval_stale', httpStatus: null, nativeErrorReason: 'approval_absent' } };
-        const screen = await renderScreen(<Sheet />);
+        const revealed: string[] = [];
+        // The scroll boundary: the folder's field reports itself when the sheet scrolls it into view.
+        const screen = await renderScreen(<Sheet />, { createNodeMock: element => {
+            const { testID } = element.props as { testID?: unknown };
+            return testID === 'projects.open.destination.field' ? { scrollIntoView: () => { revealed.push(testID); } } : null;
+        } });
         const submit = () => screen.findByTestId('projects.open.submit');
         await vi.waitFor(() => expect(submit()?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('projects.open.submit');
@@ -697,12 +702,14 @@ describe('Project Open rendered choices', () => {
         const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
         const folder = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.destination');
         await vi.waitFor(() => expect(folder()?.props.error).toBeTruthy());
-        return { screen, submit, folder, serverId, destination, selected };
+        return { screen, submit, folder, serverId, destination, selected, revealed };
     }
 
     it('keeps the Copy once sheet editable after the selected folder is refused', async () => {
-        const { screen, submit, folder } = await renderRefusedCopy();
+        const { screen, submit, folder, revealed } = await renderRefusedCopy();
         expect(folder()?.props.error).toBe(t('projects.open.copyDestinationOccupied'));
+        // On a phone the folder is below the fold, under the button that was just pressed.
+        expect(revealed).toEqual(['projects.open.destination.field']);
         expect(screen.findByTestId('projects.open.unknown')).toBeNull();
         expect(screen.findByTestId('projects.open.refused')).toBeNull();
         // Whoever empties that folder can press again without touching the path.

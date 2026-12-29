@@ -1,9 +1,14 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierRadioMark } from '@happier-dev/plugin-ui/presentation';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import type { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import {
   DropdownMenu,
@@ -177,6 +182,14 @@ export const ProjectOpenUseSection = React.memo(function ProjectOpenUseSection(
   const { theme } = useUnistyles();
   const presentationTheme = usePluginUiTheme(theme);
   const [editingDestination, setEditingDestination] = React.useState(false);
+  // A refused folder sits below the fold on a phone, under the button that was just pressed.
+  const destinationRef = React.useRef<React.ComponentRef<typeof FieldTextInput>>(null);
+  const scrollSource = usePopoverScrollSourceRef();
+  const reducedMotion = useReducedMotionPreference();
+  const revealDestination = useEventCallback(() => revealInScrollSource(destinationRef.current, scrollSource, { reducedMotion }));
+  React.useEffect(() => {
+    if (props.destinationError) revealDestination();
+  }, [props.destinationError, revealDestination]);
   if (props.rows.length === 0) return null;
   const choice = props.rows.length > 1;
   return (
@@ -249,6 +262,8 @@ export const ProjectOpenUseSection = React.memo(function ProjectOpenUseSection(
             <FieldValueItem
               key={`${row.use}:destination`}
               testID="projects.open.destination"
+              fieldTestID="projects.open.destination.field"
+              fieldRef={destinationRef}
               title={t(row.use === 'clone' ? 'projects.open.cloneInto' : 'projects.open.copyInto')}
               value={props.destination}
               placeholder={props.destinationPlaceholder}
