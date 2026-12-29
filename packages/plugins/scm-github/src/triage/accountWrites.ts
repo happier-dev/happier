@@ -4,7 +4,7 @@ import type { GithubTriageInvocationContext } from './invocation.js';
 import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1, triageReviewPublicationVerdictConfirmationFieldV1,
   TriageSourceCredentialInputsV1, TriageSourcesContributionProtocolV1, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { defineGithubAccountHttpActions } from '../actions/accountHttpActions.js';
-import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from './contribution.js';
+import { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1, GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from './contribution.js';
 import { TRIAGE_READ_HOST_ACCESS, TRIAGE_INSTANCE_ACCOUNT_BINDINGS } from './readActions.js';
 import { GITHUB_FILE_VIEWED_ACTION_IDS_V1, GithubFileViewedSetInputV1Schema, ScmFileViewedSetResultV1Schema } from './fileViewedContracts.js';
 import { GITHUB_SECURITY_ALERT_ACTION_IDS_V1, GithubDependabotDismissInputV1Schema, GithubDependabotReopenInputV1Schema,
@@ -21,6 +21,10 @@ import {
   GithubCommentEditResultV1Schema,
   GithubCommentCreateInputV1Schema,
   GithubCommentCreateResultV1Schema,
+  GithubCheckStatusInputV1Schema,
+  GithubCheckStatusResultV1Schema,
+  GithubCheckCommentInputV1Schema,
+  GithubCheckCommentResultV1Schema,
   GithubIssueDeltaResultV1Schema,
   GithubIssueLabelAddInputV1Schema,
   GithubIssueLabelRemoveInputV1Schema,
@@ -1616,15 +1620,72 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
     },
 }, 'explicitSource');
 
+const checkPublicationAccountBindings = TRIAGE_INSTANCE_ACCOUNT_BINDINGS.map(({ path, purpose }) => ({ path, purpose }));
+const checkPublicationReviewFields = [
+  ...githubEntryReviewFields,
+  { path: 'expectedHeadSha', title: { key: 'plugins.scmGithub.text.expectedHead', fallback: 'Expected head' } },
+] as const;
+
+const checkPublicationActions = defineGithubAccountHttpActions({
+  [GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1.status]: {
+    title: { key: 'plugins.github.mutations.checkStatus.title', fallback: 'Publish check status' },
+    description: 'Publishes a commit status for the expected GitHub pull request head.',
+    surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
+    placementBindings: [],
+    dangerLevel: 'writesRemote',
+    changesAccount: true,
+    confirmationWhen: { presentUserUi: false },
+    confirmation: {
+      title: { key: 'plugins.github.mutations.checkStatus.confirmation.title', fallback: 'Publish this check status?' },
+      inputFields: [
+        ...checkPublicationReviewFields,
+        { path: 'context', title: { key: 'plugins.github.mutations.checkStatus.context', fallback: 'Check context' } },
+        { path: 'state', title: { key: 'bundledPlugins.shared.status', fallback: 'Status' } },
+        { path: 'description', title: { key: 'plugins.github.mutations.checkStatus.description', fallback: 'Description' } },
+        { path: 'targetUrl', title: { key: 'plugins.github.mutations.checkStatus.targetUrl', fallback: 'Result link' } },
+      ],
+    },
+    inputSchema: GithubCheckStatusInputV1Schema.jsonSchema,
+    resultSchema: GithubCheckStatusResultV1Schema.jsonSchema,
+    hostAccess: TRIAGE_READ_HOST_ACCESS,
+    connectedAccountPurposeBindings: checkPublicationAccountBindings,
+    run: githubTriageHttpHandler(() => import('./mutations/checkPublicationActions.js').then(module => module.publishGithubCheckStatusAction)),
+  },
+  [GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1.comment]: {
+    title: { key: 'plugins.github.mutations.checkComment.title', fallback: 'Publish check comment' },
+    description: 'Posts or updates a marked check result comment for the expected GitHub pull request head.',
+    surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
+    placementBindings: [],
+    dangerLevel: 'writesRemote',
+    changesAccount: true,
+    confirmationWhen: { presentUserUi: false },
+    confirmation: {
+      title: { key: 'plugins.github.mutations.checkComment.confirmation.title', fallback: 'Publish this check comment?' },
+      inputFields: [
+        ...checkPublicationReviewFields,
+        { path: 'commentId', title: { key: 'bundledPlugins.shared.comment', fallback: 'Comment' } },
+        { path: 'body', title: { key: 'bundledPlugins.shared.comment', fallback: 'Comment' } },
+      ],
+    },
+    inputSchema: GithubCheckCommentInputV1Schema.jsonSchema,
+    resultSchema: GithubCheckCommentResultV1Schema.jsonSchema,
+    hostAccess: TRIAGE_READ_HOST_ACCESS,
+    connectedAccountPurposeBindings: checkPublicationAccountBindings,
+    run: githubTriageHttpHandler(() => import('./mutations/checkPublicationActions.js').then(module => module.publishGithubCheckCommentAction)),
+  },
+}, 'explicitSource').account;
+
 // Name each group so declarations keep exact ids and schemas without inlining two full catalogs.
 export const GITHUB_ACCOUNT_TRIAGE_WRITE_ACTIONS_V1: typeof triageLinkAndRelationshipRoles.account
-  & typeof triageEntryAdministrationRoles.account & typeof triageReviewRoles.account & typeof triagePullRequestLifecycleRoles.account & typeof triageReviewConversationRoles.account & typeof triageTaskAndCommentRoles.account = {
+  & typeof triageEntryAdministrationRoles.account & typeof triageReviewRoles.account & typeof triagePullRequestLifecycleRoles.account & typeof triageReviewConversationRoles.account & typeof triageTaskAndCommentRoles.account
+  & typeof checkPublicationActions = {
   ...triageLinkAndRelationshipRoles.account,
   ...triageEntryAdministrationRoles.account,
   ...triageReviewRoles.account,
   ...triagePullRequestLifecycleRoles.account,
   ...triageReviewConversationRoles.account,
   ...triageTaskAndCommentRoles.account,
+  ...checkPublicationActions,
 };
 export const GITHUB_NATIVE_TRIAGE_WRITE_ACTIONS_V1: typeof triageLinkAndRelationshipRoles.native
   & typeof triageEntryAdministrationRoles.native & typeof triageReviewRoles.native & typeof triagePullRequestLifecycleRoles.native & typeof triageReviewConversationRoles.native & typeof triageTaskAndCommentRoles.native = {

@@ -44,16 +44,18 @@ function readProviderId(value: unknown): string | null {
   return readTrimmedString(value);
 }
 
-async function readPaginated<T, TPageRow = unknown>(
+async function readPaginated<T, TPageRow = unknown, Match = never>(
   dependencies: GithubReviewsDependenciesV1,
   input: Readonly<{
     initialUrl: string;
     repositoryId?: string | null;
     readPage: (body: unknown) => readonly TPageRow[] | null;
     decodeRow: (raw: TPageRow) => T | null;
+    find?: (row: T) => Promise<Match | undefined>;
   }>,
 ): Promise<Readonly<{
   rows: readonly T[];
+  match?: Match;
   failure: GithubTriageFailureV1 | null;
   incomplete: boolean;
 }>> {
@@ -120,7 +122,14 @@ async function readPaginated<T, TPageRow = unknown>(
     }
     for (const raw of page) {
       const decoded = input.decodeRow(raw);
-      if (decoded !== null) rows.push(decoded);
+      if (decoded === null) continue;
+      rows.push(decoded);
+      if (input.find !== undefined) {
+        const match = await input.find(decoded);
+        if (match !== undefined) {
+          return Object.freeze({ rows: Object.freeze([...rows]), match, failure: null, incomplete: false });
+        }
+      }
     }
 
     const next = readValidatedGithubFollowUpPage(response.headers, requestedUrl, input.repositoryId);
@@ -238,22 +247,40 @@ export async function readGithubPullRequestReviewCommentRecords(
 }
 
 /** Canonical full issue-conversation walk for exact publication markers. */
-export async function readGithubIssueCommentPublicationRecords(
-  input: Readonly<{ route: GithubRepositoryRouteV1; number: string; repositoryId?: string | null }>,
+type GithubIssueCommentPublicationRecord = GithubPullRequestReviewCommentRecordV1 & Readonly<{ nodeId: string | null }>;
+
+export async function readGithubIssueCommentPublicationRecords<Match = never>(
+  input: Readonly<{
+    route: GithubRepositoryRouteV1;
+    number: string;
+    repositoryId?: string | null;
+    find?: (comment: GithubIssueCommentPublicationRecord) => Promise<Match | undefined>;
+  }>,
   dependencies: GithubReviewsDependenciesV1,
 ): Promise<Readonly<{
-  comments: readonly GithubPullRequestReviewCommentRecordV1[];
+  comments: readonly GithubIssueCommentPublicationRecord[];
+  match?: Match;
   failure: GithubTriageFailureV1 | null;
   incomplete: boolean;
 }>> {
   const base = buildGithubApiUrl([
     'repos', input.route.owner, input.route.name, 'issues', input.number, 'comments',
   ]);
-  const read = await readPaginated<GithubPullRequestReviewCommentRecordV1>(dependencies, {
+  const read = await readPaginated<GithubIssueCommentPublicationRecord, unknown, Match>(dependencies, {
     initialUrl: `${base}?per_page=${GITHUB_MAX_PAGE_SIZE_V1}`,
     repositoryId: input.repositoryId ?? null,
-    decodeRow: decodeGithubPullRequestReviewCommentRecord,
+    decodeRow: (raw: unknown) => {
+      if (!isRecord(raw)) return null;
+      const comment = decodeGithubPullRequestReviewCommentRecord(raw);
+      return comment === null ? null : { ...comment, nodeId: readTrimmedString(raw.node_id) };
+    },
     readPage: (body) => (Array.isArray(body) ? Object.freeze([...body]) : null),
+    ...(input.find === undefined ? {} : { find: input.find }),
   });
-  return Object.freeze({ comments: read.rows, failure: read.failure, incomplete: read.incomplete });
+  return Object.freeze({
+    comments: read.rows,
+    ...(read.match === undefined ? {} : { match: read.match }),
+    failure: read.failure,
+    incomplete: read.incomplete,
+  });
 }

@@ -10,6 +10,11 @@ import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProvider
 
 import { GITHUB_TRIAGE_KIND_IDS_V1, type GithubTriageKindIdV1 } from './types.js';
 
+export const GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1 = Object.freeze({
+  status: 'github/pull-request/check-status',
+  comment: 'github/pull-request/check-comment',
+} as const);
+
 /**
  * The GitHub Triage source declaration.
  *
