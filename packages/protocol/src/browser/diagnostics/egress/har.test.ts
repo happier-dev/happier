@@ -52,4 +52,21 @@ describe('browser HAR egress', () => {
     expect(entry.response.content.text).toBeUndefined();
     expect(entry._omitted).toEqual({ requestBody: 'unavailable', responseBody: 'binary_contains_credential' });
   });
+
+  it('masks an answer that echoes a password submitted as multipart form data', () => {
+    const secret = 'fixture-multipart-password';
+    const result = createMaskedBrowserHar([{
+      url: 'https://service.test/submit', method: 'POST', startedAtMs: 1, durationMs: 2, status: 200,
+      requestBody: {
+        mimeType: 'multipart/form-data; boundary="fixture-form"',
+        text: ['--fixture-form', 'Content-Disposition: form-data; name="password"', '', secret,
+          '--fixture-form--', ''].join('\r\n'),
+      },
+      responseBody: { mimeType: 'application/json', text: JSON.stringify({ answer: 42, echo: secret }) },
+    }]);
+    const [entry] = result.log.entries;
+    expect(JSON.stringify(result).includes(secret)).toBe(false);
+    expect(JSON.parse(entry.response.content.text ?? '')).toEqual({ answer: 42, echo: 'REDACTED' });
+    expect(entry._omitted).toEqual({ requestBody: 'unclassified_request_body' });
+  });
 });

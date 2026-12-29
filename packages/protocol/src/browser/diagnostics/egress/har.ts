@@ -63,6 +63,22 @@ function collectJsonSecrets(value: unknown, add: (value: string) => void, creden
   }
 }
 
+function collectMultipartSecrets(text: string, mimeType: string, add: (value: string) => void) {
+  const boundary = /;\s*boundary\s*=\s*(?:"([^"]+)"|([^\s;]+))/iu.exec(mimeType);
+  const marker = boundary?.[1] ?? boundary?.[2];
+  if (!marker) return;
+  for (const part of ('\r\n' + text).split('\r\n--' + marker).slice(1)) {
+    if (!part.startsWith('\r\n')) continue;
+    const bodyOffset = part.indexOf('\r\n\r\n', 2);
+    if (bodyOffset < 0) continue;
+    const disposition = part.slice(2, bodyOffset).split('\r\n')
+      .find(line => /^content-disposition:\s*form-data(?:;|$)/iu.test(line));
+    const name = disposition && /;\s*name\s*=\s*(?:"([^"]*)"|([^\s;]+))/iu.exec(disposition);
+    const field = name?.[1] ?? name?.[2];
+    if (field && isBrowserDiagnosticCredentialName(field)) add(part.slice(bodyOffset + 4));
+  }
+}
+
 function decodeBody(body: Body) {
   if (body.encoding !== 'base64') return { text: body.text, binary: false };
   try {
@@ -81,9 +97,13 @@ function inspectBody(body: Body | 'unavailable' | undefined, add: (value: string
   if (body === 'unavailable') return { kind: 'unavailable' } as const;
   const decoded = decodeBody(body);
   if (!decoded) return { kind: 'unavailable' } as const;
+  const mime = body.mimeType.split(';', 1)[0].trim().toLowerCase();
+  if (mime === 'multipart/form-data') {
+    collectMultipartSecrets(decoded.text, body.mimeType, add);
+    return { kind: 'multipart' } as const;
+  }
   if (decoded.binary) return { kind: 'binary', body, decoded: decoded.text } as const;
   const { text } = decoded;
-  const mime = body.mimeType.split(';', 1)[0].trim().toLowerCase();
   if (mime === 'application/x-www-form-urlencoded') {
     const form = new URLSearchParams(text);
     for (const [name, value] of form) if (isBrowserDiagnosticCredentialName(name)) add(value);
@@ -156,6 +176,7 @@ export function createMaskedBrowserHar(exchanges: readonly BrowserHarExchange[],
   function renderBody(input: ReturnType<typeof inspectBody>, request: boolean): Body | 'unavailable' | 'binary_contains_credential' | 'unclassified_request_body' | undefined {
     if (input.kind === 'absent') return;
     if (input.kind === 'unavailable') return 'unavailable';
+    if (input.kind === 'multipart') return request ? 'unclassified_request_body' : 'unavailable';
     const mimeType = mask(input.body.mimeType);
     if (input.kind === 'binary') {
       if (mask(input.decoded) !== input.decoded || mask(input.body.text) !== input.body.text) return 'binary_contains_credential';
