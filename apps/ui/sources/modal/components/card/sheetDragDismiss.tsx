@@ -163,6 +163,8 @@ const GRABBER_PAD_TOP_PX = 6;
 const GRABBER_HEIGHT_PX = 5;
 const GRABBER_PAD_BOTTOM_PX = SHEET_GRABBER_ZONE_PX - GRABBER_PAD_TOP_PX - GRABBER_HEIGHT_PX;
 
+const webGrabberClickTarget = { onClick: () => {} };
+
 /**
  * The grabber at the top of a dismissible sheet: where the drag starts; the sheet header owns its Close control.
  * `panHandlers: null`: the zone alone, for a head measured under it on a sheet a drag may not close.
@@ -173,7 +175,15 @@ export function SheetGrabber(props: Readonly<{
 }>): React.ReactElement {
     return (
         <View {...props.panHandlers}>
-            <View testID={props.testID} style={styles.zone} accessible={false} aria-hidden importantForAccessibility="no-hide-descendants">
+            <View
+                testID={props.testID}
+                style={styles.zone}
+                accessible={false}
+                aria-hidden
+                importantForAccessibility="no-hide-descendants"
+                // Keep Chromium from retargeting a finger on the grabber to the nearby sheet body.
+                {...(Platform.OS === 'web' && props.panHandlers ? webGrabberClickTarget : undefined)}
+            >
                 <View style={[styles.grabber, props.panHandlers === null ? { opacity: 0 } : null]} />
             </View>
         </View>
