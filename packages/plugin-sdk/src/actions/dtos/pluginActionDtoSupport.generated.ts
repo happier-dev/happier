@@ -134,8 +134,8 @@ export type SessionServerStartSpawnDraftV1 = {
         serverId: string;
         machineId: string;
     };
-    organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
     placementOrigin?: ActionDtoShape_7422862546408acd;
+    organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
     projectContext?: ActionDtoShape_332d7bf5230aed05;
     agentTarget: ActionDtoShape_b219889d3bedadb8;
     roleId?: string | undefined;

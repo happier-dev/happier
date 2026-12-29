@@ -354,6 +354,7 @@
 | `.` | `PublicProfileViewV1` | type | any |
 | `.` | `PublicUsageFactsV1` | type | any |
 | `.` | `RAILPACK_RECIPE_REF_V1` | value | any |
+| `.` | `ReadEnvironmentHealthLastCheckedAt` | type | any |
 | `.` | `ReadonlyAuthorDeclaration` | type | any |
 | `.` | `ReportAutomationReplyDeliveredService` | type | any |
 | `.` | `SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1` | value | any |
@@ -3027,6 +3028,7 @@
 | `./protocol` | `ActionOperationGetV1Response` | type | any |
 | `./protocol` | `ActionOperationGetV1ResponseProtocolSchema` | value | any |
 | `./protocol` | `ApprovalProfileIdV1ProtocolSchema` | value | any |
+| `./protocol` | `CHANNEL_DELIVERIES_COLLECTION_ID` | value | any |
 | `./protocol` | `CHANNEL_STATE_COLLECTION_ID` | value | any |
 | `./protocol` | `CONVERSATION_CHANNEL_RELATION_ID_PRINTABLE_ASCII_PATTERN_V1` | value | any |
 | `./protocol` | `CONVERSATION_CORE_PLUGIN_ID_V1` | value | any |

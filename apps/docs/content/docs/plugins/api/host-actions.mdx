@@ -23234,7 +23234,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `secrets.shared.grants.set`
 
-**Update shared Saved Secret access** — Replace the complete Account, Team, and Group audience of a shared Saved Secret.
+**Update shared Saved Secret access** — Set who can use a Saved Secret. At the terminal, pass its name or ID with --account-id or --team-id. This replaces its current audience.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `deferred` flow.
@@ -25783,10 +25783,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `name` (text): Tag name
 - `tagId` (text): Tag id
-- `tagKey` (text, required): Tag key
-- `sortKey` (json, required): Sort key
-- `display` (json, required): Display
+- `tagKey` (text): Tag key
+- `sortKey` (json): Sort key
+- `display` (json): Display
 
 ## `session.tags.delete`
 

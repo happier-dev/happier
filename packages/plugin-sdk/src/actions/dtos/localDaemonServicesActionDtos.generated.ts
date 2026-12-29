@@ -208,6 +208,7 @@ export type LocalDaemonServicesActionResultById = {
                     target: null | string;
                     readOnly: boolean;
                 }[];
+                replicasFromEnvironment?: true | undefined;
             };
             observedAt: null | number;
             freshness: 'current' | 'unavailable';
