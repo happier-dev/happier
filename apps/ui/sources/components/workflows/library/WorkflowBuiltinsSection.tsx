@@ -125,7 +125,7 @@ export function WorkflowBuiltinSessionButton(props: Readonly<{ entry: BuiltinWor
     const [open, setOpen] = React.useState(false);
     const { existingSessions, sessionOptionsStatus, retrySessionOptions } = useWorkflowExistingSessionOptions({
         serverId: scope?.serverId ?? null, machineId: null, enabled: open });
-    const menu = React.useMemo(() => {
+    const menu = React.useMemo((): { items: readonly DropdownMenuItem[] } & ReturnType<typeof workflowSessionMenuState> => {
         if (!open) return { items: EMPTY_BUILTIN_MENU_ITEMS };
         const sessions = scope === null ? [] : existingSessions;
         const state = workflowSessionMenuState(resolveWorkflowSessionChoice(sessionOptionsStatus, sessions.length > 0),
