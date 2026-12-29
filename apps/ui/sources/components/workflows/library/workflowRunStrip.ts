@@ -53,7 +53,7 @@ export function projectRepositoryWorkflowRunStrip({ lastRun }: Pick<RepositoryWo
  * What the newest settled Run of a test or a suite says when it did not pass, in the Run view's own words:
  * the step it stopped at ("It stopped at Pay the order."), or "Failed" and "Not set up" without a named step. Null while it passed, still runs, or its reason is not known.
  */
-export function describeWorkflowLastTestStop(recent: readonly (Pick<WorkflowRunWorkStatusSummary, 'state' | 'errorCode'> & WorkflowTestRunStop)[]): string | null {
+export function describeWorkflowLastTestStop(recent: readonly (Pick<WorkflowRunWorkStatusSummary, 'state'> & Pick<WorkflowTestRunStop, 'failedStepTitle'> & Readonly<{ errorCode?: string | null }>)[]): string | null {
     const run = recent.find(({ state }) => isTerminalWorkflowRunState(state));
     const stoppedStep = run?.failedStepTitle ?? null;
     const outcome = run?.state === 'failed' ? describeWorkflowTestOutcome({ run, stoppedStep }) : null;

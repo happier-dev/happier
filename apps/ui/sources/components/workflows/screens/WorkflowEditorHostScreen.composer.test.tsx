@@ -795,7 +795,7 @@ describe('editor workflow composer', () => {
             await act(async () => screen.root.findByType(WorkflowRepositoryTarget).props.onChange(project));
             await waitForHomeGovernance(() => expect(bars()).toEqual([
                 { kind: 'failed', runId: 'run-checkout' }, { kind: 'none', runId: null }]));
-            await act(async () => projectManager.updateWorkspaceScmSnapshot(checkout, checkedOut(null)));
+            await act(async () => { projectManager.updateWorkspaceScmSnapshot(checkout, checkedOut(null)); });
             await waitForHomeGovernance(() => expect(bars()).toEqual([
                 { kind: 'none', runId: null }, { kind: 'none', runId: null }]));
         } finally { await screen.unmount(); }
