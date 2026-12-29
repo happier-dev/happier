@@ -1873,7 +1873,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           {pendingCopyRestores?.length ? (
             <AttentionBanner testID="project-deployments.environment.copyRestore" tone="warning"
               title={t('projects.deployments.copy.restorePending')}
-              description={pendingCopyRestores.map(pick => pick.service).join(', ')}
+              description={t('projects.deployments.copy.restorePendingBody', { names: pendingCopyRestores.map(pick => pick.service).join(', ') })}
               action={props.lifetime ? { label: t('common.continue'), onPress: () => setContinuingCopyRestore(true),
                 disabled: copyRestoreChange.running, testID: 'project-deployments.environment.copyRestore.continue' } : null}
               secondaryAction={manage && clearCopyRestores ? { label: t('common.skip'),

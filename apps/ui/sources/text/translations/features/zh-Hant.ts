@@ -859,9 +859,9 @@ const deploymentCopyTranslations = {
     preparePrompt: ({ name, sourceId, environmentId }) => `請為環境 ${name}（${environmentId}）、專案來源 ${sourceId} 準備部署。檢查儲存庫和指示。在供我審閱的拉取請求中提出 Dockerfile、compose.yaml 和健康檢查。不要合併或部署。`,
     menu: "複製環境…",
     title: "複製環境",
-    description: "複製部署定義。請選擇保留的參照；不會自動部署。",
+    description: "以相同的設定建立第二個環境。選擇要帶過去的內容；在你部署之前不會執行任何內容。",
     bindings: "複製內容",
-    same: "相同參照",
+    same: "使用相同的",
     choose: "選擇其他…",
     omit: "留空",
     include: "包含",
@@ -888,7 +888,7 @@ const deploymentCopyTranslations = {
     repository: "尚未選擇儲存庫簽出目錄。在開始面板選擇儲存庫並在部署前完成準備。",
     unsupported: "此目標不支援該操作。請選擇支援的目標或更改選擇。",
     retry: "操作遭拒。請檢查原因，調整選擇後重試。",
-    descriptionNoChoice: "複製部署定義；在你選擇部署之前不會部署任何內容。",
+    descriptionNoChoice: "以相同的設定建立第二個環境。在你部署之前不會執行任何內容。",
     reviewOwnServer: "發布與還原設定",
     reviewServiceExport: ({ name }) => `私人共享：${name}，在 Happier 網路上`,
     reviewDataRestore: ({ name }) => `建立環境後，從備份還原 ${name}。`,
@@ -899,6 +899,7 @@ const deploymentCopyTranslations = {
     restoreSourceChanged: "來源環境已變更。請開啟來源環境，重新檢閱複製操作。",
     restoreStarted: "副本已建立。還原資料期間請保持此頁面開啟；應用程式會在你部署後啟動。",
     restorePending: "資料庫等待還原",
+    restorePendingBody: ({ names }) => `「繼續」會從所選備份還原 ${names}。「跳過」會保留現有資料。`,
     restoreStarting: ({ names }) => `正在啟動 ${names}`,
     restoreFrom: ({ name, time }) => `${name} · ${time} 的備份`,
     restoreDone: "資料已還原。其他內容尚未執行：請開啟環境並部署。",
@@ -8873,7 +8874,7 @@ const en = Shared_homeGovernanceTranslations.en;
 
 const zhHant: typeof en = {
     erasureNamedMembersLosingAccess: ({ names, remaining }: { names: string; remaining: number }) =>
-      `${names}${remaining ? ` + ${remaining}` : ''}將失去存取權限。`,
+      `成員：${names}${remaining ? ` + ${remaining}` : ''}。`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `另有${count}個共用環境也將被刪除。`,
     erasureSharedDetailsUnavailable: "無法檢查所有共用環境。你仍然可以刪除帳號。",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
@@ -14646,7 +14647,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             environmentRow: { disclosure: ({ environment }: { environment: string }) => `${environment} 中的服務`, services: ({ count }: { count: number }) => `${count} 個服務` },
             usage: { title: "用量", measured: ({ time }: { time: string }) => `${time} 測量 · 每個副本`, measure: "重新測量", measuring: "正在測量…", cpu: "CPU", networkReceived: "接收", networkSent: "傳送", restarts: "重新啟動次數", allReplicas: "所有副本", replica: ({ number }: { number: number }) => `副本 ${number}` },
             command: { title: ({ service }) => `在 ${service} 中執行命令`, subtitle: ({ machine }) => `在 ${machine} 上執行一次。輸出會顯示在這裡，機密值已隱藏。`, subtitlePlace: ({ place, machine }) => `在 ${machine} 上的 ${place} 中執行一次。輸出會顯示在這裡，機密值已隱藏。`, commandTitle: "命令", placeholder: "pnpm prisma migrate status", whereTitle: "執行位置", whereRunning: ({ service }) => `在正在執行的 ${service} 容器內。`, run: "執行", runAgain: "再次執行",
-                continuesInActivity: "你可以關閉此視窗。命令會繼續執行，你可以在「活動」中停止它。", note: "代理執行命令需要先取得核准。在這裡，由你核准。", shellSyntax: "以一般詞語執行一個程式。如需管線、變數或萬用字元，請用 sh -c '…' 包住。", approval: "正在等待核准執行此命令。", running: "執行中…", waiting: ({ service }) => `正在 ${service} 中執行…`, finished: ({ seconds, code }) => `耗時 ${seconds} 秒完成 · 結束代碼 ${code}`, outputTitle: "輸出", redacted: "機密值已隱藏。", redactedTruncated: "機密值已隱藏。較長的輸出只保留結尾。", noOutput: "此命令沒有輸出任何內容。", unknownTitle: "無法確認命令已完成", unknownBody: ({ service }) => `它可能已在 ${service} 中執行。再次執行前請先查看記錄。`, failedTitle: ({ service }) => `無法在 ${service} 中執行命令`, reason: { stopNoShell: "此服務沒有 Shell，因此無法停止命令。命令會繼續執行，直到自行結束。", stopFailed: "無法停止命令。命令會繼續執行，直到自行結束。", redeploy: ({ service }) => `在重新部署 ${service} 的環境之前，命令保持關閉，以便輸出能隱藏機密值。沒有執行任何內容。`, unavailable: ({ service, machine }) => `${machine} 目前無法在 ${service} 中執行命令。沒有執行任何內容。`, account: "命令在此完成前帳號已切換。請重新開啟後執行。", other: ({ service }) => `請重試，或查看 ${service} 的記錄。` } },
+                continuesInActivity: "你可以關閉此視窗。命令會繼續執行，你可以在「活動」中停止它。", note: "代理執行命令前會先詢問你。你自己的命令會立即執行。", shellSyntax: "以一般詞語執行一個程式。如需管線、變數或萬用字元，請用 sh -c '…' 包住。", approval: "正在等待核准執行此命令。", running: "執行中…", waiting: ({ service }) => `正在 ${service} 中執行…`, finished: ({ seconds, code }) => `耗時 ${seconds} 秒完成 · 結束代碼 ${code}`, outputTitle: "輸出", redactedTruncated: "機密值已隱藏。較長的輸出只保留結尾。", noOutput: "此命令沒有輸出任何內容。", unknownTitle: "無法確認命令已完成", unknownBody: ({ service }) => `它可能已在 ${service} 中執行。再次執行前請先查看記錄。`, failedTitle: ({ service }) => `無法在 ${service} 中執行命令`, reason: { stopNoShell: "此服務沒有 Shell，因此無法停止命令。命令會繼續執行，直到自行結束。", stopFailed: "無法停止命令。命令會繼續執行，直到自行結束。", redeploy: ({ service }) => `在重新部署 ${service} 的環境之前，命令保持關閉，以便輸出能隱藏機密值。沒有執行任何內容。`, unavailable: ({ service, machine }) => `${machine} 目前無法在 ${service} 中執行命令。沒有執行任何內容。`, account: "命令在此完成前帳號已切換。請重新開啟後執行。", other: ({ service }) => `請重試，或查看 ${service} 的記錄。` } },
             adopt: { becomes: ({ environment }) => `成為環境「${environment}」`, becomesNewProject: ({ project }) => `在新專案 ${project} 中 · 不需要儲存庫`, becomesProject: ({ project }) => `在 ${project} 中`, action: "納入一個環境…", watchedNote: ({ service }) => `Happier 正在監看 ${service}，但不是它部署的，所以暫時無法部署、回復或備份。`, title: ({ service }) => `將 ${service} 納入環境`, subtitle: "Happier 會保存執行內容的副本，讓你可以在「部署」中編輯、部署和回復。", reading: ({ service }) => `正在讀取 ${service} 中執行的內容…`, readFailed: ({ service }) => `無法讀取 ${service} 的 Compose 定義`, readAgain: "重新讀取", definition: "將其 Compose 定義儲存到 Happier", definitionDetail: ({ services }) => `從 Compose 設定讀取，不含值 · ${services}`, keeps: "保留專案名稱和磁碟區", keepsDetail: "不會重新命名或複製任何內容，因此不會出現第二個堆疊，也不會留下孤立的磁碟區。", now: "現在不會重新啟動任何內容", nowDetail: ({ service }) => `容器維持原樣繼續執行。Happier 只停止監看 ${service}，其他受監看的服務維持不變。`, firstDeploy: "首次部署時由 Happier 接手", firstDeployDetail: "它會將儲存的定義作為自己的部署啟動，並短暫重新啟動。之後，部署、回復和備份與其他環境相同。", profilesTitle: "今後的設定檔", profilesDescription: "Happier 無法得知此服務啟動時使用了哪些選用的 Compose 設定檔。請選擇環境要啟動的設定檔。變更後會重新讀取定義。", variablesTitle: "變數", variablesDescription: "讀取時不含值。請逐一填寫或確認；不會從專案資料夾複製任何值。", variablesNone: "此專案不讀取變數。", variableRequired: "啟動所需", variableHasDefault: "Compose 檔案中有預設值。在此設定即可保留。", valuePlaceholder: "值", useSecret: "使用已儲存的密鑰…", savedSecret: "已儲存的密鑰", usesSecret: ({ secret }) => `使用 ${secret}`, clearSecret: "改為輸入值", environmentTitle: "環境", environmentDescription: "它在「部署」中的名稱，以及部署的謹慎程度。", projectDescription: "新環境顯示的位置。", projectNewHint: "從空白開始，不需要儲存庫", note: "對代理來說，納入需要先核准。這裡由你核准。", confirm: "納入", fillVariables: "請填寫所有變數", nameEnvironment: "為環境命名", approval: "正在等待納入的核准。", adoptedTitle: ({ service, environment }) => `${service} 現在是環境「${environment}」`, adoptedBody: "容器一直在執行。首次部署時由 Happier 接手。", openEnvironment: "開啟環境", done: "完成", partialTitle: "納入中途停止", partialBody: ({ service }) => `${service} 仍維持原樣執行。重試即可從停止處繼續。`, retry: "重試", failedTitle: ({ service }) => `無法納入 ${service}`, reason: { composeFiles: ({ service }) => `${service} 的 Compose 檔案已不存在，或其容器是用不同的檔案啟動的。請用全部檔案啟動一次，然後重新讀取。`, changed: ({ service }) => `自本次審查以來 ${service} 已變更。納入前請重新讀取。`, variables: "每個變數都需要一個值或已儲存的密鑰。", unsupported: ({ machine }) => `${machine} 暫時無法納入此專案。`, other: ({ service }) => `沒有任何變更；${service} 仍照常執行。` } },
             gone: { title: ({ machine }) => `${machine} 上已沒有此服務`, body: '它可能已被移除或不再受關注。你的其他服務在「服務」中。' },
             loading: '正在讀取服務…',

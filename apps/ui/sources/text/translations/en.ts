@@ -24516,7 +24516,7 @@ const enProjects = {
         sizeAfterDeploy: "Size appears after a deploy",
         sizeAfterReadAccess: "Size appears after read-only access is set up",
         sizeUnavailable: "Size couldn’t be read",
-        sizeCellUnsupported: "Not read for this engine",
+        sizeCellUnsupported: "Not measured",
         sizeCellAfterDeploy: "Appears after a deploy",
         sizeCellAfterReadAccess: "Needs read-only access",
         sizeCellUnavailable: "Couldn’t be read",

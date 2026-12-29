@@ -210,7 +210,7 @@ export const en = {
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`,
     erasureNamedMembersLosingAccess: ({ names, remaining }: { names: string; remaining: number }) =>
-      `${names}${remaining ? ` (+${remaining})` : ''} will lose access.`,
+      `Members: ${names}${remaining ? ` (+${remaining})` : ''}.`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `${count} more shared Environments will be deleted.`,
     erasureSharedDetailsUnavailable: "Could not check every shared Environment. You can still delete your account.",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name

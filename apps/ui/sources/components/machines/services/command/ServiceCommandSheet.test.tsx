@@ -273,15 +273,14 @@ it("hands the typed words and the person's press to the Machine once, then shows
     // The person's press is the approval: the daemon receives it as a present-user confirmation of this Action.
     expect(received[0]!.confirmedActionId).toBe(actionId);
     expect(screen.getTextContent()).toContain('Database schema is up to date!');
-    expect(screen.getTextContent()).toContain(
-      t('machineServices.command.redacted'),
-    );
+    expect(screen.getTextContent()).not.toContain(t('machineServices.command.redactedTruncated'));
     // Run again sends exactly one more exec and replaces the output with the new run's.
-    output = { exitCode: 1, stdout: '', stderr: 'Drift detected\n' };
+    output = { exitCode: 1, stdout: '', stderr: 'Drift detected\n', stderrTruncated: true };
     await screen.pressByTestIdAsync('service-command.run');
     await vi.waitFor(() =>
       expect(screen.getTextContent()).toContain('Drift detected'),
     );
+    expect(screen.getTextContent()).toContain(t('machineServices.command.redactedTruncated'));
     expect(received).toHaveLength(2);
   } finally {
     await screen.unmount();

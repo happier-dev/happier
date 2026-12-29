@@ -339,13 +339,12 @@ function CommandOutput(
     output.stdoutTruncated === true || output.stderrTruncated === true;
   return (
     <View style={styles.output}>
-      <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
-        {t(
-          truncated
-            ? 'machineServices.command.redactedTruncated'
-            : 'machineServices.command.redacted',
-        )}
-      </Text>
+      {/* The sheet's subtitle already says that secrets are hidden; only a shortened output needs a line of its own. */}
+      {truncated ? (
+        <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
+          {t('machineServices.command.redactedTruncated')}
+        </Text>
+      ) : null}
       {isNativeLogBlank(lines) ? (
         <SurfaceStateCard
           testID="service-command.empty"

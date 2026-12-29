@@ -275,11 +275,15 @@ export function DeploymentBackupControls(props: Readonly<{
   const { banner } = operations.change;
   const controller = openSetup && banner.openRecovery ? { ...banner,
     openRecovery: (...at: Parameters<NonNullable<typeof banner.openRecovery>>) => at[0] === 'backupSetup' ? openSetup() : banner.openRecovery?.(...at) } : banner;
+  // A stopped backup keeps a row of its own; once that row shows, the same words above it say nothing more.
+  const result = backups[0]?.state === 'cancelled'
+    && operations.result === t('projects.deployments.databaseHistoryCancelled', { action: t('projects.deployments.databaseHistoryBackup') })
+    ? null : operations.result;
   const elsewhereRecovery = ready?.backupsElsewhere ? readDeploymentRefusalRecovery('backup_destination_changed') : null;
   // The rows part by the section's own row rule even though this component, not the section, lists them.
   return withItemGroupDividers(
     <>
-      {operations.result ? <Item testID={`${props.testID}.result`} title={operations.result} titleLines={0} mode="info" /> : null}
+      {result ? <Item testID={`${props.testID}.result`} title={result} titleLines={0} mode="info" /> : null}
       {operations.change.outcome ? <DeployOutcomeBanner controller={controller}
         machine={operations.machineId ? props.machineName(operations.machineId) : null} copy={operations.pressed}
         onRebindManagedDatabase={operations.change.outcomeAt === BACKUP_RUN_AT ? props.onRebindManagedDatabase : undefined} /> : null}
@@ -891,7 +895,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     : !sources.length && sourceChoices.length ? t('projects.deployments.settingsSections.setupNeedsSource')
     : anotherMachine && destinationSetup && receiverProjection.interactionEnabled && !receiverEndpoint.success
       ? t('projects.deployments.settingsSections.setupNeedsReceiverEndpoint')
-    : configuration === null && !anotherMachine && !config ? t('projects.deployments.settingsSections.setupNeedsDestination')
+    : configuration === null && !anotherMachine && (!config || (prepared?.ok === false && prepared.code === 'invalid_destination_config')) ? t('projects.deployments.settingsSections.setupNeedsDestination')
     : prepared?.ok === false ? readDeploymentRefusalRecovery(prepared.code)?.remedy
     : missingRole ? t('projects.deployments.settingsSections.setupNeedsCredential', { credential: credentialLabel(missingRole.role) })
     : null;
@@ -1035,10 +1039,12 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         items={[...destinations.map(entry => ({ id: entry.id, title: localize(entry.pluginId, entry.definition.title) })),
           ...(!intent && !managedSourceId && receiverDestination ? [{ id: 'anotherMachine', title: t('projects.deployments.settingsSections.setupAnotherMachine') }] : [])]}
         selectedId={destinationId} disabled={locked} onSelect={chooseDestination} fill /></FieldItem> : null}
-    {moved ? <Item testID={`${id}.moved`} mode="info" title={t('projects.deployments.settingsSections.setupMovedTitle')}
-      subtitle={t('projects.deployments.settingsSections.setupMovedBody')} subtitleLines={0} /> : null}
-    {destination.definition.locality === 'local' ? <Item mode="info" title={t('projects.deployments.settingsSections.setupLocalWarning')}
-      subtitle={retention?.kind === 'keepEverything' ? t('projects.deployments.settingsSections.setupLocalGrowth') : undefined} /> : null}
+    {moved || destination.definition.locality === 'local' ? <ItemGroup header="none">
+      {moved ? <Item testID={`${id}.moved`} mode="info" title={t('projects.deployments.settingsSections.setupMovedTitle')}
+        subtitle={t('projects.deployments.settingsSections.setupMovedBody')} subtitleLines={0} /> : null}
+      {destination.definition.locality === 'local' ? <Item mode="info" title={t('projects.deployments.settingsSections.setupLocalWarning')}
+        subtitle={retention?.kind === 'keepEverything' ? t('projects.deployments.settingsSections.setupLocalGrowth') : undefined} /> : null}
+    </ItemGroup> : null}
     {anotherMachine ? <>
       <SessionMachineField serverId={serverId} testID={`${id}.receiver`} machines={receiverMachines}
         title={t('projects.deployments.settingsSections.setupReceiverMachine')}
@@ -1100,12 +1106,12 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         onDraftChange={text => setKeep(current => ({ ...current, [field]: text }))}
         onCommit={text => { setKeep(current => ({ ...current, [field]: text })); return text; }} />)}
     </ItemGroup>
-    {!intent && backupSchedule !== undefined ? <Item testID={`${id}.schedule`} mode="info"
+    {!intent && backupSchedule !== undefined ? <ItemGroup header="none"><Item testID={`${id}.schedule`} mode="info"
       title={t('projects.deployments.settingsSections.scheduleTitle')}
       detail={backupSchedule ? formatAutomationScheduleLabel({ schedule: backupSchedule })
         : t('projects.deployments.settingsSections.scheduleOff')}
       subtitle={backupSchedule && !props.detail.environment.capabilities.manage
-        ? readEnvironmentScheduleAuthoring(null).notice : sourceWord(props.defaults?.sources.backupSchedule)} /> : null}
+        ? readEnvironmentScheduleAuthoring(null).notice : sourceWord(props.defaults?.sources.backupSchedule)} /></ItemGroup> : null}
     {anotherMachine ? null : <ItemGroup header="none">{destination.definition.credentialRoles.map(({ role, optional }) => (
       <BackupCredentialRoleItem key={role} testID={`${id}.role.${role}`} role={role} optional={optional}
         chosenRef={bindings.find(binding => binding.role === role)?.source.ref ?? (current ? boundBackupSecretRef(props.detail, role) : null)}

@@ -22002,7 +22002,7 @@ settingsSession: {
           sizeAfterDeploy: "デプロイ後にサイズが表示されます",
           sizeAfterReadAccess: "読み取り専用アクセスを設定するとサイズが表示されます",
           sizeUnavailable: "サイズを読み取れませんでした",
-          sizeCellUnsupported: "このエンジンでは読み取りません",
+          sizeCellUnsupported: "測定対象外",
           sizeCellAfterDeploy: "デプロイ後に表示されます",
           sizeCellAfterReadAccess: "読み取り専用アクセスが必要です",
           sizeCellUnavailable: "読み取れませんでした",

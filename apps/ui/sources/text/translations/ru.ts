@@ -22031,7 +22031,7 @@ settingsSession: {
           sizeAfterDeploy: "Размер появится после развёртывания",
           sizeAfterReadAccess: "Размер появится после настройки доступа только для чтения",
           sizeUnavailable: "Не удалось прочитать размер",
-          sizeCellUnsupported: "Для этого движка не считывается",
+          sizeCellUnsupported: "Не измеряется",
           sizeCellAfterDeploy: "Появится после развёртывания",
           sizeCellAfterReadAccess: "Нужен доступ только для чтения",
           sizeCellUnavailable: "Не удалось прочитать",

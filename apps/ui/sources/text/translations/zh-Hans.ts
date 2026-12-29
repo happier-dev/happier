@@ -21713,7 +21713,7 @@ settingsSession: {
           sizeAfterDeploy: "部署后显示大小",
           sizeAfterReadAccess: "设置只读访问后显示大小",
           sizeUnavailable: "无法读取大小",
-          sizeCellUnsupported: "此引擎不读取",
+          sizeCellUnsupported: "未测量",
           sizeCellAfterDeploy: "部署后显示",
           sizeCellAfterReadAccess: "需要只读访问",
           sizeCellUnavailable: "无法读取",

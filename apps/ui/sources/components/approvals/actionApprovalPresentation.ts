@@ -815,7 +815,9 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         title,
         summary: [governanceSummary ?? acquireLine ?? visibleSummary,
             input.kind === 'confirmation' && spec.id === FRIENDS_REMOVE_ACTION_ID_V1 ? t('friends.directSharesStay') : null,
-            disclosure, storeBilling, ...shareLoss, ...teamComputerLoss, ...teamContentLoss, ...staysOutside, ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
+            disclosure, storeBilling,
+            // Each subject reads as one paragraph: what is shared, what the Team loses, what keeps running.
+            shareLoss.join('\n'), teamComputerLoss.join('\n'), teamContentLoss.join('\n'), staysOutside.join('\n'), ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),
         // Archiving a Team ends members' access, so its verb is destructive; a manager restores it, so it is not
         // irreversible and never says it can't be undone. Uninstalling a plugin keeps its data, so neither is that.

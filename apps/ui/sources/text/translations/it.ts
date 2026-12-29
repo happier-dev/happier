@@ -22087,7 +22087,7 @@ settingsSession: {
           sizeAfterDeploy: "La dimensione appare dopo un deploy",
           sizeAfterReadAccess: "La dimensione appare dopo aver configurato l’accesso in sola lettura",
           sizeUnavailable: "Impossibile leggere la dimensione",
-          sizeCellUnsupported: "Non viene letta per questo motore",
+          sizeCellUnsupported: "Non misurata",
           sizeCellAfterDeploy: "Appare dopo un deploy",
           sizeCellAfterReadAccess: "Richiede l’accesso in sola lettura",
           sizeCellUnavailable: "Impossibile leggerla",

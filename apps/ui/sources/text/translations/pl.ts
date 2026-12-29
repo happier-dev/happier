@@ -21901,7 +21901,7 @@ settingsSession: {
           sizeAfterDeploy: "Rozmiar pojawi się po wdrożeniu",
           sizeAfterReadAccess: "Rozmiar pojawi się po skonfigurowaniu dostępu tylko do odczytu",
           sizeUnavailable: "Nie udało się odczytać rozmiaru",
-          sizeCellUnsupported: "Nieodczytywany dla tego silnika",
+          sizeCellUnsupported: "Niemierzony",
           sizeCellAfterDeploy: "Pojawi się po wdrożeniu",
           sizeCellAfterReadAccess: "Wymaga dostępu tylko do odczytu",
           sizeCellUnavailable: "Nie udało się odczytać",

@@ -53,7 +53,7 @@ export function CloudflarePagesBuildSettings({ target, lifetime, invoke, machine
       }
       const update = actionId('pages-build-settings-update');
       const form = createActionInputForm({
-        presentation: { title, description: projectName, inputHints: { fields }, executionTarget: 'account' },
+        presentation: { title, description: projectName, inputHints: { fields, submitLabel: t('common.save') }, executionTarget: 'account' },
         initialInput: { sourceMethod: 'upload', [commandPath]: current[commandPath], [outputPath]: current[outputPath] },
         accountLifetime: lifetime,
         async submit(candidate) {

@@ -843,9 +843,9 @@ const deploymentCopyTranslations = {
     preparePrompt: ({ name, sourceId, environmentId }) => `環境 ${name} (${environmentId})、プロジェクトソース ${sourceId} のデプロイを準備してください。リポジトリと指示を確認し、Dockerfile、compose.yaml、ヘルスチェックをレビュー用のプルリクエストで提案してください。マージやデプロイはしないでください。`,
     menu: "環境を複製…",
     title: "環境を複製",
-    description: "デプロイ定義をコピーします。参照を選択してください。自動ではデプロイされません。",
+    description: "同じ設定で2つ目の環境を作ります。引き継ぐものを選んでください。デプロイするまで何も動きません。",
     bindings: "コピーする内容",
-    same: "同じ参照",
+    same: "同じものを使う",
     choose: "別の参照を選択…",
     omit: "空のまま",
     include: "含める",
@@ -872,7 +872,7 @@ const deploymentCopyTranslations = {
     repository: "リポジトリのチェックアウトが未選択です。スタートでリポジトリを選び、デプロイ前に準備してください。",
     unsupported: "この対象は操作に対応していません。対応する対象を選ぶか選択を変更してください。",
     retry: "操作が拒否されました。理由を確認し、選択を調整して再試行してください。",
-    descriptionNoChoice: "デプロイ定義をコピーします。デプロイを選ぶまで何もデプロイされません。",
+    descriptionNoChoice: "同じ設定で2つ目の環境を作ります。デプロイするまで何も動きません。",
     reviewOwnServer: "ロールアウトと復元の設定",
     reviewServiceExport: ({ name }) => `プライベート共有: ${name}（Happier ネットワーク上）`,
     reviewDataRestore: ({ name }) => `環境を作成した後、バックアップから ${name} を復元します。`,
@@ -883,6 +883,7 @@ const deploymentCopyTranslations = {
     restoreSourceChanged: "コピー元の環境が変更されました。元の環境を開き、複製内容を確認し直してください。",
     restoreStarted: "コピーを作成しました。データの復元中はこのページを開いたままにしてください。アプリはデプロイすると起動します。",
     restorePending: "データベースの復元待ち",
+    restorePendingBody: ({ names }) => `「続行」で、選んだバックアップから${names}を復元します。「スキップ」では今のデータをそのまま残します。`,
     restoreStarting: ({ names }) => `${names} を起動中`,
     restoreFrom: ({ name, time }) => `${name} · ${time} のバックアップ`,
     restoreDone: "データを復元しました。ほかはまだ動いていません。環境を開いてデプロイしてください。",
@@ -8912,7 +8913,7 @@ const en = Shared_homeGovernanceTranslations.en;
 
 const ja: typeof en = {
     erasureNamedMembersLosingAccess: ({ names, remaining }: { names: string; remaining: number }) =>
-      `${names}${remaining ? ` + ${remaining}` : ''}はアクセスできなくなります。`,
+      `メンバー：${names}${remaining ? ` + ${remaining}` : ''}。`,
     erasureSharedEnvironmentsMore: ({ count }: { count: number }) => `ほかに${count}件の共有環境がさらに削除されます。`,
     erasureSharedDetailsUnavailable: "一部の共有環境を確認できませんでした。アカウントの削除は続行できます。",
     erasureTeamEnvironmentComputerLoss: ({ name }: { name: string }) => name
@@ -14685,7 +14686,7 @@ const machineDetailPageTranslations = { ja: translated({
             environmentRow: { disclosure: ({ environment }: { environment: string }) => `${environment} のサービス`, services: ({ count }: { count: number }) => `${count} 個のサービス` },
             usage: { title: "使用状況", measured: ({ time }: { time: string }) => `${time} に測定 · レプリカごと`, measure: "再測定", measuring: "測定中…", cpu: "CPU", networkReceived: "受信", networkSent: "送信", restarts: "再起動", allReplicas: "すべてのレプリカ", replica: ({ number }: { number: number }) => `レプリカ ${number}` },
             command: { title: ({ service }) => `${service} でコマンドを実行`, subtitle: ({ machine }) => `${machine} で一度だけ実行します。出力はここに表示され、シークレットの値は伏せられます。`, subtitlePlace: ({ place, machine }) => `${machine} の ${place} で一度だけ実行します。出力はここに表示され、シークレットの値は伏せられます。`, commandTitle: "コマンド", placeholder: "pnpm prisma migrate status", whereTitle: "実行場所", whereRunning: ({ service }) => `実行中の ${service} コンテナ内で実行します。`, run: "実行", runAgain: "もう一度実行",
-                continuesInActivity: "この画面を閉じてもコマンドは実行され続けます。アクティビティから停止できます。", note: "エージェントによるコマンド実行は先に承認を求めます。ここではあなたが承認者です。", shellSyntax: "1 つのプログラムを単純な語で実行します。パイプ、変数、ワイルドカードを使うには sh -c '…' で囲んでください。", approval: "コマンド実行の承認を待っています。", running: "実行中…", waiting: ({ service }) => `${service} で実行中…`, finished: ({ seconds, code }) => `${seconds} 秒で完了 · 終了コード ${code}`, outputTitle: "出力", redacted: "シークレットの値は伏せられています。", redactedTruncated: "シークレットの値は伏せられています。長い出力は末尾のみ保持されます。", noOutput: "コマンドは何も出力しませんでした。", unknownTitle: "コマンドの完了を確認できませんでした", unknownBody: ({ service }) => `${service} で実行された可能性があります。再実行する前にログを確認してください。`, failedTitle: ({ service }) => `${service} でコマンドを実行できませんでした`, reason: { stopNoShell: "このサービスにはシェルがないため、コマンドを停止できません。コマンドは終了するまで実行されます。", stopFailed: "コマンドを停止できませんでした。終了するまで実行されます。", redeploy: ({ service }) => `${service} の環境を再デプロイするまでコマンドは実行できません。出力でシークレットの値を伏せるためです。何も実行されていません。`, unavailable: ({ service, machine }) => `${machine} は現在 ${service} でコマンドを実行できません。何も実行されていません。`, account: "コマンドがここで完了する前にアカウントが切り替わりました。もう一度開いて実行してください。", other: ({ service }) => `もう一度試すか、${service} のログを確認してください。` } },
+                continuesInActivity: "この画面を閉じてもコマンドは実行され続けます。アクティビティから停止できます。", note: "エージェントはコマンドを実行する前にあなたに確認します。あなたのコマンドはすぐに実行されます。", shellSyntax: "1 つのプログラムを単純な語で実行します。パイプ、変数、ワイルドカードを使うには sh -c '…' で囲んでください。", approval: "コマンド実行の承認を待っています。", running: "実行中…", waiting: ({ service }) => `${service} で実行中…`, finished: ({ seconds, code }) => `${seconds} 秒で完了 · 終了コード ${code}`, outputTitle: "出力", redactedTruncated: "シークレットの値は伏せられています。長い出力は末尾のみ保持されます。", noOutput: "コマンドは何も出力しませんでした。", unknownTitle: "コマンドの完了を確認できませんでした", unknownBody: ({ service }) => `${service} で実行された可能性があります。再実行する前にログを確認してください。`, failedTitle: ({ service }) => `${service} でコマンドを実行できませんでした`, reason: { stopNoShell: "このサービスにはシェルがないため、コマンドを停止できません。コマンドは終了するまで実行されます。", stopFailed: "コマンドを停止できませんでした。終了するまで実行されます。", redeploy: ({ service }) => `${service} の環境を再デプロイするまでコマンドは実行できません。出力でシークレットの値を伏せるためです。何も実行されていません。`, unavailable: ({ service, machine }) => `${machine} は現在 ${service} でコマンドを実行できません。何も実行されていません。`, account: "コマンドがここで完了する前にアカウントが切り替わりました。もう一度開いて実行してください。", other: ({ service }) => `もう一度試すか、${service} のログを確認してください。` } },
             adopt: { becomes: ({ environment }) => `環境「${environment}」になります`, becomesNewProject: ({ project }) => `新しいプロジェクト ${project} · リポジトリ不要`, becomesProject: ({ project }) => `${project} 内`, action: "環境に取り込む…", watchedNote: ({ service }) => `Happier は ${service} を監視していますが、デプロイはしていません。そのため、デプロイ、ロールバック、バックアップはまだ使えません。`, title: ({ service }) => `${service} を環境に取り込む`, subtitle: "Happier は実行中の内容の独自コピーを保持するので、デプロイから編集、デプロイ、ロールバックできます。", reading: ({ service }) => `${service} で動いている内容を読み取っています…`, readFailed: ({ service }) => `${service} の Compose 定義を読み取れませんでした`, readAgain: "もう一度読み取る", definition: "Compose 定義を Happier に保存します", definitionDetail: ({ services }) => `Compose 設定から値なしで読み取り · ${services}`, keeps: "プロジェクト名とボリュームはそのまま", keepsDetail: "名前の変更やコピーはしないので、2 つ目のスタックも取り残されるボリュームもできません。", now: "今は何も再起動しません", nowDetail: ({ service }) => `コンテナはこのまま動き続けます。Happier が監視をやめるのは ${service} だけで、他の監視中のサービスはそのままです。`, firstDeploy: "最初のデプロイで Happier が引き継ぎます", firstDeployDetail: "保存した定義を自身のデプロイとして起動し、短い再起動が入ります。以降、デプロイ、ロールバック、バックアップは他の環境と同じように動きます。", profilesTitle: "今後のプロファイル", profilesDescription: "このサービスがどのオプションの Compose プロファイルで起動されたかは、Happier にはわかりません。環境が起動するものを選んでください。変更すると定義を読み直します。", variablesTitle: "変数", variablesDescription: "値なしで読み取りました。それぞれ入力または確認してください。プロジェクトフォルダから値はコピーしません。", variablesNone: "このプロジェクトは変数を読みません。", variableRequired: "起動に必要", variableHasDefault: "Compose ファイルに既定値があります。維持するにはここで設定してください。", valuePlaceholder: "値", useSecret: "保存済みシークレットを使う…", savedSecret: "保存済みシークレット", usesSecret: ({ secret }) => `${secret} を使用`, clearSecret: "代わりに値を入力", environmentTitle: "環境", environmentDescription: "デプロイでの名前と、デプロイの慎重さ。", projectDescription: "新しい環境が表示される場所。", projectNewHint: "空の状態から開始、リポジトリ不要", note: "エージェントの場合、取り込みは先に承認を求めます。ここではあなたが承認者です。", confirm: "取り込む", fillVariables: "すべての変数を入力してください", nameEnvironment: "環境に名前を付けてください", approval: "取り込みの承認を待っています。", adoptedTitle: ({ service, environment }) => `${service} は環境「${environment}」になりました`, adoptedBody: "コンテナは動き続けています。最初のデプロイで Happier が引き継ぎます。", openEnvironment: "環境を開く", done: "完了", partialTitle: "取り込みが途中で止まりました", partialBody: ({ service }) => `${service} は変更されずに動き続けています。もう一度試すと、止まったところから続けます。`, retry: "もう一度試す", failedTitle: ({ service }) => `${service} を取り込めませんでした`, reason: { composeFiles: ({ service }) => `${service} の Compose ファイルが見つからないか、コンテナが別々のファイルで起動されています。すべてのファイルで一度起動してから、もう一度読み込んでください。`, changed: ({ service }) => `このレビュー後に ${service} が変わりました。取り込む前にもう一度読み取ってください。`, variables: "すべての変数に値か保存済みシークレットが必要です。", unsupported: ({ machine }) => `${machine} はまだこのプロジェクトを取り込めません。`, other: ({ service }) => `何も変わっていません。${service} はそのまま動いています。` } },
             gone: { title: ({ machine }) => `このサービスは ${machine} にもうありません`, body: '削除されたか、監視が外された可能性があります。ほかのサービスは「サービス」にあります。' },
             loading: 'サービスを読み取り中…',

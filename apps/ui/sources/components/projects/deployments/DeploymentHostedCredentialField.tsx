@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { HomeTokenInformation } from '@happier-dev/plugin-ui/components';
 import type { HostedWorkerSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
@@ -7,6 +8,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -95,15 +97,17 @@ export function DeploymentHostedCredentialField(props: Readonly<{
             accessibilityLabel={t('projects.deployments.platformLink.homeTokenNewTitle', { platform: props.platform })} />} />
         {props.brokerCustody
           ? <Item mode="info" title={t('projects.deployments.platformLink.brokerPilot.savedSecretConsent')} />
-          : <CorePluginUiPresentationScope>
+          : <SectionContentRow showDivider={false}><CorePluginUiPresentationScope>
             <HomeTokenInformation testID="project-deployments.platform.homeToken.information" offer={offer}
               providerName={props.platform} purpose="deploy" sessionsEndToEndEncrypted={sessionsEndToEndEncrypted} />
-          </CorePluginUiPresentationScope>}
+          </CorePluginUiPresentationScope></SectionContentRow>}
         {saveFailed ? <SurfaceStateCard testID="project-deployments.platform.homeToken.saveFailed" size="line" kind="error"
           title={t('projects.deployments.platformLink.homeTokenSaveFailed')} diagnosticCode={saveFailed} /> : null}
-        <SectionActionButton testID="project-deployments.platform.homeToken.save" icon="lock"
-          title={t('projects.deployments.platformLink.homeTokenSave')} loading={saving}
-          disabled={disabled || token.trim().length === 0} onPress={() => { void save(); }} />
+        <SectionContentRow showDivider={false} continuesRow><View style={{ alignItems: 'flex-start' }}>
+          <SectionActionButton testID="project-deployments.platform.homeToken.save" icon="lock"
+            title={t('projects.deployments.platformLink.homeTokenSave')} loading={saving}
+            disabled={disabled || token.trim().length === 0} onPress={() => { void save(); }} />
+        </View></SectionContentRow>
       </> : null}
     </>
   );

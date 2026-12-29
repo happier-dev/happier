@@ -248,10 +248,15 @@ function CopiesField({ service, scope }: Readonly<{ service: string; scope: Copi
             const changeReason = last?.reason === 'cpu' && last.cpuPercent !== undefined
                 ? t('projects.deployments.overviewStatus.copies.changeCpu', { percent: last.cpuPercent })
                 : last ? t(`projects.deployments.overviewStatus.copies.changeReason.${last.reason}`) : undefined;
+            // A change that left the count alone has no counts to tell; only a failed one still says why.
+            const lastChange = !last || !changeReason ? null
+                : last.from !== last.to ? t('projects.deployments.overviewStatus.copies.lastChange',
+                    { from: last.from, to: last.to, when: formatRelativeTime(last.when), reason: changeReason })
+                    : last.reason === 'reviewed' || last.reason === 'cpu' ? null
+                        : `${changeReason} (${formatRelativeTime(last.when)})`;
             return <Text key={machine.id} variant="meta">{rows.length > 1 ? `${machine.name} · ` : ''}{status}
                 {failureDetail ? ` · ${failureDetail}` : ''}
-                {last && changeReason ? ` · ${t('projects.deployments.overviewStatus.copies.lastChange',
-                    { from: last.from, to: last.to, when: formatRelativeTime(last.when), reason: changeReason })}` : ''}
+                {lastChange ? ` · ${lastChange}` : ''}
             </Text>;
         })}
         {failure && <Text variant="meta">{failure}</Text>}

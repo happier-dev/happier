@@ -22182,7 +22182,7 @@ settingsSession: {
           sizeAfterDeploy: "O tamanho aparece após um deploy",
           sizeAfterReadAccess: "O tamanho aparece depois de configurar o acesso só de leitura",
           sizeUnavailable: "Não foi possível ler o tamanho",
-          sizeCellUnsupported: "Não é lido para este motor",
+          sizeCellUnsupported: "Não medido",
           sizeCellAfterDeploy: "Aparece após um deploy",
           sizeCellAfterReadAccess: "Requer acesso só de leitura",
           sizeCellUnavailable: "Não foi possível ler",
