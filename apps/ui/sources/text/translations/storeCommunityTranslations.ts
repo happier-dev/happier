@@ -212,7 +212,7 @@ const en: StoreCommunityTranslation = {
     destinationHint: 'Where this public listing is published.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Catalog file',
-    destinationFileHint: 'For your own static catalog, without images, tags or the long description.',
+    destinationFileHint: 'Saves a file for a catalog you host yourself. Images, tags and the long description are left out.',
     saveFile: 'Save file',
     file: {
       summaryHint: 'One or two sentences.',
@@ -408,7 +408,7 @@ const ca: StoreCommunityTranslation = {
     destinationHint: 'On es publica aquesta fitxa pública.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Fitxer de catàleg',
-    destinationFileHint: 'Per al teu catàleg estàtic, sense imatges, etiquetes ni descripció llarga.',
+    destinationFileHint: 'Desa un fitxer per a un catàleg que allotges tu. No inclou les imatges, les etiquetes ni la descripció llarga.',
     saveFile: 'Desa el fitxer',
     file: {
       summaryHint: 'Una o dues frases.',
@@ -603,7 +603,7 @@ const de: StoreCommunityTranslation = {
     destinationHint: 'Wo dieser öffentliche Eintrag veröffentlicht wird.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Katalogdatei',
-    destinationFileHint: 'Für deinen eigenen statischen Katalog, ohne Bilder, Tags und lange Beschreibung.',
+    destinationFileHint: 'Speichert eine Datei für einen Katalog, den du selbst hostest. Bilder, Tags und die lange Beschreibung fehlen darin.',
     saveFile: 'Datei speichern',
     file: {
       summaryHint: 'Ein bis zwei Sätze.',
@@ -798,7 +798,7 @@ const es: StoreCommunityTranslation = {
     destinationHint: 'Dónde se publica esta ficha pública.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Archivo de catálogo',
-    destinationFileHint: 'Para tu propio catálogo estático, sin imágenes, etiquetas ni descripción larga.',
+    destinationFileHint: 'Guarda un archivo para un catálogo que alojas tú. No incluye las imágenes, las etiquetas ni la descripción larga.',
     saveFile: 'Guardar archivo',
     file: {
       summaryHint: 'Una o dos frases.',
@@ -993,7 +993,7 @@ const fr: StoreCommunityTranslation = {
     destinationHint: 'Où cette fiche publique est publiée.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Fichier de catalogue',
-    destinationFileHint: 'Pour votre propre catalogue statique, sans images, tags ni description longue.',
+    destinationFileHint: 'Enregistre un fichier pour un catalogue que tu héberges toi-même. Les images, les tags et la description longue n’y sont pas.',
     saveFile: 'Enregistrer le fichier',
     file: {
       summaryHint: 'Une ou deux phrases.',
@@ -1188,7 +1188,7 @@ const it: StoreCommunityTranslation = {
     destinationHint: 'Dove viene pubblicata questa scheda pubblica.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'File di catalogo',
-    destinationFileHint: 'Per il tuo catalogo statico, senza immagini, tag né descrizione lunga.',
+    destinationFileHint: 'Salva un file per un catalogo che ospiti tu. Immagini, tag e descrizione lunga non sono inclusi.',
     saveFile: 'Salva file',
     file: {
       summaryHint: 'Una o due frasi.',
@@ -1383,7 +1383,7 @@ const ja: StoreCommunityTranslation = {
     destinationHint: 'この公開リスティングの公開先。',
     destinationAccountService: 'Happier Community',
     destinationFile: 'カタログファイル',
-    destinationFileHint: '自分の静的カタログ用です。画像、タグ、詳しい説明は含まれません。',
+    destinationFileHint: '自分でホストするカタログ用のファイルを保存します。画像、タグ、詳しい説明は含まれません。',
     saveFile: 'ファイルを保存',
     file: {
       summaryHint: '1〜2 文で。',
@@ -1578,7 +1578,7 @@ const pl: StoreCommunityTranslation = {
     destinationHint: 'Gdzie publikowany jest ten publiczny wpis.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Plik katalogu',
-    destinationFileHint: 'Do własnego statycznego katalogu, bez obrazów, tagów i długiego opisu.',
+    destinationFileHint: 'Zapisuje plik do katalogu, który hostujesz samodzielnie. Nie zawiera obrazów, tagów ani długiego opisu.',
     saveFile: 'Zapisz plik',
     file: {
       summaryHint: 'Jedno lub dwa zdania.',
@@ -1801,7 +1801,7 @@ const pt: StoreCommunityTranslation = {
     destinationHint: 'Onde este item público é publicado.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Arquivo de catálogo',
-    destinationFileHint: 'Para seu próprio catálogo estático, sem imagens, tags nem descrição longa.',
+    destinationFileHint: 'Salva um arquivo para um catálogo que você mesmo hospeda. Imagens, tags e a descrição longa não são incluídas.',
     saveFile: 'Salvar arquivo',
     file: {
       summaryHint: 'Uma ou duas frases.',
@@ -1996,7 +1996,7 @@ const ru: StoreCommunityTranslation = {
     destinationHint: 'Куда публикуется эта открытая карточка.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Файл каталога',
-    destinationFileHint: 'Для вашего статического каталога, без изображений, тегов и подробного описания.',
+    destinationFileHint: 'Сохраняет файл для каталога, который вы размещаете сами. Изображения, теги и подробное описание не включаются.',
     saveFile: 'Сохранить файл',
     file: {
       summaryHint: 'Одно-два предложения.',
@@ -2214,7 +2214,7 @@ const zhHans: StoreCommunityTranslation = {
     destinationHint: '此公开列表的发布位置。',
     destinationAccountService: 'Happier Community',
     destinationFile: '目录文件',
-    destinationFileHint: '用于您自己的静态目录，不包含图片、标签和详细说明。',
+    destinationFileHint: '保存一个文件，用于你自己托管的目录。不包含图片、标签和详细说明。',
     saveFile: '保存文件',
     file: {
       summaryHint: '一两句话。',
@@ -2399,7 +2399,7 @@ const zhHant: StoreCommunityTranslation = {
     destinationHint: '此公開清單的發佈位置。',
     destinationAccountService: 'Happier Community',
     destinationFile: '目錄檔案',
-    destinationFileHint: '用於您自己的靜態目錄，不包含圖片、標籤和詳細說明。',
+    destinationFileHint: '儲存一個檔案，用於你自己託管的目錄。不包含圖片、標籤和詳細說明。',
     saveFile: '儲存檔案',
     file: {
       summaryHint: '一兩句話。',
