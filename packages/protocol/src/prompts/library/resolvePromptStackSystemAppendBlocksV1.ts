@@ -252,6 +252,7 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
       }
       const trimmed = text.trim();
       admittedEntries.push({ ...preparing, outcome: trimmed ? 'ready' : 'valid-empty', revision: observedRevision,
+        ...(entry.own ? { own: entry.own } : {}),
         ...(memory ? { memory } : {}) });
       if (!trimmed) continue;
       const blocks = args.admittedProjectBlocks?.length && layer === 'session' ? sessionBlocks : out;

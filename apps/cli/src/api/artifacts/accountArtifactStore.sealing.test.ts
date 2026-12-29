@@ -24,6 +24,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readDeploymentTargetLinkForHost } from '@/deployments/readTargetLinkForHost';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1, PROMPT_DOC_ARTIFACT_KIND_V2, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { MEMORY_DOC_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { createArtifactOwnerRecipientFixture } from './accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from './accountArtifactStore';
 
@@ -373,6 +374,26 @@ it('seals new Reviews and prompts as their Account, and uses a recipient copy fo
   }
   expect(sealed).toEqual({ [REVIEW_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_SELF_TAG,
     [PROMPT_DOC_ARTIFACT_KIND_V2]: ENCRYPTED_DATA_KEY_SELF_TAG, [DESIGN_WORK_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_OTHER_TAG });
+});
+
+it('reopens a saved memory document using its own key copy and keeps recipient copies readable', async () => {
+  const f = await fixture('e2ee');
+  const { id } = f.stored;
+  const header = { v: 1, kind: MEMORY_DOC_ARTIFACT_KIND_V1, title: 'Working memory' };
+  const body = JSON.stringify({ v: 1, index: [], topics: [] });
+  const readOptions = { prepareRecipients: false, ownLibraryItemIds: new Set([id]) };
+  await f.run(async () => {
+    for (const sealAsOwner of [false, undefined] as const) {
+      await f.store.create({ artifactId: id, header, body, sealAsOwner });
+      Object.assign(f.stored, f.created(), { kindHint: header.kind });
+      expect(await f.store.read(id, { prepareRecipients: false })).toMatchObject({ body, header });
+      if (sealAsOwner === false) {
+        await expect(f.store.readMany([id], readOptions)).resolves.toMatchObject([{ status: 'rejected' }]);
+      } else {
+        expect(await f.store.read(id, readOptions)).toMatchObject({ body, header, authoredBy: 'account' });
+      }
+    }
+  });
 });
 
 it('keeps an older encrypted archive readable but requires authorship for execution', async () => {

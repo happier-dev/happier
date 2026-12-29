@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import type { DataKeyReadBindingV1 } from '../crypto/keyDerivation.js';
 import { createServerHttpRequestBodyItemBudgetV1 } from '../server/http/requestBodyBoundsV1.js';
+import { MEMORY_DOC_ARTIFACT_KIND_V1 } from '../prompts/library/memoryDocV1.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, ApprovalArtifactQueryHintsV1Schema, deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1,
   isApprovalArtifactSubjectIndexedKindV1,
   readApprovalArtifactSubjectIndexedKindV1 } from '../approvals/approvalArtifactKindV1.js';
@@ -234,13 +235,13 @@ export function artifactDataKeyOpeningBindingV1(purpose: ArtifactDataKeyOpeningP
   return purpose === 'library-item' ? { purpose, artifactId } : { purpose };
 }
 
-/** Prompt documents and skill bundles share an own-copy purpose. Recipient copies keep the original purpose. */
+/** Prompt documents, skill bundles and memory documents share an own-copy purpose. */
 export const ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 = 'library-item' satisfies ArtifactDataKeyPurposeV1;
 
 export function resolveArtifactLibraryItemOwnKeyPurposeV1(
   header: Readonly<{ kind?: unknown; bundleSchemaId?: unknown }>,
 ): typeof ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 | undefined {
-  if (header.kind === PROMPT_DOC_ARTIFACT_KIND_V2
+  if (header.kind === PROMPT_DOC_ARTIFACT_KIND_V2 || header.kind === MEMORY_DOC_ARTIFACT_KIND_V1
     || (header.kind === PROMPT_BUNDLE_ARTIFACT_KIND_V2 && deriveArtifactCoarseKindV1(header) === 'skill')) {
     return ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1;
   }
@@ -272,7 +273,8 @@ export function artifactDataKeyOpeningPurposesV1(kindHint: string | null | undef
   const purpose = resolveArtifactDataKeyPurposeV1(kindHint);
   if (purpose === 'account-notice') return [purpose];
   if (purpose !== 'artifact') return [purpose, 'artifact'];
-  if (kindHint === PROMPT_DOC_ARTIFACT_KIND_V2 || kindHint === PROMPT_BUNDLE_ARTIFACT_KIND_V2) return ['library-item', 'artifact', 'library-item-unbound'];
+  if (kindHint === PROMPT_DOC_ARTIFACT_KIND_V2 || kindHint === PROMPT_BUNDLE_ARTIFACT_KIND_V2
+    || kindHint === MEMORY_DOC_ARTIFACT_KIND_V1) return ['library-item', 'artifact', 'library-item-unbound'];
   return kindHint == null ? ['artifact', 'library-item', 'review', 'library-item-unbound'] : ['artifact', 'library-item', 'library-item-unbound'];
 }
 

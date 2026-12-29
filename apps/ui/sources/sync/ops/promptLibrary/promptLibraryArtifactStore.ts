@@ -292,7 +292,8 @@ export function createUiPromptLibraryArtifactStore(
           }
         });
         const created = await account.createArtifactDocument({ ...input, ...identity });
-        return { artifactId: created.artifactId, revision: created.revision, acknowledgedBody: created.artifact.body };
+        return { artifactId: created.artifactId, revision: created.revision, acknowledgedBody: created.artifact.body,
+          ...(created.own ? { own: created.own } : {}) };
       }
       const artifactId = randomUUID();
       if (account) {

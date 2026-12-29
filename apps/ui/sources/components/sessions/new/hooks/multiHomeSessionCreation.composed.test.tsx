@@ -3827,6 +3827,84 @@ describe('multi-Home Session creation composition', () => {
         }
     });
 
+    it.each(['confirmed', 'unavailable', 'superseded'] as const)('keeps picked New Session Instructions while the header is %s', async outcome => {
+        const secret = new Uint8Array(32).fill(19);
+        const { createLegacyAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } =
+            await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        let sealing: Awaited<ReturnType<typeof createSealingLegacyAccountEncryptionCurrentnessFixture>> | undefined;
+        sessionHttpBoundary = (url) => {
+            const { pathname, searchParams } = new URL(url);
+            if (pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (pathname === '/v1/account/encryption/currentness') {
+                return Response.json(searchParams.get('recipient') === 'seal' && sealing
+                    ? sealing : createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            }
+            if (pathname === '/v1/account/project-rows/list') return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
+            return null;
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('picked-instructions', {
+            applyConnectionManager: true, recoverySecret: Buffer.from(secret).toString('base64url'),
+        }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        sealing = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: homeA.serverIdentityId!, accountId: scope.accountId });
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'e2ee' });
+        const artifactId = crypto.randomUUID();
+        const releaseHeader = createDeferred<void>();
+        let headerRequested = false;
+        artifactHttpBoundary = (url, init) => {
+            const requestUrl = new URL(url);
+            if (requestUrl.origin !== new URL(homeA.serverUrl).origin) return null;
+            const respond = () => artifacts.handle(`${requestUrl.pathname}${requestUrl.search}`, init);
+            if (requestUrl.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+                const request = JSON.parse(String(init.body));
+                if (request.projection === 'headers' && request.artifactIds.includes(artifactId)) {
+                    headerRequested = true;
+                    return releaseHeader.promise.then(() => outcome === 'unavailable'
+                        ? Response.json({ error: 'service_unavailable' }, { status: 503 }) : respond()!);
+                }
+            }
+            return respond();
+        };
+        const { withUiPromptLibraryArtifactStore } = await import('@/sync/ops/promptLibrary/promptLibraryArtifactStore');
+        await withUiPromptLibraryArtifactStore(async (_, account) => {
+            const created = await account.createArtifactDocument({ artifactId,
+                header: { v: 1, kind: 'prompt_doc.v2', title: 'Picked instructions' }, body: JSON.stringify({ v: 1, markdown: 'Record which checks ran.' }) });
+            expect(created.own).toBe(true);
+        }, { serverId: scope.serverId, expectedAccountId: scope.accountId });
+        const { seedNewSessionDraftV1 } = await import('../newSessionDraftSeed');
+        const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const draftId = seedNewSessionDraftV1({ scope, seed: { sessionName: 'Instructions from the Library' } })!;
+        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, draftId });
+        const ref = { kind: 'doc', serverId: scope.serverId, artifactId } as const;
+        const newerRef = { kind: 'doc', serverId: 'srv_offline_instructions_fixture', artifactId: crypto.randomUUID() } as const;
+        const readEntry = () => readNewSessionDraftFromRepository({ scope, draftId })?.promptStack
+            ?.find(entry => entry.id === 'session.instructions');
+        const editor = hook.getCurrent().instructionsCreation!;
+        modalBoundary.alert.mockClear();
+        let selecting: Promise<void> | undefined;
+        try {
+            act(() => { selecting = Promise.resolve(editor.selectReference(ref)); });
+            await vi.waitFor(() => expect(headerRequested).toBe(true));
+            if (outcome === 'confirmed') {
+                expect(readEntry()).toMatchObject({ ref });
+                expect(readEntry()).not.toHaveProperty('own');
+                expect(editor.getEntry()).toMatchObject({ ref });
+            }
+            if (outcome === 'superseded') {
+                await act(async () => { await editor.selectReference(newerRef); });
+                expect(readEntry()).toMatchObject({ ref: newerRef });
+            }
+            await act(async () => { releaseHeader.resolve(); await selecting; });
+            expect(readEntry()).toMatchObject({ ref: outcome === 'superseded' ? newerRef : ref });
+            if (outcome === 'confirmed') expect(readEntry()).toHaveProperty('own', true);
+            else expect(readEntry()).not.toHaveProperty('own');
+            expect(modalBoundary.alert).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { releaseHeader.resolve(); await selecting; });
+            await hook.unmount();
+        }
+    });
+
     it.each(['attach', 'detach', 'neighbor-only', 'newer-authoring'] as const)('keeps newer Instructions %s and neighboring context when Create acknowledges late', async intent => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
         routeBoundary.params = {};
@@ -3845,6 +3923,18 @@ describe('multi-Home Session creation composition', () => {
                 ? artifacts.handle(`${requestUrl.pathname}${requestUrl.search}`, init) : null;
         };
         const acknowledgement = createDeferred<void>();
+        if (intent === 'attach') {
+            const { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } =
+                await import('@happier-dev/protocol/storage/artifactStoredContent');
+            artifacts.replaceStoredRow({
+                id: 'newer-selected-doc', ownerAccountId: 'other-account', access: 'view', encryptionMode: 'plain',
+                header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Shared instructions' }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Take notes.' }) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1,
+            });
+            artifacts.seedAccountGrant('newer-selected-doc', scope.accountId, 'view');
+        }
+        const rowCountAfterCreate = artifacts.list().length + 1;
         artifacts.afterNextCreate(() => acknowledgement.promise);
         const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, draftId });
         const model = hook.getCurrent();
@@ -3853,17 +3943,22 @@ describe('multi-Home Session creation composition', () => {
         let creating: Promise<unknown> | undefined;
         try {
             act(() => { creating = screen.findByTestId('new-session-instructions-create')!.props.onPress(); });
-            await vi.waitFor(() => expect(artifacts.list()).toHaveLength(1));
+            await vi.waitFor(() => expect(artifacts.list()).toHaveLength(rowCountAfterCreate));
             const sibling = { id: 'neighbor', ref: { kind: 'doc', serverId: homeAScopeId, artifactId: 'neighbor-doc' }, enabled: true, placement: 'system_append' } as const;
             const laterAuthoring = { title: 'Newer remit', markdown: 'Continue editing this draft' };
             await act(async () => {
                 writeNewSessionInstructionsToRepository({ scope, draftId,
                     instructionsDraft: hook.getCurrent().instructionsCreation!.getDraft(), promptStack: [sibling] });
                 if (intent === 'newer-authoring') hook.getCurrent().instructionsCreation!.onDraftChange(laterAuthoring);
-                else if (intent !== 'neighbor-only') hook.getCurrent().instructionsCreation!.selectReference(intent === 'attach'
+                else if (intent !== 'neighbor-only') await hook.getCurrent().instructionsCreation!.selectReference(intent === 'attach'
                     ? { kind: 'doc', serverId: homeAScopeId, artifactId: 'newer-selected-doc' } : null);
             });
             const currentStack = readNewSessionDraftFromRepository({ scope, draftId })!.promptStack;
+            if (intent === 'attach') {
+                const attached = currentStack?.find(entry => entry.id === 'session.instructions');
+                expect(attached).toMatchObject({ ref: { artifactId: 'newer-selected-doc' } });
+                expect(attached).not.toHaveProperty('own');
+            }
             await act(async () => { acknowledgement.resolve(); await creating; });
             if (intent === 'neighbor-only' || intent === 'newer-authoring') {
                 expect(readNewSessionDraftFromRepository({ scope, draftId })?.promptStack).toMatchObject([
@@ -3876,7 +3971,7 @@ describe('multi-Home Session creation composition', () => {
                 expect(routeBoundary.push).not.toHaveBeenCalled();
             }
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.instructionsDraft).toEqual(intent === 'newer-authoring' ? laterAuthoring : null);
-            expect(artifacts.list()).toHaveLength(1);
+            expect(artifacts.list()).toHaveLength(rowCountAfterCreate);
             expect(screen.findByTestId('new-session-instructions.failed')).toBeNull();
         } finally { acknowledgement.resolve(); await creating; await screen.unmount(); await hook.unmount(); }
     });

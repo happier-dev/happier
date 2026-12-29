@@ -214,9 +214,12 @@ function assertActiveMemoryTopic(topic: string | undefined) {
   if (topic === MEMORY_ARCHIVE_TOPIC_TITLE_V1) throw memoryFailure('memory_restore_destination_invalid');
 }
 
-async function readMemoryArtifact(params: Readonly<{ store: Pick<PromptLibraryArtifactStore, 'read'>; artifactId: string; signal?: AbortSignal }>) {
+async function readMemoryArtifact(params: Readonly<{ store: Pick<PromptLibraryArtifactStore, 'read'>; artifactId: string; own?: true; signal?: AbortSignal }>) {
   throwIfAborted(params.signal);
-  const artifact = await params.store.read(params.artifactId, params.signal ? { signal: params.signal } : undefined);
+  const artifact = await params.store.read(params.artifactId, {
+    signal: params.signal,
+    ...(params.own ? { ownLibraryItemIds: new Set([params.artifactId]) } : {}),
+  });
   throwIfAborted(params.signal);
   if (!artifact) throw memoryFailure('memory_doc_not_found');
   const header = MemoryDocArtifactHeaderV1StoredSchema.safeParse(artifact.header);
@@ -242,13 +245,16 @@ export async function readMemoryDocInLibrary(params: Readonly<{
 
 type MemoryMutationParams = Readonly<{
   store: PromptLibraryArtifactStore; request: MemoryDocMutationTargetV1; signal?: AbortSignal;
+  own?: true;
   /** Invocation-local admitted body; deferred invocations acquire their own read. */
   admittedRead?: MemoryDocMutationReadV1;
 }>;
 export type MemoryDocMutationReadV1 = Awaited<ReturnType<typeof readMemoryArtifact>>;
 async function readReviewedMemory(params: MemoryMutationParams) {
   throwIfAborted(params.signal);
-  const read = params.admittedRead ?? await readMemoryArtifact({ store: params.store, artifactId: params.request.ref.artifactId, signal: params.signal });
+  const read = params.admittedRead ?? await readMemoryArtifact({
+    store: params.store, artifactId: params.request.ref.artifactId, own: params.own, signal: params.signal,
+  });
   const revision = params.request.expectedRevision;
   if (read.artifact.revision.headerVersion !== revision.headerVersion || read.artifact.revision.bodyVersion !== revision.bodyVersion) {
     throw memoryFailure('version_mismatch', { current: memoryVersion(read) });
@@ -262,7 +268,7 @@ function memoryVersion(read: Awaited<ReturnType<typeof readMemoryArtifact>>): Me
 
 /** One current full read supplies both a newly resolved write basis and its candidate review. */
 export async function readMemoryDocVersionInLibrary(params: Readonly<{
-  store: Pick<PromptLibraryArtifactStore, 'read'>; artifactId: string; signal?: AbortSignal;
+  store: Pick<PromptLibraryArtifactStore, 'read'>; artifactId: string; own?: true; signal?: AbortSignal;
 }>): Promise<MemoryDocMutationReadV1> {
   return readMemoryArtifact(params);
 }
@@ -325,7 +331,7 @@ export async function createMemoryDocInLibrary(params: MemoryFactAuthorParams & 
   store: PromptLibraryArtifactStore; request: Readonly<{ title: string; text: string; topic?: string; expiresAtMs?: number }>;
   creationSource?: string;
   signal?: AbortSignal;
-}>): Promise<MemoryMutationResultV1> {
+}>): Promise<MemoryMutationResultV1 & Readonly<{ own?: true }>> {
   throwIfAborted(params.signal);
   if (!params.store.create) throw memoryFailure('memory_doc_create_unavailable');
   assertActiveMemoryTopic(params.request.topic);
@@ -338,9 +344,10 @@ export async function createMemoryDocInLibrary(params: MemoryFactAuthorParams & 
     ...(params.decision ? { memoryDecisionSource: params.decision.sourceMessageRef } : {}),
     ...(params.signal ? { signal: params.signal } : {}) });
   const artifactId = typeof created === 'string' ? created : created.artifactId;
-  const receipt = (factId: string): MemoryMutationResultV1 => ({
-    ok: true, artifactId, factId,
-    ...(typeof created === 'string' ? {} : { revision: created.revision, receipt: { changes: [{ kind: 'added', factId }] } }),
+  const receipt = (factId: string) => ({
+    ok: true as const, artifactId, factId,
+    ...(typeof created === 'string' ? {} : { revision: created.revision, receipt: { changes: [{ kind: 'added' as const, factId }] },
+      ...(created.own ? { own: created.own } : {}) }),
   });
   if (!params.creationSource) {
     return receipt(fact.id);
