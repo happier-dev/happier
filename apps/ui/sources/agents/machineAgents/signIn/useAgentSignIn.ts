@@ -99,7 +99,7 @@ async function checkAgain(entry: Entry, target: BoundTarget, signal?: AbortSigna
         machineId: target.machineId, accountLifetime: target.lifetime, force: true }), { tag: 'AgentSignIn.refreshInventory' });
     } else if (entry.state.terminalKey && !entry.terminalExited) {
       publish(entry, { phase: 'waiting', failure: null }, accountLabel);
-    } else publish(entry, { failure: null }, accountLabel);
+    } else publish(entry, { failure: entry.state.failure === 'agent_login_not_confirmed' ? entry.state.failure : null }, accountLabel);
     return result;
   } catch (error) {
     if (!signal?.aborted && target.lifetime.isCurrent()) {

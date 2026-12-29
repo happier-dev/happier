@@ -270,10 +270,11 @@ describe('shared Agent sign-in', () => {
   });
   it('requires verified sign-in after a terminal exits and keeps the terminal available to restart', async () => {
     vi.useFakeTimers();
+    let signedIn = false;
     boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
       if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex' } };
       if (method === 'daemon.terminal.ensure') return { ok: true, terminalId: 'unverified-login', reused: false };
-      if (method === 'daemon.agents.signIn.status') return { status: 'signedOut', accountLabel: null,
+      if (method === 'daemon.agents.signIn.status') return { status: signedIn ? 'signedIn' : 'signedOut', accountLabel: null,
         checkedAt: Date.now(), nativeLogin: 'login_terminal', connectedServices: [] };
       throw new Error(`Unexpected fixture RPC ${method}`);
     });
@@ -281,11 +282,16 @@ describe('shared Agent sign-in', () => {
     await act(async () => { await presenter.getCurrent().start(); });
     await act(async () => { await presenter.getCurrent().reportTerminalExit('unverified-login'); });
     expect(presenter.getCurrent()).toMatchObject({ phase: 'failed', failure: 'agent_login_not_confirmed', terminalId: 'unverified-login' });
+    await act(async () => { await presenter.getCurrent().checkAgain(); });
+    expect(presenter.getCurrent()).toMatchObject({ phase: 'failed', failure: 'agent_login_not_confirmed', terminalId: 'unverified-login' });
     await act(async () => { presenter.getCurrent().reportTerminalFailure('terminal_stream_unavailable'); });
     expect(presenter.getCurrent()).toMatchObject({ phase: 'failed', failure: 'terminal_stream_unavailable', terminalId: 'unverified-login' });
     const statusReads = boundary.rpc.mock.calls.filter(([request]) => request.method === 'daemon.agents.signIn.status').length;
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(boundary.rpc.mock.calls.filter(([request]) => request.method === 'daemon.agents.signIn.status')).toHaveLength(statusReads);
+    signedIn = true;
+    await act(async () => { await presenter.getCurrent().checkAgain(); });
+    expect(presenter.getCurrent()).toMatchObject({ phase: 'signedIn', failure: null });
     await presenter.unmount();
   });
   it('uses the daemon terminal on web, shares auth URLs across presenters and keeps state across remounts', async () => {
