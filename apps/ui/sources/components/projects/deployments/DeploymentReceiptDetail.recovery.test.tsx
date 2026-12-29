@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeploymentReadControllerV1, projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1 } from '@happier-dev/deployments';
+import { createDeploymentReadControllerV1, projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1, projectOpenedDeploymentHistoryEntryV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
@@ -287,7 +287,7 @@ describe('failed deployment migration recovery', () => {
     }
   });
 
-  it.each([['incumbent', 'c', true], ['newer', 'b', false]] as const)(
+  it.each([['incumbent', 'c', true], ['newer', 'b', false], ['failed', 'b', true]] as const)(
     'a failed deploy with the %s release serving now leads back to %s: %s', async (servingNow, previous, offered) => {
       const { t } = await import('@/text');
       const homeId = `srv_${'a'.repeat(32)}`;
@@ -302,31 +302,57 @@ describe('failed deployment migration recovery', () => {
       const older = release('older', 'c', 500);
       const incumbent = release('incumbent', 'b', 1000);
       const newer = release('newer', 'd', 3000);
+      const read = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+      const runtime = read.targetLinks[0]!.targetLink;
+      const member = runtime.members[0]!;
+      const failedReplacementRunning = servingNow === 'failed';
+      const failedSource = { ...sourceIntent, sha: 'e'.repeat(40) };
       const failed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'failed', state: 'failed',
         requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002, predecessorDeploymentId: 'incumbent' }),
-        content: DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure: { code: 'native_activate_failed', phase: 'activate' } }) });
-      const read = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+        content: DeploymentOwnServerContentV1Schema.parse({ ...base.content,
+          failure: { code: failedReplacementRunning ? 'deployment_health_check_failed' : 'native_activate_failed', phase: 'activate' },
+          ...(failedReplacementRunning ? {
+            sourceIntent: failedSource,
+            machineResults: [{ machineId: member.machineId, installationId: member.installationId,
+              steps: [], activation: 'succeeded', currentDeploymentId: 'failed', health: 'unhealthy', incumbentStopped: true }],
+            ownServer: { approvedInputBasis: {
+              v: 1, environmentId: read.environment.id, environmentRevision: 1, targetLinkId: runtime.id,
+              targetLinkRevision: 1, sourceIntent: failedSource, manifestFingerprint: 'manifest', configInputDigests: [],
+              physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app'], profiles: [],
+              members: [{ machineId: member.machineId, installationId: member.installationId }], bindings: [], images: [],
+            }, rollbackTarget: { deploymentId: incumbent.deployment.id, revision: { kind: 'repository', sha: 'b'.repeat(40) } } },
+          } : {}),
+        }) });
       const environment = { ...read, targetLinks: read.targetLinks.map(link => ({ ...link,
-        targetLink: { ...link.targetLink, activeDeploymentId: servingNow } })) };
+        targetLink: { ...link.targetLink, activeDeploymentId: failedReplacementRunning ? incumbent.deployment.id : servingNow } })) };
+      const rollback = vi.fn(async (_input: unknown) => ({ ok: false as const, error: 'deployment_conflict' as const }));
       const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId: 'account-owner', projectSourceId: 'source-app' }, transport: {
         listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
         readEnvironment: async () => ({ ok: true, value: environment }),
         listHistory: async () => ({ ok: true, value: { ok: true, items: (servingNow === 'newer' ? [newer, failed, incumbent, older] : [failed, incumbent, older])
-          .map(row => ({ ...row.deployment, source: projectDeploymentReceiptFactsV1(row).source })), nextCursor: null } }),
+          .map(row => projectOpenedDeploymentHistoryEntryV1(row, row.deployment.id)), nextCursor: null } }),
         readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: id === 'newer' ? newer : id === 'incumbent' ? incumbent : id === 'older' ? older : failed }),
       } });
       try {
         const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
           deploymentId="failed" environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
           accountId="account-owner" serverId={serverId} readLogs={null} onBack={() => {}}
-          rollback={async () => ({ ok: false, error: 'deployment_conflict' })}
+          rollback={rollback}
           cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
         // What serves now is named from History, which answers after the receipt.
         await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.getTextContent().includes(t('projects.deployments.servingNow')) || null, value => value !== null); });
         expect(screen.findByTestId('project-deployments.receipt.outcome.failed')).not.toBeNull();
         // Once a later release serves, going back from this page would undo that one.
         const back = t('projects.deployments.rollbackTo', { version: previous.repeat(7) });
-        expect(screen.getTextContent().includes(back) || screen.findByTestId('project-deployments.receipt.rollback') !== null).toBe(offered);
+        if (failedReplacementRunning) {
+          expect(screen.getTextContent()).toContain(t('projects.deployments.failureNotRestored', { sha: 'bbbbbbb' }));
+          const action = 'project-deployments.receipt.outcome.failed.action';
+          expect(screen.getTextContent()).toContain(back);
+          await screen.pressByTestIdAsync(action);
+          expect(rollback.mock.calls[0]?.[0]).toMatchObject({ deploymentId: incumbent.deployment.id });
+        } else {
+          expect(screen.getTextContent().includes(back) || screen.findByTestId('project-deployments.receipt.rollback') !== null).toBe(offered);
+        }
         await screen.unmount();
       } finally { controller.retire(); }
     });

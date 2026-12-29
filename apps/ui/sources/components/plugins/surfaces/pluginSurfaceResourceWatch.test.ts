@@ -461,6 +461,60 @@ it('replays the admitted Telemetry trend page after a Resource stream reconnect'
     }
 });
 
+it('replaces a stopping service row with the running unhealthy row admitted on reconnect', async () => {
+    const reference = { hostRead: 'machines.services.list' as const,
+        input: { serverId: 'home', machineId: 'machine', environmentId: 'environment' } };
+    const incumbent = { serviceId: 'app', state: 'stopping', runningCopies: 0,
+        health: { status: 'down', freshness: 'current', expectedDown: 'stop', observedAtMs: 1 } };
+    const replacement = { serviceId: 'app', state: 'unhealthy', runningCopies: 1,
+        native: { phase: 'running', readiness: 'not_ready' },
+        health: { status: 'down', freshness: 'current', observedAtMs: 2 } };
+    const interrupted = createDeferred<void>();
+    const admitted = createDeferred<void>();
+    const reconnected = createDeferred<void>();
+    let openings = 0;
+    const client = createPluginContextualResourceWatchClient({
+        resource: { machineId: 'machine', serverId: 'home', hostResource: reference },
+        subscriptionIdPrefix: 'services', delayMs: async () => {},
+        transport: { async follow(_machine, request) {
+            const first = openings++ === 0;
+            const bytes = new TextEncoder().encode(JSON.stringify({ kind: 'snapshot', services: [first ? incumbent : replacement] }));
+            const digest = `sha256:${computeSha256HexDigest(bytes)}` as const;
+            request.onEvent({ version: 1, subscriptionId: request.subscriptionId, kind: 'pages',
+                pages: [{ contentType: 'application/json', digest, bytesBase64: encodeBase64(bytes) }] });
+            request.onOpen(digest);
+            if (first) {
+                await interrupted.promise;
+                return { supported: false, reason: 'timeout' };
+            }
+            reconnected.resolve(undefined);
+            return new Promise(resolve => {
+                request.signal.addEventListener('abort', () => resolve({ supported: false, reason: 'aborted' }), { once: true });
+            });
+        } },
+    });
+    const store = createPluginUiResourceStore({ client: {
+        ...client, skipInitialReadOnLiveWatch: true,
+        async readResource() { throw new Error('Finite read disconnected'); },
+    } });
+    const entry = store.getEntry(reference);
+    const release = entry.subscribe(() => {
+        if (entry.getSnapshot().value) admitted.resolve(undefined);
+    }, true);
+    const currentServices = () => {
+        const value = entry.getSnapshot().value;
+        return value ? JSON.parse(new TextDecoder().decode(value.bytes)).services : undefined;
+    };
+    try {
+        await admitted.promise;
+        expect(currentServices()).toEqual([incumbent]);
+        interrupted.resolve(undefined);
+        await reconnected.promise;
+        expect(entry.getSnapshot().freshness).toBe('fresh');
+        expect(currentServices()).toEqual([replacement]);
+    } finally { interrupted.resolve(undefined); release(); store.dispose(); }
+});
+
 it('reopens a Machine Resource whose daemon stopped, as soon as the replacement answers', async () => {
     let openings = 0;
     const digests = [`sha256:${'a'.repeat(64)}`, `sha256:${'b'.repeat(64)}`] as const;

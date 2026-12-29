@@ -73,21 +73,27 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     const active = entries.find(row => row.id === input.runtime.activeDeploymentId);
     const failed = input.receipt.state === 'failed' || input.receipt.state === 'outcome_unknown';
     // A native health failure can leave the attempted version running without becoming a successful release.
-    const activation = readFailedDeploymentActivationV1(input.runtime, entries[0]);
-    const serving = activation ? activation.runningDeploymentId ? entries[0] : undefined
+    const latest = entries[0];
+    const activation = readFailedDeploymentActivationV1(input.runtime, latest);
+    const serving = activation ? activation.runningDeploymentId ? latest : undefined
         : active?.id === input.receipt.id ? undefined : active;
     const servingVersion = failed && serving?.source
         ? { deploymentId: serving.id, revision: serving.source, requestedAtMs: serving.requestedAtMs } : undefined;
     const usesPrevious = input.receipt.id === input.runtime.activeDeploymentId || !released;
-    const candidate = usesPrevious ? previous : retained.find(row => row.id === input.receipt.id);
+    // The failed replacement can displace the recorded active release without moving Home's successful release pointer.
+    const displaced = latest && activation?.runningDeploymentId === input.receipt.id
+        && active && active.id === input.receipt.predecessorDeploymentId
+        && openedHistoryReceipts.get(latest)?.content.ownServer?.rollbackTarget?.deploymentId === active.id
+        && active.operation !== 'teardown' && isDeploymentRollbackSourceEligibleV1(active.state) ? active : undefined;
+    const candidate = displaced ?? (usesPrevious ? previous : retained.find(row => row.id === input.receipt.id));
     const source = candidate?.source;
     const servingSource = active?.source;
     const sourceDistinct = areDeploymentSourceLabelsEqualV1(source, servingSource) === false;
     const imagesDistinct = candidate && active
         ? areDeploymentImageSetsDistinctV1(openedHistoryReceipts.get(candidate)?.content.images, openedHistoryReceipts.get(active)?.content.images)
         : false;
-    const distinct = candidate && active && candidate.id !== active.id && source
-        && (sourceDistinct || imagesDistinct) ? { candidate, source } : null;
+    const distinct = candidate && source && (displaced || active && candidate.id !== active.id
+        && (sourceDistinct || imagesDistinct)) ? { candidate, source } : null;
     const available = distinct && hasDeploymentReceiptContentV1(distinct.candidate);
     const completeMachineHistory = input.placement === 'machine' && input.complete;
     const releasePruned = completeMachineHistory && released && active !== undefined

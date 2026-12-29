@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
-    DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1, DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createMachineNativeEffectAdmission, MACHINE_NATIVE_DATA_READ_KIND, machineNativeEffectAdmission, type MachineNativeEffectContext, type MachineNativeEffectKey } from './machineNativeEffectAdmission';
+import { getActionSpec } from '@happier-dev/protocol/actions';
+import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
+import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
+import { resolveNativeBackupProjectKeys } from './nativeResticCommand';
 import { applyMachineSetup } from '@/machines/setup/applyMachineSetup';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { PtyExitEvent, PtyProcess, PtyProvider } from '@/terminal/pty/provider';
@@ -47,6 +51,64 @@ async function waitForSetupSpawn(started: Promise<void>, pending: Promise<unknow
 }
 
 const project = (projectName: string): MachineNativeEffectKey => ({ kind: 'composeProject', dockerEndpoint: 'engine', projectName });
+
+it('releases the database lock before reporting Backup cancelled and lets a backup overlap inventory', async () => {
+    const owner = createMachineNativeEffectAdmission();
+    const store = createActionOperationStore();
+    const spec = getActionSpec(DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1);
+    const runner = createActionOperationRunner({ store, resolveAction: () => ({
+        actionId: spec.id, title: spec.title, operation: spec.operation,
+    }) });
+    const scope = { accountId: 'owner', machineId: 'computer' };
+    const keys = [project('database')];
+    const nativeBackupStarted = deferred();
+    const nativeCleanupStarted = deferred();
+    const nativeCleanupFinished = deferred();
+    const inventoryStarted = deferred();
+    const inventoryFinished = deferred();
+    const cancelled = { ok: false, errorCode: 'cancelled', error: 'cancelled' } as const;
+    const runBackup = (requestId: string, hold = false) => runner.observe({
+        actionId: spec.id, requestId, scope, cancellation: 'supported', response: 'terminal',
+        execute: context => owner.run({
+            operation: { operationId: context.operationAcceptance!.operationId, kind: spec.id, signal: context.signal },
+            keys: resolveNativeBackupProjectKeys(spec.id, keys),
+            ...(hold ? { settleNative: async () => {
+                nativeCleanupStarted.resolve();
+                await nativeCleanupFinished.promise;
+            } } : {}),
+        }, async native => {
+            if (!hold) return { ok: true, result: { backedUp: true } };
+            const stopped = new Promise<void>(resolve => native.operation.signal!.addEventListener('abort', () => resolve(), { once: true }));
+            nativeBackupStarted.resolve();
+            await stopped;
+            return cancelled;
+        }),
+    });
+    const backup = runBackup('first-backup', true);
+    const inventory = owner.run({
+        operation: { operationId: 'inventory', kind: DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1 },
+        keys: resolveNativeBackupProjectKeys(DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1, keys),
+    }, async () => {
+        inventoryStarted.resolve();
+        await inventoryFinished.promise;
+    });
+    try {
+        await nativeBackupStarted.promise;
+        const operationId = store.findByRequestIdentity(scope, spec.id, 'first-backup')!.operationId;
+        expect(runner.cancel(scope, operationId)).toEqual({ kind: 'requested' });
+        await nativeCleanupStarted.promise;
+        expect(store.get(scope, operationId)?.state).toBe('running');
+        nativeCleanupFinished.resolve();
+        await expect(backup).resolves.toMatchObject(cancelled);
+        await expect(runner.waitForTerminal(scope, operationId)).resolves.toMatchObject({ state: 'cancelled' });
+        await Promise.race([inventoryStarted.promise, inventory]);
+        await expect(runBackup('next-backup')).resolves.toEqual({ ok: true, result: { backedUp: true } });
+    } finally {
+        nativeCleanupFinished.resolve();
+        inventoryFinished.resolve();
+        await Promise.allSettled([backup, inventory]);
+    }
+});
 
 // Only the OS PTY/process-tree boundary is substituted; the setup/terminal owners are real.
 class NativeSetupProcess implements PtyProcess {

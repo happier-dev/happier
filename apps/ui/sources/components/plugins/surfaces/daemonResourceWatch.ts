@@ -441,7 +441,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     const changed = opened && current.data !== watch.lastDigest;
                                     watch.lastDigest = current.data;
                                     if (changed) {
-                                        watch.deliver(followsTrend && initialContent?.digest === current.data
+                                        watch.deliver(initialContent?.digest === current.data
                                             ? { version: 1, subscriptionId: watch.subscriptionId, kind: 'pages', pages: [initialContent] }
                                             : invalidatedEvent(watch.subscriptionId, current.data));
                                     }
@@ -459,8 +459,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     // Only an observed Action read is told this, and it never follows a stream.
                                     if (event.kind === 'readInvalidated') return;
                                     if (!admitted) {
-                                        // The rolling trend supplies the current bytes on every admitted stream.
-                                        if ((!opened || followsTrend) && acceptsBaseline && event.kind === 'pages' && event.pages.length === 1) {
+                                        // Baseline producers supply current bytes at each admission, including a reconnect.
+                                        if (acceptsBaseline && event.kind === 'pages' && event.pages.length === 1) {
                                             initialContent = event.pages[0];
                                         }
                                         return;

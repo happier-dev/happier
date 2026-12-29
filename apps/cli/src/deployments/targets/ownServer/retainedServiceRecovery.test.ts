@@ -20,7 +20,9 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { createDeploymentEnvironmentHeaderV1,
     createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { projectOpenedDeploymentHistoryEntryV1, readFailedDeploymentActivationV1 } from '@happier-dev/deployments';
+import { projectOpenedDeploymentHistoryEntryV1, readFailedDeploymentActivationV1,
+    readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentReceiptRetainedHistoryV1 } from '@happier-dev/deployments';
+import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { DeploymentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { configuration } from '@/configuration';
@@ -240,7 +242,9 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         }
         interruptedRelease = { sourceIntent: nextDefinition, images: [image],
             steps: [{ id: 'health', label: 'Wait for health', state: 'running' }],
-            ownServer: { sources: [nextRetained], approvedInputBasis: {
+            ownServer: { sources: [nextRetained], rollbackTarget: { deploymentId: receipt.deployment.id,
+                revision: projectDeploymentReviewRevisionV1(receipt.content.sourceIntent, receipt.content.commitSubject) },
+            approvedInputBasis: {
                 ...receipt.content.ownServer!.approvedInputBasis!, sourceIntent: nextDefinition, images: [image], services: [nextService],
                 configInputDigests: [{ path: 'compose.yaml', digest: nextDefinition.composeDigest }],
                 manifestFingerprint: nextSource.manifestFingerprint },
@@ -256,6 +260,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     let interruptedBuildState: string | undefined;
     let interruptedContent: unknown;
     let readInterruptedActivation: (() => ReturnType<typeof readFailedDeploymentActivationV1>) | undefined;
+    let readInterruptedHistory: (() => unknown) | undefined;
     const unreadableReads: string[] = [];
     const noticeRows = new Map<string, { id: string } & Record<string, unknown>>();
     const healthLog = vi.spyOn(logger, 'warnLocalFile');
@@ -304,10 +309,18 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
                     const stored = decodePlainArtifactStoredContent(transition.contentUpdate.body);
                     if (stored && typeof stored === 'object' && 'body' in stored && typeof stored.body === 'string') {
                         interruptedContent = JSON.parse(stored.body);
-                        readInterruptedActivation = () => readFailedDeploymentActivationV1(link, projectOpenedDeploymentHistoryEntryV1({
-                            deployment: { ...newer.deployment, state: transition.state },
-                            content: DeploymentContentV1Schema.parse(interruptedContent),
-                        }, 'Replacement'));
+                        const deployment = { ...newer.deployment, state: transition.state };
+                        const replacement = projectOpenedDeploymentHistoryEntryV1({
+                            deployment, content: DeploymentContentV1Schema.parse(interruptedContent),
+                        }, 'Replacement');
+                        readInterruptedActivation = () => readFailedDeploymentActivationV1(link, replacement);
+                        readInterruptedHistory = () => ({
+                            ...readOpenedDeploymentHistoryReceiptFactsV1(replacement),
+                            ...selectDeploymentReceiptRetainedHistoryV1({
+                                receipt: deployment, items: [replacement, projectOpenedDeploymentHistoryEntryV1(receipt, 'Incumbent')],
+                                complete: true, runtime: link, targetLinks: [link], placement: 'machine', retainPreviousDeployments: 1,
+                            }),
+                        });
                     }
                 }
                 return { status: 200, data: { ok: true, environmentId: environment.id, revision: environment.revision,
@@ -458,6 +471,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     return { docker, runtime, reads, context, readInput, service, serviceFor, networkId, relayKey, engineId: `recovery-${home}`, get interruptedBuildState() { return interruptedBuildState; },
         get interruptedContent() { return interruptedContent; },
         readInterruptedActivation: () => readInterruptedActivation?.(),
+        readInterruptedHistory: () => readInterruptedHistory?.(),
         async startExporter() {
             await promisify(execFile)(docker.executablePath, ['compose', '--project-name', identity.projectName, 'start', primaryService]);
         },
@@ -1258,6 +1272,20 @@ describe('retained Environment service recovery on first use', () => {
                 ...(health === 'unhealthy' ? { failure: { code: 'deployment_health_check_failed' } } : {}),
             });
             expect(fixture.readHandle()).toMatchObject({ deploymentId: 'deployment-newer-failed' });
+            if (health === 'unhealthy') {
+                const listed = await fixture.list();
+                expect.soft(listed).toMatchObject({ kind: 'snapshot', services: [{
+                    state: 'unhealthy', native: { phase: 'running', readiness: 'not_ready' }, runningCopies: 1,
+                    health: { status: 'down', freshness: 'current' },
+                }] });
+                if (listed.kind === 'snapshot') expect.soft(listed.services[0]?.health?.expectedDown).toBeUndefined();
+                expect(fixture.readInterruptedHistory()).toMatchObject({
+                    rollbackTarget: { deploymentId: 'deployment-a' },
+                    restoration: { kind: 'not_attempted' },
+                    servingVersion: { deploymentId: 'deployment-newer-failed' },
+                    retainedRollbackTarget: { deploymentId: 'deployment-a' },
+                });
+            }
             expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(2);
         } finally { await fixture.dispose(); }
     }, 20_000);
