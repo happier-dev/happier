@@ -8351,8 +8351,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         pickerSearchSubtitle: 'Mostra un camp de cerca als selectors de màquina i camí',
         machinePickerSearch: 'Cerca de màquines',
         machinePickerSearchSubtitle: 'Mostra un camp de cerca als selectors de màquines',
-        pathPickerSearch: 'Cerca de camins',
-        pathPickerSearchSubtitle: 'Mostra un camp de cerca als selectors de camins',
     },
 
     errors: {

@@ -184,7 +184,6 @@ describe('NewSessionWizard submit deferral', () => {
                         favoriteMachines: [],
                         selectedPath: '',
                         recentPaths: [],
-                        usePathPickerSearch: false,
                         favoriteDirectories: [],
                         setFavoriteDirectories: () => {},
                     } as any}

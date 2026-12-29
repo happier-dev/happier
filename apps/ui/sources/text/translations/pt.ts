@@ -8960,9 +8960,6 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     machinePickerSearch: "Busca de máquinas",
     machinePickerSearchSubtitle:
       "Mostrar um campo de busca nos seletores de máquinas",
-    pathPickerSearch: "Busca de caminhos",
-    pathPickerSearchSubtitle:
-      "Mostrar um campo de busca nos seletores de caminhos",
   },
 
   errors: {

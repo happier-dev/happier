@@ -1,9 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import { ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION } from '@happier-dev/protocol/account/settings/accountSettings';
 
+import { normalizeAccountSettingsForServerStorage } from '@/sync/domains/settings/accountSettingsNormalization';
+
+import releasedSettings from '../releasedAccountSettings.v0.2.28.fixture.json';
 import { mergePendingSettingsIntoRawBaseline } from './accountSettingsRawDeltaMerge';
 
 describe('account settings raw delta merge mixed-version preservation', () => {
+    it('preserves the released Path search value through an unrelated settings write', () => {
+        const { usePathPickerSearch } = releasedSettings;
+        const { outgoingRaw } = mergePendingSettingsIntoRawBaseline({
+            rawBaseline: { usePathPickerSearch },
+            pendingSettings: { showLineNumbers: false },
+            normalizeForPersistedStorage: (raw) => {
+                const { value, secretsChanged } = normalizeAccountSettingsForServerStorage({
+                    raw, mode: 'plain', settingsSecretsKey: null,
+                });
+                return { value, changed: secretsChanged };
+            },
+        });
+
+        expect(outgoingRaw).toMatchObject({ usePathPickerSearch, showLineNumbers: false });
+    });
+
     it('preserves the released commit-message Agent choice as a runner when saving an unrelated preference', () => {
         const merged = mergePendingSettingsIntoRawBaseline({
             rawBaseline: { scmCommitMessageGeneratorBackendId: 'codex' },

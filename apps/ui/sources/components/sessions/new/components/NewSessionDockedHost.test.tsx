@@ -502,7 +502,7 @@ describe('web shell Docked composer', () => {
     for (let index = 0; index < 6; index += 1) {
       await act(async () => {
         const state = getStorage().getState();
-        state.applySettingsLocal({ usePathPickerSearch: !state.settings.usePathPickerSearch });
+        state.applySettingsLocal({ showLineNumbers: !state.settings.showLineNumbers });
       });
     }
     const hidden = counter.read();

@@ -133,7 +133,6 @@ const NO_MACHINE_GROUPS: ReadonlyArray<ServerScopedMachineGroup> = [];
 const NO_POOL_GROUPS: ReadonlyArray<ServerScopedMachinePoolGroup> = [];
 const NO_STRINGS: ReadonlyArray<string> = [];
 const IGNORE_POOL_TARGET = (): void => {};
-const IGNORE_SEARCH_QUERY = (): void => {};
 // A host whose work waits for an away Machine (a deploy, a backup) keeps it choosable; its row still says it is away.
 const AWAY_MACHINE_CHOOSABLE = (): Readonly<{ selectable: true }> => ({ selectable: true });
 
@@ -617,9 +616,6 @@ export type SessionPathChoiceParams = Readonly<{
     | Readonly<{ query: PluginUiSessionPlacementProjectQueryV1; scope: ServerAccountScope }>);
   recentPaths?: ReadonlyArray<string>;
   readRecentPaths?: () => ReadonlyArray<string>;
-  usePathPickerSearch?: boolean;
-  pathPickerSearchQuery?: string;
-  setPathPickerSearchQuery?: (query: string) => void;
   favoriteDirectories: ReadonlyArray<string>;
   setFavoriteDirectories: (value: string[]) => void;
 }>;
@@ -657,11 +653,6 @@ export function useSessionPathChoicePopover(
             }}
             recentPaths={params.recentPaths ?? NO_STRINGS}
             readRecentPaths={params.readRecentPaths}
-            usePickerSearch={params.usePathPickerSearch === true}
-            searchQuery={params.pathPickerSearchQuery ?? ''}
-            onChangeSearchQuery={
-              params.setPathPickerSearchQuery ?? IGNORE_SEARCH_QUERY
-            }
             favoriteDirectories={params.favoriteDirectories}
             onChangeFavoriteDirectories={params.setFavoriteDirectories}
             focusInputOnSelect={false}
@@ -702,7 +693,6 @@ export function useSessionPathChoicePopover(
       params.noFolderSelected,
       params.onSelectNoFolder,
       params.placementCandidates,
-      params.pathPickerSearchQuery,
       params.recentPaths,
       params.readRecentPaths,
       params.selectedMachine?.id,
@@ -711,10 +701,8 @@ export function useSessionPathChoicePopover(
       params.selectedPath,
       params.setDraftSelectedPath,
       params.setFavoriteDirectories,
-      params.setPathPickerSearchQuery,
       params.setSelectedPath,
       params.targetServerId,
-      params.usePathPickerSearch,
     ],
   );
 }

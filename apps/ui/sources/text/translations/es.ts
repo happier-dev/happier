@@ -8858,9 +8858,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     machinePickerSearch: "Búsqueda de máquinas",
     machinePickerSearchSubtitle:
       "Mostrar un campo de búsqueda en los selectores de máquinas",
-    pathPickerSearch: "Búsqueda de rutas",
-    pathPickerSearchSubtitle:
-      "Mostrar un campo de búsqueda en los selectores de rutas",
   },
 
   errors: {

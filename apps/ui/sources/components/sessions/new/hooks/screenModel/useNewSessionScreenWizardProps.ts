@@ -164,7 +164,6 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'favoriteMachines'
         | 'selectedPath'
         | 'recentPaths'
-        | 'usePathPickerSearch'
         | 'favoriteDirectories'
         | 'setFavoriteDirectories'
     >;

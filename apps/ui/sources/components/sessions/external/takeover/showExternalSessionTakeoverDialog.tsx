@@ -341,9 +341,6 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
                         onSubmitSelectedPath={(path) => { setTargetDirectory(path); setBrowsing(false); }}
                         submitBehavior="showRow"
                         recentPaths={[]}
-                        usePickerSearch={false}
-                        searchQuery=""
-                        onChangeSearchQuery={() => {}}
                         favoriteDirectories={favoriteDirectories}
                         onChangeFavoriteDirectories={setFavoriteDirectories}
                         machineBrowse={{

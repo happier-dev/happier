@@ -8706,8 +8706,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       "Pokaż pole wyszukiwania w selektorach maszyn i ścieżek",
     machinePickerSearch: "Wyszukiwanie maszyn",
     machinePickerSearchSubtitle: "Pokaż pole wyszukiwania w selektorach maszyn",
-    pathPickerSearch: "Wyszukiwanie ścieżek",
-    pathPickerSearchSubtitle: "Pokaż pole wyszukiwania w selektorach ścieżek",
   },
 
   errors: {

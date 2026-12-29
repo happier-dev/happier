@@ -8680,9 +8680,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     machinePickerSearch: "Recherche de machine",
     machinePickerSearchSubtitle:
       "Afficher un champ de recherche dans les sélecteurs de machine",
-    pathPickerSearch: "Recherche de chemin",
-    pathPickerSearchSubtitle:
-      "Afficher un champ de recherche dans les sélecteurs de chemin",
   },
 
   errors: {

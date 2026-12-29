@@ -8603,8 +8603,6 @@ export const ru: TranslationStructure = {
     pickerSearchSubtitle: "Показывать поле поиска в выборе машины и пути",
     machinePickerSearch: "Поиск машин",
     machinePickerSearchSubtitle: "Показывать поле поиска при выборе машины",
-    pathPickerSearch: "Поиск путей",
-    pathPickerSearchSubtitle: "Показывать поле поиска при выборе пути",
   },
 
     errors: {

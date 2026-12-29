@@ -255,7 +255,6 @@ export interface NewSessionWizardMachineProps {
     favoriteMachines: ReadonlyArray<string>;
     selectedPath: string;
     recentPaths: ReadonlyArray<string>;
-    usePathPickerSearch: boolean;
     favoriteDirectories: ReadonlyArray<string>;
     setFavoriteDirectories: (dirs: string[]) => void;
 }

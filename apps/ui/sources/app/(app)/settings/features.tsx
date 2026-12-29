@@ -48,7 +48,6 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
     const featureToggles = useSetting('featureToggles');
     const [terminalRendererPreference, setTerminalRendererPreference] = useLocalSettingMutable('terminalRendererPreference');
     const [useMachinePickerSearch, setUseMachinePickerSearch] = useSettingMutable('useMachinePickerSearch');
-    const [usePathPickerSearch, setUsePathPickerSearch] = useSettingMutable('usePathPickerSearch');
     const [devModeEnabled] = useLocalSettingMutable('devModeEnabled');
 
     const toggleDefinitions = React.useMemo(() => listUiFeatureToggleDefinitions(), []);
@@ -234,11 +233,6 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
                 <SettingRow
                     setting={FEATURES_SETTINGS.settings.machinePickerSearch}
                     rightElement={<Switch value={useMachinePickerSearch} onValueChange={setUseMachinePickerSearch} />}
-                    showChevron={false}
-                />
-                <SettingRow
-                    setting={FEATURES_SETTINGS.settings.pathPickerSearch}
-                    rightElement={<Switch value={usePathPickerSearch} onValueChange={setUsePathPickerSearch} />}
                     showChevron={false}
                 />
             </ItemGroup>

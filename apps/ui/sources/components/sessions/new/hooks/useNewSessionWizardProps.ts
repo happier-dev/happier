@@ -172,7 +172,6 @@ export function useNewSessionWizardProps(params: Readonly<{
     favoriteMachines: ReadonlyArray<string>;
     selectedPath: string;
     recentPaths: ReadonlyArray<string>;
-    usePathPickerSearch: boolean;
     favoriteDirectories: ReadonlyArray<string>;
     setFavoriteDirectories: (dirs: string[]) => void;
 
@@ -590,7 +589,6 @@ export function useNewSessionWizardProps(params: Readonly<{
             favoriteMachines: params.favoriteMachines,
             selectedPath: params.selectedPath,
             recentPaths: params.recentPaths,
-            usePathPickerSearch: params.usePathPickerSearch,
             favoriteDirectories: params.favoriteDirectories,
             setFavoriteDirectories: params.setFavoriteDirectories,
         };
@@ -614,7 +612,6 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.setDraftSelectedPath,
         params.temporaryComputerProjection,
         params.useMachinePickerSearch,
-        params.usePathPickerSearch,
     ]);
 
     const wizardFooterProps = React.useMemo((): NewSessionWizardFooterProps => {

@@ -116,7 +116,7 @@ describe('VoiceSessionSpawnPickerModal', () => {
     };
     network.setHttpResponder(request);
     connection = await restoreServerAccountForTest({ serverUrl: home.serverUrl, accountId: 'picker-account', credentialScope: 'restored-home', request });
-    storage.getState().applySettingsLocal({ useMachinePickerSearch: false, usePathPickerSearch: false, favoriteMachines: [], favoriteDirectories: [] });
+    storage.getState().applySettingsLocal({ useMachinePickerSearch: false, favoriteMachines: [], favoriteDirectories: [] });
     recentMachinePathsState = [];
     machinesState = [createMachine()];
   });

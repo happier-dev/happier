@@ -8585,8 +8585,6 @@ export const zhHans: TranslationStructure = {
     pickerSearchSubtitle: "在机器和路径选择器中显示搜索框",
     machinePickerSearch: "机器搜索",
     machinePickerSearchSubtitle: "在机器选择器中显示搜索框",
-    pathPickerSearch: "路径搜索",
-    pathPickerSearchSubtitle: "在路径选择器中显示搜索框",
   },
 
   errors: {

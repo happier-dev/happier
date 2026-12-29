@@ -445,7 +445,6 @@ describe('PathSelectionList', () => {
                 machineHomeDir="/Users/leeroy" selectedPath="~" initialSuggestionMode="history"
                 onChangeSelectedPath={onChangeSelectedPath}
                 recentPaths={['/Users/leeroy/used']} favoriteDirectories={['~/starred']} onChangeFavoriteDirectories={() => {}}
-                usePickerSearch={false} searchQuery="" onChangeSearchQuery={() => {}}
                 machineBrowse={{ enabled: true, machineId: 'm-1', serverId: scope.serverId }}
             />,
         );
@@ -1422,9 +1421,6 @@ describe('PathSelectionList', () => {
                 selectedPath: '',
                 onChangeSelectedPath: vi.fn(),
                 recentPaths: ['/other'],
-                usePickerSearch: true,
-                searchQuery: '',
-                onChangeSearchQuery: vi.fn(),
                 onChangeFavoriteDirectories: (paths: string[]) => { persisted = paths; },
             };
             const screenA = await renderScreen(

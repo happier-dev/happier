@@ -1405,7 +1405,6 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     sessionWindowsTerminalWindowName: accountPreference(z.string().check(z.maxLength(256)), 'happier', 'session terminal defaults'),
     // Machine lists run to dozens of machines; the picker leads with search (lab m-pick).
     useMachinePickerSearch: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'picker presentation'), trackAccountBoolean),
-    usePathPickerSearch: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'picker presentation'), trackAccountBoolean),
     agentInputEnterToSend: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'composer presentation'), trackAccountBoolean),
     agentInputEnterToSendNative: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'composer presentation'), trackAccountBoolean),
     alwaysShowContextSize: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'composer presentation'), trackAccountBoolean),

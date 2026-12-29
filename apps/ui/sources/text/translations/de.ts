@@ -8852,8 +8852,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         pickerSearchSubtitle: 'Ein Suchfeld in Rechner- und Pfad-Auswahlen zeigen',
         machinePickerSearch: 'Rechnersuche',
         machinePickerSearchSubtitle: 'Ein Suchfeld in Rechner-Auswahlen zeigen',
-        pathPickerSearch: 'Pfadsuche',
-        pathPickerSearchSubtitle: 'Ein Suchfeld in Pfad-Auswahlen zeigen',
     },
 
     errors: {

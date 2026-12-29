@@ -183,15 +183,8 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
         setField('preferredLanguage', 'zh-Hans');
     }
 
-    const hasMachineSearch = 'useMachinePickerSearch' in input;
-    const hasPathSearch = 'usePathPickerSearch' in input;
-    if (!hasMachineSearch && !hasPathSearch && 'usePickerSearch' in input) {
-        // The 0.2 choice holds both ways: an explicit false keeps search off even where the current
-        // default turns it on (machine pickers).
-        if (typeof input.usePickerSearch === 'boolean') {
-            setField('useMachinePickerSearch', input.usePickerSearch);
-            setField('usePathPickerSearch', input.usePickerSearch);
-        }
+    if (!('useMachinePickerSearch' in input) && typeof input.usePickerSearch === 'boolean') {
+        setField('useMachinePickerSearch', input.usePickerSearch);
     }
 
     if (!('sessionUseTmux' in input) && 'terminalUseTmux' in input) {

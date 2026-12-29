@@ -279,7 +279,6 @@ function buildWizard() {
                 favoriteMachines: [],
                 selectedPath: '/tmp',
                 recentPaths: [],
-                usePathPickerSearch: false,
                 favoriteDirectories: [],
                 setFavoriteDirectories: () => {},
             }}

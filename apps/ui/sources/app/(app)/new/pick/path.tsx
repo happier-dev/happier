@@ -6,7 +6,7 @@ import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButt
 import { View, Pressable } from 'react-native';
 import { useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
 import { Typography } from '@/constants/Typography';
-import { useActiveMachineFacts, useAllSessionListRenderables, useSetting, useSettingMutable, useSettingsSelector } from '@/sync/domains/state/storage';
+import { useActiveMachineFacts, useAllSessionListRenderables, useSettingMutable, useSettingsSelector } from '@/sync/domains/state/storage';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -53,7 +53,6 @@ export default React.memo(function PathPickerScreen() {
     const machines = useActiveMachineFacts();
     const sessions = useAllSessionListRenderables();
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
-    const usePathPickerSearch = useSetting('usePathPickerSearch');
     const [favoriteDirectoriesRaw, setFavoriteDirectories] = useSettingMutable('favoriteDirectories');
     const remembered = useLastUsedBackendSelection();
     const settings = useSettingsSelector((settings) => ({
@@ -112,7 +111,6 @@ export default React.memo(function PathPickerScreen() {
         customPathRef.current = initialPath;
         setCustomPathState(initialPath);
     }, [initialPath]);
-    const [pathSearchQuery, setPathSearchQuery] = useState('');
 
     // Get the selected machine
     const machine = useMemo(() => {
@@ -266,9 +264,6 @@ export default React.memo(function PathPickerScreen() {
                     submitBehavior="confirm"
                     onSubmitSelectedPath={handleSelectPath}
                     recentPaths={recentPaths}
-                    usePickerSearch={usePathPickerSearch}
-                    searchQuery={pathSearchQuery}
-                    onChangeSearchQuery={setPathSearchQuery}
                     favoriteDirectories={favoriteDirectories}
                     onChangeFavoriteDirectories={setFavoriteDirectories}
                     machineBrowse={{

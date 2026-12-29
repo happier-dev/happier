@@ -1049,7 +1049,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [setStoredTeamCredentialModel, teamCredentialModelRef]);
     const externalSessionsFeatureEnabled = useFeatureEnabled('sessions.direct', { scopeKind: 'spawn', serverId: targetServerId });
     const useMachinePickerSearch = useSetting('useMachinePickerSearch');
-    const usePathPickerSearch = useSetting('usePathPickerSearch');
     const deleteAiLaunchProfile = useDeleteAiLaunchProfile();
     const lastUsedProfile = useAuthoringMemoryField('lastUsedProfile');
     const [favoriteDirectories, setFavoriteDirectories] = useSettingMutable('favoriteDirectories');
@@ -2355,7 +2354,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         rememberCurrentEngineSelection({ sessionConfigOptionOverrides });
     }, [currentEngineSelectionRef, rememberCurrentEngineSelection, setSessionConfigOptionOverrides]);
 
-    const [pathPickerSearchQuery, setPathPickerSearchQuery] = React.useState('');
     const selectedMachineHomeDir = requesterMachineHomeDir || null;
     const displayedMachineHomeDir = selectedMachine?.isShared ? selectedMachineHomeDir
         : selectedMachineDisplay?.metadata?.homeDir ?? selectedMachineHomeDir;
@@ -4174,9 +4172,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         placementCandidates: cloudSelected ? undefined : seededPlacementChoices,
         recentPaths,
         readRecentPaths,
-        usePathPickerSearch,
-        pathPickerSearchQuery,
-        setPathPickerSearchQuery,
         favoriteDirectories,
         setFavoriteDirectories,
         machineGroups: serverScopedMachineGroups,
@@ -6152,7 +6147,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             favoriteMachines,
             selectedPath,
             recentPaths,
-            usePathPickerSearch,
             favoriteDirectories,
             setFavoriteDirectories,
         },

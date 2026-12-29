@@ -59,7 +59,6 @@ describe('buildAccountSettingsSnapshot', () => {
             sessionListLayoutV1: 'recent_activity',
             sessionListAttentionPlacementV1: 'top',
             useMachinePickerSearch: true,
-            usePathPickerSearch: true,
         });
 
         expect(snapshot.properties.acct_setting__sessionReplayEnabled).toBe(true);
@@ -84,7 +83,6 @@ describe('buildAccountSettingsSnapshot', () => {
             expect(snapshot.properties).not.toHaveProperty(`acct_setting__${key}`);
         }
         expect(snapshot.properties.acct_setting__useMachinePickerSearch).toBe(true);
-        expect(snapshot.properties.acct_setting__usePathPickerSearch).toBe(true);
     });
 
     it('does not expose the opaque provider settings subtree to account analytics', () => {

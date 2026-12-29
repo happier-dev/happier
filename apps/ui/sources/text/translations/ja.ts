@@ -9175,8 +9175,6 @@ localTailscale: {
     pickerSearchSubtitle: "マシンとパスのピッカーに検索欄を表示",
     machinePickerSearch: "マシン検索",
     machinePickerSearchSubtitle: "マシンピッカーに検索欄を表示",
-    pathPickerSearch: "パス検索",
-    pathPickerSearchSubtitle: "パスピッカーに検索欄を表示",
   },
 
   errors: {

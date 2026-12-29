@@ -9090,9 +9090,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     machinePickerSearch: "Ricerca macchine",
     machinePickerSearchSubtitle:
       "Mostra un campo di ricerca nei selettori di macchine",
-    pathPickerSearch: "Ricerca percorsi",
-    pathPickerSearchSubtitle:
-      "Mostra un campo di ricerca nei selettori di percorsi",
   },
 
   errors: {
