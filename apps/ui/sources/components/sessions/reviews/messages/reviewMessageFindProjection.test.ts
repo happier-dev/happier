@@ -27,7 +27,8 @@ describe('Review message displayed Find corpus', () => {
         expect(text).not.toContain('Title f4');
         expect(text).not.toContain('Full card summary');
         expect(text).not.toContain('Hidden overview');
-        expect(text).not.toContain('hidden-f1.ts');
+        expect(text).toContain('hidden-f1.ts:2');
+        expect(text).not.toContain('hidden-f4.ts');
         expect(text).not.toContain('hidden-run');
         expect(blocks.some((block) => ['structured-review:more', 'structured-review:open', 'structured-review:walk', 'structured-review:hint'].includes(block.id))).toBe(false);
     });
