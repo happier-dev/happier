@@ -1,3 +1,6 @@
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import type { RequestPermissionRequest, SessionNotification } from '@agentclientprotocol/sdk/unstable';
 import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { resolve } from 'node:path';
@@ -16,26 +19,55 @@ async function loadAcpSdk() {
 }
 
 const children: Array<ReturnType<typeof spawn>> = [];
-afterEach(() => {
+const scratchDirs: string[] = [];
+afterEach(async () => {
   for (const child of children.splice(0)) if (child.exitCode === null) child.kill();
+  await Promise.all(scratchDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
 });
 
-async function connectToStub() {
+async function scratchCwd() {
+  const cwd = await mkdtemp(resolve(tmpdir(), 'acp-stub-test-'));
+  scratchDirs.push(cwd);
+  return cwd;
+}
+
+async function connectToStub(opts: {
+  onPermission?: (request: RequestPermissionRequest) => Promise<'allow' | 'deny'>;
+  choice?: string;
+} = {}) {
   const acp = await loadAcpSdk();
   const child = spawn(process.execPath, [stubPath], { stdio: ['pipe', 'pipe', 'inherit'] });
   children.push(child);
   const chunks: string[] = [];
+  let observeFirstUpdate: (update: SessionNotification['update']) => void = () => {};
+  const firstUpdate = new Promise<SessionNotification['update']>(resolveUpdate => {
+    observeFirstUpdate = resolveUpdate;
+  });
   const app = acp.client({ name: 'happier-acp-stub-test' })
     .onNotification('session/update', ({ params }) => {
       const update = params.update;
+      observeFirstUpdate(update);
       if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
         chunks.push(update.content.text);
       }
     })
-    .onRequest('session/request_permission', () => ({ outcome: { outcome: 'cancelled' } }));
+    .onRequest('session/request_permission', async ({ params }) => {
+      if (!opts.onPermission) return { outcome: { outcome: 'cancelled' } };
+      return { outcome: { outcome: 'selected', optionId: await opts.onPermission(params) } };
+    })
+    .onRequest('elicitation/create', ({ params }) => {
+      expect(params).toMatchObject({
+        mode: 'form',
+        requestedSchema: {
+          properties: { value: { oneOf: [{ const: 'first' }, { const: 'second' }] } },
+          required: ['value'],
+        },
+      });
+      return opts.choice ? { action: 'accept', content: { value: opts.choice } } : { action: 'decline' };
+    });
   const { agent } = app.connect(acp.ndJsonStream(Writable.toWeb(child.stdin!), Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>));
-  await agent.request('initialize', { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {} });
-  return { agent, chunks };
+  await agent.request('initialize', { protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: { elicitation: { form: {} } } });
+  return { agent, chunks, firstUpdate };
 }
 
 describe('ACP stub provider as a healthy custom ACP agent', () => {
@@ -65,5 +97,107 @@ describe('ACP stub provider as a healthy custom ACP agent', () => {
     await expect(second.agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'ACP_STUB_USAGE_UPDATE=resumed' }] }))
       .resolves.toEqual(expect.objectContaining({ stopReason: 'end_turn' }));
     expect(second.chunks).toContain('ACP_STUB_USAGE_UPDATE_DONE resumed');
+  });
+
+  it.each(['allow', 'deny'] as const)('executes a shell command once in the Session cwd only after %s', async decision => {
+    const cwd = await scratchCwd();
+    const build = resolve(cwd, 'build');
+    const runs = resolve(cwd, 'shell-runs.txt');
+    await mkdir(build);
+    await writeFile(resolve(build, 'sentinel'), 'still there');
+    const { agent, chunks, firstUpdate } = await connectToStub({
+      onPermission: async request => {
+        expect(request.toolCall.rawInput).toMatchObject({
+          command: "rm -rf build && printf 'ran\\n' >> shell-runs.txt && cat shell-runs.txt",
+        });
+        expect(await readFile(resolve(build, 'sentinel'), 'utf8')).toBe('still there');
+        await expect(readFile(runs)).rejects.toMatchObject({ code: 'ENOENT' });
+        return decision;
+      },
+    });
+    const { sessionId } = await agent.request('session/new', { cwd, mcpServers: [] });
+    const running = agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'ACP_STUB_SHELL=run' }] });
+    void running.catch(() => {});
+    expect(await firstUpdate).toMatchObject({ sessionUpdate: 'tool_call', kind: 'execute' });
+    await expect(running).resolves.toMatchObject({ stopReason: 'end_turn' });
+    if (decision === 'allow') {
+      expect(await readFile(runs, 'utf8')).toBe('ran\n');
+      await expect(readFile(resolve(build, 'sentinel'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(chunks).toContain('ACP_STUB_SHELL_DONE ran');
+    } else {
+      expect(await readFile(resolve(build, 'sentinel'), 'utf8')).toBe('still there');
+      await expect(readFile(runs)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(chunks).toContain('ACP_STUB_SHELL_DENIED');
+    }
+  });
+
+  it.each([
+    { marker: 'small', name: 'note.txt', before: 'before\n' },
+    { marker: 'large', name: 'large.txt', before: 'before\n' + '123456789\n'.repeat(12_999) + '12\n' },
+  ])('publishes the $marker edit as a diff before changing the file', async ({ marker, name, before }) => {
+    const cwd = await scratchCwd();
+    const path = resolve(cwd, name);
+    const after = before.replace('before', 'after');
+    await writeFile(path, before);
+    const { agent, firstUpdate } = await connectToStub({
+      onPermission: async request => {
+        expect(request.toolCall.content).toEqual([{ type: 'diff', path, oldText: before, newText: after }]);
+        expect(await readFile(path, 'utf8')).toBe(before);
+        return 'allow';
+      },
+    });
+    const { sessionId } = await agent.request('session/new', { cwd, mcpServers: [] });
+    const running = agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: `ACP_STUB_EDIT=${marker}` }] });
+    void running.catch(() => {});
+    expect(await firstUpdate).toMatchObject({ sessionUpdate: 'tool_call', kind: 'edit' });
+    await expect(running).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(await readFile(path, 'utf8')).toBe(after);
+  });
+
+  it('continues with the choice returned by form elicitation', async () => {
+    const { agent, chunks, firstUpdate } = await connectToStub({ choice: 'second' });
+    const { sessionId } = await agent.request('session/new', { cwd: repoRoot, mcpServers: [] });
+    const running = agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'ACP_STUB_QUESTION=ask' }] });
+    void running.catch(() => {});
+    expect(await firstUpdate).toMatchObject({ sessionUpdate: 'agent_message_chunk', content: {
+      type: 'text', text: 'ACP_STUB_QUESTION_DONE second',
+    } });
+    await expect(running).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(chunks).toEqual(['ACP_STUB_QUESTION_DONE second']);
+  });
+
+  it.each(['allow', 'deny'] as const)('only carries out the displayed plan after %s', async decision => {
+    const cwd = await scratchCwd();
+    const result = resolve(cwd, 'plan-result.txt');
+    const { agent, firstUpdate } = await connectToStub({
+      onPermission: async request => {
+        expect(request.toolCall).toMatchObject({
+          kind: 'switch_mode', rawInput: { plan: expect.stringContaining('Write plan-result.txt') },
+        });
+        await expect(readFile(result)).rejects.toMatchObject({ code: 'ENOENT' });
+        return decision;
+      },
+    });
+    const { sessionId } = await agent.request('session/new', { cwd, mcpServers: [] });
+    const running = agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'ACP_STUB_PLAN=review' }] });
+    void running.catch(() => {});
+    expect(await firstUpdate).toMatchObject({ sessionUpdate: 'tool_call', kind: 'switch_mode' });
+    await expect(running).resolves.toMatchObject({ stopReason: 'end_turn' });
+    if (decision === 'allow') expect(await readFile(result, 'utf8')).toBe('plan accepted\n');
+    else await expect(readFile(result)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('cancels the running sleep tool without an answer and accepts a follow-up once', async () => {
+    const cwd = await scratchCwd();
+    const { agent, chunks, firstUpdate } = await connectToStub();
+    const { sessionId } = await agent.request('session/new', { cwd, mcpServers: [] });
+    const running = agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'ACP_STUB_SLEEP=run' }] });
+    void running.catch(() => {});
+    expect(await firstUpdate).toMatchObject({ sessionUpdate: 'tool_call', status: 'in_progress', rawInput: { command: 'sleep 120' } });
+    await agent.notify('session/cancel', { sessionId });
+    await expect(running).resolves.toMatchObject({ stopReason: 'cancelled' });
+    await expect(agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'ACP_STUB_USAGE_UPDATE=after-sleep' }] }))
+      .resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(chunks).toEqual(['ACP_STUB_USAGE_UPDATE_DONE after-sleep']);
   });
 });
