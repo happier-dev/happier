@@ -450,7 +450,7 @@ function deploymentDomainRevisionConflict(requiredFact: 'expectedRevision' | 'ex
 
 /** ActionSpec selects preparation custody; accepted jobs retain their captured admission. */
 async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
-    binding: ExternalActionExecutionAuthorizationBindingV1, routing: Exclude<DeploymentChildRoutingV1, { kind: 'dataRole' | 'snapshot' }>,
+    binding: ExternalActionExecutionAuthorizationBindingV1, routing: Exclude<DeploymentChildRoutingV1, { kind: 'dataRole' | 'serviceCopies' | 'snapshot' }>,
     authentication: DeploymentAuthentication,
     retainedReview: boolean, recoveryContentArtifactId?: string,
 ): Promise<boolean | ActionExecuteFailure | Awaited<ReturnType<typeof readAcceptedDeploymentReceiptInTx>>> {
@@ -603,7 +603,7 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
 
 /** One relational lookup retains captured placements without reevaluating requester, Team or Source permission. */
 async function readAcceptedDeploymentChildInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
-    routing: Exclude<DeploymentChildRoutingV1, { kind: 'prepare' | 'review' | 'domain' | 'domainTemporary' | 'domainDiscover' | 'domainReview' | 'domainDns' | 'dataRole' | 'snapshot' }>,
+    routing: Exclude<DeploymentChildRoutingV1, { kind: 'prepare' | 'review' | 'domain' | 'domainTemporary' | 'domainDiscover' | 'domainReview' | 'domainDns' | 'dataRole' | 'serviceCopies' | 'snapshot' }>,
     recoveryContentArtifactId?: string,
 ): ReturnType<typeof readAcceptedDeploymentReceiptInTx> {
     const member: Prisma.DeploymentTargetLinkWhereInput = { machines: { some: {
