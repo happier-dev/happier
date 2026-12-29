@@ -802,6 +802,8 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             limit: query.limit,
             linkedActiveIds,
             includeAttention: embedTokenId === undefined ? query.includeAttention : false,
+            // A pinned row would come again at its own place, and an Embed gets no more than the limit.
+            includePinned: embedTokenId === undefined,
             where: {},
             readSource,
             attentionWhere,

@@ -460,7 +460,9 @@ Not covered:
   limited tokens.
 - A token that makes another one, or an Embed, vouches that a Session it names runs on
   this computer. The caller must still hold that Session's key.
-- Deploys and a list of an Embed's Sessions keep their earlier refusal.
+- Deploys keep their earlier refusal. An Embed's parent key can list the Sessions its
+  folder or tags select, as far as it can read them and holds their Session key; see
+  [Embeds](embed.md).
 - Tokens created before this version have no second part. They keep their earlier
   behaviour, and the refusal says to create a new token.
 

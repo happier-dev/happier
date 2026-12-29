@@ -79,9 +79,11 @@ applies the organization filters and paging to Sessions the parent key can still
 read and for which it has received a Session key. The SDK opens the titles in
 that page. A visitor credential can open only its own Session and cannot list.
 
-An encrypted listing page costs one list request and one exact Session read per
-returned ID, up to 50 at the default page size and up to 200 at the maximum.
-The first page can also need a credential bootstrap. The exact reads share
+An encrypted listing page costs two requests, the parent's own rules and the list,
+and one exact Session read per returned ID, up to 50 at the default page size and up
+to 200 at the maximum. The first page can also need a credential bootstrap. A pinned
+Session comes once, at its own place, so a page never exceeds its limit. An empty
+page can still have a next one. The exact reads share
 Home's default limit of 600 per minute per network address. If an exact read is
 rate-limited or the SDK can't open its key or title metadata, that row carries
 only its ID. The page keeps its continuation. A missing Session, refused read,

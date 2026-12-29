@@ -12,6 +12,7 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
+import { SessionEmbedFilteredListResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -204,6 +205,24 @@ it('admits an Embed parent, a signed-in person and a signed list Action, and ref
             const embedPage = await post(bearer(embed.token), { ...query, folderIds: ['leads'] });
             expect.soft(embedPage.statusCode, embedPage.body).toBe(200);
             expect.soft(embedPage.json()).toMatchObject({ sessionIds: [] });
+            const inFolder = await Promise.all([1_000, 2_000, 3_000].map(at => db.session.create({ data: {
+                accountId: account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+                createdAt: new Date(at), meaningfulActivityAt: new Date(at),
+                dataKeyEnvelopes: { create: { recipientAccountId: account.id, encryptedDataKey: new Uint8Array([1]) } },
+                embedDataKeyEnvelopes: { create: { embedTokenId: embed.tokenId, encryptedDataKey: new Uint8Array([1]) } },
+                sessionFolderAssignments: { create: { accountId: account.id, folderId: 'leads' } },
+            } })));
+            await db.sessionPin.create({ data: { accountId: account.id, sessionId: inFolder[0]!.id, sortKey: '0001' } });
+            const pages: string[][] = [];
+            for (let cursor: string | undefined; pages.length < 5;) {
+                const response = await post({ ...bearer(embed.token), 'x-happier-account-stored-content-protocol': '4' },
+                    { ...query, folderIds: ['leads'], limit: 1, ...(cursor ? { cursor } : {}) });
+                const page = SessionEmbedFilteredListResponseV1Schema.parse(response.json());
+                pages.push(page.sessionIds);
+                if (!page.hasNext || !page.nextCursor) break;
+                cursor = page.nextCursor;
+            }
+            expect.soft(pages, 'a pinned Session keeps its own place').toEqual([[inFolder[2]!.id], [inFolder[1]!.id], [inFolder[0]!.id]]);
             for (const [caller, headers] of [['person', bearer(signIn)], ['signed Action', signedAction]] as const) {
                 const response = await post(headers);
                 expect.soft(response.statusCode, caller).toBe(200);
