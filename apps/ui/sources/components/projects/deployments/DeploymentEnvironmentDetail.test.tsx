@@ -3770,7 +3770,7 @@ describe('Project deployments page', () => {
 
   it.each([
     { enabled: false, ask: true }, { enabled: true, ask: true }, { enabled: true, ask: false },
-  ])('asks once for both Domains, then names the refused one beside the changed one (turn on: $enabled, "Ask first" saved: $ask)', async ({ enabled, ask }) => {
+  ])('asks once before both Domains go down, never when they come back, and names the refused one beside the changed one (turn on: $enabled, "Ask first" saved: $ask)', async ({ enabled, ask }) => {
     const { t } = await import('@/text');
     const { Modal } = await import('@/modal');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -3802,7 +3802,7 @@ describe('Project deployments page', () => {
         rows[0]!.maintenancePage = enabled;
         return { ok: true, environmentId: environment.id, revision: environment.revision + 1, domain: domain(domainId) };
       } });
-    vi.mocked(Modal.confirm).mockReset().mockImplementation(async () => { expect(writes).toEqual([]); return true; });
+    vi.mocked(Modal.confirm).mockReset().mockImplementation(async () => { expect(writes).toEqual([]); return enabled; });
     const { controller } = controllerFor({ detail, listDomains: async () => ({ ok: true as const, value: { nextCursor: null,
       items: rows.map(row => ({ domain: domain(row.id), title: row.hostname, content: { hostname: row.hostname,
         target: { service: 'app', containerPort: 3000 }, maintenancePage: row.maintenancePage } })) } }) });
@@ -3817,8 +3817,8 @@ describe('Project deployments page', () => {
         .toBe(t(enabled ? 'projects.deployments.maintenance.turnOnMenu' : 'projects.deployments.maintenance.turnOffMenu')));
       await act(async () => { menu()!.props.onSelect('maintenance'); });
       await waitForHomeGovernance(() => expect(writes, outcomes()).toEqual(['shop', 'blog']));
-      expect(vi.mocked(Modal.confirm).mock.calls).toEqual([[expect.any(String), expect.stringMatching(/shop\.example\.test, blog\.example\.test/),
-        { confirmText: t(enabled ? 'projects.deployments.maintenance.turnOn' : 'projects.deployments.maintenance.turnOff') }]]);
+      expect(vi.mocked(Modal.confirm).mock.calls).toEqual(enabled ? [[expect.any(String), expect.stringMatching(/shop\.example\.test, blog\.example\.test/),
+        { confirmText: t('projects.deployments.maintenance.turnOn') }]] : []);
       await waitForHomeGovernance(() => expect(banner('outcome.refused.other'), outcomes()).toMatch(/^blog\.example\.test: ./));
       // The page reads the Domains again: the one that changed shows its new state.
       const stillOn = t('projects.deployments.maintenance.onBody', { domains: enabled ? 'shop.example.test' : 'blog.example.test' });

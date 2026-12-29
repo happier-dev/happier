@@ -968,15 +968,15 @@ export const DeploymentEnvironmentDetail = React.memo(
         compact={props.phone} emphasis={ready ? 'secondary' : 'primary'} placement={ready ? 'section' : 'facts'} />
     ) : null;
     const { review, environmentId } = props;
-    // Turn the page on or off for the whole Environment. The Action lists the Domains it will write, and that list is the
-    // one question in either direction. Refused Domains are named with their reason; the page shows what the others are now.
+    // Turn the page on or off for the whole Environment. Visitors lose the site when it goes on, so the Domains it
+    // will cover are asked about once; bringing the site back asks nothing. Refused Domains are named with their reason; the page shows what the others are now.
     const setMaintenance = previewActions && detail.environment.capabilities.manage && ownDomains.length > 0
       ? (enabled: boolean) => void maintenanceChange.press(async () => {
           const { outcomes } = await previewActions.setMaintenance({ environmentId, enabled }, undefined, ({ preview }) => {
+            if (!enabled) return true;
             const listed = (readMaintenanceApprovalDomains(preview) ?? []).join(', ');
-            return enabled ? Modal.confirm(t('projects.deployments.maintenance.confirmTitle'),
-              t('projects.deployments.maintenance.confirmBody', { domains: listed }), { confirmText: t('projects.deployments.maintenance.turnOn') })
-              : Modal.confirm(t('projects.deployments.maintenance.turnOffMenu'), listed, { confirmText: t('projects.deployments.maintenance.turnOff') });
+            return Modal.confirm(t('projects.deployments.maintenance.confirmTitle'),
+              t('projects.deployments.maintenance.confirmBody', { domains: listed }), { confirmText: t('projects.deployments.maintenance.turnOn') });
           });
           const refused = outcomes.flatMap((entry) => 'errorCode' in entry ? [entry] : []);
           if (!refused[0]) return { ok: true };
