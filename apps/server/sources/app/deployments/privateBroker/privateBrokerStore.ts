@@ -485,15 +485,23 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 RETURNING arm->'startsAt' AS "startsAt"`, [...address, request]));
             return applied?.rows[0] ?? null;
         },
-        async readStandingSchedule({ homeId, accountId, triggerId }: StandingAddress) {
+        async readStandingSchedule({ homeId, accountId, triggerId }: StandingAddress,
+            { includeActiveCredential = false }: { includeActiveCredential?: boolean } = {}) {
             const { rows } = await pool.query<{
-                automation_id: string; revision: string; arm: PrivateBrokerDataViewArmV1 | z.output<typeof PrivateGscArmConsentSchema> | null; digest: string; binding: BindingRow | null;
+                automation_id: string; revision: string; arm: PrivateBrokerDataViewArmV1 | z.output<typeof PrivateGscArmConsentSchema> | null; digest: string; binding: BindingRow | null; active_envelope?: PrivateBrokerCredentialEnvelopeV1 | null;
             }>(
                 `SELECT a.automation_id, a.revision, a.arm, a.digest,
                     CASE WHEN b.resource_id IS NOT NULL THEN json_build_object(
                         'scope', b.scope, 'target', b.target, 'signing_public_key', b.signing_public_key,
                         'proof_lifetime_ms', b.proof_lifetime_ms::text
-                    ) END AS binding
+                    ) END AS binding${includeActiveCredential ? `, CASE
+                        WHEN NOT b.withdrawn AND b.revision::text = a.arm->>'resourceRevision'
+                            AND b.scope->>'brokerId' = a.arm->>'brokerId'
+                            AND b.scope->>'homeId' = a.home_id
+                            AND b.scope->>'accountId' = a.account_id
+                            AND b.scope->>'tenantId' = a.arm->>'tenantId'
+                            AND b.scope->>'projectId' = a.arm->>'projectId'
+                        THEN b.envelope END AS active_envelope` : ''}
                 FROM broker_data_view_arm a
                 LEFT JOIN broker_credential_binding b ON b.resource_id = a.arm->>'resourceId'
                 WHERE a.home_id = $1 AND a.account_id = $2 AND a.trigger_id = $3`,
