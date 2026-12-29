@@ -1,0 +1,60 @@
+import type { usePluginTranslation } from '@happier-dev/plugin-ui';
+import type { QaStatus, QaTest } from './qaTests.js';
+
+export type QaTranslate = ReturnType<typeof usePluginTranslation>;
+
+export function statusWord(t: QaTranslate, status: QaStatus): string {
+    switch (status) {
+        case 'waiting': return t('plugins.qa.status.waiting', 'Waiting for you');
+        case 'failed': return t('plugins.qa.status.failed', 'Didn’t pass');
+        case 'running': return t('plugins.qa.status.running', 'Running');
+        case 'stopped': return t('plugins.qa.status.stopped', 'Stopped early');
+        case 'not_set_up': return t('plugins.qa.status.notSetUp', 'Not set up');
+        case 'flaky': return t('plugins.qa.status.flaky', 'Flaky');
+        case 'skipped': return t('plugins.qa.status.skipped', 'Skipped');
+        case 'passed': return t('plugins.qa.status.passed', 'Passed');
+        case 'not_run': return t('plugins.qa.status.notRun', 'Not run yet');
+    }
+}
+
+/** A saved test whose name can't be read here still has a row to open. */
+export function nameOf(t: QaTranslate, test: QaTest): string {
+    return test.title || t('plugins.qa.untitled', 'Untitled test');
+}
+
+export function savedLabel(t: QaTranslate): string {
+    return t('plugins.qa.group.saved', 'Your Workflows');
+}
+
+export function whereLabel(t: QaTranslate, test: QaTest): string {
+    return test.project?.label ?? savedLabel(t);
+}
+
+/** A file that may not run yet says so; everything else about a file is quiet. */
+export function consentWords(t: QaTranslate, test: QaTest): string | null {
+    if (test.consent === 'review_required') return t('plugins.qa.consent.review', 'Review it before it runs here');
+    if (test.consent === 'changed_since_approved') return t('plugins.qa.consent.changed', 'Changed since you allowed it');
+    return null;
+}
+
+export function testCount(t: QaTranslate, tests: readonly QaTest[]): string[] {
+    const suites = tests.filter(test => test.purpose === 'suite').length;
+    const single = tests.length - suites;
+    return [
+        ...(single === 0 ? [] : [single === 1 ? t('plugins.qa.count.test', '1 test') : t('plugins.qa.count.tests', '{count} tests', { count: single })]),
+        ...(suites === 0 ? [] : [suites === 1 ? t('plugins.qa.count.suite', '1 suite') : t('plugins.qa.count.suites', '{count} suites', { count: suites })]),
+    ];
+}
+
+/** "now", "12m", "3h", "2d", then the date. */
+export function ageWords(t: QaTranslate, at: string, now: number, locale: string): string {
+    const time = Date.parse(at);
+    const minutes = Math.max(0, Math.floor((now - time) / 60_000));
+    if (minutes < 1) return t('plugins.qa.age.now', 'now');
+    if (minutes < 60) return t('plugins.qa.age.minutes', '{count}m', { count: minutes });
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return t('plugins.qa.age.hours', '{count}h', { count: hours });
+    const days = Math.floor(hours / 24);
+    if (days < 30) return t('plugins.qa.age.days', '{count}d', { count: days });
+    return new Date(time).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
+}

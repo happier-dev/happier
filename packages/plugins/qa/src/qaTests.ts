@@ -1,0 +1,160 @@
+import {
+    collectionConditionValueCountsFromFacts, compileEntityListFilterV1, createEntityFilterConditionCodecV1, defineEntityFilterFieldV1,
+    matchEntityFilterKnownV1, matchEntityFilterSetV1, type EntityFilterRegistryV1, type SetSelectionV1,
+} from '@happier-dev/plugin-ui';
+import type { QaOutcome, QaOverview, QaPurpose, QaSavedDefinition } from './overview.js';
+
+type LastRun = NonNullable<QaSavedDefinition['lastRun']>;
+
+/** What stands behind a test now, the ones that ask for the person first. */
+export const QA_STATUSES = ['waiting', 'failed', 'not_set_up', 'running', 'stopped', 'flaky', 'passed', 'skipped', 'not_run'] as const;
+export type QaStatus = (typeof QA_STATUSES)[number];
+
+export type QaOpen =
+    | Readonly<{ kind: 'saved'; definitionId: string }>
+    | Readonly<{ kind: 'repository'; workflow: string; sourceId: string }>;
+
+export type QaTest = Readonly<{
+    key: string;
+    purpose: QaPurpose;
+    title: string;
+    /** Null: saved in the person's Workflows, which belong to no Project. */
+    project: Readonly<{ key: string; label: string }> | null;
+    /** The file it is kept in. */
+    path?: string;
+    /** Missing when the Account holds no row for the checkout, so no page can find its folder. */
+    open?: QaOpen;
+    /** Absent while nothing is known about its Runs. */
+    status?: QaStatus;
+    lastRun?: Readonly<{ runId: string; at: string }>;
+    /** Titles of the suites whose last Run had this test. */
+    runBy: readonly string[];
+    needsYou?: Readonly<{ runId: string; count: number }>;
+    /** A file the person has not allowed to run as it stands now. */
+    consent?: 'changed_since_approved' | 'review_required';
+}>;
+
+/** The group key of tests saved in the person's Workflows. A Project key is never empty. */
+export const QA_SAVED_GROUP = '';
+
+function statusOf(run: LastRun, outcome: QaOutcome | undefined): QaStatus {
+    if (run.invocationAttentionRequired || run.state === 'waiting_for_review') return 'waiting';
+    if (outcome !== undefined) return outcome;
+    switch (run.state) {
+        case 'succeeded': return 'passed';
+        case 'failed': return 'failed';
+        case 'queued': case 'claimed': case 'running': case 'pause_requested': case 'paused': return 'running';
+        default: return 'stopped';
+    }
+}
+
+/** The newest thing known about a saved test: its own last Run, or the last Run of a suite that has it. */
+function newestResult({ lastRun, outcome, inSuites }: QaSavedDefinition): Pick<QaTest, 'status' | 'lastRun'> {
+    const own = lastRun ? { status: statusOf(lastRun, outcome), lastRun: { runId: lastRun.runId, at: lastRun.finishedAt ?? lastRun.startedAt } } : undefined;
+    // A suite that ended before it reached the test says nothing about it.
+    const newest = inSuites.filter(result => result.outcome !== 'not_run')
+        .reduce<Required<Pick<QaTest, 'status' | 'lastRun'>> | undefined>((latest, { runId, outcome: status, at }) =>
+            latest && Date.parse(latest.lastRun.at) >= Date.parse(at) ? latest : { status, lastRun: { runId, at } }, own);
+    return newest ?? (lastRun === undefined ? {} : { status: 'not_run' });
+}
+
+function fileTitle(path: string): string {
+    return path.slice(path.lastIndexOf('/') + 1).replace(/\.ya?ml$/u, '');
+}
+
+function compareQaTests(left: QaTest, right: QaTest): number {
+    const rank = (test: QaTest) => test.needsYou ? -1 : test.status ? QA_STATUSES.indexOf(test.status) : QA_STATUSES.length;
+    return rank(left) - rank(right) || left.title.localeCompare(right.title) || left.key.localeCompare(right.key);
+}
+
+/** Every test and suite that has been read, those that need the person first. */
+export function listQaTests(overview: QaOverview): readonly QaTest[] {
+    const library = overview.library?.value;
+    const needsYou = new Map(library?.needsYou.map(entry => [entry.definitionId, entry]));
+    const titles = new Map(library?.definitions.map(({ definitionId, metadata }) => [definitionId, metadata?.title]));
+    const saved = (library?.definitions ?? []).map((definition): QaTest => {
+        const { definitionId } = definition;
+        const needs = needsYou.get(definitionId);
+        return {
+            key: `saved:${definitionId}`, purpose: definition.purpose, project: null,
+            title: definition.metadata?.title ?? '',
+            open: { kind: 'saved', definitionId },
+            runBy: definition.inSuites.map(({ suiteId }) => titles.get(suiteId) ?? '').filter(Boolean),
+            ...newestResult(definition),
+            ...(needs ? { needsYou: { runId: needs.runId, count: needs.count } } : {}),
+        };
+    });
+    const repository = (overview.projects?.value ?? []).flatMap(project =>
+        (overview.tests.get(project.key)?.value?.definitions ?? []).map((definition): QaTest => ({
+            key: `project:${project.key}:${definition.workflow}`, purpose: definition.purpose,
+            title: fileTitle(definition.path), path: definition.path,
+            project: { key: project.key, label: project.label }, runBy: [],
+            ...(project.sourceId ? { open: { kind: 'repository', workflow: definition.workflow, sourceId: project.sourceId } } : {}),
+            ...(definition.consent === 'trusted' ? {} : { consent: definition.consent }),
+        })));
+    return [...saved, ...repository].sort(compareQaTests);
+}
+
+/** The page of the Workflow behind a test, on the Home this page is open for. */
+export function qaTestHref(open: QaOpen, serverId: string | undefined): string {
+    const home = serverId === undefined ? '' : `serverId=${encodeURIComponent(serverId)}`;
+    if (open.kind === 'saved') return `/workflows/${encodeURIComponent(open.definitionId)}${home && `?${home}`}`;
+    return `/workflows/new?${home && `${home}&`}projectSourceId=${encodeURIComponent(open.sourceId)}&workflow=${encodeURIComponent(open.workflow)}`;
+}
+
+export function qaRunHref(runId: string, serverId: string | undefined): string {
+    return `/workflows/runs/${encodeURIComponent(runId)}${serverId === undefined ? '' : `?serverId=${encodeURIComponent(serverId)}`}`;
+}
+
+type Selection = SetSelectionV1<string>;
+export type QaFilter = Readonly<{ project?: Selection; status?: Selection; purpose?: Selection }>;
+type QaFilterFieldId = keyof QaFilter;
+
+const strings = (value: unknown): readonly string[] =>
+    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+
+function setField(id: QaFilterFieldId, valueOf: (test: QaTest) => string | undefined, options: readonly string[] = []) {
+    return defineEntityFilterFieldV1<QaFilter, QaTest, Selection>({
+        id, kind: 'set', evaluators: ['list'],
+        readSelection: filter => filter[id],
+        replaceSelection: (filter, selection) => {
+            const { [id]: _replaced, ...rest } = filter;
+            return selection === undefined ? rest : { ...rest, [id]: selection };
+        },
+        match: (selection, test) => {
+            const value = valueOf(test);
+            return matchEntityFilterSetV1(selection, wanted => value === undefined ? 'unavailable' : matchEntityFilterKnownV1(value === wanted));
+        },
+        conditions: createEntityFilterConditionCodecV1<Selection>({
+            encoding: 'set', valueOptions: () => options,
+            parseValue: value => {
+                const { include, exclude } = value as Readonly<{ include?: unknown; exclude?: unknown }>;
+                return { include: strings(include), exclude: strings(exclude) };
+            },
+        }),
+    });
+}
+
+export const QA_FILTER_REGISTRY: EntityFilterRegistryV1<QaFilter, QaTest> = Object.freeze([
+    setField('project', test => test.project?.key ?? QA_SAVED_GROUP),
+    setField('status', test => test.status, QA_STATUSES),
+    setField('purpose', test => test.purpose, ['test', 'suite']),
+]);
+
+export function countQaFilterValues(
+    tests: readonly QaTest[], request: Parameters<typeof collectionConditionValueCountsFromFacts>[2],
+) {
+    return collectionConditionValueCountsFromFacts(QA_FILTER_REGISTRY, {}, request, () => tests);
+}
+
+/** One predicate for the search and the filter in force. A test whose Runs are unknown matches no status. */
+export function compileQaTestMatch(query: string, filter: QaFilter): (test: QaTest) => boolean {
+    const matches = compileEntityListFilterV1(QA_FILTER_REGISTRY, filter);
+    const words = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+    return test => {
+        if (matches(test) !== 'match') return false;
+        if (words.length === 0) return true;
+        const text = [test.title, test.path, test.project?.label].filter(Boolean).join('\n').toLocaleLowerCase();
+        return words.every(word => text.includes(word));
+    };
+}

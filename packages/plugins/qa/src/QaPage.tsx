@@ -1,24 +1,56 @@
-import { useEffect, useState } from 'react';
-import { defineUiSurface, Text, usePluginHostApi, usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { defineUiSurface, usePluginHostApi, usePluginSurfaceActivity, useSurfaceContext } from '@happier-dev/plugin-ui';
 
-import { readQaOverview, type QaHomeOverview } from './overview.js';
+import { EMPTY_QA_OVERVIEW, readQaOverview, type QaOverview } from './overview.js';
+import { QaOverviewPage } from './QaOverviewPage.js';
+import { qaRunHref, qaTestHref } from './qaTests.js';
+
+/** The agent's instruction. The person's own sentence follows it and stays theirs to change before they send it. */
+const TRY_PROMPT = 'Try this in the running app once and tell me what you saw. When it works, save the steps as a Workflow with the purpose test in this repository, so it can run again without you.\n\nThis should always work: ';
 
 function QaPage() {
     const hostApi = usePluginHostApi();
     const { active } = usePluginSurfaceActivity();
-    const [overview, setOverview] = useState<QaHomeOverview>();
+    const serverId = useSurfaceContext().accountScope?.serverId;
+    const [overview, setOverview] = useState<QaOverview>(EMPTY_QA_OVERVIEW);
+    const shown = useRef(overview);
+    const [reading, setReading] = useState(0);
+    const [openFailed, setOpenFailed] = useState(false);
 
+    // Coming back to the page reads again and keeps what it shows until the new answers are here.
     useEffect(() => {
-        if (!active) return;
         const controller = new AbortController();
-        const { signal } = controller;
-        void readQaOverview([{ key: 'current', hostApi, checkouts: [] }], { active, signal }).then(([home]) => {
-            if (!signal.aborted) setOverview(home);
-        });
+        void readQaOverview({ hostApi, serverId, active, signal: controller.signal, previous: shown.current, onChange: next => {
+            shown.current = next;
+            setOverview(next);
+        } });
         return () => controller.abort();
-    }, [active, hostApi]);
+    }, [active, hostApi, reading, serverId]);
 
-    return <Text value={overview && 'error' in overview.account ? 'QA overview unavailable' : 'QA overview'} />;
+    const open = useCallback(async (href: string) => {
+        setOpenFailed(false);
+        try {
+            await hostApi.executeAction('workspace.tabs.open', { href });
+        } catch {
+            setOpenFailed(true);
+        }
+    }, [hostApi]);
+
+    return <QaOverviewPage
+        overview={overview}
+        openFailed={openFailed}
+        onOpenTest={target => void open(qaTestHref(target, serverId))}
+        onOpenRun={runId => void open(qaRunHref(runId, serverId))}
+        onRetry={() => setReading(count => count + 1)}
+        onTry={async sentence => {
+            setOpenFailed(false);
+            try {
+                await hostApi.openNewSession({ prompt: `${TRY_PROMPT}${sentence}` });
+            } catch {
+                setOpenFailed(true);
+            }
+        }}
+    />;
 }
 
 export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(QaPage);
