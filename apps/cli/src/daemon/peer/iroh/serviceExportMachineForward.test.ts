@@ -207,6 +207,17 @@ describe('Machine service export forward', () => {
         expect(await recoveredResponse).toEqual(Buffer.from('actual recovered client').reverse());
         recoveredClient.destroy();
         expect(recoveries).toBe(1);
+        const resettingDestinationAccepted = new Promise<Socket>(resolve => destination.once('connection', resolve));
+        const resettingClient = connect({ host: unavailableDestination.host, port: unavailableDestination.port });
+        sockets.add(resettingClient);
+        const resettingClientClosed = once(resettingClient, 'close');
+        const resettingDestination = await resettingDestinationAccepted;
+        const resettingDestinationReceived = once(resettingDestination, 'data');
+        resettingClient.write(Buffer.from([41]));
+        expect(await resettingDestinationReceived).toEqual([Buffer.from([41])]);
+        resettingDestination.resetAndDestroy();
+        await resettingClientClosed;
+        expect(failures).toEqual(['tcp_connect_failed']);
         await unavailableDestination.close();
         await target.stop();
         target = await startTarget();
