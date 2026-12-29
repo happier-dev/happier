@@ -13,6 +13,9 @@ import { Modal } from '@/modal';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { refreshStoredCredentialsForServer } from '@/auth/storage/refreshStoredCredentials';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests, createRenewableSignIn } from '@/dev/testkit/fixtures/accountToken';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { t } from '@/text';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -141,15 +144,25 @@ describe('reviewing a newer Bot template draft', () => {
 });
 
 describe('reviewed template release from the editor', () => {
-    it('submits the selected Account once without requiring a signed-in link or another review', async () => {
+    it('shares with the selected Account after the author renews their sign-in', async () => {
         const draftId = 'ed10c191-207e-4076-99e9-8db2f392ae50';
         const releaseId = 'f77c79f3-beb6-4e4b-8e89-5f3957a48589';
         const account = { id: 'recipient', firstName: 'Ana', lastName: null, username: 'ana', avatar: null,
             bio: null, status: 'none', publicKey: null };
         const second = { ...account, id: 'later-recipient', firstName: 'Bo', username: 'bo' };
-        home = await createPlainArtifactHomeFixture('https://reviewed-template-share.test', { currentAccount: true,
+        const serverUrl = 'https://reviewed-template-share.test';
+        const signInId = 'template-share-sign-in';
+        const credentials = createRenewableSignIn('artifact-account', signInId);
+        const renewed = {
+            ...credentials,
+            token: createAccountTokenForTests('artifact-account', {
+                currentAccount: true, signInId, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 1,
+            }),
+        };
+        home = await createPlainArtifactHomeFixture(serverUrl, { credentials,
             serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
             handleRequest: async path => {
+                if (path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1) return Response.json(renewed);
                 if (path.startsWith('/v1/user/search?')) return Response.json({ users: [account, second], nextCursor: null });
                 const recipient = [account, second].find(candidate => path === `/v1/user/${candidate.id}`);
                 return recipient ? Response.json({ user: { ...recipient,
@@ -179,14 +192,25 @@ describe('reviewed template release from the editor', () => {
         const chrome = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].chrome;
         expect(chrome?.kind === 'card' ? chrome.subtitle : undefined).toContain(t('botTemplates.templateSection'));
         expect(screen.getTextContent()).toContain(t('botTemplates.templateSectionDescription', { name: 'Garden' }));
-        const search = screen.find(node => node.props.testID === 'document-share-search' && typeof node.props.onFocus === 'function');
+        const search = await vi.waitFor(() => screen.find(node => node.props.testID === 'document-share-search'
+            && typeof node.props.onFocus === 'function'));
         await act(async () => { search.props.onFocus(); });
         await vi.waitFor(() => expect(screen.findByTestId('document-share-candidate-account:recipient')).not.toBeNull());
         await screen.pressByTestIdAsync('document-share-candidate-account:recipient');
         expect(sheet.find(button => button.type === buttonType && button.props.testID === 'document-share-submit').props.disabled).toBe(false);
+        const serverId = home.home.id;
+        await act(async () => {
+            const result = await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials, force: true });
+            expect(result?.token === renewed.token).toBe(true);
+        });
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('bot-template-release')).not.toBeNull();
+            expect(sheet.find(button => button.type === buttonType && button.props.testID === 'document-share-submit').props.disabled).toBe(false);
+        });
         expect(home.boundary.readPlainBody(releaseId)).toBeNull();
         await screen.pressByTestIdAsync('document-share-submit');
         await vi.waitFor(() => expect(home!.boundary.readPlainBody(releaseId), JSON.stringify({
+            banner: screen.findByTestId('document-share-error')?.props.title,
             text: screen.getTextContent().slice(-700), requests: home!.requests.map(row => ({ method: row.method, path: row.path })),
         })).not.toBeNull());
         expect(home.boundary.readGrants(releaseId)).toMatchObject([{ principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view' }]);
@@ -207,7 +231,8 @@ describe('reviewed template release from the editor', () => {
         await reopened.pressByTestIdAsync('bot-template-release');
         expect(reopened.getTextContent()).toContain(
             `${t('botTemplates.sharedSavedAsYouEdit', { version: '1.0.0' })} ${t('botTemplates.templateSectionDescription', { name: 'Garden' })}`);
-        const reopenedSearch = reopened.find(node => node.props.testID === 'document-share-search' && typeof node.props.onFocus === 'function');
+        const reopenedSearch = await vi.waitFor(() => reopened.find(node => node.props.testID === 'document-share-search'
+            && typeof node.props.onFocus === 'function'));
         await act(async () => { reopenedSearch.props.onFocus(); });
         const candidate = 'document-share-candidate-account:later-recipient';
         await vi.waitFor(() => expect(reopened.findByTestId(candidate)).not.toBeNull());

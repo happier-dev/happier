@@ -57,20 +57,27 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
         });
         return () => { mounted = false; };
     }, [key, binding, execution.ready, artifactId, serverId, attempt]);
+    const currentRead = read?.key === key && read.accountLifetime.isCurrent() ? read : null;
+    const accountLifetime = currentRead?.accountLifetime;
+    const { execute: executeCurrent, executeCaptured } = execution;
+    // The open Share sheet keeps the draft callback across sign-in renewal. Bind it
+    // to the same Account lifetime that owns the draft buffer.
+    const execute = React.useCallback<typeof executeCurrent>((...args) => accountLifetime
+        ? executeCaptured(accountLifetime, ...args)
+        : executeCurrent(...args), [accountLifetime, executeCaptured, executeCurrent]);
     const save = React.useCallback<BotTemplateSave>(async ({ draft, revision }, invocation) => {
         const actionId = BOT_TEMPLATE_ACTION_IDS_V1[0];
         const input = { sourceSessionRef: draft.sourceSessionRef, draftArtifactId: artifactId,
             expectedRevision: revision, content: draft.content, candidates: draft.candidates };
-        const result = await (invocation ? invocation.execute(execution, actionId, input) : execution.execute(actionId, input));
+        const result = await (invocation ? invocation.execute(execution, actionId, input) : execute(actionId, input));
         if (!result.ok) return { ok: false, code: result.errorCode ?? result.error };
         const saved = BotTemplateActionOutputSchemasV1['template.draft'].safeParse(result.result);
         return saved.success ? { ok: true, revision: saved.data.revision } : { ok: false, code: 'invalid_action_output' };
-    }, [artifactId, execution]);
-    const currentRead = read?.key === key && read.accountLifetime.isCurrent() ? read : null;
+    }, [artifactId, execute, execution]);
     return { buffer: currentRead?.buffer ?? null,
         // No read starts for a Home this App can't open.
         failed: currentRead?.failed ?? (resolution.kind !== 'bound' && resolution.kind !== 'resolving'),
-        errorCode: currentRead?.errorCode, needsEncryption: currentRead?.needsEncryption === true, retry, save, execute: execution.execute, scope: binding?.scope ?? null };
+        errorCode: currentRead?.errorCode, needsEncryption: currentRead?.needsEncryption === true, retry, save, execute, scope: binding?.scope ?? null };
 }
 
 /** Compare the portable draft with the original Role in the editor's addressed Account. */
