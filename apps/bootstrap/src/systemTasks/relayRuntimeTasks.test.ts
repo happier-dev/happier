@@ -68,15 +68,17 @@ afterEach(() => {
 
 describe('Personal Home operation composition', () => {
     it('builds Personal Home task operations from the shared local composition owner with the bootstrap engine', async () => {
-        const engine = {
-            readStatus: vi.fn<RelayHostEngine['readStatus']>(async () => ({
-                installed: true,
-                version: 'happier-server-v9',
-                service: { active: true, enabled: true },
-                baseUrl: 'http://127.0.0.1:43123',
-                healthy: true,
-                purpose: { kind: 'personal-home' as const, canonicalServerUrl: 'http://127.0.0.1:43123' },
-            })),
+        const readStatus = vi.fn<RelayHostEngine['readStatus']>(async () => ({
+            installed: true,
+            version: 'happier-server-v9',
+            service: { active: true, enabled: true },
+            baseUrl: 'http://127.0.0.1:43123',
+            healthy: true,
+            purpose: { kind: 'personal-home' as const, canonicalServerUrl: 'http://127.0.0.1:43123' },
+        }));
+        const engine: RelayHostEngine = {
+            readStatus,
+            readLocalStatuses: vi.fn<RelayHostEngine['readLocalStatuses']>(async requests => Promise.all(requests.map(request => readStatus(request)))),
             installOrUpdate: vi.fn(async () => ({ relayUrl: 'http://127.0.0.1:43123', mode: 'user' as const })),
             control: vi.fn(async () => undefined),
         };
