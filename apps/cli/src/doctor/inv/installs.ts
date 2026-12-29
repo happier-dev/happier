@@ -5,6 +5,7 @@ import { configuration } from '@/configuration';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 
 import {
+  doesCliLauncherUseInstallation,
   listInstalledVersionIdsNewestFirst,
   resolveFirstPartyVersionInstallPath,
   resolveInstalledFirstPartyComponentPaths,
@@ -138,12 +139,11 @@ function resolveActiveInstallationId(
     }
   }
 
-  const currentRing = activeInvocation.ring;
-  if (!currentRing) {
-    return null;
-  }
-
-  return installations.find((installation) => installation.ring === currentRing)?.id ?? null;
+  if (process.platform !== 'win32') return null;
+  return installations.find((installation) => doesCliLauncherUseInstallation({
+    launcher: [...invokedPaths],
+    installationRoots: [dirname(installation.path)],
+  }))?.id ?? null;
 }
 
 async function readActiveInvocation(installations: readonly HappierInstallation[]): Promise<HappierActiveInvocation | null> {
@@ -174,8 +174,10 @@ export async function readDoctorInstallations(): Promise<HappierInstallations> {
   const installations = [...managedInstallations];
 
   if (activeInvocation && !activeInvocation.installationId) {
+    const id = `active:${activeInvocation.path}`;
+    activeInvocation.installationId = id;
     installations.unshift({
-      id: `active:${activeInvocation.path}`,
+      id,
       source: 'pathBinary',
       components: ['happier-cli'],
       ring: activeInvocation.ring,
