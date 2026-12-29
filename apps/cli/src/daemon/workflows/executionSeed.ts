@@ -349,6 +349,10 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     isSeeded: (recordId: string) => seededRows.has(recordId),
     isMock: (recordId: string) => mockRows.has(recordId),
     readSeeded: (path: Address) => rowsByPath.get(keyOf(path)),
+    readMock: (path: Address) => {
+      const key = keyOf(path);
+      return mocks.has(key) ? rowsByPath.get(key) : undefined;
+    },
     readEnclosing: (path: Address) => structure.get(keyOf(path))?.progress.container,
     readSelected: () => readDestination(seed.fromOccurrencePath),
   };

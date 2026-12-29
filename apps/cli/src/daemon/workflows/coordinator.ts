@@ -782,9 +782,11 @@ function createResolutionRuntime(
   store: WorkflowCoordinatorStore,
   sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>,
 ): WorkflowValueResolutionRuntime & { producerBinding: WorkflowProducerBinding } {
-  store = frame.resultContext.seed?.results ?? store;
+  const seed = frame.resultContext.seed;
+  store = seed?.results ?? store;
   const runId = frame.scopeRunId;
   const binding = createWorkflowProducerBinding({ runId, frame, store,
+    ...(seed?.kind === 'test_step' ? { readItemMock: seed.readMock } : {}),
     resolveIndex: reference => resolveWorkflowValueReference(reference, runtime) });
   const readResultProducer = async (producer: WorkflowAuthoredProducerRef) => {
     const record = await binding.resolve(producer);

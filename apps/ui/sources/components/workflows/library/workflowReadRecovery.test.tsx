@@ -443,7 +443,9 @@ describe('Workflow sibling read recovery', () => {
         await afterFailure.unmount();
     });
 
-    it.each([false, true])('opens, pins and tests the same selected loop item from the inspected Run (debug: %s)', async (debug) => {
+    it.each(['inspect', 'debug', 'new consumer', 'open loop'] as const)('uses the selected loop item from the inspected Run (%s)', async (scenario) => {
+        const debug = scenario === 'debug';
+        const newConsumer = scenario === 'new consumer' || scenario === 'open loop';
         const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
         const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
         const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
@@ -455,13 +457,20 @@ describe('Workflow sibling read recovery', () => {
             body: [{ kind: 'step', id: 'analyze', document: { text: 'Analyze', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
         }] });
         const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({
-            draftId: sourceArtifactId, name: 'Files', definition,
+            draftId: sourceArtifactId, name: 'Files',
+            definition: newConsumer ? { ...definition, blocks: [...definition.blocks, {
+                kind: 'step', id: 'notify', document: { text: 'Notify', references: [], attachments: [] }, result: { kind: 'text' },
+                input: [{ kind: 'result', producer: { blockId: 'analyze', scope: {
+                    kind: 'item', loopBlockId: 'files', index: { kind: 'literal', value: 1 },
+                } }, path: [] }],
+            }] } : definition,
         }));
         const root = createWorkflowInvocationIndexFixture({ id: 'root', runId, sequence: '0' });
-        const loop = createWorkflowInvocationIndexFixture({ id: 'loop', runId, parentRecordId: root.id, sequence: '1' });
+        const loop = createWorkflowInvocationIndexFixture({ id: 'loop', runId, parentRecordId: root.id, sequence: '1',
+            lifecycle: scenario === 'open loop' ? 'running' : 'completed' });
         const occurrences = [0, 1].map(item => {
             const frame = createWorkflowInvocationIndexFixture({ id: `item-${item}`, runId, parentRecordId: loop.id,
-                memberOrdinal: String(item), sequence: String(2 + item * 2) });
+                memberOrdinal: String(item), sequence: String(2 + item * 2), lifecycle: 'completed' });
             const index = createWorkflowInvocationIndexFixture({ id: `analyze-${item}`, runId, parentRecordId: frame.id,
                 sequence: String(3 + item * 2), lifecycle: 'completed' });
             const invocationPath = { blockId: 'analyze', scope: [{ kind: 'iteration' as const, blockId: 'files', index: item }] };
@@ -498,13 +507,17 @@ describe('Workflow sibling read recovery', () => {
         });
         const onTestStep = vi.fn();
         const onSelectDebugOccurrence = vi.fn();
+        if (newConsumer) {
+            const { publishOpenedWorkflowRunDetail } = await import('@/sync/engine/workflows/refreshWorkflowRun');
+            publishOpenedWorkflowRunDetail(runDetail, scope);
+        }
         function Overlay() {
             const lifetime = useActiveServerAccountScopeLifetime();
             const history = useWorkflowRunInvocationHistory(runId, lifetime);
             const [cut, setCut] = React.useState<WorkflowDebugOccurrence | null>(debug ? {
                 fromOccurrencePath: occurrences[1]!.invocationPath, sourceAttemptId: occurrences[1]!.index.id,
             } : null);
-            return <WorkflowStepIoOverlay draftStore={draftStore} blockId="analyze" editable compact initialTab="settings"
+            return <WorkflowStepIoOverlay draftStore={draftStore} blockId={newConsumer ? 'notify' : 'analyze'} editable compact initialTab="settings"
                 anchorRef={React.useRef(null)} onChange={() => {}} onInsertPromptValue={() => {}} onClose={() => {}} renderStepTab={null} settings={null}
                 runId={runId} runChoices={[]} onSelectRun={() => {}} runDefinition={definition} runDetail={runDetail} runHistory={history} runLifetime={lifetime}
                 debugCut={cut} onSelectDebugOccurrence={occurrence => { onSelectDebugOccurrence(occurrence); setCut(occurrence); }}
@@ -533,6 +546,26 @@ describe('Workflow sibling read recovery', () => {
             } : null,
         });
         try {
+            if (newConsumer) {
+                const button = 'editor-step-io-test-step';
+                await waitForHomeGovernance(() => {
+                    expect(screen.findHostByTestId(button)).not.toBeNull();
+                    expect(screen.findHostByTestId(button)?.props.accessibilityState?.disabled).toBeFalsy();
+                });
+                await screen.pressByTestIdAsync(button);
+                if (scenario === 'open loop') {
+                    expect(onTestStep).not.toHaveBeenCalled();
+                    expect(screen.findByTestId('editor-step-io-test-step-note')).not.toBeNull();
+                    expect(opened).toEqual([]);
+                    return;
+                }
+                const item = { occurrencePath: occurrences[1]!.invocationPath, output: 'Second item output' };
+                expect(onTestStep).toHaveBeenCalledWith({
+                    fromOccurrencePath: { blockId: 'notify', scope: [] }, mockOutputs: [item], lastResults: [item],
+                });
+                expect(opened).toEqual(['analyze-1']);
+                return;
+            }
             await screen.pressByTestIdAsync('editor-step-io-tabs:output');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Second item output'));
             // The Run and loop-item choice belongs to Output, beside what it selects (Lab 3 `2 › Step overlay`).

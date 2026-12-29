@@ -125,11 +125,11 @@ export function resolveWorkflowProducerOccurrencePath(
     scope[index] = { ...consumerIteration, index: consumerIteration.index - 1 };
   }
   if (producer.scope.kind === 'item') {
-    const { loopBlockId } = producer.scope;
+    const { loopBlockId, index: selector } = producer.scope;
+    const index = selector.kind === 'literal' ? selector.value : selectedItemIndex;
     const position = scope.findIndex((entry) => entry.kind === 'iteration' && entry.blockId === loopBlockId);
-    if (position < 0 || typeof selectedItemIndex !== 'number' || !Number.isSafeInteger(selectedItemIndex) || selectedItemIndex < 0) return null;
-    // The accepted reference names the source loop. Its counter comes from the consumer's recorded value.
-    scope[position] = { kind: 'iteration', blockId: loopBlockId, index: selectedItemIndex };
+    if (position < 0 || typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return null;
+    scope[position] = { kind: 'iteration', blockId: loopBlockId, index };
   }
   return { blockId: producer.blockId, scope };
 }
@@ -221,17 +221,25 @@ function visitTestStepReads(draft: WorkflowEditorDraft, blockId: string, visit: 
   }
 }
 
+export type WorkflowTestStepResultRead = Readonly<{
+  occurrencePath: WorkflowInvocationPathV1;
+  requireCompletedLoop?: true;
+}>;
+
 /** The earlier results a Test step of this occurrence cannot start without, in the order it reads them. */
 export function listWorkflowTestStepRequiredResults(
   draft: WorkflowEditorDraft,
   fromOccurrencePath: WorkflowInvocationPathV1,
-): readonly WorkflowInvocationPathV1[] {
-  const paths = new Map<string, WorkflowInvocationPathV1>();
+): readonly WorkflowTestStepResultRead[] {
+  const paths = new Map<string, WorkflowTestStepResultRead>();
   visitTestStepReads(draft, fromOccurrencePath.blockId, {
     result: (reference) => {
       if (reference.optional === true) return;
       const path = resolveWorkflowProducerOccurrencePath(draft, reference.producer, fromOccurrencePath);
-      if (path !== null) paths.set(JSON.stringify(path), path);
+      if (path === null) return;
+      const key = JSON.stringify(path);
+      if (reference.producer.scope.kind === 'item') paths.set(key, { occurrencePath: path, requireCompletedLoop: true });
+      else if (!paths.has(key)) paths.set(key, { occurrencePath: path });
     },
     producer: () => {},
   });
@@ -239,8 +247,8 @@ export function listWorkflowTestStepRequiredResults(
   const locate = createWorkflowAuthoredOccurrenceLocatorV1(draftAsStructuralDefinition(draft), {});
   const target = locate(fromOccurrencePath);
   if (target === undefined) return [];
-  return [...paths.values()].filter((path) => {
-    const producer = locate(path);
+  return [...paths.values()].filter(({ occurrencePath }) => {
+    const producer = locate(occurrencePath);
     return producer !== undefined && compareWorkflowAuthoredOccurrenceOrderV1(producer.order, target.order) === 'before';
   });
 }

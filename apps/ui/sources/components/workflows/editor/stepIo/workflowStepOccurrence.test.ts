@@ -260,9 +260,9 @@ describe('what a Test step starts from', () => {
         onlyWhen: { kind: 'exists', value: { kind: 'result', producer: current('gate'), path: [] } } }],
     }]);
     expect(listWorkflowTestStepRequiredResults(draft, resolveWorkflowStepOccurrencePath(draft, 'work'))).toEqual([
-      { blockId: 'check', scope: [] },
-      { blockId: 'inner', scope: [{ kind: 'iteration', blockId: 'each', index: 0 }] },
-      { blockId: 'files', scope: [] },
+      { occurrencePath: { blockId: 'check', scope: [] } },
+      { occurrencePath: { blockId: 'inner', scope: [{ kind: 'iteration', blockId: 'each', index: 0 }] } },
+      { occurrencePath: { blockId: 'files', scope: [] } },
     ]);
   });
 

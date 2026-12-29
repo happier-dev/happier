@@ -328,13 +328,18 @@ export function useWorkflowRunStepOutput(input: Readonly<{
 const EMPTY_PRODUCER_PROGRESS: ReadonlyMap<string, WorkflowProgressEnvelopeV1> = new Map();
 const EMPTY_PRODUCER_LIFECYCLES: ReadonlyMap<string, WorkflowRunInvocationFact['lifecycle']> = new Map();
 
+export type ReadWorkflowInputProducer = (
+    path: WorkflowInvocationPathV1,
+    requireCompletedLoop?: true,
+) => WorkflowProgressEnvelopeV1 | undefined;
+
 type WorkflowInputProducerRead = Readonly<{
     enabled: boolean;
     runId: string | null;
     definition: WorkflowDefinitionV1 | null;
     history?: WorkflowRunInvocationHistoryRead | undefined;
     lifetime?: ServerAccountScopeLifetime | null | undefined;
-    visitProducerPaths: (read: (path: WorkflowInvocationPathV1) => WorkflowProgressEnvelopeV1 | undefined) => void;
+    visitProducerPaths: (read: ReadWorkflowInputProducer) => void;
 }>;
 
 /**
@@ -376,12 +381,18 @@ export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead):
         const seenOpen = new Set<string>();
         // A producer can supply the index of another read. Walk the visible references again
         // when an opened body becomes available so only the selected item's body is requested.
-        visitProducerPaths(path => {
+        visitProducerPaths((path, requireCompletedLoop) => {
             const key = JSON.stringify(path);
             const opened = progress.get(key);
             if (opened !== undefined) return opened;
             const blockProjection = selectWorkflowTestStepProjection(invocations, definition, path.blockId);
             const fact = blockProjection?.byPathKey.get(key)?.fact;
+            if (fact && requireCompletedLoop) {
+                // In an indexed read, the producer is a direct member of the selected iteration.
+                const iteration = fact.parentRecordId === null ? undefined : invocations.factsById[fact.parentRecordId];
+                const loop = iteration?.parentRecordId ? invocations.factsById[iteration.parentRecordId] : undefined;
+                if (iteration?.lifecycle !== 'completed' || loop?.lifecycle !== 'completed') return undefined;
+            }
             if (fact) lifecycleByPath.set(key, fact.lifecycle);
             if (fact?.opened && fact.opened.index.contentRevision === fact.contentRevision) {
                 progress.set(key, fact.opened.progress);

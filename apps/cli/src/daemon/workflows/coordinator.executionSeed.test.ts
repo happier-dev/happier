@@ -320,6 +320,30 @@ describe('occurrence-seeded workflow execution', () => {
     expect(store.list().filter(row => row.blockKind === 'step').map(row => row.blockId)).toEqual(['second']);
   });
 
+  it.each([undefined, true] as const)('uses the exact pinned loop item for a new Test Step (optional: %s)', async optional => {
+    const loop = { kind: 'loop', id: 'choices', body: [step('first')], repetition: {
+      kind: 'items', items: { kind: 'literal', value: ['Alpha', 'Beta'] }, execution: 'sequential', failurePolicy: 'fail_stop',
+    } } satisfies WorkflowDefinitionV1['blocks'][number];
+    const earlierRun = await sourceFacts(definition([loop]), {});
+    const mockOutputs = earlierRun.facts.flatMap(({ progress }) => progress.invocationPath.blockId === 'first'
+      && progress.result !== undefined ? [{ occurrencePath: progress.invocationPath, output: progress.result }] : []);
+    expect(mockOutputs.map(({ output }) => output)).toEqual(['first:0', 'first:1']);
+    const workflow = definition([loop, step('second', [{
+      ...previous, producer: { blockId: 'first', scope: { kind: 'item', loopBlockId: loop.id, index: { kind: 'literal', value: 1 } } },
+      ...(optional === undefined ? {} : { optional }),
+    }])]);
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    const result = await target.run({ runId: targetRunId, definition: workflow, inputs: {},
+      executionSeed: { kind: 'test_step', fromOccurrencePath: secondPath, mockOutputs },
+    });
+    expect({ result, calls }).toEqual({ result: { state: 'succeeded' }, calls: [['second', ['first:1']]] });
+  });
+
   it('distinguishes the same Test Step in separate child calls', async () => {
     const childRef = 'builtin:seed-child';
     const child = definition([step('first'), step('second', [{ ...previous }]), step('third')]);

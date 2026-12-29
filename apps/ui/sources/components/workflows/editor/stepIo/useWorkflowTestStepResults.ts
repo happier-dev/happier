@@ -7,7 +7,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 
 import { useWorkflowEditorRun } from '../useWorkflowEditorRun';
-import { useWorkflowInputProducerReads } from '../useWorkflowTestRunPresentation';
+import { useWorkflowInputProducerReads, type ReadWorkflowInputProducer } from '../useWorkflowTestRunPresentation';
+import type { WorkflowTestStepResultRead } from './workflowStepOccurrence';
 
 type ProducerResult = Readonly<{ occurrencePath: WorkflowInvocationPathV1; output: WorkflowPinnedOutput['output'] | undefined }>;
 const NO_RESULTS: readonly ProducerResult[] = Object.freeze([]);
@@ -20,7 +21,7 @@ type Search = Readonly<{ key: string; index: number; readRunId: string | null; f
  */
 export function useWorkflowTestStepResults(input: Readonly<{
   enabled: boolean;
-  needed: readonly WorkflowInvocationPathV1[];
+  needed: readonly WorkflowTestStepResultRead[];
   runIds: readonly string[];
   retained: readonly WorkflowPinnedOutput[] | undefined;
   lifetime: ServerAccountScopeLifetime | null;
@@ -35,7 +36,7 @@ export function useWorkflowTestStepResults(input: Readonly<{
   const search: Search = state.key === searchKey ? state : { key: searchKey, index: 0, readRunId: null, found: NO_RESULTS };
   const knownResults = React.useMemo(() => {
     const known = [...search.found, ...retained ?? NO_RESULTS];
-    return needed.flatMap(path => known.find(result => sameStrictJsonValue(result.occurrencePath, path)) ?? []);
+    return needed.flatMap(({ occurrencePath }) => known.find(result => sameStrictJsonValue(result.occurrencePath, occurrencePath)) ?? []);
   }, [needed, retained, search.found]);
   // The inspected Run is read even when the shown test already knows every result: its own results are newer.
   const settledResults = search.index === 0 ? search.found : knownResults;
@@ -43,8 +44,8 @@ export function useWorkflowTestStepResults(input: Readonly<{
     output === undefined ? [] : [{ occurrencePath, output }]), [knownResults]);
   const runId = input.enabled && settledResults.length < needed.length ? runIds[search.index] ?? null : null;
   const run = useWorkflowEditorRun(runId, lifetime);
-  const visitProducerPaths = React.useCallback((read: (path: WorkflowInvocationPathV1) => unknown) => {
-    for (const path of needed) read(path);
+  const visitProducerPaths = React.useCallback((read: ReadWorkflowInputProducer) => {
+    for (const { occurrencePath, requireCompletedLoop } of needed) read(occurrencePath, requireCompletedLoop);
   }, [needed]);
   const { progress, lifecycleByPath, opening } = useWorkflowInputProducerReads({ enabled: runId !== null, runId,
     definition: run.detail?.definition ?? null, history: run.history, lifetime, visitProducerPaths });
@@ -59,13 +60,13 @@ export function useWorkflowTestStepResults(input: Readonly<{
     if (search.readRunId !== runId) setState({ ...search, readRunId: runId });
     if (!settled) return;
     const known = new Set(settledResults.map(result => JSON.stringify(result.occurrencePath)));
-    const found = needed.flatMap(path => {
-      const key = JSON.stringify(path);
+    const found = needed.flatMap(({ occurrencePath }) => {
+      const key = JSON.stringify(occurrencePath);
       if (known.has(key)) return [];
       const lifecycle = lifecycleByPath.get(key);
       const output = lifecycle === 'completed' ? progress.get(key)?.result : undefined;
       // A failed occurrence settles this producer without replacing it with an older success.
-      return lifecycle === 'failed' || output !== undefined ? [{ occurrencePath: path, output }] : [];
+      return lifecycle === 'failed' || output !== undefined ? [{ occurrencePath, output }] : [];
     });
     setState({ ...search, index: search.index + 1, readRunId: null, found: [...search.found, ...found] });
   }, [lifecycleByPath, needed, progress, runId, search, settled, settledResults]);

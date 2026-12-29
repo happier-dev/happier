@@ -92,6 +92,7 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
   store: ProducerStore<T>;
   frame: WorkflowScopeFrame;
   inputs?: WorkflowResolvedInputsV1;
+  readItemMock?: (path: WorkflowCoordinatorInvocation['path']) => T | undefined;
   resolveIndex?: (reference: WorkflowValueReference) => Promise<unknown>;
 }>): WorkflowProducerBinding<T> {
   return { resolve: async (producer) => {
@@ -117,6 +118,12 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
         throw error;
       }
       if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return undefined;
+      // A Test Step can supply this exact result without any historical loop rows.
+      const mock = params.readItemMock?.({
+        blockId: producer.blockId,
+        scope: [...selectedFrame.scope, { kind: 'iteration', blockId: selection.loop.id, index }],
+      });
+      if (mock !== undefined) return mock;
       const owner = await resolveWorkflowProducerInFrame({ ...params, frame: selectedFrame, blockId: selection.loop.id });
       if (owner?.lifecycle !== 'completed') return undefined;
       frame = await readWorkflowLoopBodyFrame({ ...params, index, completed: true, frame: {
