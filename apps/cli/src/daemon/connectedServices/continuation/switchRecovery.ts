@@ -2,6 +2,14 @@ import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol/ac
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceId, SessionContinuationResumePromptModeV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
+import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/session/pendingQueueV2Transport';
+import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
+import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
+import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from './continuationLocalId';
 import type { TrackedSession } from "@/daemon/types";
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
@@ -76,15 +84,6 @@ export function createConnectedServiceContinuationHandler(
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>) => Promise<Awaited<ReturnType<ReturnType<typeof createConnectedServiceContinuationMessageDispatcher>['enqueueInterruptedOriginContinuation']>> | void> {
-  const continuationMessageDispatcher =
-    createConnectedServiceContinuationMessageDispatcher({
-      credentials: params.credentials,
-      sendMessage: async message => {
-        if (params.isCurrent && !(await params.isCurrent()))
-          throw new Error('requester_session_not_current');
-        return await sendSessionContinuationMessage(message);
-      },
-    });
   return async (
     input: Readonly<{
       sessionId: string;
@@ -96,11 +95,37 @@ export function createConnectedServiceContinuationHandler(
     }>,
   ) => {
     const { endedWait } = input;
-    const interruptedOriginId = (endedWait?.issueFingerprint ?? params.interruptedOriginId)?.trim() ?? '';
+    const { sessionId } = input;
+    const { token } = params.credentials;
+    const interruptedSession = endedWait ? await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId }) : null;
+    if (endedWait && !interruptedSession) throw new Error('continued_turn_session_unavailable');
+    const interruptedOriginId = endedWait && interruptedSession
+      ? resolveUsageLimitContinuationOriginId(interruptedSession.latestTurnId,
+        readLatestUsageLimitFailureIssue(interruptedSession)?.agentTurnId, endedWait.issueFingerprint)
+      : params.interruptedOriginId?.trim();
     if (!interruptedOriginId) return;
+    const continuationMessageDispatcher = createConnectedServiceContinuationMessageDispatcher({
+      credentials: params.credentials,
+      sendMessage: async message => {
+        if (params.isCurrent && !(await params.isCurrent())) throw new Error('requester_session_not_current');
+        const sent = await sendSessionContinuationMessage(message);
+        // The old reset can have admitted this same turn with different prompt text.
+        if (endedWait && !sent.ok && sent.admissionResult?.status === 'rejected'
+          && sent.admissionResult.code === 'session_input_idempotency_conflict') {
+          const { localId } = message;
+          // Read Pending before the transcript, following the direction in which Home moves input.
+          const pending = await readPendingQueueV2DeliveryEntryByLocalIdFromServer({ token, sessionId, localId });
+          if ((pending && pending.status !== 'discarded')
+            || (await findTranscriptEncryptedMessageByLocalIdV2({ token, serverUrl: resolveServerHttpBaseUrl(), sessionId, localId })).type === 'found') {
+            return { ok: true, sessionId, localId, waited: false };
+          }
+        }
+        return sent;
+      },
+    });
     return await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
-      sessionId: input.sessionId,
-      attemptId: input.attemptId,
+      sessionId,
+      attemptId: endedWait ? usageLimitContinuationAttemptId(endedWait) : input.attemptId,
       interruptedOriginId,
       interruption: endedWait ? 'provider_failed_turn' : params.resolveInterruption({
         sessionId: input.sessionId,
@@ -111,11 +136,15 @@ export function createConnectedServiceContinuationHandler(
         ?? await params.resolveResumePromptMode?.() ?? params.resumePromptMode,
       customResumePrompt: params.customResumePrompt,
       ...(params.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: params.pendingQueueDeliveryTiming } : {}),
-      recoveryKind: params.recoveryKind,
+      recoveryKind: endedWait ? 'usage_limit' : params.recoveryKind,
       runtimeAuthRecovery: params.runtimeAuthRecovery,
-      // Work that went on, or an archived Session, has nothing left to continue.
-      ...(endedWait ? { isCurrent: ({ rawSession }) => rawSession.archivedAt == null
-        && (rawSession.latestTurnStatus ?? 'failed') === 'failed' } : {}),
+      ...(endedWait ? { isCurrent: ({ rawSession, metadata }) => {
+        if (rawSession.archivedAt != null || (rawSession.latestTurnStatus ?? 'failed') !== 'failed'
+          || rawSession.latestTurnId !== interruptedSession?.latestTurnId) return false;
+        const current = metadata && readSessionUsageLimitWaitFromMetadata(metadata);
+        return Boolean(current && isPendingUsageLimitRecoveryStatus(current.status)
+          && hasSameUsageLimitRecoveryIdentity(current, endedWait));
+      } } : {}),
     });
   };
 }

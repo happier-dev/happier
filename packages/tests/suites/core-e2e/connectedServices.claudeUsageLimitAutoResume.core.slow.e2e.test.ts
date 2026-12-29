@@ -18,6 +18,7 @@ import {
   readRuntimeAuthRecoveryIntent,
   readQualifiedConnectedServiceCredential,
   recoveryIntentPath,
+  resolveQualifiedConnectedAccountServiceForLegacyServiceId,
   spawnConnectedClaudeSession,
   startConnectedServiceRecoveryTokenServer,
   type ConnectedServiceRecoveryTokenServer,
@@ -44,6 +45,11 @@ import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportH
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { runLoggedCommand } from '../../src/testkit/process/spawnProcess';
 import { sleep, waitFor } from '../../src/testkit/timing';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionConnectedServiceAuthSwitchOptionsResultSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { SESSION_USAGE_LIMIT_WAITS_PATH_V1, SessionUsageLimitWaitPageV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
+import { callMachineRpc } from '../../../../apps/cli/src/session/transport/rpc/machineRpc';
 
 // Real source daemon, relay, durable scheduler, Pending admission and Agent SDK.
 // Only the Claude executable and OAuth service are boundary fixtures.
@@ -499,6 +505,89 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     expect(await promptsEndingWith(text)).toHaveLength(0);
     expect((await listPendingQueueV2(query)).data.pending).toEqual([expect.objectContaining({ localId, status: 'queued' })]);
   }, 360_000);
+
+  it.each(['waiting', 'stopped'] as const)('switches a single Claude account with older queued input while %s', async state => {
+    const { sessionId } = await startLimitedSession({ resetDelayMs: 3600_000 });
+    const current = fixture!;
+    await createConnectedServiceProfile({
+      fixture: current, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: 'replacement',
+      providerEmail: 'claude-replacement@example.test', idToken: null,
+      accessToken: 'claude-replacement-access', refreshToken: 'claude-replacement-refresh',
+      scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer',
+      providerAccountId: 'acct-claude-replacement', providerOrganizationId: 'org-claude-replacement', expiresAt: Date.now() + 3600_000,
+    });
+    const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
+    const readWait = async () => {
+      const response = await fetchJson(`${query.baseUrl}${SESSION_USAGE_LIMIT_WAITS_PATH_V1}?sessionId=${encodeURIComponent(sessionId)}`, {
+        headers: { authorization: `Bearer ${query.token}` },
+      });
+      expect(response.status).toBe(200);
+      return SessionUsageLimitWaitPageV1Schema.parse(response.data).waits[0];
+    };
+    expect(await readWait()).toMatchObject({ status: 'armed' });
+    const { crypto, metadata } = await readSessionContent(sessionId);
+    const machineId = metadata?.machineId;
+    if (typeof machineId !== 'string') throw new Error('The Claude Session has no Machine');
+    const text = `Answer the Claude message already waiting ${randomUUID()}`;
+    const localId = randomUUID();
+    expect((await enqueuePendingQueueV2({ ...query, localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+      ciphertext: encryptStoredSessionPayload({ ...crypto, payload: {
+        role: 'user', content: { type: 'text', text }, localId, meta: { source: 'ui', sentFrom: 'e2e' },
+      } }) })).status).toBe(200);
+    expect((await listPendingQueueV2(query)).data.pending).toEqual([expect.objectContaining({ localId, status: 'queued' })]);
+    if (state === 'stopped') {
+      const stopped = await daemonControlPostJson({ port: current.daemonPort, controlToken: current.controlToken,
+        path: '/stop-session', body: { sessionId } });
+      expect(stopped.status).toBe(200);
+      await waitFor(async () => (await readWait())?.status === 'cleared',
+        { timeoutMs: providerAcceptTimeoutMs, context: 'foreground Stop releases the wait' });
+    }
+    const choices = SessionConnectedServiceAuthSwitchOptionsResultSchema.parse(await callMachineRpc({
+      credentials: current.credentials, serverUrl: query.baseUrl, machineId,
+      method: RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
+      request: { sessionId }, timeoutMs: 30_000, authorization: { kind: 'session.read', sessionId },
+    }));
+    const serviceId = buildQualifiedPluginContributionKey(resolveQualifiedConnectedAccountServiceForLegacyServiceId(CLAUDE_SUBSCRIPTION_SERVICE_ID));
+    const choice = choices.ok && choices.options.find(({ routing }) => {
+      const binding = routing.bindings.bindingsByServiceId[serviceId];
+      return binding?.source === 'connected' && binding.selection === 'profile' && binding.profileId === 'replacement';
+    });
+    if (!choice) throw new Error(`The replacement Claude account was not offered: ${JSON.stringify(choices)}`);
+    const { selectedServiceId: _selectedServiceId, ...routing } = choice.routing;
+    await writeFile(`${current.fakeClaudeLogPath}.accept`, 'accept');
+    const switched = await daemonControlPostJson({ port: current.daemonPort, controlToken: current.controlToken,
+      path: '/connected-service-auth/session/switch', timeoutMs: 90_000,
+      body: SessionConnectedServiceAuthSwitchRpcParamsSchema.parse({ sessionId, ...routing }),
+    });
+    expect(switched.status, JSON.stringify(switched.data)).toBe(200);
+    expect(switched.data).toMatchObject({ ok: true, result: { ok: true } });
+    const continuation = 'Continue where you left off';
+    const delivered = async () => (await providerEvents(current.fakeClaudeLogPath)).flatMap(event => {
+      if (event.type !== 'sdk_stdin' || typeof event.userText !== 'string') return [];
+      const prompt = event.userText.trimEnd();
+      return [continuation, text].filter(message => prompt.endsWith(message));
+    });
+    if (state === 'stopped') {
+      await expectNoSyntheticAdmission(sessionId);
+      const sendQueued = await fetchJson(`${query.baseUrl}/v2/sessions/${encodeURIComponent(sessionId)}/pending/${encodeURIComponent(localId)}/action`, {
+        method: 'PATCH',
+        headers: { authorization: `Bearer ${query.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: true }),
+      });
+      expect(sendQueued.status, JSON.stringify(sendQueued.data)).toBe(200);
+    }
+    await waitFor(async () => (await delivered()).length > 0,
+      { timeoutMs: providerAcceptTimeoutMs, context: 'Claude receives the first message after switching' })
+      .catch(async (cause: unknown) => {
+        throw new Error(`No Claude input after the switch; switch=${JSON.stringify(switched.data)}; recovery=${await recoveryDiagnostics(sessionId)}; faults=${JSON.stringify(await readFaultLog()).slice(-4000)}`, { cause });
+      });
+    expect((await delivered())[0]).toBe(state === 'waiting' ? continuation : text);
+    await waitFor(async () => (await delivered()).includes(text) && (await readSessionContent(sessionId)).session.latestTurnStatus === 'completed',
+      { timeoutMs: providerAcceptTimeoutMs, context: 'Claude answers the queued user message' });
+    expect(await delivered()).toEqual(state === 'waiting' ? [continuation, text] : [text]);
+    expect((await listPendingQueueV2(query)).data.pending ?? []).toEqual([]);
+    expect(await readWait()).toMatchObject({ status: 'cleared', dueAtMs: null });
+  }, 420_000);
 
   it('goes on once through public CLI Check now when the account is free again before its reset', async () => {
     fiveHourLimit = { utilization: 100, resets_at: new Date(Date.now() + 3600_000).toISOString() };

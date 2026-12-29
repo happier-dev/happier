@@ -29,7 +29,7 @@ import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
-import { waitForApi } from '../../src/testkit/timing';
+import { sleep, waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'codex-usage-limit' });
 const serviceId = 'openai-codex';
@@ -213,16 +213,18 @@ it('continues a temporary Codex throttle on the same sign-in', async () => {
   expect(await pool.readActive()).toBe(work);
 });
 
-it('releases the Home quota wait after choosing another connected account', async () => {
-  const account = 'manual-wait-working';
-  const replacement = 'manual-wait-replacement';
+let manualWaitSettings: Promise<number> | undefined;
+
+it.each(['free', 'limited', 'past-old-reset'] as const)('continues before older queued Codex messages with %s', async scenario => {
+  const account = `manual-wait-working-${scenario}`;
+  const replacement = `manual-wait-replacement-${scenario}`;
   for (const profileId of [account, replacement]) {
     await createConnectedServiceProfile({ fixture, serviceId, profileId, providerEmail: `${profileId}@example.test` });
   }
-  await upsertEncryptedAccountSettingsV2({
+  await (manualWaitSettings ??= upsertEncryptedAccountSettingsV2({
     baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, secret: fixture.accountSecret,
     settings: { usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } },
-  });
+  }));
   const spawned = await spawnConnectedCodexSession(fixture, randomUUID(), {
     profileId: account, chatgptTurnUrl: new URL('/turn', vendor.tokenUrl).href,
   });
@@ -249,15 +251,24 @@ it('releases the Home quota wait after choosing another connected account', asyn
   const until = (context: string, predicate: () => boolean | Promise<boolean>) =>
     waitForApi(predicate, { context, timeoutMs: 65_000, failFast: true });
   const interrupted = 'Finish the interrupted message.';
+  const queued = 'Finish the message already in the queue.';
   const next = 'Finish the message sent after the switch.';
 
   await send('Warm up before reaching the account limit.');
   await until('the initial Codex reply', async () => (await readSession()).latestTurnStatus === 'completed');
-  const oldReset = Date.now() + 15 * 60_000;
+  const oldReset = Date.now() + (scenario === 'past-old-reset' ? 20_000 : 15 * 60_000);
   refusals.set(account, () => ({ ...accountLimit('You’ve hit your usage limit.'), resetsAtMs: oldReset }));
   await send(interrupted);
   await until('the refused account arms the Home wait', async () => (await readWait())?.status === 'armed');
   expect(await readWait()).toMatchObject({ status: 'armed', dueAtMs: oldReset });
+
+  const queuedId = randomUUID();
+  await send(queued, queuedId);
+  expect(await readPending()).toEqual(expect.arrayContaining([expect.objectContaining({ localId: queuedId })]));
+  const replacementReset = oldReset + 15 * 60_000;
+  if (scenario === 'limited') {
+    refusals.set(replacement, () => ({ ...accountLimit('You’ve hit your usage limit.'), resetsAtMs: replacementReset }));
+  }
 
   const credentials = { token: fixture.terminalToken, encryption: { type: 'legacy' as const, secret: fixture.accountSecret } };
   const choices = SessionConnectedServiceAuthSwitchOptionsResultSchema.parse(await callMachineRpc({
@@ -272,25 +283,45 @@ it('releases the Home quota wait after choosing another connected account', asyn
   });
   if (!choice) throw new Error(`The replacement account was not offered: ${JSON.stringify(choices)}`);
   const { selectedServiceId: _selectedServiceId, ...routing } = choice.routing;
+  if (scenario === 'past-old-reset') {
+    await sleep(Math.max(0, oldReset - Date.now() + 1));
+    expect(await readWait()).toMatchObject({ status: 'armed' });
+    expect(await readPending()).toEqual(expect.arrayContaining([expect.objectContaining({ localId: queuedId })]));
+  }
   const switched = await daemonControlPostJson({
     port: fixture.daemonPort, path: '/connected-service-auth/session/switch', controlToken: fixture.controlToken,
     body: SessionConnectedServiceAuthSwitchRpcParamsSchema.parse({ sessionId, ...routing }), timeoutMs: 90_000,
   });
   expect(switched.status, JSON.stringify(switched.data)).toBe(200);
   expect(switched.data).toMatchObject({ ok: true, result: { ok: true } });
+  const replacementInputs = () => attempts.filter(attempt => attempt.profileId === replacement).map(attempt => attempt.prompt.trimEnd());
+  const continuation = expect.stringMatching(/(?:Continue where you left off\.?|Finish the interrupted message\.)$/);
+  await until('the replacement receives input', () => replacementInputs().length > 0);
+  expect(replacementInputs()[0], JSON.stringify({
+    replacement: replacementInputs().map(prompt => prompt.split('\n').at(-1)),
+    previous: attempts.filter(attempt => attempt.profileId === account).map(attempt => attempt.prompt.trimEnd().split('\n').at(-1)),
+    switch: switched.data, wait: await readWait(), latestTurn: (await readSession()).latestTurnStatus,
+  })).toEqual(continuation);
+  if (scenario === 'limited') {
+    await until('the new refusal arms a new reset', async () => (await readWait())?.dueAtMs === replacementReset);
+    expect(await readWait()).toMatchObject({ sessionId, status: 'armed', dueAtMs: replacementReset });
+    expect(replacementInputs(), JSON.stringify(replacementInputs().map(prompt => prompt.split('\n').at(-1)))).toEqual([continuation]);
+    expect(await readPending()).toEqual(expect.arrayContaining([expect.objectContaining({ localId: queuedId })]));
+    return;
+  }
+  await until('Home releases the old wait', async () => (await readWait())?.status === 'cleared');
   expect(await readWait()).toMatchObject({ sessionId, status: 'cleared', dueAtMs: null });
-
-  const replacementInputs = () => attempts.filter(attempt => attempt.profileId === replacement).map(attempt => attempt.prompt);
-  await until('the replacement answers the interrupted turn', async () =>
-    replacementInputs().length === 1 && (await readSession()).latestTurnStatus === 'completed');
+  await until('the replacement answers both waiting turns', async () =>
+    replacementInputs().length >= 2 && (await readSession()).latestTurnStatus === 'completed');
   await send(next);
   await until('the replacement answers the next queued turn', async () =>
     replacementInputs().some(input => input.endsWith(next))
     && (await readSession()).latestTurnStatus === 'completed'
     && (await readPending()).length === 0);
-  expect(Date.now()).toBeLessThan(oldReset);
-  expect(replacementInputs()).toEqual([
-    expect.stringMatching(/(?:Continue where you left off|Finish the interrupted message\.)$/),
+  if (scenario !== 'past-old-reset') expect(Date.now()).toBeLessThan(oldReset);
+  expect(replacementInputs(), JSON.stringify(replacementInputs().map(prompt => prompt.split('\n').at(-1)))).toEqual([
+    continuation,
+    expect.stringMatching(/Finish the message already in the queue\.$/),
     expect.stringMatching(/Finish the message sent after the switch\.$/),
   ]);
 });

@@ -771,14 +771,22 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(admitted).not.toHaveBeenCalled();
     });
 
-    it('admits another person\u2019s continuation before the message already waiting', async () => {
+    it.each(['reset', 'manual'] as const)('admits another person\u2019s continuation before the message already waiting (%s)', async route => {
       const stopped = admittedInput(guestAccountId, 'plan', sharedModes);
       const input = fixture({}, [stopped]);
       const read = http.get.getMockImplementation()!;
       http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
         ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued', requestedAction: { v: 1, kind: 'enqueue' } }] } } : read(url));
 
-      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      if (route === 'reset') {
+        expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      } else {
+        const switched = createConnectedServiceContinuationHandler({
+          credentials, resumePromptMode: 'standard', resolveInterruption: () => 'none',
+        });
+        expect(await switched({ sessionId, attemptId: 'by-hand', action: 'restart_requested',
+          switchReason: 'manual', endedWait: recovery })).toMatchObject({ status: 'enqueued' });
+      }
       expect(admitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         sessionId, requestedAction: { v: 1, kind: 'send_now' },
         localId: expect.stringMatching(/^connected-service-continuation:/),
@@ -922,24 +930,43 @@ describe('continueSessionAfterUsageLimitReset', () => {
       resolveInterruption: input => resolveConnectedServiceContinuationInterruptionForSwitch({ ...input,
         interruptedSessionId: sessionId }),
     })({ sessionId, attemptId: 'by-hand', action, switchReason: 'manual', ...(endedWait ? { endedWait } : {}) });
-    const prompts = () => http.post.mock.calls.map(([, body]) => [body.deliveryMode, body.content.v.content.text]);
+    const prompts = () => http.post.mock.calls.map(([, body]) => [body.deliveryMode, body.requestedAction, body.content.v.content.text]);
     fixture({ active: action === 'hot_applied' });
     await switched();
     expect(prompts()).toEqual([]);
     await switched(recovery);
-    expect(prompts()).toEqual([['continuation_if_no_queued_user_input', 'Continue where you left off']]);
+    expect(prompts()).toEqual([[undefined, { v: 1, kind: 'send_now' }, 'Continue where you left off']]);
     http.post.mockClear();
     await switched({ ...recovery, resumePromptMode: 'custom' });
-    expect(prompts()).toEqual([['continuation_if_no_queued_user_input', 'Pick up the work']]);
+    expect(prompts()).toEqual([[undefined, { v: 1, kind: 'send_now' }, 'Pick up the work']]);
     http.post.mockClear();
     await switched({ ...recovery, resumePromptMode: 'off' });
     expect(postedModes()).toEqual(['queued_user_input_only']);
     http.post.mockClear();
-    for (const moved of [{ archivedAt: 1 }, { latestTurnStatus: 'completed' as const }, { latestTurnStatus: 'in_progress' as const }]) {
+    const { metadata } = fixture();
+    const cancelled = { metadata: JSON.stringify({ ...metadata,
+      sessionUsageLimitRecoveryV1: { ...recovery, status: 'cancelled', nextCheckAtMs: null } }) };
+    for (const moved of [cancelled, { archivedAt: 1 }, { latestTurnStatus: 'completed' as const }, { latestTurnStatus: 'in_progress' as const }]) {
       fixture(moved);
       await switched(recovery).catch(() => undefined);
     }
     expect(prompts()).toEqual([]);
+  });
+
+  it('uses the same Pending identity for a reset and a concurrent manual switch', async () => {
+    const input = fixture();
+    expect(await continueSessionAfterUsageLimitReset({ ...input, readiness: 'provider_ready' }))
+      .toEqual({ status: 'continued' });
+    const automatic = http.post.mock.calls[0]?.[1];
+    expect(automatic).toMatchObject({ localId: expect.any(String) });
+    input.rawSession.metadata = JSON.stringify({ ...input.metadata, connectedServices: {
+      v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId: 'account-2' } },
+    } });
+    const switched = createConnectedServiceContinuationHandler({
+      credentials, resumePromptMode: 'standard', resolveInterruption: () => 'none',
+    });
+    await switched({ sessionId, attemptId: 'by-hand', action: 'restart_requested', switchReason: 'manual', endedWait: recovery });
+    expect(http.post.mock.calls[1]?.[1]).toMatchObject({ localId: automatic.localId });
   });
 
   it('uses the requested prompt mode when a switch ends a wait', async () => {

@@ -719,6 +719,10 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     /** Only when a failed switch is undone: the wait it had ended. */
     restoredUsageLimitWait?: SessionUsageLimitRecoveryV1;
   }>): Promise<void | Readonly<{ endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null }>>;
+  releaseReplacedUsageLimitWait?(input: Readonly<{
+    sessionId: string;
+    wait: SessionUsageLimitRecoveryV1;
+  }>): Promise<void>;
   recoverAfterRuntimeAuthSwitch?(input: SwitchPostAuthRecoveryInput): Promise<SwitchPostAuthRecoveryResult>;
   continueAfterRuntimeAuthSwitch?(input: SwitchContinuationRecoveryInput): Promise<unknown>;
   verifyProviderAccountAdoption?(input: Readonly<{
@@ -2416,7 +2420,7 @@ export async function switchSessionConnectedServiceAuth(
   input: SwitchSessionConnectedServiceAuthInput,
 ): Promise<SessionConnectedServiceAuthSwitchResult> {
   const switchReason = input.reason ?? 'manual';
-  const { core, transitionLockMode, turnDeferral, ...applyInput } = input;
+  const { core, transitionLockMode, turnDeferral, releaseReplacedUsageLimitWait, ...applyInput } = input;
   const { sessionId } = input.request;
   const apply = (signal?: AbortSignal, acknowledgeBoundary?: () => void) => runSerializedConnectedServiceTransition({
     core,
@@ -2430,13 +2434,27 @@ export async function switchSessionConnectedServiceAuth(
           message: 'Connected-service deferred switch was cancelled before application',
         });
       }
-      return await applyConnectedServiceAuthGenerationToTrackedSession({
-        ...applyInput,
-        reason: switchReason,
-        ...(signal || acknowledgeBoundary
-          ? { restartSession: (tracked: TrackedSession) => input.restartSession(tracked, acknowledgeBoundary, signal) }
-          : {}),
-      });
+      const { persistSessionBindings } = applyInput;
+      let replacedWait = null as SessionUsageLimitRecoveryV1 | null;
+      try {
+        return await applyConnectedServiceAuthGenerationToTrackedSession({
+          ...applyInput,
+          reason: switchReason,
+          ...(releaseReplacedUsageLimitWait && persistSessionBindings
+            ? { persistSessionBindings: async (bindings) => {
+                const persisted = await persistSessionBindings(bindings);
+                if (bindings.rollback) return persisted;
+                if (persisted) replacedWait ??= persisted.endedUsageLimitWait;
+                return { endedUsageLimitWait: replacedWait };
+              } }
+            : {}),
+          ...(signal || acknowledgeBoundary
+            ? { restartSession: (tracked: TrackedSession) => input.restartSession(tracked, acknowledgeBoundary, signal) }
+            : {}),
+        });
+      } finally {
+        if (replacedWait) await releaseReplacedUsageLimitWait?.({ sessionId, wait: replacedWait });
+      }
     },
   });
 

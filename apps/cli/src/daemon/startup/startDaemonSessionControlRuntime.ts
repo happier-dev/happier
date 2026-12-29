@@ -64,7 +64,7 @@ export { isRetainedManagedProviderInvocationCurrent } from '@/providers/broker/i
 import { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
 import { buildRuntimeAuthRecoveryKey } from '../connectedServices/runtimeAuth/runtimeAuthRecoveryKey';
 export { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
-import { persistSessionConnectedServiceBindings, repairMissingConnectedServiceMaterializationIdentityForSpawn } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
+import { persistSessionConnectedServiceBindings, releaseReplacedSessionUsageLimitWait, repairMissingConnectedServiceMaterializationIdentityForSpawn } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
 import { buildManualSwitchRestartDiagnostic, toConnectedServiceAuthSwitchDiagnosticError, attachConnectedServiceAuthSwitchDiagnostics, logConnectedServiceAuthSwitchResult, connectedServiceAuthGroupGenerationApplyFailure } from '@/daemon/connectedServices/sessionAuthSwitch/diagnostics';
 import { normalizeOptionalString, normalizeRuntimeAuthApplyReason, normalizeNullableGeneration, normalizeSwitchTarget } from '@/daemon/connectedServices/sessionAuthSwitch/targets';
 import { matchesCurrentQuotaObservationCredential } from '@/daemon/connectedServices/quotas/proof/quotaProbeFreshProof';
@@ -17962,7 +17962,6 @@ export async function startDaemonSessionControlRuntime(
               };
             }
 
-            let endedWait = null as SessionUsageLimitRecoveryV1 | null;
             // Manual auth switch routes through the FSM (reachability
             // gate at respawn, binding persistence, hot-apply-in-place when eligible).
             const result = await switchSessionConnectedServiceAuth({
@@ -18133,7 +18132,6 @@ export async function startDaemonSessionControlRuntime(
                 normalizedBindings,
                 rollback,
                 connectedServiceMaterializationIdentityV1,
-                restoredUsageLimitWait,
               }) => {
                 await assertSessionAccountCurrent(sessionId, accountContext);
                 const tracked = findTrackedSessionByHappySessionId(
@@ -18143,12 +18141,12 @@ export async function startDaemonSessionControlRuntime(
                 const teamCredentialBindings = rollback
                   ? input.previousTeamCredentialBindings
                   : input.teamCredentialBindings;
-                const persisted = await persistSessionConnectedServiceBindings({
+                return await persistSessionConnectedServiceBindings({
                   token: sessionCredentials.token,
                   credentials: sessionCredentials,
                   sessionId,
                   normalizedBindings,
-                  ...(restoredUsageLimitWait ? { restoredUsageLimitWait } : {}),
+                  retainReplacedUsageLimitWait: true,
                   ...(teamCredentialBindings ? { teamCredentialBindings } : {}),
                   ...(!rollback && input.teamVisibilityGrantConsent
                     ? {
@@ -18163,8 +18161,21 @@ export async function startDaemonSessionControlRuntime(
                         )
                       : connectedServiceMaterializationIdentityV1,
                 });
-                endedWait ??= persisted.endedUsageLimitWait;
-                return persisted;
+              },
+              releaseReplacedUsageLimitWait: async ({ sessionId, wait }) => {
+                try {
+                  await assertSessionAccountCurrent(sessionId, accountContext);
+                  if (!await releaseReplacedSessionUsageLimitWait({ credentials: sessionCredentials, sessionId, wait })) return;
+                  if (wait.runtimeAuthRecoveryAttemptId) {
+                    await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId: wait.runtimeAuthRecoveryAttemptId });
+                  } else {
+                    await temporaryThrottleScheduler.cancel({ sessionId, armedAtMs: wait.armedAtMs });
+                  }
+                } catch (error) {
+                  logger.warn('[DAEMON RUN] The wait for a limit reset could not be ended after an account switch', {
+                    sessionId, error: serializeAxiosErrorForLog(error),
+                  });
+                }
               },
               continueAfterRuntimeAuthSwitch:
                 createConnectedServiceContinuationHandler({
@@ -18216,7 +18227,6 @@ export async function startDaemonSessionControlRuntime(
               },
               request: input,
             });
-            if (result.ok && endedWait) await endUsageLimitWaitOfReplacedAccount(input.sessionId, endedWait.runtimeAuthRecoveryAttemptId);
             const resultWithDiagnostics =
               attachConnectedServiceAuthSwitchDiagnostics(result, diagnostics);
             logConnectedServiceAuthSwitchResult({
