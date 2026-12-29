@@ -54,6 +54,12 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Optional daily spending limit in US dollars across compute providers with a standard-hour price. Resets at midnight UTC.',
         docs: 'self-hosting/env#cloud-computers',
     },
+    HAPPIER_COMPUTE_MONTHLY_SPEND_USD: {
+        type: 'float', bounds: { min: 0 }, sensitivity: 'plain', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'Optional monthly spending limit in US dollars across compute providers with a standard-hour price. Resets on the first of the month UTC.',
+        docs: 'self-hosting/env#cloud-computers',
+    },
     HAPPIER_COMPUTE_ACCESS: {
         type: 'json', default: { who: 'everyone' }, sensitivity: 'plain', apply: 'live', editable: 'home',
         section: 'server', group: 'connectedServices',

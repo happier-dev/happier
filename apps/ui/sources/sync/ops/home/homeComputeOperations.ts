@@ -34,15 +34,29 @@ type ComputeWrite = Promise<HomeGovernanceValueMutationOutcome<HomeComputeReadV1
 type ComputeOutcome = Readonly<{ kind: 'succeeded' }> | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>;
 
 /** Asks with the newer fields. A Home from before them refuses the whole request for the unknown fields, and is asked once more without. */
-async function askNewerFirst<Fields extends object, Outcome extends ComputeOutcome>(fields: Fields, ask: (fields: Partial<Fields>) => Promise<Outcome>): Promise<Outcome> {
+async function askNewerFirst<Fields extends object, Outcome extends ComputeOutcome>(
+  fields: Fields,
+  ask: (fields: Partial<Fields>) => Promise<Outcome>,
+  fallback: () => Promise<Outcome> = () => ask({}),
+): Promise<Outcome> {
   const outcome = await ask(fields);
   const isOlder = outcome.kind === 'failed' && (outcome.failure.code === 'invalid_home_input' || outcome.failure.code === 'invalid_team_input');
-  return isOlder ? ask({}) : outcome;
+  return isOlder ? fallback() : outcome;
 }
 
-/** Reads the providers with the sizes each one offers and allows. */
-export const readComputeWithPolicy = <Outcome extends ComputeOutcome>(read: (fields: { includeProviderPolicy?: true }) => Promise<Outcome>) =>
-  askNewerFirst({ includeProviderPolicy: true as const }, read);
+type ComputeReadFlags = Pick<HomeComputeProvidersSetInputV1,
+  'includeProviderPolicy' | 'includeOperatorDetails' | 'includePayerSpendLimits'
+> & { includeMemberOverrides?: true };
+
+/** Read current details together, with the established provider-policy and legacy fallbacks. */
+export function readComputeWithPolicy<Outcome extends ComputeOutcome>(
+  read: (fields: ComputeReadFlags) => Promise<Outcome>,
+  teamFields: Pick<ComputeReadFlags, 'includeMemberOverrides'> = {},
+): Promise<Outcome> {
+  const policy = { includeProviderPolicy: true } as const;
+  return askNewerFirst({ ...policy, includeOperatorDetails: true, includePayerSpendLimits: true, ...teamFields } as const,
+    read, () => askNewerFirst(policy, read));
+}
 
 export function readHomeCompute(params: Scoped): Promise<HomeGovernanceQueryOutcome<HomeComputeReadV1>> {
   return readComputeWithPolicy((input) =>

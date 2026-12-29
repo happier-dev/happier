@@ -39,6 +39,7 @@ export function useHomeCompute(serverId: string) {
 export type HomeComputeOwner = ComputeOwner<HomeComputeReadV1> & Readonly<{
   setAccess: (change: (access: HomeComputeAccessV1) => HomeComputeAccessV1) => Promise<ComputeWriteResult>;
   setDailySpend: (dailySpendUsd: number | null) => Promise<ComputeWriteResult>;
+  setMonthlySpend?: (monthlySpendUsd: number | null) => Promise<ComputeWriteResult>;
 }>;
 
 /** The Home as the owner of its compute providers, for the pages it shares with a Team. */
@@ -77,6 +78,10 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
         ...asksComputePolicy(read), providers: computeProviderUpdates(read.providers, change) }))),
       setDailySpend: (dailySpendUsd) => write((read) =>
         settle(setHomeComputeProviders({ scope, expectedRevision: read.revision, dailySpendUsd, ...asksComputePolicy(read) }))),
+      ...(state.read?.payerSpendLimits === undefined ? {} : {
+        setMonthlySpend: (monthlySpendUsd: number | null) => write((read) =>
+          settle(setHomeComputeProviders({ scope, expectedRevision: read.revision, monthlySpendUsd, ...asksComputePolicy(read) }))),
+      }),
       setAccess: (change) => write((read) =>
         settle(setHomeComputeAccess({ scope, expectedRevision: read.revision, access: change(read.access), ...asksComputePolicy(read) }))),
       connect: (input) => write((read) => settle(connectHomeComputeProvider({ scope, expectedRevision: read.revision, ...asksComputePolicy(read), ...input }))),

@@ -708,12 +708,24 @@ describe('one Inbox row projection', () => {
 
     it.each([
         { target: { period: 'day', serverId: 'sending-home' },
-            route: '/settings/home/sending-home/compute', title: 'Daily cloud limit reached' },
+            route: '/settings/home/sending-home/compute', title: 'inbox.work.managedComputer.dailyLimitTitle',
+            body: 'inbox.work.managedComputer.dailyLimitBody' },
+        { target: { period: 'month', serverId: 'sending-home' },
+            route: '/settings/home/sending-home/compute', title: 'homeGovernance.compute.spendLimit',
+            body: 'session.startFailure.cause.spend_limit_reached' },
+        { target: { period: 'day', serverId: 'sending-home', teamId: 'group/id' },
+            route: '/settings/teams/sending-home/group%2Fid/compute', title: 'inbox.work.managedComputer.dailyLimitTitle',
+            body: 'session.startFailure.cause.spend_limit_reached' },
+        { target: { period: 'month', serverId: 'sending-home', teamId: 'group/id' },
+            route: '/settings/teams/sending-home/group%2Fid/compute', title: 'homeGovernance.compute.spendLimit',
+            body: 'session.startFailure.cause.spend_limit_reached' },
         { target: { period: 'month', serverId: 'sending-home', providerId: 'provider/id' },
-            route: '/settings/home/sending-home/compute/provider%2Fid', title: 'Monthly provider limit reached' },
+            route: '/settings/home/sending-home/compute/provider%2Fid', title: 'inbox.work.managedComputer.monthlyLimitTitle',
+            body: 'inbox.work.managedComputer.monthlyLimitBody' },
         { target: { period: 'month', serverId: 'sending-home', teamId: 'group/id', providerId: 'provider/id' },
-            route: '/settings/teams/sending-home/group%2Fid/compute/provider%2Fid', title: 'Monthly provider limit reached' },
-    ] as const)('opens the Compute limit at $route', ({ target, route, title }) => {
+            route: '/settings/teams/sending-home/group%2Fid/compute/provider%2Fid', title: 'inbox.work.managedComputer.monthlyLimitTitle',
+            body: 'inbox.work.managedComputer.monthlyLimitBody' },
+    ] as const)('opens the Compute limit at $route with copy for its scope', ({ target, route, title, body }) => {
         const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
             title: 'Stored title', page: undefined, source: {
                 kind: 'host', topic: 'managed_computer', cause: 'spending_limit', target,
@@ -721,9 +733,7 @@ describe('one Inbox row projection', () => {
         } });
         const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home',
             notices: [{ artifact, header: artifact.header }] });
-        expect(row).toMatchObject({ title, pageRoute: route, focus: { serverId: 'sending-home' },
-            context: target.period === 'day' ? 'Home cloud computers cannot start. Running computers stop when paid time ends.'
-                : 'One provider cannot start computers. You can still start them with other providers.' });
+        expect(row).toMatchObject({ title: t(title), pageRoute: route, focus: { serverId: 'sending-home' }, context: t(body) });
     });
 
     it('places a failing Home check under Needs you and opens its check page', () => {

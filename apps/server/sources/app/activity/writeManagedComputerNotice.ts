@@ -17,7 +17,8 @@ export function writeManagedComputerNoticeInTx(tx: Tx, accountId: string, source
     return writeAccountNoticeInTx(tx, {
         accountId, logModule: 'managed-computer-notice',
         title: source.cause === 'spending_limit'
-            ? (source.target.period === 'day' ? 'Daily cloud limit reached' : 'Monthly provider limit reached')
+            ? (source.target.period === 'day' ? 'Daily cloud limit reached'
+                : source.target.providerId ? 'Monthly provider limit reached' : 'Spending limit per month')
             : titles[source.cause],
         body: { v: 1, type: 'update', resolved: false, source, ...presentation },
     });

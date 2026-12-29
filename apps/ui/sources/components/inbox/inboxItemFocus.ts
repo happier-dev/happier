@@ -10,7 +10,7 @@ import { inboxNoticeFocusKeyV1 } from '@happier-dev/protocol/activity/usageNotic
 import { machinePageHref, machineVitalsNoticeHref } from '@/components/machines/page/machinePageHref';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { homeAdministrationCommunityReportPath, homeAdministrationComputePath, homeAdministrationComputeProviderPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
-import { teamComputeProviderPath, teamUsagePath, teamUsageSharingPath } from '@/components/settings/teams/teamsRoutes';
+import { teamComputePath, teamComputeProviderPath, teamUsagePath, teamUsageSharingPath } from '@/components/settings/teams/teamsRoutes';
 import type { InboxItemView } from './inboxItemProjection';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
@@ -126,11 +126,13 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
         if (source.cause === 'spending_limit' || source.cause === 'unmatched_provider_resource') {
             const target = source.target;
             const computeServerId = resolveServerProfileScopeIdForIdentifier(target.serverId) || serverId;
-            if ('period' in target && target.period === 'day') return homeAdministrationComputePath(computeServerId);
-            if (target.teamId) return teamComputeProviderPath({ serverId: computeServerId, teamId: target.teamId }, target.providerId);
-            // The Home's Compute page lists the left-over computer with its Delete.
-            return source.cause === 'unmatched_provider_resource' ? homeAdministrationComputePath(computeServerId)
-                : homeAdministrationComputeProviderPath(computeServerId, target.providerId);
+            const providerId = 'providerId' in target ? target.providerId : undefined;
+            if (target.teamId) {
+                const address = { serverId: computeServerId, teamId: target.teamId };
+                return providerId ? teamComputeProviderPath(address, providerId) : teamComputePath(address);
+            }
+            return source.cause === 'unmatched_provider_resource' || !providerId ? homeAdministrationComputePath(computeServerId)
+                : homeAdministrationComputeProviderPath(computeServerId, providerId);
         }
         if (source.cause === 'stopped_files_delete' && source.teamId) {
             return teamUsagePath({ serverId, teamId: source.teamId });

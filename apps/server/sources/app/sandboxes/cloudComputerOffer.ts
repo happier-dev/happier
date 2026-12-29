@@ -5,9 +5,9 @@ import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
-import { readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
+import { readPaidComputeTeamGuestTeamsInTx, readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
-import { resolveHomeComputerPlans } from './homeComputeSettings';
+import { isHomeComputeStartAllowedInTx, resolveHomeComputerPlans } from './homeComputeSettings';
 import { isComputeProviderPaused, readAllowedNewHomeComputerSize, readHomeComputerProvisioners, withinComputeProviderLimits } from './homeComputeProviders';
 import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamProviderOfferUsageInTx, resolveSandboxResourceTier, sandboxAwakeSecondsForCredits } from './sandboxLedger';
 
@@ -47,6 +47,7 @@ async function readExistingComputerOfferInTx(tx: Tx, input: Readonly<{
     memberHours: Awaited<ReturnType<typeof readTeamProviderOfferUsageInTx>>['memberHours'];
     homeSources?: CloudComputerOfferV1['sources'];
     reportStartRefusal: boolean;
+    homeStartAllowed: boolean;
 }>): Promise<Pick<CloudComputerOfferV1, 'existingTeamFunding' | 'existingStartRefusal'> | undefined> {
     const { managedMachineId, accountId, now, env, seated } = input;
     const lease = await tx.hostedSandboxLease.findUnique({
@@ -58,7 +59,7 @@ async function readExistingComputerOfferInTx(tx: Tx, input: Readonly<{
     if (!lease.teamId && !input.reportStartRefusal) return undefined;
     const holder = await readComputeLeaseEntryInTx(tx, lease, env);
     const offer: { -readonly [Key in 'existingTeamFunding' | 'existingStartRefusal']?: CloudComputerOfferV1[Key] } = {};
-    if (input.reportStartRefusal && holder.kind === 'home' && isComputeProviderPaused(holder.entry)) {
+    if (input.reportStartRefusal && holder.kind === 'home' && (!input.homeStartAllowed || isComputeProviderPaused(holder.entry))) {
         offer.existingStartRefusal = 'acquisition_disabled';
     }
     if (!lease.teamId) return offer;
@@ -84,7 +85,7 @@ async function readExistingComputerOfferInTx(tx: Tx, input: Readonly<{
 /** The offer is advisory. Direct and private Broker starts each choose in their own admitted transaction. */
 export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date, funding?: 'direct',
     existing?: Readonly<{ managedId: string; reportStartRefusal: boolean }>, encryptedProvisioners?: Awaited<ReturnType<typeof readHomeComputerProvisioners>>,
-    reportSizePolicyRefusals = false): Promise<CloudComputerOfferV1> {
+    reportSizePolicyRefusals = false, reportTeamFundingRefusals = false): Promise<CloudComputerOfferV1> {
     const env = await readHomeEffectiveEnv({ tx });
     const supportsStart = ({ provider }: NonNullable<Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>[number]['entry']>) => {
         if (!encryptedProvisioners) return true;
@@ -92,16 +93,18 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
         return key !== null && encryptedProvisioners.get(key)?.encryptedStartReady === true;
     };
     const homeSlots = await readComputeProviderSlotsInTx(tx, { kind: 'home', env });
-    const sizes = offeredSizes(homeSlots, (_id, entry) => supportsStart(entry));
-    if (sizes.length === 0 && !funding) return { sizes, sources: [] };
+    const offeredHomeSizes = offeredSizes(homeSlots, (_id, entry) => supportsStart(entry));
+    if (offeredHomeSizes.length === 0 && !funding) return { sizes: [], sources: [] };
     const plans = resolveHomeComputerPlans(env, now);
     const seated = funding === 'direct' ? await readSeatedComputeTeamsInTx(tx, accountId, now, plans.plansDecide) : undefined;
+    const homeStartAllowed = await isHomeComputeStartAllowedInTx(tx, { accountId, now, env, seatedTeams: seated }, plans);
+    const sizes = homeStartAllowed ? offeredHomeSizes : [];
     const entries = await readTeamComputeProviderSlotsInTx(tx, seated?.map(({ team }) => team.id) ?? []);
     const ids = [...entries.values()].flatMap(slots => slots.filter(({ entry }) => entry?.state === 'active').map(({ id }) => id));
     const { usage, memberHours } = await readTeamProviderOfferUsageInTx(tx, accountId, now, ids,
         (seated ?? []).map(({ team }) => ({ ...team, providerIds: entries.get(team.id)?.map(({ id }) => id) ?? [] })));
     const sizePolicyRefusals: NonNullable<CloudComputerOfferV1['sizePolicyRefusals']> = [];
-    const homePolicy = reportSizePolicyRefusals
+    const homePolicy = reportSizePolicyRefusals && homeStartAllowed
         ? readSizePolicy(homeSlots, supportsStart)
         : undefined;
     for (const [size, state] of homePolicy ?? []) {
@@ -110,11 +113,11 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
     const directSizes = new Map<string, CloudComputerOfferV1['sizes']>();
     for (const { team: { id: teamId } } of seated ?? []) {
         const slots = entries.get(teamId) ?? [];
-        if (homePolicy) {
+        if (reportSizePolicyRefusals) {
             const teamPolicy = readSizePolicy(slots, supportsStart);
             for (const size of HomeComputeSizeV1Schema.options) {
                 const team = teamPolicy.get(size);
-                const home = homePolicy.get(size);
+                const home = homePolicy?.get(size);
                 if (team === 'allowed' || home === 'allowed') continue;
                 if (team === 'excluded') sizePolicyRefusals.push({ size, teamId, code: 'team_compute_policy_excluded' });
                 else if (home === 'excluded') sizePolicyRefusals.push({ size, teamId, code: 'home_compute_policy_excluded' });
@@ -154,15 +157,18 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
     }
     const existingOffer = existing && seated
         ? await readExistingComputerOfferInTx(tx, { managedMachineId: existing.managedId, reportStartRefusal: existing.reportStartRefusal,
-            accountId, now, env, seated, memberHours, homeSources: sizes.length ? sources : undefined }) : undefined;
-    return { sizes, sources, ...existingOffer, ...(sizePolicyRefusals.length ? { sizePolicyRefusals } : {}) };
+            accountId, now, env, seated, memberHours, homeStartAllowed, homeSources: sizes.length ? sources : undefined }) : undefined;
+    const teamFundingRefusals = reportTeamFundingRefusals
+        ? (await readPaidComputeTeamGuestTeamsInTx(tx, accountId, now)).map(team => ({ team, code: 'team_seat_required' as const }))
+        : [];
+    return { sizes, sources, ...existingOffer, ...(teamFundingRefusals.length ? { teamFundingRefusals } : {}), ...(sizePolicyRefusals.length ? { sizePolicyRefusals } : {}) };
 }
 
 export function registerCloudComputerOfferRoute(app: Fastify): void {
     app.get(CLOUD_COMPUTER_OFFER_PATH_V1, { preHandler: app.authenticate, schema: { response: { 200: CloudComputerOfferV1Schema } } },
         async request => {
             const query = request.query as { funding?: unknown; existingManagedId?: unknown; existingStartRefusal?: unknown;
-                encryptedStartReadiness?: unknown; sizePolicyRefusals?: unknown } | undefined;
+                encryptedStartReadiness?: unknown; sizePolicyRefusals?: unknown; teamFundingRefusals?: unknown } | undefined;
             const funding = query?.funding === 'direct' ? 'direct' : undefined;
             // Earlier readers parse a strict response, so only include the reason when requested.
             const existing = typeof query?.existingManagedId === 'string'
@@ -173,7 +179,8 @@ export function registerCloudComputerOfferRoute(app: Fastify): void {
                     select: { encryptionMode: true } }) : undefined;
                 const encryptedProvisioners = account?.encryptionMode === 'e2ee' ? provisioners : undefined;
                 const offer = await readCloudComputerOfferInTx(tx, request.userId, new Date(), funding, existing, encryptedProvisioners,
-                    funding === 'direct' && query?.sizePolicyRefusals === '1');
+                    funding === 'direct' && query?.sizePolicyRefusals === '1',
+                    funding === 'direct' && query?.teamFundingRefusals === '1');
                 return encryptedProvisioners
                     ? { ...offer, encryptedStartReady: offer.sizes.length > 0 || offer.sources.some(source => source.directTeamProviderSizes?.length) }
                     : offer;

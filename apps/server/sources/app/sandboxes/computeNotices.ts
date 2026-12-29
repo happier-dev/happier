@@ -15,7 +15,7 @@ export function readComputeNoticeRecipients(teamId?: string): Promise<string[]> 
 export function reportRefusedComputeSpendingLimit(serverId: string, error: unknown): void {
     if (!(error instanceof SandboxCreditError) || !error.spendingLimit) return;
     const limit = error.spendingLimit;
-    const teamId = limit.period === 'month' ? limit.teamId : undefined;
+    const { teamId } = limit;
     if (!teamId && isHomeComputeDeploymentLocked(process.env)) return;
     void readComputeNoticeRecipients(teamId).then(async recipients => {
         for (const recipientAccountId of recipients) {

@@ -714,10 +714,18 @@ export async function readSeatedComputeTeamsInTx(tx: Tx, accountId: string, now:
 
 /** Only a current member gets the seat remedy for a paid Team. */
 export async function isPaidComputeTeamGuestInTx(tx: Tx, accountId: string, teamId: string, now: Date): Promise<boolean> {
-    return await tx.teamMembership.findFirst({
-        where: { accountId, teamId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, role: 'guest', team: paidTeamWhere(now) },
-        select: { teamId: true },
-    }) !== null;
+    return (await readPaidComputeTeamGuestTeamsInTx(tx, accountId, now, teamId)).length > 0;
+}
+
+/** The paid Teams that can give this current guest a seat. */
+export async function readPaidComputeTeamGuestTeamsInTx(tx: Tx, accountId: string, now: Date, teamId?: string) {
+    const memberships = await tx.teamMembership.findMany({
+        where: { accountId, ...(teamId === undefined ? {} : { teamId }),
+            ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, role: 'guest', team: paidTeamWhere(now) },
+        select: { team: { select: { id: true, name: true } } },
+        orderBy: { teamId: 'asc' },
+    });
+    return memberships.map(({ team }) => team);
 }
 
 /**

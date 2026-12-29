@@ -7,7 +7,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { CloudComputerOfferV1Schema, CLOUD_COMPUTER_OFFER_PATH_V1, DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
-import { HomeAuditListResultV1Schema, HomeComputeMachinesListResultV1Schema, HomeComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { HomeAuditListResultV1Schema, HomeComputeMachinesListResultV1Schema, HomeComputeReadV1Schema, TeamComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -604,6 +604,89 @@ it('lets the operator say who may start computers', async () => {
     expect((await home.read()).access).toEqual(next);
 }, 60_000);
 
+it('admits named people and Team members, then applies removal on the next Home computer start', async () => {
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const person = await home.signIn('member');
+    const member = await home.signIn('member');
+    const outsider = await home.signIn('member');
+    const team = await db.team.create({ data: { name: 'Allowed Team',
+        memberships: { create: [{ accountId: member.id, role: 'member' }] } } });
+    const save = async (accountIds: string[], teamIds: string[]) => {
+        const access = { who: 'selected', accountIds, teamIds, standardHoursPerPersonPerMonth: 10 };
+        const { revision } = await home.read();
+        expect(await home.owner.post('/v1/home/compute/access/set', { expectedRevision: revision, access }))
+            .toMatchObject({ status: 200, body: { access } });
+        expect((await home.read()).access).toEqual(access);
+    };
+
+    const extraTeams = Array.from({ length: 19 }, () => ({ id: randomUUID(), name: 'Other Team' }));
+    await db.team.createMany({ data: extraTeams });
+    const readMemberOffer = async (count: number) => {
+        await save([person.id], [team.id, ...extraTeams.slice(0, count - 1).map(({ id }) => id)]);
+        const { result, summary } = await captureSqlTelemetry(() => member.get(CLOUD_COMPUTER_OFFER_PATH_V1));
+        expect(result).toMatchObject({ status: 200, body: { sources: [{ includedMillicredits: 10_000 }] } });
+        expect(summary!.sqlCount).toBeGreaterThan(0);
+        return summary!.sqlCount;
+    };
+    await member.get(CLOUD_COMPUTER_OFFER_PATH_V1);
+    const queriesAtTwo = await readMemberOffer(2);
+    expect(await readMemberOffer(20) - queriesAtTwo).toBe(0);
+    expect(await pressComputer({ owner: outsider })).toMatchObject({ status: 409, body: { code: 'acquisition_disabled' } });
+    expect(await pressComputer({ owner: member })).toMatchObject({ status: 200 });
+    const { managedId, isAt } = await orderComputer({ ...home, owner: person });
+    await isAt('running');
+
+    await save([randomUUID()], [team.id, randomUUID()]);
+    expect(await person.get(CLOUD_COMPUTER_OFFER_PATH_V1)).toMatchObject({ status: 200, body: { sources: [] } });
+    expect(await pressComputer({ owner: person })).toMatchObject({ status: 409, body: { code: 'acquisition_disabled' } });
+    const before = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
+    const renewed = await inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: managedId, now: new Date() }));
+    expect(renewed.expiresAt.getTime()).toBeGreaterThan(before.expiresAt.getTime());
+    await isAt('running');
+    expect(await person.post('/v1/machines/managed/controller/admit-control', {
+        action: 'machines.managed.power.set', requestId: randomUUID(),
+        input: { homeId, managedId, intent: 'stop', when: 'now', expectedRevision:
+            (await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).intentRevision },
+    })).toMatchObject({ status: 200 });
+    await isAt('hibernated');
+    await expect(inTx(tx => reopenHomeComputerInTx(tx, { accountId: person.id, managedMachineId: managedId, now: new Date() })))
+        .rejects.toMatchObject({ code: 'acquisition_disabled' });
+}, 90_000);
+
+it('returns paid-Team seat refusals only for the current guest and only when requested', async () => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const home = await openHome();
+    const guest = await home.signIn('member');
+    const unrelated = await home.signIn('member');
+    const path = `${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1}&teamFundingRefusals=1`;
+    const addTeams = async (count: number) => {
+        const teams = Array.from({ length: count }, () => ({ id: randomUUID(), name: 'Paid Team', paidSeats: 2 }));
+        await db.team.createMany({ data: teams });
+        await db.teamMembership.createMany({ data: teams.map(({ id }) => ({ teamId: id, accountId: guest.id, role: 'guest' as const })) });
+        return teams;
+    };
+    const read = async (teams: Awaited<ReturnType<typeof addTeams>>) => {
+        const { result, summary } = await captureSqlTelemetry(() => guest.get(path));
+        expect(result.status, result.text).toBe(200);
+        expect(result.body.sources).toEqual([]);
+        expect(result.body.teamFundingRefusals).toEqual(teams.toSorted((a, b) => a.id.localeCompare(b.id))
+            .map(({ id, name }) => ({ team: { id, name }, code: 'team_seat_required' })));
+        expect(summary!.sqlCount).toBeGreaterThan(0);
+        return summary!.sqlCount;
+    };
+    const two = await addTeams(2);
+    await guest.get(path);
+    const queriesAtTwo = await read(two);
+    expect(await read([...two, ...await addTeams(18)]) - queriesAtTwo).toBe(0);
+    expect((await guest.get(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1)).body).not.toHaveProperty('teamFundingRefusals');
+    expect((await unrelated.get(path)).body).not.toHaveProperty('teamFundingRefusals');
+    await db.team.update({ where: { id: two[0]!.id }, data: { archivedAt: new Date() } });
+    expect((await guest.get(path)).body.teamFundingRefusals).not.toContainEqual(
+        expect.objectContaining({ team: expect.objectContaining({ id: two[0]!.id }) }),
+    );
+}, 60_000);
+
 it('sets and clears the daily limit on the compute revision, including when a provider has no price', async () => {
     const home = await openHome();
     expect(await home.read()).not.toHaveProperty('dailySpendUsd');
@@ -648,6 +731,50 @@ it('changes nothing where the deployment sets the providers itself', async () =>
     process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([{ id: 'from-env', provider: e2b, state: 'active' }]);
     expect(await home.read()).toMatchObject({ isDeploymentLocked: true, providers: [{ entry: { id: 'from-env' }, hasKey: false }] });
     expect(await home.connect()).toMatchObject({ status: 409, body: { error: 'home_compute_deployment_locked' } });
+}, 60_000);
+
+it('reads operator rates, parked billing and retained failed lease counts without a query per lease', async () => {
+    process.env.HAPPIER_SQL_TELEMETRY = '1';
+    const home = await openHome();
+    process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify([
+        { id: 'priced', provider: e2b, state: 'active', standardHourUsd: 2 },
+        { id: 'unpriced', provider: e2b, state: 'paused' },
+    ]);
+    const addLeases = (length: number, status: 'failed' | 'hibernated') => db.hostedSandboxLease.createMany({
+        data: Array.from({ length }, () => ({
+            accountId: home.owner.id, provider: 'priced', managedMachineId: randomUUID(), resourceTier: 'small',
+            status, expiresAt: new Date(), endedAt: new Date(), reservedCredits: 1, includedReservedCredits: 1, fenceToken: randomUUID(),
+        })),
+    });
+    const read = async (failedLeaseCount: number) => {
+        const { result: answer, summary } = await captureSqlTelemetry(() =>
+            home.owner.post('/v1/home/compute/get', { includeProviderPolicy: true, includeOperatorDetails: true }));
+        expect(answer.status, answer.text).toBe(200);
+        const read = HomeComputeReadV1Schema.parse(answer.body);
+        expect(read.providers.find(row => row.entry.id === 'priced')).toMatchObject({ stopped: 1 });
+        expect(read.operatorDetails).toMatchObject({
+            priced: {
+                sizeRates: expect.arrayContaining([{ size: 'small', estimatedHourUsd: 1 }, { size: 'standard', estimatedHourUsd: 2 }]),
+                billing: { stoppedBilling: 'not-billed' },
+                failedLeaseCount,
+            },
+            unpriced: { sizeRates: [], failedLeaseCount: 0 },
+        });
+        return summary!.sqlCount;
+    };
+
+    await addLeases(1, 'hibernated');
+    await addLeases(2, 'failed');
+    // Compare steady-state reads after the first authenticated call on this Home.
+    const legacy = await home.owner.post('/v1/home/compute/get', { includeProviderPolicy: true });
+    expect(legacy.status, legacy.text).toBe(200);
+    expect(legacy.body.providers).toHaveLength(2);
+    expect(legacy.body).not.toHaveProperty('operatorDetails');
+    const two = await read(2);
+    await addLeases(18, 'failed');
+    const twenty = await read(20);
+    expect(two).toBeGreaterThan(0);
+    expect(twenty - two).toBe(0);
 }, 60_000);
 
 it('names only the paying Team in the Running list', async () => {
@@ -1509,6 +1636,60 @@ it('keeps an independent revision for the Team member limit, including without p
     expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toMatchObject({ userBrowserExtension: 'deny' });
 });
 
+it('applies named Team hours to only that member and keeps a flat policy read', async () => {
+    const home = await openHome();
+    const admin = await home.signIn('member');
+    const member = await home.signIn('member');
+    const outsider = await home.signIn('member');
+    const { id: teamId } = await db.team.create({ data: { name: 'Named Team compute hours',
+        memberships: { create: [{ accountId: admin.id, role: 'owner' }, { accountId: member.id, role: 'member' }] } } });
+    const { revision } = await connectTeamProvider(admin, teamId);
+    const set = (actor: typeof admin, memberLimit: object) => actor.post('/v1/teams/compute/providers/set', {
+        teamId, expectedRevision: revision, memberLimit,
+    });
+    const read = () => admin.post('/v1/teams/compute/get', { teamId, includeMemberOverrides: true });
+    const change = (expectedRevision: number, accountId: string, standardHoursPerMonth?: number | null) => ({
+        expectedRevision, memberOverride: { accountId, standardHoursPerMonth },
+    });
+    expect(await set(admin, { expectedRevision: 0, standardHoursPerMemberPerMonth: 0 })).toMatchObject({ status: 200 });
+    expect(await pressComputer({ owner: member }, teamId)).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
+    const saved = await set(admin, change(1, member.id, 0.25));
+    expect(saved.status, saved.text).toBe(200);
+    expect(TeamComputeReadV1Schema.parse(saved.body)).toMatchObject({
+        memberLimit: { revision: 2, standardHoursPerMemberPerMonth: 0 },
+        memberOverrides: { [member.id]: 0.25 },
+    });
+    expect(await set(admin, change(1, member.id, null))).toMatchObject({ status: 409, body: { error: 'home_settings_revision_conflict' } });
+    expect(await set(member, change(2, member.id, null))).toMatchObject({ status: 403 });
+    expect(await set(admin, change(2, outsider.id, null))).toMatchObject({ status: 400, body: { error: 'invalid_home_input' } });
+    expect((await admin.post('/v1/teams/compute/get', { teamId })).body).not.toHaveProperty('memberOverrides');
+
+    const offer = await member.get(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1);
+    expect(offer.status, offer.text).toBe(200);
+    expect(CloudComputerOfferV1Schema.parse(offer.body).sources.find(source => source.team?.id === teamId)?.directTeamProviderSizes).toContain('small');
+    expect(await pressComputer({ owner: member }, teamId)).toMatchObject({ status: 200 });
+    expect(await pressComputer({ owner: admin }, teamId)).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
+    expect(await set(admin, change(2, member.id))).toMatchObject({ status: 200, body: { memberOverrides: {} } });
+    expect(await pressComputer({ owner: member }, teamId)).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
+
+    process.env.HAPPIER_SQL_TELEMETRY_FINGERPRINTS = '1';
+    const measure = async (count: number, previous: number) => {
+        for (let index = previous; index < count; index += 1) {
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.create({ data: { teamId, accountId: account.id, role: 'member' } });
+            expect(await set(admin, change(3 + index, account.id, null))).toMatchObject({ status: 200 });
+        }
+        const { result, summary } = await captureSqlTelemetry(read);
+        expect(result.status, result.text).toBe(200);
+        expect(Object.keys(TeamComputeReadV1Schema.parse(result.body).memberOverrides ?? {})).toHaveLength(count);
+        return summary!.sqlFingerprints!.reduce((total, statement) => total + statement.count, 0);
+    };
+    const atTwo = await measure(2, 0);
+    const atTwenty = await measure(20, 2);
+    expect(atTwo).toBeGreaterThan(0);
+    expect(atTwenty - atTwo).toBe(0);
+});
+
 it.each([false, true])('counts member holds across Team providers and offers the right payer (Team plan: %s)', async (hasPlan) => {
     if (hasPlan) process.env.HAPPIER_PLANS__CONFIG = 'cloud';
     else delete process.env.HAPPIER_PLANS__CONFIG;
@@ -1792,8 +1973,9 @@ async function managedNotices(accountId: string) {
         const bytes = openArtifactStoredContentBytes({ accountId, artifactId: artifact.id,
             field: 'header', mode: 'plain', content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey });
         const parsed = AccountNoticeArtifactHeaderV1Schema.safeParse(bytes && decodePlainArtifactStoredContent(bytes));
-        const source = parsed.success ? parsed.data.source : undefined;
-        return source?.kind === 'host' && source.topic === 'managed_computer' ? [source] : [];
+        if (!parsed.success) return [];
+        const { source, title } = parsed.data;
+        return source.kind === 'host' && source.topic === 'managed_computer' ? [{ ...source, title }] : [];
     });
 }
 
@@ -1874,6 +2056,92 @@ it('opens and recovers leftover notices for current Home and Team managers at a 
     await pass();
     expect(listReads).toBe(20);
     expect(await counts()).toEqual([2, 3, 3, 3, 0, 0]);
+}, 60_000);
+
+it('sets the Home monthly payer limit without adding a field to legacy reads', async () => {
+    const home = await openHome();
+    expect((await home.connect()).status).toBe(200);
+    const { revision } = await home.read();
+    const update = await home.owner.post('/v1/home/compute/providers/set', { expectedRevision: revision, monthlySpendUsd: 0 });
+    expect(update.status, update.text).toBe(200);
+    expect(await home.read()).not.toHaveProperty('payerSpendLimits');
+    const read = await home.owner.post('/v1/home/compute/get', { includePayerSpendLimits: true });
+    expect(read).toMatchObject({ status: 200, body: { payerSpendLimits: { monthlySpendUsd: 0 } } });
+    expect(await pressComputer(home)).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+    await vi.waitFor(async () => expect(await managedNotices(home.owner.id)).toMatchObject([{
+        title: 'Spending limit per month', cause: 'spending_limit', target: { period: 'month', serverId: homeId },
+    }]));
+    expect(await home.owner.post('/v1/home/compute/providers/set', { expectedRevision: revision + 1, monthlySpendUsd: null }))
+        .toMatchObject({ status: 200, body: { payerSpendLimits: {} } });
+    expect(await pressComputer(home)).toMatchObject({ status: 200 });
+});
+
+it.each(['dailySpendUsd', 'monthlySpendUsd'] as const)('enforces the Team payer %s across its providers', async window => {
+    const home = await openHome();
+    const owner = await home.signIn('member');
+    const member = await home.signIn('member');
+    const otherMember = await home.signIn('member');
+    const team = await db.team.create({ data: { name: 'Compute payer',
+        memberships: { create: [{ accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' },
+            { accountId: otherMember.id, role: 'member' }] } } });
+    const outside = await db.team.create({ data: { name: 'Other compute payer', memberships: { create: [{ accountId: owner.id, role: 'owner' }] } } });
+    const outsideProvider = await connectTeamProvider(owner, outside.id);
+    const { revision } = await connectTeamProvider(owner, team.id);
+    const second = await owner.post('/v1/teams/compute/providers/connect', { teamId: team.id, expectedRevision: revision, provider: e2b, key });
+    expect(second.status, second.text).toBe(200);
+    const entries = TeamComputeReadV1Schema.parse(second.body).providers.map(({ entry }) => ({ ...entry, standardHourUsd: 1 }));
+    const saved = await owner.post('/v1/teams/compute/providers/set', { teamId: team.id, expectedRevision: second.body.revision,
+        providers: entries, memberLimit: { expectedRevision: 0, payerSpendLimits: { [window]: 1 } } });
+    expect(saved.status, saved.text).toBe(200);
+    expect(saved.body).toMatchObject({ memberLimit: { revision: 1 }, payerSpendLimits: { [window]: 1 } });
+    expect((await owner.post('/v1/teams/compute/get', { teamId: team.id })).body).not.toHaveProperty('payerSpendLimits');
+
+    const now = new Date();
+    const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const spend = (teamId: string, bucket: string, credits: number) => ({
+        accountId: member.id, teamId, bucket, credits, key: randomUUID(), kind: 'team_provider_spend', createdAt: today,
+    });
+    await db.sandboxCreditEntry.createMany({ data: [
+        spend(team.id, entries[0]!.id, 500), spend(team.id, entries[1]!.id, 495), spend(outside.id, outsideProvider.entry.id, 1000),
+    ] });
+    const startFirst = await saveComputerChoice({ owner: member }, team.id);
+    const startSecond = await saveComputerChoice({ owner: otherMember }, team.id);
+    const results = await Promise.all([startFirst(), startSecond()]);
+    expect(results.map(result => result.status).sort()).toEqual([200, 409]);
+    expect(results.find(result => result.status === 409)?.body).toMatchObject({ code: 'spend_limit_reached' });
+    const period = window === 'dailySpendUsd' ? 'day' : 'month';
+    await vi.waitFor(async () => expect(await managedNotices(owner.id)).toMatchObject([{
+        title: period === 'day' ? 'Daily cloud limit reached' : 'Spending limit per month',
+        cause: 'spending_limit', target: { period, serverId: homeId, teamId: team.id },
+    }]));
+    const managedId = results.find(result => result.status === 200)!.body.machine.id;
+
+    const startsAt = new Date();
+    await db.hostedSandboxLease.update({ where: { managedMachineId: managedId }, data: { status: 'running', startedAt: startsAt } });
+    await db.sandboxCreditEntry.create({ data: spend(team.id, entries[1]!.id, 5) });
+    await expect(inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: managedId, now: startsAt })))
+        .rejects.toMatchObject({ code: 'spend_limit_reached', spendingLimit: { teamId: team.id, period: window === 'dailySpendUsd' ? 'day' : 'month' } });
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).toMatchObject({ status: 'running' });
+
+    const current = await owner.post('/v1/teams/compute/get', { teamId: team.id, includePayerSpendLimits: true });
+    expect(current).toMatchObject({ status: 200, body: { payerSpendLimits: { [window]: 1 } } });
+    expect(await owner.post('/v1/teams/compute/providers/set', { teamId: team.id, expectedRevision: current.body.revision,
+        memberLimit: { expectedRevision: 0, standardHoursPerMemberPerMonth: 3 } })).toMatchObject({ status: 409 });
+    if (window === 'monthlySpendUsd') {
+        const refusedAt = async () => {
+            const { result, summary } = await captureSqlTelemetry(startSecond);
+            expect(result).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
+            expect(summary!.sqlCount).toBeGreaterThan(0);
+            return summary!.sqlCount;
+        };
+        const atTwo = await refusedAt();
+        await db.teamComputeProvider.createMany({ data: Array.from({ length: 18 }, (_, position) => {
+            const id = randomUUID();
+            return { id, teamId: team.id, position: position + 2, revision: current.body.revision,
+                entry: { ...entries[0]!, id, state: 'paused' }, encryptedSecrets: new Uint8Array() };
+        }) });
+        expect(await refusedAt() - atTwo).toBe(0);
+    }
 }, 60_000);
 
 it('notifies the Home owners once for a refused start at the daily limit', async () => {
@@ -2124,4 +2392,28 @@ it('skips unavailable Team entries, tries one next provider, and keeps an unknow
     expect(attemptedKeys.slice(4)).toEqual(['first']);
     expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: uncertainId } }))
         .toMatchObject({ provider: first!.id, teamId, reservedCredits: 0, status: 'reserved' });
+}, 90_000);
+
+it('names a Team size refusal to a person the Home access leaves out', async () => {
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const owner = await home.signIn('member');
+    const team = await db.team.create({ data: { name: 'Sized Team', memberships: { create: [{ accountId: owner.id, role: 'owner' }] } } });
+    const { revision, entry } = await connectTeamProvider(owner, team.id);
+    const saved = await owner.post('/v1/teams/compute/providers/set', { teamId: team.id, expectedRevision: revision, includeProviderPolicy: true,
+        providers: [{ ...entry, allowedSizes: ['small'] }] });
+    expect(saved.status, saved.text).toBe(200);
+    const read = async () => (await owner.get(`${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1}&sizePolicyRefusals=1`)).body.sizePolicyRefusals;
+    const access = async (value: object) => expect(await home.owner.post('/v1/home/compute/access/set',
+        { expectedRevision: (await home.read()).revision, access: value })).toMatchObject({ status: 200 });
+    const homeEntry = (await home.read()).providers[0]!.entry;
+    expect(await home.owner.post('/v1/home/compute/providers/set', { expectedRevision: (await home.read()).revision,
+        includeProviderPolicy: true, providers: [{ ...homeEntry, allowedSizes: ['small'] }] })).toMatchObject({ status: 200 });
+    const refusal = { size: 'standard', teamId: team.id, code: 'team_compute_policy_excluded' };
+    await access({ who: 'nobody' });
+    expect(await read()).toContainEqual(refusal);
+    const start = await saveComputerChoice({ owner }, team.id, 'standard');
+    await access({ who: 'selected', accountIds: [] });
+    expect(await start()).toMatchObject({ status: 409, body: { code: 'team_compute_policy_excluded' } });
+    expect(await read()).toContainEqual(refusal);
 }, 90_000);

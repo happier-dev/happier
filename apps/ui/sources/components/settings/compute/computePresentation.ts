@@ -55,8 +55,12 @@ export function computeProviderSizes(read: ComputeRead, row: ComputeProviderRow)
 }
 
 /** What a change asks for so that its answer holds as much as the read it was made on. An older Home refuses the question. */
-export function asksComputePolicy(read: ComputeRead): Readonly<{ includeProviderPolicy?: true }> {
-  return read.choices.some(({ sizes }) => sizes !== undefined) ? { includeProviderPolicy: true } : {};
+export function asksComputePolicy(read: ComputeRead): Readonly<{ includeProviderPolicy?: true; includeOperatorDetails?: true; includePayerSpendLimits?: true }> {
+  return {
+    ...(read.choices.some(({ sizes }) => sizes !== undefined) ? { includeProviderPolicy: true as const } : {}),
+    ...(read.payerSpendLimits === undefined ? {} : { includePayerSpendLimits: true as const }),
+    ...(read.operatorDetails === undefined ? {} : { includeOperatorDetails: true as const }),
+  };
 }
 
 /** What the month cost here, from the entry's rate; null without one. */

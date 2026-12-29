@@ -89,8 +89,8 @@ const ManagedComputerNoticeSourceV1Schema = lazyZodSchema(() => {
     z.strictObject({ ...identity, cause: z.literal('missed_restart'), target: machine }),
     z.strictObject({ ...identity, cause: z.literal('repeated_restarts'), target: machine }),
     z.strictObject({ ...identity, cause: z.literal('spending_limit'), target: z.discriminatedUnion('period', [
-      z.strictObject({ period: z.literal('day'), serverId: id }),
-      z.strictObject({ period: z.literal('month'), serverId: id, providerId: id, teamId: z.optional(id) }),
+      z.strictObject({ period: z.literal('day'), serverId: id, teamId: z.optional(id) }),
+      z.strictObject({ period: z.literal('month'), serverId: id, providerId: z.optional(id), teamId: z.optional(id) }),
     ]) }),
     z.strictObject({ ...identity, cause: z.literal('stopped_files_delete'), target: managedMachine,
         deleteAt: DeploymentTimestampV1Schema, teamId: z.optional(id) }),

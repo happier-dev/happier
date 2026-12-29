@@ -11,9 +11,11 @@ import { hostedMachineProvisionerTargets, readHostedMachineProvisionerSizes,
 import type { Tx } from '@/storage/inTx';
 import { isPaidComputeTeamGuestInTx, readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
+import { readStoredTeamComputeMemberLimit } from '@/app/teams/storedPolicyDocument';
+import type { ComputePayerSpendLimitsV1 } from '@happier-dev/protocol/home/governance';
 import { openComputeLeaseKeyInTx, readComputeLeaseEntryInTx, readComputeLeaseProvidersInTx, readComputeProviderSlotsInTx, readHomeComputeProviderSlots, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
-import { readHomeComputeDailySpendUsd, resolveHomeComputerPlans } from './homeComputeSettings';
-import { computeSpendingLimitError, createHostedSandboxReservationInTx, hostedComputeSizeForTier, moveHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, requireSeatedTeamComputeMemberInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
+import { readHomeComputePayerSpendLimits, resolveHomeComputerPlans } from './homeComputeSettings';
+import { computeSpendingLimitError, createHostedSandboxReservationInTx, hostedComputeSizeForTier, moveHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, readStandingComputePayerInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
     withinHomeProviderMonthlySpend } from './sandboxLedger';
 
 type Launch = NonNullable<ManagedMachinePresetContentV1['launch']>;
@@ -27,7 +29,7 @@ type LoadedProvider = Readonly<{ entry: HomeComputeProviderV1 }> & ProvisionerFa
 export type HomeCompute = Readonly<{
     order: readonly string[];
     entries: readonly HomeComputeProviderV1[];
-    dailySpendUsd?: number;
+    payerSpendLimits?: ComputePayerSpendLimitsV1;
     providers: readonly LoadedProvider[];
     provisioners: ReadonlyMap<string, ProvisionerFacts>;
     teamId?: string;
@@ -66,12 +68,12 @@ export async function loadHomeCompute(settings?: NodeJS.ProcessEnv, includeTeamT
         return key ? [key] : [];
     }));
     return { order: slots.map(slot => slot.id), entries: slots.flatMap(slot => slot.entry ? [slot.entry] : []),
-        dailySpendUsd: readHomeComputeDailySpendUsd(env), providers: readLoadedProviders(keyed, provisioners), provisioners };
+        payerSpendLimits: readHomeComputePayerSpendLimits(env), providers: readLoadedProviders(keyed, provisioners), provisioners };
 }
 
-async function loadTeamComputeInTx(tx: Tx, teamId: string, { provisioners }: HomeCompute): Promise<HomeCompute> {
+async function loadTeamComputeInTx(tx: Tx, teamId: string, { provisioners }: HomeCompute, managedDefaults: unknown): Promise<HomeCompute> {
     const slots = await readComputeProviderSlotsInTx(tx, { kind: 'team', teamId });
-    return { teamId, order: slots.map(slot => slot.id), provisioners, entries: slots.flatMap(slot => slot.entry ? [slot.entry] : []),
+    return { teamId, payerSpendLimits: readStoredTeamComputeMemberLimit(managedDefaults).payerSpendLimits, order: slots.map(slot => slot.id), provisioners, entries: slots.flatMap(slot => slot.entry ? [slot.entry] : []),
         invalidEntries: slots.filter(slot => !slot.entry).map(slot => slot.id),
         providers: readLoadedProviders(slots.flatMap(slot => slot.entry && slot.hasKey ? [slot.entry] : []), provisioners) };
 }
@@ -150,14 +152,12 @@ async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: R
     });
     if (offers.length === 0) return { kind: 'refused', error: new ManagedMachineError(policyExcluded
         ? (teamId ? 'team_compute_policy_excluded' : 'home_compute_policy_excluded') : 'provider_unavailable') };
-    const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, offers.map(({ entry }) => entry.id), input.now, {
-        entries,
-        // Moving an existing Home hold after a definite refusal reuses its admission.
-        dailySpendUsd: input.after === undefined ? home.dailySpendUsd : undefined,
-        includeUnusedHolds: true,
-        suppliedByTeam: teamId !== undefined,
+    const { usage, refusal } = await readHomeComputeSpendInTx(tx, offers.map(({ entry }) => entry.id), input.now, {
+        entries, teamId, includeUnusedHolds: true,
+        // Moving a hold between providers of the same payer reuses its admission.
+        limits: input.after === undefined ? home.payerSpendLimits : undefined,
     });
-    if (!withinDailySpend) return { kind: 'refused', error: computeSpendingLimitError(input.now, { period: 'day' }) };
+    if (refusal) return { kind: 'refused', error: refusal };
     let countReached = false;
     for (const { entry, launch } of offers) {
         const providerUsage = usage.get(entry.id)!;
@@ -195,16 +195,19 @@ export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input
     let teamRefusal: { kind: 'refused' | 'count_reached'; error: ManagedMachineError | SandboxCreditError } | undefined;
     if (teamId !== null && mode !== 'privateBroker') {
         if (mode !== 'placement') await acquireTeamMutationLockInTx(tx, teamId);
+        let managedDefaults: unknown;
         if (retryTeamProvider === undefined) {
             env ??= await readHomeEffectiveEnv({ tx });
             seatedTeams = await readSeatedComputeTeamsInTx(tx, accountId, now, resolveHomeComputerPlans(env, now).plansDecide);
-            if (!seatedTeams.some(({ team }) => team.id === teamId)) {
+            const seat = seatedTeams.find(({ team }) => team.id === teamId);
+            if (!seat) {
                 const error = await isPaidComputeTeamGuestInTx(tx, accountId, teamId, now)
                     ? new ManagedMachineError('team_seat_required') : new SandboxCreditError('insufficient_credits');
                 return { kind: 'refused' as const, error };
             }
+            managedDefaults = seat.team.managedDefaults;
         }
-        const team = await loadTeamComputeInTx(tx, teamId, home);
+        const team = await loadTeamComputeInTx(tx, teamId, home, managedDefaults);
         const teamSelection = await selectHomeComputeProviderInTx(tx, team, {
             size: input.size, now, after: retryTeamProvider, recordInvalid: mode !== 'placement', encryptedStart: input.encryptedStart,
         });
@@ -277,15 +280,10 @@ export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId
     const { kind, entry } = holder;
     if (!entry || isComputeProviderPaused(entry)) throw new ManagedMachineError('acquisition_disabled');
     const suppliedByTeam = kind === 'team';
-    if (suppliedByTeam) await requireSeatedTeamComputeMemberInTx(tx, { ...input, teamId: lease.teamId, env });
-    const { usage, withinDailySpend } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, {
-        entries: holder.kind === 'home' ? holder.entries : [],
-        dailySpendUsd: holder.kind === 'home' ? readHomeComputeDailySpendUsd(env) : undefined,
-        includeUnusedHolds: true,
-        suppliedByTeam,
-    });
+    const payer = await readStandingComputePayerInTx(tx, holder, { ...input, teamId: lease.teamId, env });
+    const { usage, refusal } = await readHomeComputeSpendInTx(tx, [entry.id], input.now, { ...payer, includeUnusedHolds: true });
     const providerUsage = usage.get(entry.id)!;
-    if (!withinDailySpend) throw computeSpendingLimitError(input.now, { period: 'day' });
+    if (refusal) throw refusal;
     if (!withinMonthlySpend(entry, providerUsage)) {
         throw computeSpendingLimitError(input.now, {
             period: 'month', providerId: entry.id, ...(suppliedByTeam && lease.teamId ? { teamId: lease.teamId } : {}),

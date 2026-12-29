@@ -14,6 +14,7 @@ import { ManagedRecoveryHintV1Schema } from '@happier-dev/protocol/machines/mana
 import { MachineProvisionerObservationV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
+import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from '@/app/account/profile/accountDisplayProfile';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -29,19 +30,20 @@ import { createHostedMachineAccountContext, createHostedMachineMaterializer, hos
 import { acquireTeamMutationLockInTx, qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx,
     type TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { resolveTeamCredentialCapabilities } from '@/app/teams/capabilities';
-import { readStoredTeamComputeMemberLimit, writeStoredTeamComputeMemberLimit } from '@/app/teams/storedPolicyDocument';
+import { projectTeamComputeMemberLimit, readStoredTeamComputeMemberLimit, writeStoredTeamComputeMemberLimit } from '@/app/teams/storedPolicyDocument';
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, SEATED_TEAM_ROLE_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { acquireTeamMutationAccountAdmissionInTx } from '@/app/teams/memberships/sessionAccessEffects';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 
 import { endHomeProviderKeyRefusalInTx, readHomeProviderRefusalInTx } from './homeComputeProviders';
-import { HOME_COMPUTE_SETTINGS, isHomeComputeDeploymentLocked, readHomeComputeAccess, readHomeComputeDailySpendUsd, readHomeComputeProviderKeys, resolveHomeComputerPlans } from './homeComputeSettings';
+import { HOME_COMPUTE_SETTINGS, isHomeComputeDeploymentLocked, readHomeComputeAccess, readHomeComputePayerSpendLimits, readHomeComputeProviderKeys, resolveHomeComputerPlans } from './homeComputeSettings';
 import { hostedComputeSizeForTier, readHomeProviderUsageInTx, readTeamProviderMachineUsageInTx, sandboxReserveTx } from './sandboxLedger';
 
 import { readComputeProviderSlotsInTx, sealTeamComputeProviderKey, teamOwnsStandingComputeProviderInTx, teamProviderExistsSql,
     STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 
-const [PROVIDERS, KEYS, ACCESS, DAILY_SPEND] = HOME_COMPUTE_SETTINGS;
+const [PROVIDERS, KEYS, ACCESS, DAILY_SPEND, MONTHLY_SPEND] = HOME_COMPUTE_SETTINGS;
 const MACHINES_QUERY = 'home-compute-machines:v1';
 
 type Refusal = Extract<HomeGovernanceErrorCodeV1, 'home_governance_forbidden' | 'home_settings_revision_conflict' | 'invalid_home_input'
@@ -61,7 +63,7 @@ async function mayManageInTx(tx: Tx, actorAccountId: string): Promise<boolean> {
 
 type ComputeScope = string | undefined;
 type ComputeAdministrationInput<Scope extends ComputeScope = ComputeScope> = HomeComputeSettingsRead & Readonly<{
-    actorAccountId: string; now: Date; teamId?: Scope; authentication?: TeamOperationAuthenticationContext; includeProviderPolicy?: true;
+    actorAccountId: string; now: Date; teamId?: Scope; authentication?: TeamOperationAuthenticationContext; includeProviderPolicy?: true; includeOperatorDetails?: true; includeMemberOverrides?: true; includePayerSpendLimits?: true;
 }>;
 type ComputeRead<Scope extends ComputeScope> = Scope extends string ? TeamComputeReadV1 : HomeComputeReadV1;
 
@@ -93,10 +95,10 @@ async function describeProvider(ref: ProviderRef) {
     const target = readTarget(ref);
     if (!target) return null;
     const { PLUGIN, ACCOUNT_ID } = await target.load();
-    const { title } = PLUGIN.manifest.contributes.machineProvisioners!.find(item => item.id === target.localId)!;
+    const { title, billing } = PLUGIN.manifest.contributes.machineProvisioners!.find(item => item.id === target.localId)!;
     return { provider: { pluginId: target.pluginId, localId: target.localId },
         name: typeof title === 'string' ? title : title?.fallback ?? target.localId,
-        service: { pluginId: target.pluginId, localId: ACCOUNT_ID } };
+        service: { pluginId: target.pluginId, localId: ACCOUNT_ID }, billing };
 }
 
 function supportedSizes(ref: ProviderRef): HomeComputeSizeV1[] {
@@ -109,14 +111,15 @@ async function listChoices(includeProviderPolicy: boolean): Promise<HomeComputeR
     const offered = [...new Set(Object.values(hostedMachineProvisionerTargets))].filter(target => target.sizes);
     const choices = await Promise.all(offered.map(describeProvider));
     return choices.flatMap(choice => choice ? [{
-        ...choice,
+        provider: choice.provider, name: choice.name, service: choice.service,
         ...(includeProviderPolicy ? { sizes: supportedSizes(choice.provider) } : {}),
     }] : []).sort((left, right) => left.name.localeCompare(right.name));
 }
 
 export async function readHomeCompute<Scope extends ComputeScope = undefined>(input: ComputeAdministrationInput<Scope>): Promise<Outcome<ComputeRead<Scope>>> {
     const choices = await listChoices(input.includeProviderPolicy === true);
-    const dailySpendUsd = input.teamId ? undefined : readHomeComputeDailySpendUsd(input.env);
+    const payerSpendLimits = input.teamId ? undefined : readHomeComputePayerSpendLimits(input.env);
+    const dailySpendUsd = payerSpendLimits?.dailySpendUsd;
     return await inReadSnapshot(async (tx): Promise<Outcome<ComputeRead<Scope>>> => {
         const denied = await authorizeComputeAdministrationInTx(tx, input);
         if (denied) return refuse(denied);
@@ -126,9 +129,13 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
         const described = await Promise.all(entries.map(entry => describeProvider(entry.provider)));
         const ids = entries.map(entry => entry.id);
         const usage = await readHomeProviderUsageInTx(tx, ids, input.now);
-        const stopped = new Map((await tx.hostedSandboxLease.groupBy({ by: ['provider'],
-            where: { provider: { in: ids }, status: 'hibernated' }, _count: { _all: true } })).map(row => [row.provider, row._count._all]));
+        const leaseCounts = await tx.hostedSandboxLease.groupBy({ by: ['provider', 'status'],
+            where: { provider: { in: ids }, status: { in: input.includeOperatorDetails ? ['hibernated', 'failed'] : ['hibernated'] } },
+            _count: { _all: true } });
+        const stopped = new Map(leaseCounts.filter(row => row.status === 'hibernated').map(row => [row.provider, row._count._all]));
+        const failed = new Map(leaseCounts.filter(row => row.status === 'failed').map(row => [row.provider, row._count._all]));
         const providers: HomeComputeReadV1['providers'] = [];
+        const operatorDetails: NonNullable<HomeComputeReadV1['operatorDetails']> = {};
         for (const [index, entry] of entries.entries()) {
             const refusal = await readHomeProviderRefusalInTx(tx, entry.id);
             const last = await tx.hostedSandboxLease.findFirst({ where: { provider: entry.id,
@@ -143,6 +150,17 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
             const code = failedCreation ? readManagedAdmissionState(failedCreation.admittedInput).homeCreation?.errorCode : undefined;
             const { on, millicredits } = usage.get(entry.id)!;
             const provider = described[index];
+            if (input.includeOperatorDetails) {
+                const rate = entry.standardHourUsd;
+                operatorDetails[entry.id] = {
+                    sizeRates: rate === undefined ? [] : supportedSizes(entry.provider).flatMap(size => {
+                        const estimatedHourUsd = rate * HOSTED_COMPUTE_SIZES[size].multiplier;
+                        return Number.isFinite(estimatedHourUsd) ? [{ size, estimatedHourUsd }] : [];
+                    }),
+                    ...(provider?.billing ? { billing: provider.billing } : {}),
+                    failedLeaseCount: failed.get(entry.id) ?? 0,
+                };
+            }
             const { allowedSizes, ...legacyEntry } = entry;
             providers.push({ entry: input.includeProviderPolicy ? entry : legacyEntry, ...(provider ? { name: provider.name, service: provider.service } : {}),
                 hasKey: valid[index]!.hasKey, running: on, stopped: stopped.get(entry.id) ?? 0,
@@ -153,12 +171,13 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
         const invalidProviders: NonNullable<TeamComputeReadV1['invalidProviders']> = slots.filter(slot => !slot.entry).map(({ id }) => ({ id, code: INVALID_COMPUTE_PROVIDER_ENTRY }));
         const common = { revision: input.teamId ? readTeamRevision(slots) : input.revision,
             isDeploymentLocked: !input.teamId && isHomeComputeDeploymentLocked(process.env),
-            providers, choices };
+            providers, choices, ...(input.includeOperatorDetails ? { operatorDetails } : {}) };
         const result = input.teamId ? { ...common, ...(invalidProviders.length ? { invalidProviders } : {}),
-            memberLimit: readStoredTeamComputeMemberLimit((await tx.team.findUniqueOrThrow({
+            ...projectTeamComputeMemberLimit((await tx.team.findUniqueOrThrow({
                 where: { id: input.teamId }, select: { managedDefaults: true },
-            })).managedDefaults) } satisfies TeamComputeReadV1
+            })).managedDefaults, input) } satisfies TeamComputeReadV1
             : { ...common, ...(dailySpendUsd === undefined ? {} : { dailySpendUsd }),
+                ...(input.includePayerSpendLimits ? { payerSpendLimits } : {}),
                 access: readHomeComputeAccess(input.env), plansDecide: resolveHomeComputerPlans(input.env, input.now).plansDecide } satisfies HomeComputeReadV1;
         return { ok: true, result: result as ComputeRead<Scope> };
     });
@@ -167,7 +186,7 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
 type SettingsChange = Readonly<{
     providers?: readonly HomeComputeProviderV1[]; key?: Readonly<{ id: string; secret: string }>;
     memberLimit?: TeamComputeProvidersSetInputV1['memberLimit'];
-    remove?: string; access?: HomeComputeAccessV1; dailySpendUsd?: number | null;
+    remove?: string; access?: HomeComputeAccessV1; dailySpendUsd?: number | null; monthlySpendUsd?: number | null;
 }>;
 type SaveComputeInput<Scope extends ComputeScope = ComputeScope> = ComputeAdministrationInput<Scope> & Readonly<{
     expectedRevision: number;
@@ -188,11 +207,33 @@ async function saveTeamComputeInTx(tx: Tx, input: SaveComputeInput, teamId: stri
     }
     if (typeof change === 'string') return change;
     if (change.memberLimit) {
-        const { expectedRevision, standardHoursPerMemberPerMonth } = change.memberLimit;
+        const { expectedRevision } = change.memberLimit;
         const { managedDefaults } = await tx.team.findUniqueOrThrow({ where: { id: teamId }, select: { managedDefaults: true } });
-        if (readStoredTeamComputeMemberLimit(managedDefaults).revision !== expectedRevision) return 'home_settings_revision_conflict';
+        const current = readStoredTeamComputeMemberLimit(managedDefaults);
+        if (current.revision !== expectedRevision) return 'home_settings_revision_conflict';
+        const next = { ...current, revision: expectedRevision + 1 };
+        if ('memberOverride' in change.memberLimit) {
+            const { accountId, standardHoursPerMonth } = change.memberLimit.memberOverride;
+            if (standardHoursPerMonth !== undefined && !await tx.teamMembership.findFirst({
+                where: { teamId, accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE },
+                select: { id: true },
+            })) return 'invalid_home_input';
+            next.memberOverrides = { ...current.memberOverrides };
+            if (standardHoursPerMonth === undefined) delete next.memberOverrides[accountId];
+            else next.memberOverrides[accountId] = standardHoursPerMonth;
+        } else if ('payerSpendLimits' in change.memberLimit) {
+            const limits = { ...current.payerSpendLimits };
+            for (const key of ['dailySpendUsd', 'monthlySpendUsd'] as const) {
+                const amount = change.memberLimit.payerSpendLimits[key];
+                if (amount === null) delete limits[key];
+                else if (amount !== undefined) limits[key] = amount;
+            }
+            next.payerSpendLimits = limits;
+        } else {
+            next.standardHoursPerMemberPerMonth = change.memberLimit.standardHoursPerMemberPerMonth;
+        }
         await tx.team.update({ where: { id: teamId }, data: {
-            managedDefaults: writeStoredTeamComputeMemberLimit(managedDefaults, { revision: expectedRevision + 1, standardHoursPerMemberPerMonth }),
+            managedDefaults: writeStoredTeamComputeMemberLimit(managedDefaults, next),
         } });
     }
     if (change.remove) await tx.teamComputeProvider.delete({ where: { id: change.remove, teamId } });
@@ -246,6 +287,7 @@ async function saveCompute<Scope extends ComputeScope>(input: SaveComputeInput<S
                         ...(change.providers ? { [PROVIDERS.key]: change.providers } : {}),
                         ...(change.access ? { [ACCESS.key]: change.access } : {}),
                         ...(change.dailySpendUsd === undefined ? {} : { [DAILY_SPEND.key]: change.dailySpendUsd }),
+                        ...(change.monthlySpendUsd === undefined ? {} : { [MONTHLY_SPEND.key]: change.monthlySpendUsd }),
                     },
                     ...(keys ? { secrets: { [KEYS.key]: Object.keys(keys).length > 0
                         ? { replace: JSON.stringify(keys) } : { clear: true as const } } } : {}) };
@@ -265,7 +307,8 @@ async function saveCompute<Scope extends ComputeScope>(input: SaveComputeInput<S
         ...(change.providers ? { [PROVIDERS.key]: JSON.stringify(change.providers) } : {}),
         ...(keys ? { [KEYS.key]: JSON.stringify(keys) } : {}),
         ...(change.access ? { [ACCESS.key]: JSON.stringify(change.access) } : {}),
-        ...(change.dailySpendUsd === undefined ? {} : { [DAILY_SPEND.key]: change.dailySpendUsd === null ? undefined : String(change.dailySpendUsd) }) } });
+        ...(change.dailySpendUsd === undefined ? {} : { [DAILY_SPEND.key]: change.dailySpendUsd === null ? undefined : String(change.dailySpendUsd) }),
+        ...(change.monthlySpendUsd === undefined ? {} : { [MONTHLY_SPEND.key]: change.monthlySpendUsd === null ? undefined : String(change.monthlySpendUsd) }) } });
 }
 
 type Write<T, Scope extends ComputeScope = undefined> = ComputeAdministrationInput<Scope> & T;
@@ -274,9 +317,12 @@ type Write<T, Scope extends ComputeScope = undefined> = ComputeAdministrationInp
 export async function setHomeComputeProviders<Scope extends ComputeScope = undefined>(
     input: Write<HomeComputeProvidersSetInputV1 & Pick<TeamComputeProvidersSetInputV1, 'memberLimit'>, Scope>,
 ) {
-    const { providers, dailySpendUsd, memberLimit } = input;
-    return await saveCompute({ ...input, prepareInTx: async (_tx, slots) => {
-        if (providers === undefined) return { dailySpendUsd, memberLimit };
+    const { providers, dailySpendUsd, monthlySpendUsd, memberLimit } = input;
+    const includeMemberOverrides = memberLimit && 'memberOverride' in memberLimit ? true : input.includeMemberOverrides;
+    const includePayerSpendLimits = monthlySpendUsd !== undefined || (memberLimit && 'payerSpendLimits' in memberLimit)
+        ? true : input.includePayerSpendLimits;
+    return await saveCompute({ ...input, includeMemberOverrides, includePayerSpendLimits, prepareInTx: async (_tx, slots) => {
+        if (providers === undefined) return { dailySpendUsd, monthlySpendUsd, memberLimit };
         const current = new Map(slots.flatMap(slot => slot.entry ? [[slot.id, slot.entry] as const] : []));
         const isSameSet = providers.length === current.size && new Set(providers.map(entry => entry.id)).size === current.size
             && providers.every(({ id, provider }) => current.get(id)?.provider.pluginId === provider.pluginId && current.get(id)?.provider.localId === provider.localId);
@@ -291,7 +337,7 @@ export async function setHomeComputeProviders<Scope extends ComputeScope = undef
             const sizes = allowedSizes === undefined ? previous.allowedSizes : HomeComputeSizeV1Schema.options.filter(id => allowedSizes.includes(id));
             updated.push({ ...entry, ...(sizes?.length ? { allowedSizes: sizes } : {}) });
         }
-        return { providers: updated, dailySpendUsd, memberLimit };
+        return { providers: updated, dailySpendUsd, monthlySpendUsd, memberLimit };
     } });
 }
 

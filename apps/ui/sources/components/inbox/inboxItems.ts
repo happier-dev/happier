@@ -437,9 +437,11 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             title: t('settingsAccount.deviceSignIns.newSignIn'), context: signInDescription, excerpt: signInDescription,
         } : {};
         const budget = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget) : null;
-        const limit = computer?.cause === 'spending_limit' ? computer.target.period : null;
+        const limit = computer?.cause === 'spending_limit' ? computer.target : null;
+        const providerLimit = limit?.period === 'month' && limit.providerId !== undefined;
         const computerTitle = computer?.cause === 'spending_limit'
-            ? t(limit === 'day' ? 'inbox.work.managedComputer.dailyLimitTitle' : 'inbox.work.managedComputer.monthlyLimitTitle')
+            ? t(computer.target.period === 'day' ? 'inbox.work.managedComputer.dailyLimitTitle'
+                : providerLimit ? 'inbox.work.managedComputer.monthlyLimitTitle' : 'homeGovernance.compute.spendLimit')
             : computer?.cause === 'stopped_files_delete'
                 ? t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(computer.deleteAt) })
                 : computer ? t(`inbox.work.managedComputer.${computer.cause}`, { name: computer.target.kind === 'provider'
@@ -448,7 +450,9 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const computerContext = computer?.cause === 'stopped_files_delete'
             ? t('cloudComputers.startToKeepFiles')
             : limit
-                ? t(limit === 'day' ? 'inbox.work.managedComputer.dailyLimitBody' : 'inbox.work.managedComputer.monthlyLimitBody')
+                ? t(providerLimit ? 'inbox.work.managedComputer.monthlyLimitBody'
+                    : limit.period === 'day' && !limit.teamId ? 'inbox.work.managedComputer.dailyLimitBody'
+                        : 'session.startFailure.cause.spend_limit_reached')
                 : computer?.cause === 'missed_restart' && entry.header.automaticRestartNowAsks
                     ? t('inbox.work.managedComputer.restartNowAsks') : null;
         const homeCheck = entry.header.homeCheck;

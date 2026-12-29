@@ -57,7 +57,10 @@ export const HomeComputeProviderKeysV1Schema = lazyDefinition(() => z.record(z.s
 
 /** For a Home without plans. With plans, the plan and its hours decide. */
 export const HomeComputeAccessV1Schema = lazyDefinition(() => z.strictObject({
-  who: z.enum(['everyone', 'nobody']),
+  who: z.enum(['everyone', 'nobody', 'selected']),
+  /** In selected mode, missing lists are empty. A named Account or a seated member of a named Team can start. */
+  accountIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  teamIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   machinesAtOncePerPerson: z.optional(count()),
   standardHoursPerPersonPerMonth: z.optional(count()),
 }));
@@ -77,6 +80,11 @@ export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
     size: HomeComputeSizeV1Schema,
     teamId: z.optional(z.string()),
     code: z.enum(['home_compute_policy_excluded', 'team_compute_policy_excluded']),
+  }))),
+  /** Paid Teams the requester is a guest of. Only sent when requested. */
+  teamFundingRefusals: z.optional(z.array(z.strictObject({
+    team: z.strictObject({ id: z.string(), name: z.string() }),
+    code: z.literal('team_seat_required'),
   }))),
   /** Funding for the requester's selected existing computer, when it has a Team payer. */
   existingTeamFunding: z.optional(z.enum(['provider', 'usedUp', 'gone'])),
