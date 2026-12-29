@@ -50,6 +50,8 @@ import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx 
 import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { answerPlatformProbe, createHostedPlainGuest, withPreparedImage } from './hostedPlainGuest.testkit';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { runWithWebLatencySqlTelemetry } from '@/utils/webLatencyTrace';
+import type { SqlTelemetryAccumulator } from '@/utils/sqlTelemetry';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -85,7 +87,7 @@ function startWorkerAnHourAgo(options: Parameters<typeof startHostedPresetWorker
 // A worker drains all queued Runs for its Home. Give each case its own SQLite database.
 beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-preset-worker-', initAuth: true,
-        initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
+        initEncrypt: true, env: { HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
             HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test' } });
 }, 120_000);
 afterEach(async () => {
@@ -99,31 +101,42 @@ it('does no idle database reads with an acknowledged Redis subscription and drai
     const redisClient = Object.assign(new EventEmitter(), { status: 'ready', options: {}, publish: vi.fn(async () => 1), duplicate: () => connection }) as unknown as
         NonNullable<NonNullable<Parameters<typeof subscribeHostedPresetWake>[1]>['redisClient']>;
     const reads = vi.spyOn(transactions, 'inReadSnapshot');
+    const counters: SqlTelemetryAccumulator = { sqlCount: 0, ormCount: 0, txCount: 0, shapes: new Map() };
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
-    const worker = startHostedPresetWorker({ serverRole: 'worker', redisEnabled: true, redisClient });
+    const worker = runWithWebLatencySqlTelemetry(counters, () =>
+        startHostedPresetWorker({ serverRole: 'worker', redisEnabled: true, redisClient }));
+    const settledStatements = async (trigger: () => void | Promise<void>) => {
+        counters.sqlCount = 0;
+        await runWithWebLatencySqlTelemetry(counters, async () => {
+            await trigger();
+            await worker.settled();
+        });
+        return counters.sqlCount;
+    };
     try {
         await worker.settled();
         reads.mockClear();
-        await vi.advanceTimersByTimeAsync(60_000);
-        await worker.settled();
+        const idle = await settledStatements(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(idle).toBe(0);
         expect(reads).toHaveBeenCalledTimes(0);
-        connection.emit('message', 'happier:hosted-preset:wake', randomUUID());
-        await worker.settled();
-        expect(reads).toHaveBeenCalledTimes(2);
+        const bareWake = await settledStatements(() => {
+            connection.emit('message', 'happier:hosted-preset:wake', randomUUID());
+        });
         reads.mockClear();
         connection.status = 'reconnecting';
         connection.emit('close');
         await vi.advanceTimersByTimeAsync(5_000);
         await worker.settled();
         expect(reads).toHaveBeenCalledTimes(3);
-        connection.status = 'ready';
-        connection.emit('ready');
-        await Promise.resolve();
-        await worker.settled();
-        // Back in touch, it also reads once which sleeping computers got work it could not hear about.
+        const subscriptionWake = await settledStatements(() => {
+            connection.status = 'ready';
+            connection.emit('ready');
+        });
+        // Both nudges check for work that was accepted while a wake could not reach us.
         expect(reads).toHaveBeenCalledTimes(6);
-        await vi.advanceTimersByTimeAsync(60_000);
-        await worker.settled();
+        expect(subscriptionWake).toBeGreaterThan(0);
+        expect(bareWake).toBe(subscriptionWake);
+        expect(await settledStatements(async () => { await vi.advanceTimersByTimeAsync(60_000); })).toBe(0);
         expect(reads).toHaveBeenCalledTimes(6);
     } finally {
         await worker.stop();
@@ -1807,7 +1820,6 @@ it('does not page the Home-wide lifecycle inventory for a changed Machine or unr
     const errors: unknown[] = [];
     const worker = startHostedPresetWorker({ redisEnabled: false, onError: error => { errors.push(error); } });
     const stopObserving = observeSqliteRequests({ before: ({ model, action, args }) => {
-        // An unhinted wake also asks once which pressed creations are still pending; that is work, not the inventory.
         if (model === 'ManagedMachine' && action === 'findMany' && !JSON.stringify(args).includes('homeCreation')) scans.push(JSON.stringify(args));
     } });
     try {
@@ -1820,7 +1832,7 @@ it('does not page the Home-wide lifecycle inventory for a changed Machine or unr
         expect(scans).toHaveLength(2);
         expect(errors.filter(error => error instanceof TypeError)).toEqual([]);
         for (const scan of scans) expect(scan).toContain(changedMachineId);
-        emitHostedPresetWake();
+        emitHostedPresetWake({ kind: 'run', runId: randomUUID() });
         await worker.settled();
         expect(scans).toHaveLength(2);
     } finally { stopObserving(); await worker.stop(); }

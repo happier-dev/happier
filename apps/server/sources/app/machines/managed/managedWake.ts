@@ -650,7 +650,7 @@ export type AdmittedManagedPresetTarget =
     }>;
 
 /** Publishes a census hint using the controller (or Home-owned hosted controller) admitted with the queued work. */
-export async function publishManagedPresetAcquisitionWakeInTx(tx: Tx, target: AdmittedManagedPresetTarget, runId?: string): Promise<void> {
+export async function publishManagedPresetAcquisitionWakeInTx(tx: Tx, target: AdmittedManagedPresetTarget, runId: string): Promise<void> {
     if ('hostedAccountId' in target) {
         await markAccountChanged(tx, {
             accountId: target.hostedAccountId,
@@ -658,7 +658,7 @@ export async function publishManagedPresetAcquisitionWakeInTx(tx: Tx, target: Ad
             entityId: target.presetId,
             hint: { managedMachinePolicy: true, presetAcquisition: true },
         });
-        afterTx(tx, () => emitHostedPresetWake(runId ? { kind: 'run', runId } : undefined));
+        afterTx(tx, () => emitHostedPresetWake({ kind: 'run', runId }));
         return;
     }
     await markAccountChanged(tx, {

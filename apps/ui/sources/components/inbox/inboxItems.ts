@@ -449,7 +449,8 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             ? t('cloudComputers.startToKeepFiles')
             : limit
                 ? t(limit === 'day' ? 'inbox.work.managedComputer.dailyLimitBody' : 'inbox.work.managedComputer.monthlyLimitBody')
-            : computer?.cause === 'missed_restart' ? t('inbox.work.managedComputer.restartNowAsks') : null;
+                : computer?.cause === 'missed_restart' && entry.header.automaticRestartNowAsks
+                    ? t('inbox.work.managedComputer.restartNowAsks') : null;
         const homeCheck = entry.header.homeCheck;
         const checkTitle = homeCheck ? t(entry.header.healthPhase === 'recovered'
             ? 'projects.deployments.monitoring.homeCheck.inboxRecovered'

@@ -53,19 +53,33 @@ export function useMachineRepair(input: Readonly<{ serverId: string; machineId: 
     const { lifetime, run, inFlight } = useScopedActionRun(serverId);
     const [read, setRead] = React.useState<MachineRepairRead>({ kind: 'loading' });
     const [press, setPress] = React.useState<MachineRepairPress | null>(null);
-    const latestRead = React.useRef(0);
+    const latestRead = React.useRef<Promise<void> | null>(null);
+    const lastRepairDueAt = React.useRef<number | undefined>(undefined);
 
-    const reload = React.useCallback(async () => {
+    const reload = React.useCallback(() => {
         if (!enabled || !lifetime?.isCurrent()) return;
-        const attempt = ++latestRead.current;
-        const result = await executeMachineRepairAction(lifetime.scope, MACHINE_REPAIR_ACTION_IDS_V1.get, machineId)
-            .catch(() => null);
-        if (attempt !== latestRead.current || !lifetime.isCurrent()) return;
-        const state = result?.ok ? MachineRepairStateV1Schema.safeParse(result.result) : null;
-        if (state?.success) return setRead({ kind: 'state', state: state.data });
-        const code = result && !result.ok ? readMachineRepairFailureCode(result) : 'invalid_action_output';
-        // A read that didn't get through keeps what the Home said last; pressing asks the Home again anyway.
-        setRead(current => current.kind === 'state' && !isRepairRefusal(code) ? current : { kind: 'refused', code });
+        const pending: Promise<void> = executeMachineRepairAction(lifetime.scope, MACHINE_REPAIR_ACTION_IDS_V1.get, machineId)
+            .catch(() => null)
+            .then(result => {
+                if (!lifetime.isCurrent()) return;
+                // A press that awaited a superseded read must settle after the latest read applies its receipt.
+                if (latestRead.current !== pending) return latestRead.current ?? undefined;
+                const state = result?.ok ? MachineRepairStateV1Schema.safeParse(result.result) : null;
+                if (state?.success) {
+                    const { dueAt } = state.data;
+                    // A new Home receipt supersedes the last press. Its return can still settle that same press.
+                    if (dueAt !== undefined && dueAt !== lastRepairDueAt.current) {
+                        setPress(current => current?.kind === 'running' ? current : null);
+                    }
+                    lastRepairDueAt.current = dueAt;
+                    return setRead({ kind: 'state', state: state.data });
+                }
+                const code = result && !result.ok ? readMachineRepairFailureCode(result) : 'invalid_action_output';
+                // A read that didn't get through keeps what the Home said last; pressing asks the Home again anyway.
+                setRead(current => current.kind === 'state' && !isRepairRefusal(code) ? current : { kind: 'refused', code });
+            });
+        latestRead.current = pending;
+        return pending;
     }, [enabled, lifetime, machineId]);
 
     const setup = useMachineSetupActionOperation(enabled && lifetime

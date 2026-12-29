@@ -4,7 +4,7 @@ import { access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rmdir,
 import { dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 
-import { MANAGED_SSH_REPAIR_USERNAME, REPAIR_COMMAND_HEADER, REPAIR_COMMAND_PATH, REPAIR_COMMANDS, renderRepairCommand } from './repairAccess.js';
+import { MANAGED_SSH_REPAIR_USERNAME, REPAIR_COMMAND_HEADER, REPAIR_COMMAND_PATH, REPAIR_COMMANDS, readRepairService, renderRepairCommand } from './repairAccess.js';
 import { REPAIR_HOME, REPAIR_KEY_PATH, readRepairPublicKey, repairPolicyValues, unsupportedRepairSshPolicy, type EffectiveRepairSshPolicy, type UnsupportedRepairSshPolicy } from './repairSshPolicy.js';
 
 const sudoPath = '/usr/bin/sudo';
@@ -17,7 +17,7 @@ const keyPrefix = `restrict,command="${REPAIR_COMMAND_PATH}" `;
 const execute = promisify(execFile);
 
 export type ManagedSshRepairAccessRequest = Readonly<
-  { kind: 'install'; repairPublicKey: string; serviceUnit: string } | { kind: 'remove' }
+  { kind: 'install'; repairPublicKey: string } | { kind: 'remove' }
 >;
 
 export type ManagedSshRepairAccessResult =
@@ -31,6 +31,7 @@ type OtherRefusal = 'invalid_repair_public_key' | 'unsupported_repair_service'
   | 'sudo_unavailable' | 'repair_access_conflict' | 'repair_access_apply_failed';
 type NativeRepairContext = Readonly<{
   readEffectiveSshPolicy: () => Promise<EffectiveRepairSshPolicy>;
+  readHostFile?: (path: string) => Promise<string>;
   signal?: AbortSignal;
 }>;
 
@@ -101,7 +102,7 @@ async function readSshHostPublicKey(policy: EffectiveRepairSshPolicy): Promise<s
   return null;
 }
 
-/** Administrator-approved transition. The caller supplies only the admitted key and locally resolved service unit. */
+/** Administrator-approved transition. The caller supplies only the admitted key. */
 export function applyManagedSshRepairAccess(
   request: Extract<ManagedSshRepairAccessRequest, { kind: 'remove' }>,
 ): Promise<ManagedSshRepairAccessResult>;
@@ -139,8 +140,10 @@ export async function applyManagedSshRepairAccess(
       return refused(missing(error) ? 'sudo_unavailable' : 'repair_access_apply_failed');
     }
     try {
-      const serviceUser = await getEntry('passwd', 'happier');
-      command = renderRepairCommand(request.serviceUnit, Number(serviceUser?.[2]));
+      const service = await readRepairService(process.pid, context.readHostFile ?? (path => readFile(path, 'utf8')),
+        uid => getEntry('passwd', uid));
+      if (!service) return refused('unsupported_repair_service');
+      command = renderRepairCommand(service);
     } catch { return refused('unsupported_repair_service'); }
     try {
       const policy = await context.readEffectiveSshPolicy();

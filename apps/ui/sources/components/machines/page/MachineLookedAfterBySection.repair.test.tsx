@@ -106,12 +106,13 @@ async function mount(repair: Reply, options: Readonly<{ online?: boolean; platfo
   await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
   const page = { target: { machineId: 'vps', requestedServerId: serverId, serverId, activeServerId: serverId, machine, machineName: 'hetzner-vps',
     machineSentenceName: 'hetzner-vps' }, managedEnrolled: null, refreshKey: 0, reload: async () => {} };
-  const screen = await renderScreen(<ModalProvider>
+  const render = () => renderScreen(<ModalProvider>
     <MachinePageStateContext.Provider value={page as unknown as React.ContextType<typeof MachinePageStateContext>}>
       <MachineLookedAfterBySection serverId={serverId} machineId="vps" machineName="hetzner-vps" online={online} provider={null}
         accountScope={account.accountLifetime.scope} />
     </MachinePageStateContext.Provider>
   </ModalProvider>);
+  let screen = await render();
   onTestFinished(async () => { await act(async () => Modal.hideAll()); });
   const settle = (check: () => unknown) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
   const has = (testID: string) => screen.root.findAll(node => node.props.testID === testID).length > 0;
@@ -146,7 +147,8 @@ async function mount(repair: Reply, options: Readonly<{ online?: boolean; platfo
         execution: { ok: true, result: { operationId: 'repair-run' } } }) };
     } });
   };
-  return { serverId, screen, settle, has, text, sent, answerSetup, applied, answerRepair: (next: Reply) => { answer = next; } };
+  return { serverId, screen, settle, has, text, sent, answerSetup, applied, answerRepair: (next: Reply) => { answer = next; },
+    reopen: async () => { await screen.unmount(); screen = await render(); } };
 }
 
 const row = 'alwaysOnLookAfter.repair' as const;
@@ -215,6 +217,47 @@ describe('Repair over SSH on a server the Home looks after', () => {
       time: formatHappierAsOfTime(dueAt, Date.now(), getPreferredLanguage()) }));
   });
 
+  it('refreshes an online row after an authenticated return and reads the cleared state when reopened', async () => {
+    const view = await mount({ body: { state: 'ready' } });
+    await view.settle(() => expect(view.has(`${ROW}.restart`)).toBe(true));
+    const dueAt = Date.now() + 60_000;
+    homes.answer(view.serverId, '/v1/machines/repair/restart', { select: () => {
+      view.answerRepair({ body: { state: 'ready', awaiting: 'service', serviceFailureConfirmed: true, dueAt } });
+      return { body: { outcome: 'service_failed' } };
+    } });
+    await view.screen.pressByTestIdAsync(`${ROW}.restart`);
+    await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.serviceDown`)));
+    const returned = { body: { state: 'ready' } };
+    view.answerRepair(returned);
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    await act(async () => publishHomeAccountChange(view.serverId, ['vps'], { changeKinds: ['machine'], feedPageConsumed: true }));
+    await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.backOnline`, { machine: 'hetzner-vps' })));
+    const reads = view.sent('/v1/machines/repair/get').length;
+    await view.reopen();
+    await view.settle(() => {
+      expect(view.sent('/v1/machines/repair/get').length).toBeGreaterThan(reads);
+      expect(view.has(`${ROW}.restart`)).toBe(true);
+    });
+    expect(view.has(`${ROW}.result`)).toBe(false);
+  });
+
+  it('shows a missed repair after a Home update and on reopening an online server', async () => {
+    const dueAt = Date.now() + 60_000;
+    const view = await mount({ body: { state: 'ready', awaiting: 'reboot', dueAt } });
+    await view.settle(() => expect(view.has(`${ROW}.result`)).toBe(true));
+    const missed = { body: { state: 'ready', dueAt } };
+    view.answerRepair(missed);
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    await act(async () => publishHomeAccountChange(view.serverId, ['vps'], { changeKinds: ['machine'], feedPageConsumed: true }));
+    const { formatHappierAsOfTime } = await import('@happier-dev/plugin-ui/presentation');
+    const { getPreferredLanguage } = await import('@/text');
+    const result = t(`${row}.notBack`, { machine: 'hetzner-vps',
+      time: formatHappierAsOfTime(dueAt, Date.now(), getPreferredLanguage()) });
+    await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(result));
+    const reopened = await mount(missed);
+    await reopened.settle(() => expect(reopened.text(`${ROW}.result`)).toContain(result));
+  });
+
   it('says that nothing was sent when the server can’t be reached, and what the Home refused', async () => {
     const view = await mount({ body: { state: 'ready' } }, { online: false });
     await view.settle(() => expect(view.has(`${ROW}.restart`)).toBe(true));
@@ -224,6 +267,91 @@ describe('Repair over SSH on a server the Home looks after', () => {
     homes.answer(view.serverId, '/v1/machines/repair/restart', { status: 409, body: { ok: false, error: 'repair_in_progress' } });
     await view.screen.pressByTestIdAsync(`${ROW}.restart`);
     await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.refusals.inProgress`, { machine: 'hetzner-vps' })));
+  });
+
+  it('gives connection checks when SSH cannot reach the server and keeps repair available', async () => {
+    const view = await mount({ body: { state: 'ready' } });
+    await view.settle(() => expect(view.has(`${ROW}.restart`)).toBe(true));
+    homes.answer(view.serverId, '/v1/machines/repair/restart', { body: { outcome: 'ssh_unavailable' } });
+    await view.screen.pressByTestIdAsync(`${ROW}.restart`);
+    await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.addressHint`, { home: HOME })));
+    expect(view.text(`${ROW}.result`)).toContain(t(`${row}.notReached`, { home: HOME }));
+    expect(view.has(`${ROW}.restart`)).toBe(true);
+  });
+
+  it.each(['press read first', 'Machine read first'] as const)('keeps the press outcome for its receipt when the %s resolves', async order => {
+    const view = await mount({ body: { state: 'ready' } }, { online: false });
+    await view.settle(() => expect(view.has(`${ROW}.restart`)).toBe(true));
+    const get = '/v1/machines/repair/get';
+    const initialReads = view.sent(get).length;
+    const pressRead = Promise.withResolvers<Reply>();
+    const machineRead = Promise.withResolvers<Reply>();
+    homes.answer(view.serverId, '/v1/machines/repair/restart', { body: { outcome: 'uncertain', cleanupWarning: true } });
+    homes.answer(view.serverId, get, { select: () => pressRead.promise });
+    await view.screen.pressByTestIdAsync(`${ROW}.restart`);
+    await view.settle(() => expect(view.sent(get)).toHaveLength(initialReads + 1));
+    homes.answer(view.serverId, get, { select: () => machineRead.promise });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const changed = () => act(async () => publishHomeAccountChange(view.serverId, ['vps'], {
+      changeKinds: ['machine'], feedPageConsumed: true,
+    }));
+    await changed();
+    await view.settle(() => expect(view.sent(get)).toHaveLength(initialReads + 2));
+
+    const dueAt = Date.now() + 60_000;
+    const receipt = { body: { state: 'ready', awaiting: 'service', dueAt } };
+    const [first, second] = order === 'press read first' ? [pressRead, machineRead] : [machineRead, pressRead];
+    await act(async () => { first.resolve(receipt); });
+    await act(async () => { second.resolve(receipt); });
+    await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.unclear`)));
+    expect(view.text(`${ROW}.result`)).toContain(t(`${row}.cleanupLeft`, { home: HOME }));
+
+    homes.answer(view.serverId, get, { body: {
+      state: 'ready', awaiting: 'service', serviceFailureConfirmed: true, dueAt: dueAt + 60_000,
+    } });
+    await changed();
+    await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.serviceDown`)));
+    expect(view.text(`${ROW}.result`)).not.toContain(t(`${row}.unclear`));
+    expect(view.text(`${ROW}.result`)).not.toContain(t(`${row}.cleanupLeft`, { home: HOME }));
+  });
+
+  it('shows a newer Home repair after the last press could not reach SSH', async () => {
+    const view = await mount({ body: { state: 'ready' } }, { online: false });
+    await view.settle(() => expect(view.has(`${ROW}.restart`)).toBe(true));
+    homes.answer(view.serverId, '/v1/machines/repair/restart', { body: { outcome: 'ssh_unavailable' } });
+    await view.screen.pressByTestIdAsync(`${ROW}.restart`);
+    await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.notReached`, { home: HOME })));
+
+    const dueAt = Date.now() + 60_000;
+    view.answerRepair({ body: { state: 'ready', awaiting: 'service', serviceFailureConfirmed: true, dueAt } });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    await act(async () => publishHomeAccountChange(view.serverId, ['vps'], { changeKinds: ['machine'], feedPageConsumed: true }));
+    await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.serviceDown`)));
+    expect(view.text(`${ROW}.result`)).not.toContain(t(`${row}.notReached`, { home: HOME }));
+    view.answerRepair({ body: { state: 'ready' } });
+    await act(async () => publishHomeAccountChange(view.serverId, ['vps'], { changeKinds: ['machine'], feedPageConsumed: true }));
+    await view.settle(() => expect(view.has(`${ROW}.result`)).toBe(false));
+  });
+
+  it('keeps a lost reply uncertain while waiting and shows when the online machine has returned', async () => {
+    const view = await mount({ body: { state: 'ready' } });
+    await view.settle(() => expect(view.has(`${ROW}.restart`)).toBe(true));
+    const dueAt = Date.now() + 60_000;
+    homes.answer(view.serverId, '/v1/machines/repair/restart', { select: () => {
+      view.answerRepair({ body: { state: 'ready', awaiting: 'service', dueAt } });
+      return { body: { outcome: 'uncertain' } };
+    } });
+    await view.screen.pressByTestIdAsync(`${ROW}.restart`);
+    await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.unclear`)));
+    const { formatHappierAsOfTime } = await import('@happier-dev/plugin-ui/presentation');
+    const { getPreferredLanguage } = await import('@/text');
+    expect(view.text(`${ROW}.result`)).toContain(t(`${row}.waitingUntil`, { machine: 'hetzner-vps',
+      time: formatHappierAsOfTime(dueAt, Date.now(), getPreferredLanguage()) }));
+    view.answerRepair({ body: { state: 'ready' } });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    await act(async () => publishHomeAccountChange(view.serverId, ['vps'], { changeKinds: ['machine'], feedPageConsumed: true }));
+    await view.settle(() => expect(view.text(`${ROW}.result`)).toContain(t(`${row}.backOnline`, { machine: 'hetzner-vps' })));
+    expect(view.text(`${ROW}.result`)).toContain(t(`${row}.unclear`));
   });
 
   it('keeps the typed address and says why the server refused the setup', async () => {

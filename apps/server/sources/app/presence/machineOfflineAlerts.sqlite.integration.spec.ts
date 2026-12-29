@@ -115,8 +115,18 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
             vi.setSystemTime(new Date('2026-12-20T22:00:00Z'));
             await report({ phase: 'dispatch', operationId: first, bootedAt }, ack);
             expect(ack).toHaveBeenLastCalledWith({ ok: true });
-            await report({ phase: 'cancel', operationId: first }, ack);
+            // The daemon knows no restart was sent. Drop the reply, then retry in the same overnight occurrence.
+            await report({ phase: 'cancel', operationId: first }, () => {});
             vi.setSystemTime(new Date('2026-12-21T01:00:00Z'));
+            const next = randomUUID();
+            await report({ phase: 'dispatch', operationId: next, bootedAt }, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: true });
+            await report({ phase: 'cancel', operationId: first }, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: true });
+            await report({ phase: 'dispatch', operationId: randomUUID(), bootedAt }, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: false });
+            await report({ phase: 'ready', bootedAt: Date.now() }, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: true });
             await report({ phase: 'dispatch', operationId: randomUUID(), bootedAt }, ack);
             expect(ack).toHaveBeenLastCalledWith({ ok: false });
         } finally { vi.useRealTimers(); }

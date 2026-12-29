@@ -46,6 +46,7 @@ export const MachineRepairStateV1Schema = lazyZodSchema(() => z.strictObject({
     state: z.enum(['off', 'pending', 'ready', 'host_key_changed', 'authentication_failed']),
     awaiting: z.optional(z.enum(['service', 'reboot'])),
     serviceFailureConfirmed: z.optional(z.literal(true)),
+    // With no pending repair, this is the deadline of the last explicit repair that missed its return.
     dueAt: z.optional(z.int().check(z.positive())),
 }));
 export const MachineRepairDisabledV1Schema = lazyZodSchema(() => z.strictObject({
@@ -76,7 +77,8 @@ export const MachineRepairRefusalV1Schema = lazyZodSchema(() => z.strictObject({
 
 export const MachineRepairNativeInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('install'), repairPublicKey: ManagedRepairPublicKeyV1Schema,
-        serviceUnit: z.string().check(z.regex(/^[A-Za-z0-9._@-]+\.service$/u)) }),
+        // A running older daemon may send this field. The elevated helper resolves its own service.
+        serviceUnit: z.optional(z.string().check(z.regex(/^[A-Za-z0-9._@-]+\.service$/u))) }),
     z.strictObject({ kind: z.literal('remove') }),
 ]));
 export type MachineRepairNativeInputV1 = z.infer<typeof MachineRepairNativeInputV1Schema>;

@@ -5,7 +5,7 @@ import type { Fastify } from '@/app/api/types';
 import type { startVoiceBridgeInternalApi } from '@/app/api/voiceBridgeInternalApi';
 import { emitAutomationReplyHandoffWake, emitAutomationScheduleWake, emitHostedPresetWake, emitHostedVoiceMintWake,
     startSplitRoleWakes } from '@/app/automations/automationScheduleWake';
-import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
+import { publishAllHomeWorkerWakes } from '@/app/workers/homeWorkerWake';
 import type { startHostedVoiceLeaseSweeper } from '@/app/voice/hostedVoiceLeaseSweeper';
 import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import type { HostedWorkerRole, ServerRole } from '@/config/backends';
@@ -180,11 +180,7 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
                 emitAutomationReplyHandoffWake();
                 emitHostedVoiceMintWake();
                 emitHostedPresetWake();
-                publishHomeWorkerWake('deployment');
-                publishHomeWorkerWake('growth');
-                publishHomeWorkerWake('monitor');
-                publishHomeWorkerWake('billing-grants');
-                publishHomeWorkerWake('discord');
+                publishAllHomeWorkerWakes();
             }
             return async () => {
                 const results = await Promise.allSettled(stops.map(stop => stop()));

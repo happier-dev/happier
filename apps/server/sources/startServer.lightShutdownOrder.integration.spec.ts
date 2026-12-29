@@ -154,16 +154,16 @@ describe("startServer light shutdown ordering", () => {
             });
             await withStartedServer(async () => {
                 await vi.waitFor(() => expect(readDeployments).toHaveBeenCalledTimes(1));
-                await vi.waitFor(() => expect(redisPublish).toHaveBeenCalledTimes(7));
-                expect(redisPublish.mock.calls.map(([channel]) => channel)).toEqual(expect.arrayContaining([
+                await vi.waitFor(() => expect(redisPublish.mock.calls.map(([channel]) => channel)).toEqual(expect.arrayContaining([
                     expect.stringMatching(/#due-work$/),
                     "happier:hosted-preset:wake",
                     "happier:home-deployments:changed",
+                    "happier:home-directory:changed",
                     "happier:home-growth:changed",
                     "happier:home-monitor:changed",
                     "happier:home-billing-grants:changed",
                     "happier:home-discord:bindings-changed",
-                ]));
+                ])));
             });
         });
     });

@@ -1,5 +1,23 @@
 # Compatibility and version skew
 
+## Managed computer restart outcomes (unreleased 0.3)
+
+The existing repair state response reports a missed explicit return with
+`dueAt` and no `awaiting`. Earlier App builds accept this response and omit
+the missed-return line. Existing pending repair receipts keep their format.
+The Home retains a missed explicit receipt outside the deadline queue until a
+new pressed or automatic SSH repair is admitted, the installation authenticates
+its return, or the repair setup is removed or replaced.
+
+The elevated repair installer resolves the systemd user service locally. It
+accepts and ignores the legacy `serviceUnit` field sent by older daemons. A
+new daemon sends no unit, so an older helper refuses a mixed-version install.
+
+A managed computer Inbox notice can carry `automaticRestartNowAsks: true`
+when expiry changes an automatic grant to ask. Older stored notice readers
+ignore the field. The current App uses the plain missed-restart wording when
+the field is absent, including for previously stored notices.
+
 ## Keep ready starts from Pool Save (unreleased 0.3)
 
 The App can send an optional `keepReady` flag on the existing managed preset

@@ -34,6 +34,12 @@ describe('SSH repair delivery', () => {
         remote.mockResolvedValue({ status: 255, stdout: '', stderr });
         expect(await run()).toEqual({ outcome: 'ssh_unavailable' });
     });
+    it('identifies an early SSH disconnect before the repair can be sent', async () => {
+        readEnv.mockResolvedValue({});
+        remote.mockResolvedValue({ status: 255, stdout: '', stderr: 'kex_exchange_identification: Connection closed by remote host\r\nConnection closed by repair.example port 2222' });
+        expect(await run()).toEqual({ outcome: 'ssh_unavailable' });
+    });
+
     it('keeps lost delivery uncertain after connecting', async () => {
         readEnv.mockResolvedValue({});
         remote.mockResolvedValue({ status: 255, stdout: '', stderr: 'client_loop: send disconnect: Broken pipe' });

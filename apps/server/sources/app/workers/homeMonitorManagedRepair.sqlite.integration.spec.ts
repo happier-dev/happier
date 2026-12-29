@@ -77,11 +77,10 @@ async function installRepair(accountId: string, serviceRestart: 'automatic' | 'a
         maintenancePolicyV1: { v: 1, window: { v: 1, schedule: { kind: 'daily', timeZone: 'UTC', startTime: '22:00', endTime: '02:00' } },
             grants: { reboot: 'automatic', serviceRestart, osUpdates: 'ask', happierUpdates: 'ask' } },
     } });
-    if (setup) {
-        await db.simpleCache.create({ data: { key: managedServerEnrollmentKey(accountId, machineId), value: 'alwaysOn' } });
-        const input = { actorAccountId: accountId, machineId, address, port: 2222, signal: new AbortController().signal };
+    const request = { actorAccountId: accountId, machineId, signal: new AbortController().signal };
+    const prepare = async () => {
+        const input = { ...request, address, port: 2222 };
         ssh.command.mockResolvedValue(successfulSsh);
-        ssh.remote.mockResolvedValueOnce(successfulSsh);
         const begun = await beginManagedRepairSetup(input);
         if (!begun.ok) throw new Error(begun.error);
         const body = { ...begun.setup, hostKey: begun.setup.publicKey };
@@ -90,12 +89,20 @@ async function installRepair(accountId: string, serviceRestart: 'automatic' | 'a
             payload: { version: 1, installationId, machineId, accountId,
                 machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) } },
         });
-        expect(await finishManagedRepairSetup({ ...input, receipt: { body, proof } })).toMatchObject({ ok: true });
-        ssh.remote.mockClear();
+        return async () => {
+            ssh.remote.mockResolvedValueOnce(successfulSsh);
+            expect(await finishManagedRepairSetup({ ...input, receipt: { body, proof } })).toMatchObject({ ok: true });
+            ssh.remote.mockClear();
+        };
+    };
+    if (setup) {
+        await db.simpleCache.create({ data: { key: managedServerEnrollmentKey(accountId, machineId), value: 'alwaysOn' } });
+        const finish = await prepare();
+        await finish();
     } else {
         await inTx(tx => refreshManagedRepairHomeMonitorInTx(tx, { accountId, machineId, enabled: true, now: new Date(startAt) }));
     }
-    return { accountId, machineId, installationId };
+    return { accountId, machineId, installationId, request, prepare };
 }
 
 async function newAccount() {
@@ -222,13 +229,14 @@ it.each([{ status: 40, after: ['status', 'restart', 'reboot'] }, { status: 255, 
             await vi.waitFor(async () => expect(await readManagedRepairReturn(source)).toBeNull());
         } finally { await Promise.all(replacements.map(owner => owner.stop())); }
         const notices = await db.artifact.findMany({ where: { accountId: source.accountId } });
-        const sources = notices.map(artifact => {
+        const headers = notices.map(artifact => {
             const header = openArtifactStoredContentBytes({ accountId: source.accountId, artifactId: artifact.id,
                 field: 'header', mode: 'plain', content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey })!;
-            return AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(header)).source;
+            return AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(header));
         });
-        expect(sources).toEqual([{ kind: 'host', topic: 'managed_computer', cause: 'missed_restart',
-            target: { kind: 'machine', id: source.machineId } }]);
+        expect(headers).toMatchObject([{ automaticRestartNowAsks: true,
+            source: { kind: 'host', topic: 'managed_computer', cause: 'missed_restart',
+                target: { kind: 'machine', id: source.machineId } } }]);
         const row = await db.machine.findUniqueOrThrow({ where: { id: source.machineId } });
         expect(row.maintenancePolicyV1).toMatchObject({ grants: status === 40 ? { reboot: 'ask' } : { serviceRestart: 'ask' } });
     },
@@ -341,11 +349,15 @@ it.each(['restart', 'reboot'] as const)('keeps an explicit %s in flight when aut
         return { ...successfulSsh, stdout: bootReply };
     }).mockResolvedValue({ ...successfulSsh, stdout: bootReply });
 
+    const change = { accountId: source.accountId, kind: 'machine', entityId: source.machineId };
+    const cursor = async () => (await db.accountChange.findFirst({ where: change, select: { cursor: true } }))?.cursor ?? 0;
+    let before = 0;
     const first = executeManagedRepairAction(ids[kind], request);
     try {
         expect(await Promise.race([entered.promise.then(() => 'running'), first])).toBe('running');
         vi.setSystemTime(startAt + 3_000);
         await ready(source, kind === 'restart' ? initialBoot : Date.now());
+        before = await cursor();
         await expect(executeManagedRepairAction(ids.restart, request)).resolves.toEqual({ ok: false, error: 'repair_in_progress' });
         await expect(executeManagedRepairAction(ids.reboot, request)).resolves.toEqual({ ok: false, error: 'repair_in_progress' });
     } finally {
@@ -355,6 +367,7 @@ it.each(['restart', 'reboot'] as const)('keeps an explicit %s in flight when aut
     await expect(first).resolves.toMatchObject({ ok: true });
     expect(commands()).toEqual([kind]);
     expect(await readManagedRepairReturn(source)).toBeNull();
+    expect(await cursor()).toBeGreaterThan(before);
     await expect(executeManagedRepairAction(ids[kind], request)).resolves.toMatchObject({ ok: true });
     expect(commands()).toEqual([kind, kind]);
 });
@@ -381,23 +394,64 @@ it('runs the private repair worker without spending the hosted monitor probe all
     expect(await readManagedRepairReturn(source)).toMatchObject({ repair: { kind: 'service' } });
 });
 
-it('uses the same missed-return Inbox notice for explicit repair and preserves automatic policy', async () => {
+it.each(['restart', 'reboot'] as const)('publishes an on-time %s return to the Machine reader', async command => {
     vi.useFakeTimers({ toFake: ['Date'], now: startAt });
     const source = await installRepair(await newAccount());
     ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
     const request = { actorAccountId: source.accountId, machineId: source.machineId, signal: new AbortController().signal };
-    await expect(executeManagedRepairAction(MACHINE_REPAIR_ACTION_IDS_V1.reboot, request))
-        .resolves.toMatchObject({ ok: true, value: { outcome: 'dispatched' } });
+    const ids = MACHINE_REPAIR_ACTION_IDS_V1;
+    await expect(executeManagedRepairAction(ids[command], request)).resolves.toMatchObject({ ok: true });
+    const read = () => executeManagedRepairAction(ids.get, request);
+    const change = { accountId: source.accountId, kind: 'machine', entityId: source.machineId };
+    const cursor = async () => (await db.accountChange.findFirst({ where: change, select: { cursor: true } }))?.cursor ?? 0;
+    expect(await db.machine.findUniqueOrThrow({ where: { id: source.machineId }, select: { active: true } })).toEqual({ active: true });
+    await expect(read()).resolves.toMatchObject({ ok: true, value: { awaiting: command === 'reboot' ? 'reboot' : 'service' } });
+    const before = await cursor();
+    vi.setSystemTime(startAt + 3_000);
+    const returnedBoot = command === 'reboot' ? Date.now() : initialBoot;
+    await ready(source, returnedBoot);
+    const after = await cursor();
+    await expect(read()).resolves.toEqual({ ok: true, value: { state: 'ready' } });
+    expect(after).toBeGreaterThan(before);
+    await ready(source, returnedBoot);
+    expect(await cursor()).toBe(after);
+});
+
+it.each(['restart', 'reboot'] as const)('publishes and retains an explicit %s miss until authenticated readiness', async command => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const source = await installRepair(await newAccount());
+    ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+    const request = { actorAccountId: source.accountId, machineId: source.machineId, signal: new AbortController().signal };
+    const ids = MACHINE_REPAIR_ACTION_IDS_V1;
+    await expect(executeManagedRepairAction(ids[command], request))
+        .resolves.toMatchObject({ ok: true, value: { outcome: command === 'reboot' ? 'dispatched' : 'service_active' } });
     const receipt = await readManagedRepairReturn(source);
     if (!receipt) throw new Error('Expected the Home to wait for the authenticated daemon');
     await stopLocalMachinePresenceTimeout();
     vi.setSystemTime(receipt.dueAt);
-    await expireAutomaticMachineRestart(receipt, () => false);
-    await expect(db.artifact.count({ where: { accountId: source.accountId } })).resolves.toBe(1);
-    expect(await readManagedRepairReturn(source)).toBeNull();
+    const change = { accountId: source.accountId, kind: 'machine', entityId: source.machineId };
+    const previous = await db.accountChange.findFirst({ where: change, select: { cursor: true } });
+    await expireAutomaticMachineRestart(receipt, () => true);
+    expect((await db.accountChange.findFirstOrThrow({ where: change })).cursor).toBeGreaterThan(previous?.cursor ?? 0);
+    await expireAutomaticMachineRestart(receipt, () => true);
+    const artifacts = await db.artifact.findMany({ where: { accountId: source.accountId } });
+    expect(artifacts).toHaveLength(1);
+    const [artifact] = artifacts;
+    const header = openArtifactStoredContentBytes({ accountId: source.accountId, artifactId: artifact.id,
+        field: 'header', mode: 'plain', content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey })!;
+    expect(AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(header)))
+        .not.toHaveProperty('automaticRestartNowAsks');
+    const missed = { ok: true, value: { state: 'ready', dueAt: receipt.dueAt } };
+    await expect(executeManagedRepairAction(ids.get, request)).resolves.toEqual(missed);
     await expect(db.machine.findUniqueOrThrow({ where: { id: source.machineId } })).resolves.toMatchObject({
         maintenancePolicyV1: { grants: { reboot: 'automatic' } },
     });
+    if (command === 'reboot') {
+        await ready(source, initialBoot);
+        await expect(executeManagedRepairAction(ids.get, request)).resolves.toEqual(missed);
+    }
+    await ready(source, command === 'reboot' ? Date.now() : initialBoot);
+    await expect(executeManagedRepairAction(ids.get, request)).resolves.toEqual({ ok: true, value: { state: 'ready' } });
 });
 
 it.each([2, 20])('batches due presence across %i computers and skips custody reads when policy requires approval or is off', async count => {
@@ -464,4 +518,86 @@ it.each(['key rotation', 'machine revocation'])('retires the enrolled check and 
     await expect(db.machineRepairCredential.count({ where: { machineId: source.machineId } })).resolves.toBe(0);
     await expect(db.automationTrigger.count({ where: { ...monitor, enabled: true } })).resolves.toBe(0);
     expect(await readManagedRepairReturn(source)).toBeNull();
+});
+
+it.each([false, true])('publishes a Machine change on disabling SSH repair only when a receipt was visible (%s)', async pending => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const source = await installRepair(await newAccount());
+    const ids = MACHINE_REPAIR_ACTION_IDS_V1;
+    const change = { accountId: source.accountId, kind: 'machine', entityId: source.machineId };
+    const cursor = async () => (await db.accountChange.findFirst({ where: change, select: { cursor: true } }))?.cursor ?? 0;
+    if (pending) {
+        ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+        await expect(executeManagedRepairAction(ids.reboot, source.request)).resolves.toMatchObject({ ok: true });
+        await expect(executeManagedRepairAction(ids.get, source.request)).resolves.toMatchObject({
+            ok: true, value: { state: 'ready', awaiting: 'reboot' },
+        });
+    }
+    const before = await cursor();
+    await expect(executeManagedRepairAction(ids.disable, source.request)).resolves.toMatchObject({ ok: true });
+    await expect(executeManagedRepairAction(ids.get, source.request)).resolves.toEqual({ ok: true, value: { state: 'off' } });
+    expect(await cursor()).toBe(before + (pending ? 1 : 0));
+});
+
+it.each(['automatic', 'pressed', 'set up again'] as const)('supersedes an expired explicit reboot when the next operation is %s', async next => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const source = await installRepair(await newAccount());
+    const ids = MACHINE_REPAIR_ACTION_IDS_V1;
+    const change = { accountId: source.accountId, kind: 'machine', entityId: source.machineId };
+    const cursor = async () => (await db.accountChange.findFirstOrThrow({ where: change })).cursor;
+    const read = () => executeManagedRepairAction(ids.get, source.request);
+    ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+    await expect(executeManagedRepairAction(ids.reboot, source.request)).resolves.toMatchObject({ ok: true });
+    const receipt = await readManagedRepairReturn(source);
+    if (!receipt) throw new Error('Expected the Home to wait for the authenticated daemon');
+    await stopLocalMachinePresenceTimeout();
+    vi.setSystemTime(receipt.dueAt);
+    await expireAutomaticMachineRestart(receipt, () => true);
+    await expect(read()).resolves.toEqual({ ok: true, value: { state: 'ready', dueAt: receipt.dueAt } });
+
+    if (next === 'set up again') {
+        const missedCursor = await cursor();
+        const finish = await source.prepare();
+        await expect(read()).resolves.toMatchObject({ ok: true, value: { state: 'pending' } });
+        expect(await cursor()).toBe(missedCursor + 1);
+        await finish();
+    } else {
+        if (next === 'automatic') {
+            const machine = await db.machine.findUniqueOrThrow({ where: { id: source.machineId } });
+            const policy = parseStoredMaintenancePolicy(machine.maintenancePolicyV1);
+            await db.machine.update({ where: { id: source.machineId }, data: {
+                maintenancePolicyV1: { ...policy, grants: { ...policy.grants, reboot: 'ask' } },
+            } });
+            await observe(receipt.dueAt);
+            ssh.remote.mockResolvedValueOnce({ status: 42, stdout: '', stderr: '' });
+        }
+        const restarting = Promise.withResolvers<void>();
+        const finishRestart = Promise.withResolvers<void>();
+        ssh.remote.mockImplementationOnce(async () => {
+            restarting.resolve();
+            await finishRestart.promise;
+            return { status: 40, stdout: bootReply, stderr: '' };
+        });
+        const missedCursor = await cursor();
+        const operation = next === 'automatic' ? observe(receipt.dueAt + 60_000)
+            : executeManagedRepairAction(ids.restart, source.request);
+        await restarting.promise;
+        try {
+            await expect(read()).resolves.toMatchObject({ ok: true, value: { state: 'ready', awaiting: 'service' } });
+            expect(await cursor()).toBeGreaterThan(missedCursor);
+            const pendingCursor = await cursor();
+            finishRestart.resolve();
+            await operation;
+            await expect(read()).resolves.toMatchObject({
+                ok: true, value: { state: 'ready', awaiting: 'service', serviceFailureConfirmed: true },
+            });
+            expect(await cursor()).toBeGreaterThan(pendingCursor);
+        } finally {
+            finishRestart.resolve();
+            await operation;
+        }
+        await ready(source, initialBoot);
+    }
+
+    await expect(read()).resolves.toEqual({ ok: true, value: { state: 'ready' } });
 });

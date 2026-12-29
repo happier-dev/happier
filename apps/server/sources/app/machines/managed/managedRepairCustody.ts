@@ -15,6 +15,7 @@ import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPl
 import { db } from '@/storage/db';
 import { readDeploymentCredentialCustody, readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { lockMachinePublicationInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { eraseManagedRepairReturnInTx } from '@/app/machines/machineAutomaticRestart';
 import { lockAlwaysOnCapacityInTx } from '@/app/plans/accountPlanAddOns';
 import { managedServerEnrollmentKey } from '@/app/plans/accountPlanEntitlement';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -78,9 +79,12 @@ export async function beginManagedRepairSetup(input: RepairOwner & Readonly<{
 
         const prior = await tx.machineRepairCredential.findUnique({
             where: { machineId: input.machineId },
-            select: { homeId: true },
+            select: { homeId: true, installationId: true },
         });
         if (prior && prior.homeId !== homeId) return refusal('foreign_home');
+        if (prior) await eraseManagedRepairReturnInTx(tx, {
+            accountId: machine.accountId, machineId: input.machineId, installationId: prior.installationId,
+        });
 
         const keys = createManagedBootstrapSshKeyPair({ randomBytes });
         const setup = { homeId, accountId: machine.accountId, machineId: input.machineId,

@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 
-import { REPAIR_COMMAND_PATH, renderRepairCommand } from './repairAccess.js';
+import { REPAIR_COMMAND_PATH, readRepairService, renderRepairCommand } from './repairAccess.js';
 
-async function startFixture() {
+async function startFixture(serviceUser = 'happier') {
   const directory = await mkdtemp(join(tmpdir(), 'happier-repair-command-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const command = join(directory, 'repair');
@@ -18,7 +18,7 @@ async function startFixture() {
   const effects = join(directory, 'effects');
   const behavior = join(directory, 'behavior');
   const unit = 'happier-daemon.fixture.service';
-  const original = renderRepairCommand(unit, 1001);
+  const original = renderRepairCommand({ unit, uid: 1001, username: serviceUser });
   await writeFile(command, original
     .replaceAll(REPAIR_COMMAND_PATH, command)
     .replaceAll('/usr/bin/systemctl', systemctl)
@@ -26,14 +26,20 @@ async function startFixture() {
     .replaceAll('/usr/bin/sudo', sudo)
     .replaceAll('/usr/bin/id', id), { mode: 0o755 });
   // Only process adapters are substituted. The real shell executes the production command.
-  await writeFile(id, '#!/bin/sh\nprintf "0\\n"\n', { mode: 0o755 });
+  await writeFile(id, `#!/bin/sh
+case "$*" in
+  '-u') printf '0\\n' ;;
+  '-u -- ${serviceUser}') printf '1001\\n' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
   await writeFile(sudo, `#!/bin/sh
 [ "$#" -eq 4 ] && [ "$1" = -n ] && [ "$2" = -- ] && [ "$3" = "${command}" ] || exit 1
 [ "$(cat "${behavior}")" != deny ] || exit 1
 exec "$3" "$4"
 `, { mode: 0o755 });
   await writeFile(runuser, `#!/bin/sh
-[ "$1 $2 $3" = '-u happier --' ] || exit 1
+[ "$1 $2 $3" = '-u ${serviceUser} --' ] || exit 1
 shift 3
 exec "$@"
 `, { mode: 0o755 });
@@ -92,6 +98,14 @@ it('dispatches the three exact words through the fixed shell and ignores inherit
   expect(rebooted.stdout).toBe(restarted.stdout);
 });
 
+it('uses the Ubuntu installer account for both user-service verbs', async () => {
+  const { seed, run } = await startFixture('ubuntu');
+  await seed('active', 'ready');
+  expect(run('status')).toBe(0);
+  expect(run('restart')).toBe(0);
+  expect(run('reboot')).toBe(0);
+});
+
 it('refuses a shell, extra words, whitespace, and shell metacharacters without native effects', async () => {
   const { seed, run, effects } = await startFixture();
   await seed('active', 'ready');
@@ -127,6 +141,34 @@ it('reserves the failed-start result for a new failed invocation of the loaded u
 
 it('refuses to render a system service token with an argument or line break', () => {
   for (const unit of ['sshd.service --no-block', 'happier.service\nother.service', '--daemon.service', 'happier.timer']) {
-    expect(() => renderRepairCommand(unit, 1001)).toThrow();
+    expect(() => renderRepairCommand({ unit, uid: 1001, username: 'ubuntu' })).toThrow();
   }
+});
+
+it.each([
+  { uid: 1001, username: 'ubuntu' },
+  { uid: 998, username: 'happier' },
+])('binds the $username service across a nested administrator session', async ({ uid, username }) => {
+  const files: Record<string, string> = {
+    '/proc/400/status': 'PPid:\t300\nUid:\t0\t0\t0\t0\n',
+    '/proc/300/status': 'PPid:\t200\nUid:\t1002\t1002\t1002\t1002\n',
+    '/proc/300/cgroup': '0::/user.slice/user-1002.slice/session-47.scope\n',
+    '/proc/200/status': `PPid:\t1\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`,
+    '/proc/200/cgroup': `0::/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/happier-daemon.fixture.service\n`,
+  };
+  const entry = async (accountUid: string) => accountUid === String(uid) ? [username, 'x', accountUid] : null;
+  await expect(readRepairService(400, async path => files[path], entry))
+    .resolves.toEqual({ unit: 'happier-daemon.fixture.service', uid, username });
+  await expect(readRepairService(400, async path => files[path], async () => ['other', 'x', '0']))
+    .resolves.toBeNull();
+});
+
+it('refuses a root service', async () => {
+  const uid = 0;
+  const files: Record<string, string> = {
+    '/proc/200/status': `PPid:\t1\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`,
+    '/proc/200/cgroup': `0::/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/happier-daemon.fixture.service\n`,
+  };
+  await expect(readRepairService(200, async path => files[path], async () => ['other', 'x', String(uid)]))
+    .resolves.toBeNull();
 });

@@ -50,6 +50,11 @@ export function publishHomeWorkerWake(topic: Topic, runId?: string): void {
     }
 }
 
+/** Recover durable Home work after an API may have lost its commit wake. */
+export function publishAllHomeWorkerWakes(): void {
+    for (const topic of Object.keys(channels) as Topic[]) publishHomeWorkerWake(topic);
+}
+
 /** The Home workers share one Redis subscription connection. */
 export function subscribeHomeWorkerWake(topic: Topic, wake: (runId?: string) => void, redisEnabled: boolean): () => void {
     const channel = channels[topic];

@@ -10,15 +10,23 @@ if [ "${1-}" != inside-disposable-container ]; then
     ln -s "$source.ts" "$fixture/$source.js"
   done
   runtime=$(node -p 'process.execPath')
-  docker run --rm --volume "$fixture:/repair-fixture:ro" --volume "$runtime:/usr/local/bin/node:ro" \
-    debian:bookworm-slim sh /repair-fixture/test.sh inside-disposable-container
+  for service_user in ubuntu happier; do
+    docker run --rm --volume "$fixture:/repair-fixture:ro" --volume "$runtime:/usr/local/bin/node:ro" \
+      debian:bookworm-slim sh /repair-fixture/test.sh inside-disposable-container "$service_user"
+  done
   exit
 fi
 
 apt-get update -qq >/tmp/repair-apt.log 2>&1
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server sudo libatomic1 >>/tmp/repair-apt.log 2>&1
 mkdir -p /run/sshd /run/repair-fixture
-useradd --system --no-create-home --user-group happier
+service_user=$2
+case "$service_user" in
+  ubuntu) useradd --no-create-home --user-group "$service_user" ;;
+  happier) useradd --system --no-create-home --user-group "$service_user" ;;
+esac
+printf '%s\n' "$service_user" >/tmp/repair-service-user
+printf 'Testing OpenSSH with the %s service account (UID %s)\n' "$service_user" "$(id -u "$service_user")"
 useradd --create-home --shell /bin/sh fixture-admin
 install -o fixture-admin -g fixture-admin -m 0700 -d /home/fixture-admin/.ssh
 ssh-keygen -q -t ed25519 -N '' -f /tmp/repair-admin
@@ -53,7 +61,7 @@ if [ "$*" = '--system --no-ask-password reboot' ]; then
   printf 'reboot\n' >> /run/repair-fixture/effects
   exit 0
 fi
-[ "$(id -un)" = happier ]
+[ "$(id -un)" = "$(cat /tmp/repair-service-user)" ]
 [ "$XDG_RUNTIME_DIR" = "/run/user/$(id -u)" ]
 [ "$DBUS_SESSION_BUS_ADDRESS" = "unix:path=$XDG_RUNTIME_DIR/bus" ]
 [ "$1" = --user ] && [ "$2" = --no-ask-password ]
@@ -77,7 +85,7 @@ chmod 0755 /usr/bin/systemctl
 printf 'LoadState=loaded\nActiveState=active\nInvocationID=11111111111111111111111111111111\n' >/tmp/repair-state
 printf 'ready\n' >/tmp/repair-mode
 : >/run/repair-fixture/effects
-chown happier:happier /tmp/repair-state /run/repair-fixture/effects
+chown "$service_user:$service_user" /tmp/repair-state /run/repair-fixture/effects
 
 sshd=/usr/sbin/sshd
 "$sshd" -t
@@ -101,7 +109,7 @@ as_root() {
   sh -ec "$1"
 }
 apply() {
-  node /repair-fixture/apply.mjs "$@"
+  node /repair-fixture/apply.mjs "$@" "$service_user"
 }
 expect_status() {
   expected=$1

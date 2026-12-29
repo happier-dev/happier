@@ -55,6 +55,7 @@ function validateOpenSshTarget(target: string): string {
 
 function buildOpenSshTransportArgs(params: Readonly<{
   sshConfigFile?: string;
+  logLevel?: 'VERBOSE';
   knownHostsPath?: string;
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
@@ -85,7 +86,7 @@ function buildOpenSshTransportArgs(params: Readonly<{
     '-o',
     `BatchMode=${params.auth.mode === 'password' || params.auth.mode === 'passwordPrompt' ? 'no' : 'yes'}`,
     '-o',
-    'LogLevel=ERROR',
+    `LogLevel=${params.logLevel ?? 'ERROR'}`,
     '-o',
     `ConnectTimeout=${parseTimeoutSeconds(params.connectTimeoutSec, 10)}`,
     '-o',
@@ -136,6 +137,7 @@ export function buildOpenSshCommand(params: Readonly<{
   target: string;
   remoteCommand: readonly string[];
   sshConfigFile?: string;
+  logLevel?: 'VERBOSE';
   knownHostsPath?: string;
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
@@ -153,6 +155,7 @@ export function buildOpenSshCommand(params: Readonly<{
   const target = validateOpenSshTarget(params.target);
   const { args, env } = buildOpenSshTransportArgs({
     sshConfigFile: params.sshConfigFile,
+    logLevel: params.logLevel,
     knownHostsMode: params.knownHostsMode,
     knownHostsPath: params.knownHostsPath,
     auth: params.auth,

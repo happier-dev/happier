@@ -252,6 +252,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   target: string;
   remoteCommand: readonly string[];
   sshConfigFile?: string;
+  logLevel?: 'VERBOSE';
   knownHostsPath?: string;
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
@@ -284,6 +285,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
       ? [shell, shellOption, `'echo ${REMOTE_OUTPUT_START_LINE}; '${shellCommand}`, ...params.remoteCommand.slice(3)]
       : params.remoteCommand,
     sshConfigFile: params.sshConfigFile,
+    logLevel: params.logLevel,
     knownHostsPath: params.knownHostsPath,
     knownHostsMode: params.knownHostsMode,
     auth: params.auth,

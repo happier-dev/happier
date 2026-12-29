@@ -2965,10 +2965,13 @@ export function startHostedPresetWorker(options: Readonly<{
         }
     }
 
-    const unsubscribe = subscribeHostedPresetWake(wake, { redisEnabled: options.redisEnabled ?? false,
+    const unsubscribe = subscribeHostedPresetWake(hint => {
+        // An API restart and a fresh subscription both recover accepted work whose commit wake was lost.
+        if (hint === undefined) acceptedWorkMachineIds = null;
+        wake(hint);
+    }, { redisEnabled: options.redisEnabled ?? false,
         redisClient: options.redisClient, onRedisAvailabilityChange(available) {
             redisAvailable = available;
-            if (available) acceptedWorkMachineIds = null;
             scheduleRecovery();
         } });
     wake();

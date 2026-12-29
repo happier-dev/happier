@@ -41,10 +41,12 @@ export function machineRepairRefusalLine(code: string, { home, machine }: Machin
 
 /** Until when the Home waits for the server's return, or that it didn't come back in time. */
 function returnLine(state: MachineRepairState, { machine }: MachineRepairNames): Readonly<{ text: string; overdue: boolean }> | null {
-    if (!state.awaiting) return null;
-    if (state.dueAt === undefined) return { text: t('alwaysOnLookAfter.repair.waiting', { machine }), overdue: false };
+    if (state.dueAt === undefined) {
+        return state.awaiting ? { text: t('alwaysOnLookAfter.repair.waiting', { machine }), overdue: false } : null;
+    }
     const time = formatHappierAsOfTime(state.dueAt, Date.now(), getPreferredLanguage());
-    return state.dueAt > Date.now() ? { text: t('alwaysOnLookAfter.repair.waitingUntil', { machine, time }), overdue: false }
+    return state.awaiting && state.dueAt > Date.now()
+        ? { text: t('alwaysOnLookAfter.repair.waitingUntil', { machine, time }), overdue: false }
         : { text: t('alwaysOnLookAfter.repair.notBack', { machine, time }), overdue: true };
 }
 
@@ -61,25 +63,30 @@ export function machineRepairResult(input: Readonly<{ state: MachineRepairState;
     const outcome = press?.effect.outcome;
     const cleanup = press?.effect.cleanupWarning ? t('alwaysOnLookAfter.repair.cleanupLeft', { home: names.home }) : null;
     const back = returnLine(state, names);
-    const say = (happened: string | null, wait: typeof back = null) => {
+    const say = (happened: string | null, wait: typeof back = null, guidance?: string) => {
         // That it didn't come back is what happened; how long it still has is the quieter sentence.
-        const [line, ...after] = [[happened, wait?.overdue && wait.text].filter(Boolean).join(' '), wait?.overdue ? null : wait?.text, cleanup]
+        const [line, ...after] = [[happened, wait?.overdue && wait.text].filter(Boolean).join(' '), wait?.overdue ? null : wait?.text, guidance, cleanup]
             .filter(Boolean);
         return line ? { line, after: after.join(' ') || null } : null;
     };
     switch (outcome) {
-        case 'ssh_unavailable': return say(t('alwaysOnLookAfter.repair.notReached', { home: names.home }));
+        case 'ssh_unavailable': return say(t('alwaysOnLookAfter.repair.notReached', { home: names.home }), null,
+            t('alwaysOnLookAfter.repair.addressHint', { home: names.home }));
         case 'custody_unavailable': return say(t('alwaysOnLookAfter.repair.keyUnavailable', { home: names.home }));
         // The row itself says these: the Home stopped using the access.
         case 'host_key_changed':
         case 'authentication_failed': return say(null);
-        case 'service_failed':
+        case 'uncertain': {
+            const unclear = t('alwaysOnLookAfter.repair.unclear');
+            return !back && online ? say(t('alwaysOnLookAfter.repair.backOnline', { machine: names.machine }), null, unclear)
+                : say(unclear, back);
+        }
         case 'service_inactive': return say(t('alwaysOnLookAfter.repair.serviceDown'), back);
     }
     if (!back && online) return outcome ? say(t('alwaysOnLookAfter.repair.backOnline', { machine: names.machine })) : null;
+    if (outcome === 'service_failed') return say(t('alwaysOnLookAfter.repair.serviceDown'), back);
     if (outcome === 'service_active') return say(t('alwaysOnLookAfter.repair.serviceRuns'), back);
     if (outcome === 'dispatched') return say(t('alwaysOnLookAfter.repair.rebootSent'), back);
-    if (outcome === 'uncertain') return say(t('alwaysOnLookAfter.repair.unclear'), back);
     // Opened again while the Home still waits.
     return say(state.serviceFailureConfirmed ? t('alwaysOnLookAfter.repair.serviceDown') : null, back);
 }

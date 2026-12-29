@@ -177,9 +177,12 @@ const accountNoticeContent = {
   communityIndexReportId: z.optional(z.string().check(z.minLength(1))),
   teamUsageBudget: z.optional(TeamUsageBudgetNoticeV1Schema),
   homeCheck: z.optional(HomeCheckNoticeV1Schema),
+  automaticRestartNowAsks: z.optional(z.literal(true)),
 };
 function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema>>) {
   if (value.noticeActivity && value.source.kind !== 'plugin') return false;
+  if (value.automaticRestartNowAsks && (value.source.kind !== 'host' || value.source.topic !== 'managed_computer'
+    || value.source.cause !== 'missed_restart')) return false;
   if ((value.source.kind === 'host' && value.source.topic === 'account_sign_in') !== (value.signInId !== undefined)) return false;
   if ((value.source.kind === 'host' && value.source.topic === 'community_index_report') !== (value.communityIndexReportId !== undefined)) return false;
   if ((value.source.kind === 'host' && value.source.topic === 'team_usage_budget') !== (value.teamUsageBudget !== undefined)) return false;

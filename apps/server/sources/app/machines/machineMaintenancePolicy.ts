@@ -179,6 +179,14 @@ export async function claimManagedRepairOccurrenceInTx(tx: Tx, input: Readonly<{
     return { ok: false, error: available ? 'occurrence_already_consumed' : 'machine_unavailable' };
 }
 
+/** Only the matching native reboot receipt may release its claim, in the same transaction. */
+export async function releaseUnsentMachineRebootInTx(tx: Tx, source: Readonly<{ machineId: string; installationId: string }>): Promise<void> {
+    await tx.machine.updateMany({
+        where: { id: source.machineId, installationId: source.installationId, repairRebootOccurrence: { not: null } },
+        data: { repairRebootOccurrence: null },
+    });
+}
+
 /** Clears persisted maintenance policies for all Machines owned by an Account during erasure. */
 export async function eraseMachineMaintenancePoliciesForAccountInTx(
     tx: Tx,

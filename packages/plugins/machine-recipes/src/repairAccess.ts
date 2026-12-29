@@ -3,18 +3,49 @@ export const REPAIR_COMMAND_PATH = '/usr/local/libexec/happier-repair';
 export const REPAIR_COMMAND_HEADER = '#!/bin/sh\n# Happier managed SSH repair command\n';
 export const REPAIR_COMMANDS = ['status', 'restart', 'reboot'] as const;
 
-// Setup resolves this UID on the target and takes the unit from its installed service plan.
-export function renderRepairCommand(serviceUnit: string, serviceUid: number): string {
-  if (!/^(?!-)[a-zA-Z0-9@_.-]+\.service(?![\s\S])/.test(serviceUnit)
-    || !Number.isSafeInteger(serviceUid) || serviceUid <= 0) {
-    throw new Error('Expected the dedicated systemd user service');
+const serviceUnitName = /^(?!-)[a-zA-Z0-9@_.-]+\.service(?![\s\S])/;
+const serviceUserName = /^[a-z_][a-z0-9_-]*\$?(?![\s\S])/i;
+
+type RepairService = Readonly<{ unit: string; uid: number; username: string }>;
+
+/** Resolve the service from the root process's kernel ancestry, including through sudo's session scopes. */
+export async function readRepairService(
+  pid: number,
+  readHostFile: (path: string) => Promise<string>,
+  readPasswd: (uid: string) => Promise<string[] | null>,
+): Promise<RepairService | null> {
+  while (pid > 1) {
+    const status = await readHostFile(`/proc/${pid}/status`);
+    const realUid = /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]/m.exec(status);
+    if (realUid && realUid[1] !== '0' && realUid[1] === realUid[2]) {
+      const cgroup = await readHostFile(`/proc/${pid}/cgroup`);
+      const service = /^0::\/user\.slice\/user-([1-9]\d*)\.slice\/user@\1\.service\/(?:[A-Za-z0-9._@-]+\.slice\/)*([A-Za-z0-9._@-]+\.service)(?:\/[^\n]*)?$/m.exec(cgroup);
+      if (service?.[1] === realUid[1] && serviceUnitName.test(service[2])) {
+        const account = await readPasswd(service[1]);
+        if (account && account[2] === realUid[1] && serviceUserName.test(account[0])) {
+          return { unit: service[2], uid: Number(service[1]), username: account[0] };
+        }
+        return null;
+      }
+    }
+    pid = Number(/^PPid:[ \t]+(\d+)$/m.exec(status)?.[1] ?? 0);
+  }
+  return null;
+}
+
+export function renderRepairCommand({ unit, uid, username }: RepairService): string {
+  if (!serviceUnitName.test(unit) || !serviceUserName.test(username) || !Number.isSafeInteger(uid) || uid <= 0) {
+    throw new Error('Expected the installed systemd user service');
   }
   return `${REPAIR_COMMAND_HEADER}export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
-unit='${serviceUnit}'
+unit='${unit}'
+service_user='${username}'
+service_uid='${uid}'
 
 manager() {
-  /usr/bin/env -i LC_ALL=C /usr/sbin/runuser -u happier -- /usr/bin/env -i LC_ALL=C \\
-    XDG_RUNTIME_DIR=/run/user/${serviceUid} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${serviceUid}/bus \\
+  [ "$(/usr/bin/id -u -- "$service_user")" = "$service_uid" ] || return 1
+  /usr/bin/env -i LC_ALL=C /usr/sbin/runuser -u "$service_user" -- /usr/bin/env -i LC_ALL=C \\
+    XDG_RUNTIME_DIR=/run/user/$service_uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$service_uid/bus \\
     /usr/bin/systemctl --user --no-ask-password "$@"
 }
 

@@ -11,12 +11,14 @@ const titles: Record<Exclude<ManagedComputerNoticeSourceV1['cause'], 'spending_l
     unmatched_provider_resource: "A provider has a computer that is missing from this Home",
 };
 
-export function writeManagedComputerNoticeInTx(tx: Tx, accountId: string, source: ManagedComputerNoticeSourceV1) {
+export function writeManagedComputerNoticeInTx(tx: Tx, accountId: string, source: ManagedComputerNoticeSourceV1,
+    presentation?: Readonly<{ automaticRestartNowAsks: true }>,
+) {
     return writeAccountNoticeInTx(tx, {
         accountId, logModule: 'managed-computer-notice',
         title: source.cause === 'spending_limit'
             ? (source.target.period === 'day' ? 'Daily cloud limit reached' : 'Monthly provider limit reached')
             : titles[source.cause],
-        body: { v: 1, type: 'update', resolved: false, source },
+        body: { v: 1, type: 'update', resolved: false, source, ...presentation },
     });
 }

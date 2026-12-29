@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import {
   computeMachineRepairSetupReceiptDigestV1, MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairCompleteResponseV1Schema,
@@ -13,12 +12,6 @@ import { runElevatedMachineRepairAccess } from '../adminAccess/runElevatedEffect
 import type { MachineSetupInstallation } from './machineSetupHomeRequest';
 
 type Attendance = Parameters<typeof startAttendedMachineTask>[0];
-
-async function readInstalledUserService(): Promise<string | undefined> {
-  if (process.platform !== 'linux' || resolveDaemonStartupSourceFromEnv() !== 'background-service') return;
-  const cgroup = await readFile('/proc/self/cgroup', 'utf8').catch(() => '');
-  return /^0::\/user\.slice\/user-\d+\.slice\/user@\d+\.service\/(?:[A-Za-z0-9._@-]+\.slice\/)*([A-Za-z0-9._@-]+\.service)(?:\/[^\n]*)?$/mu.exec(cgroup)?.[1];
-}
 
 export async function applyManagedMachineRepair(input: Readonly<{
   repair: MachineRepairAccessV1;
@@ -40,8 +33,7 @@ export async function applyManagedMachineRepair(input: Readonly<{
   let setup: Extract<ReturnType<typeof MachineRepairPrepareResponseV1Schema.parse>, { ok: true }>['setup'] | undefined;
   let native: MachineRepairNativeInputV1;
   if (repair.kind === 'install') {
-    const serviceUnit = await readInstalledUserService();
-    if (!serviceUnit || (await input.administrator.readDaemonIdentity()).daemonUsername !== 'happier') {
+    if (process.platform !== 'linux' || resolveDaemonStartupSourceFromEnv() !== 'background-service') {
       return fail('unsupported_repair_service');
     }
     const prepared = MachineRepairPrepareResponseV1Schema.parse(await input.request(
@@ -52,7 +44,7 @@ export async function applyManagedMachineRepair(input: Readonly<{
     if (setup.homeId !== homeId || setup.machineId !== machineId || setup.installationId !== input.installation.installationId) {
       return fail('setup_stale');
     }
-    native = { kind: 'install', repairPublicKey: setup.publicKey, serviceUnit };
+    native = { kind: 'install', repairPublicKey: setup.publicKey };
   } else {
     native = { kind: 'remove' };
   }

@@ -9,10 +9,12 @@ import { cancelLocalAutomaticRestartDeadline, isMachinePresenceFresh, scheduleLo
 import { db } from '@/storage/db';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { claimManagedRepairOccurrenceInTx, parseStoredMaintenancePolicy, readManagedRepairWindow } from './machineMaintenancePolicy';
+import { claimManagedRepairOccurrenceInTx, parseStoredMaintenancePolicy, readManagedRepairWindow, releaseUnsentMachineRebootInTx } from './machineMaintenancePolicy';
 import type { ManagedRepairSshResult } from './managed/runManagedRepairSsh';
 
 const prefix = 'machine-automatic-restart:';
+// Keep the latest explicit miss visible until the daemon returns or a newer SSH repair begins.
+const missedPrefix = 'machine-missed-explicit-repair:';
 const returnWindowMs = 10 * 60_000;
 // Some native readers derive boot time from whole-second uptime.
 const bootTimeResolutionMs = 2_000;
@@ -37,8 +39,10 @@ export type ManagedRepairAdmission = Readonly<{ ok: true; receipt: AutomaticRest
 type RepairAdmissionInput = Readonly<{
     source: ManagedRepairInstallation; setupId: string; atMs: number; automatic: boolean; signal: AbortSignal;
 }>;
-const accountPrefix = (accountId: string) => `${prefix}${encodeURIComponent(accountId)}:`;
-const keyFor = (machine: Pick<ManagedRepairInstallation, 'accountId' | 'machineId'>) => `${accountPrefix(machine.accountId)}${machine.machineId}`;
+const accountPrefix = (accountId: string) => `${encodeURIComponent(accountId)}:`;
+type MachineKey = Pick<ManagedRepairInstallation, 'accountId' | 'machineId'>;
+const keyFor = (machine: MachineKey) => `${prefix}${accountPrefix(machine.accountId)}${machine.machineId}`;
+const missedKeyFor = (machine: MachineKey) => `${missedPrefix}${accountPrefix(machine.accountId)}${machine.machineId}`;
 
 function readReceipt(value: string | undefined): AutomaticRestartReceipt | null {
     if (!value) return null;
@@ -65,7 +69,9 @@ export async function* listAutomaticMachineRestartDeadlines(pageSize: number) {
 }
 
 export function eraseAutomaticMachineRestartsForAccountInTx(tx: Tx, accountId: string) {
-    return tx.simpleCache.deleteMany({ where: { key: { startsWith: accountPrefix(accountId) } } });
+    return tx.simpleCache.deleteMany({ where: { OR: [prefix, missedPrefix].map(kind => ({
+        key: { startsWith: `${kind}${accountPrefix(accountId)}` },
+    })) } });
 }
 
 async function currentInstallationInTx(tx: Tx, source: ManagedRepairInstallation) {
@@ -74,14 +80,25 @@ async function currentInstallationInTx(tx: Tx, source: ManagedRepairInstallation
         && !row.revokedAt && !row.replacedByMachineId ? row : null;
 }
 
-async function readPendingInTx(tx: Tx, source: ManagedRepairInstallation) {
-    const row = await tx.simpleCache.findUnique({ where: { key: keyFor(source) } });
-    const receipt = readReceipt(row?.value);
+function readInstallationReceipt(source: ManagedRepairInstallation, value: string | undefined) {
+    const receipt = readReceipt(value);
     return receipt?.installationId === source.installationId ? receipt : null;
 }
 
-async function saveReceiptInTx(tx: Tx, receipt: AutomaticRestartReceipt) {
-    const key = keyFor(receipt);
+async function readPendingInTx(tx: Tx, source: ManagedRepairInstallation) {
+    const row = await tx.simpleCache.findUnique({ where: { key: keyFor(source) } });
+    return readInstallationReceipt(source, row?.value);
+}
+
+async function readRestartReturns(reader: Pick<Tx, 'simpleCache'>, source: ManagedRepairInstallation) {
+    const pendingKey = keyFor(source);
+    const missedKey = missedKeyFor(source);
+    const rows = await reader.simpleCache.findMany({ where: { key: { in: [pendingKey, missedKey] } } });
+    const at = (key: string) => readInstallationReceipt(source, rows.find(row => row.key === key)?.value);
+    return { pending: at(pendingKey), missed: at(missedKey) };
+}
+
+async function saveReceiptInTx(tx: Tx, receipt: AutomaticRestartReceipt, key = keyFor(receipt)) {
     const value = JSON.stringify(receipt);
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
 }
@@ -95,20 +112,36 @@ function isManagedRepairRunning(repair: NonNullable<AutomaticRestartReceipt['rep
     return repair.kind === 'service' ? !repair.restartOutcome : !repair.rebootCommandFinished;
 }
 
-async function settleMissedRestartInTx(tx: Tx, receipt: AutomaticRestartReceipt) {
-    if (await writeManagedComputerNoticeInTx(tx, receipt.accountId, { kind: 'host', topic: 'managed_computer',
-        cause: 'missed_restart', target: { kind: 'machine', id: receipt.machineId } })) {
-        await recordMachineOutageNotice(tx, receipt, 'missed', receipt.dueAt);
-    }
-    if (receipt.repair?.explicit) return;
+async function setMissedAutomaticRestartToAskInTx(tx: Tx, receipt: AutomaticRestartReceipt): Promise<boolean> {
+    if (receipt.repair?.explicit) return false;
     const machine = await tx.machine.findUniqueOrThrow({ where: { id: receipt.machineId }, select: { maintenancePolicyV1: true } });
     const policy = parseStoredMaintenancePolicy(machine.maintenancePolicyV1);
     const job = receipt.repair?.kind === 'service' ? 'serviceRestart' : 'reboot';
-    if (policy.grants[job] !== 'automatic') return;
+    if (policy.grants[job] !== 'automatic') return false;
     await tx.machine.update({ where: { id: receipt.machineId }, data: {
         maintenancePolicyV1: { ...policy, grants: { ...policy.grants, [job]: 'ask' } },
     }, select: { id: true } });
-    await markAccountChanged(tx, { accountId: receipt.accountId, kind: 'machine', entityId: receipt.machineId });
+    return true;
+}
+
+async function settleMissedRestartInTx(tx: Tx, receipt: AutomaticRestartReceipt, markMachine: boolean) {
+    const changed = await setMissedAutomaticRestartToAskInTx(tx, receipt);
+    if (await writeManagedComputerNoticeInTx(tx, receipt.accountId, { kind: 'host', topic: 'managed_computer',
+        cause: 'missed_restart', target: { kind: 'machine', id: receipt.machineId } },
+        changed ? { automaticRestartNowAsks: true } : undefined)) {
+        await recordMachineOutageNotice(tx, receipt, 'missed', receipt.dueAt);
+    }
+    if (changed || markMachine) await markRestartMachineChangedInTx(tx, receipt);
+}
+
+async function markRestartMachineChangedInTx(tx: Tx, source: ManagedRepairInstallation) {
+    await markAccountChanged(tx, { accountId: source.accountId, kind: 'machine', entityId: source.machineId });
+}
+
+function isProvenReturn(receipt: AutomaticRestartReceipt, bootedAt: number) {
+    // When SSH loses the reply, only an authenticated boot after reboot admission settles the receipt.
+    const priorBoot = receipt.bootedAt ?? receipt.dueAt - returnWindowMs;
+    return receipt.repair?.kind === 'service' || bootedAt > priorBoot + bootTimeResolutionMs;
 }
 
 export async function expireAutomaticMachineRestart(
@@ -124,33 +157,44 @@ export async function expireAutomaticMachineRestart(
         await deleteReceiptInTx(tx, pending);
         // An SSH repair settles from authenticated readiness. A live daemon may defer its own reboot and stay online.
         if (currentInstallation && !pending.repair?.readyWhileRunning && (pending.repair || !isPresent(currentInstallation))) {
-            await settleMissedRestartInTx(tx, pending);
+            const explicit = pending.repair?.explicit === true;
+            if (explicit) await saveReceiptInTx(tx, pending, missedKeyFor(pending));
+            await settleMissedRestartInTx(tx, pending, pending.repair !== undefined);
+        } else if (currentInstallation && pending.repair?.readyWhileRunning) {
+            await markRestartMachineChangedInTx(tx, pending);
         }
     }, { transactionClass: 'artifact-create', isolationLevel: 'Serializable' });
 }
 
-export async function readManagedRepairReturn(source: ManagedRepairInstallation) {
-    const receipt = readReceipt((await db.simpleCache.findUnique({ where: { key: keyFor(source) } }))?.value);
-    return receipt?.installationId === source.installationId && receipt.repair ? receipt : null;
+export async function readManagedRepairReturn(source: ManagedRepairInstallation): Promise<(AutomaticRestartReceipt & { missed?: true }) | null> {
+    const { pending, missed } = await readRestartReturns(db, source);
+    if (pending?.repair) return pending;
+    return missed?.repair?.explicit ? { ...missed, missed: true } : null;
 }
 
-/** Called inside the same transaction that withdraws the SSH key under the Machine publication fence. */
+/** Called inside the same transaction that withdraws or replaces the SSH key under the Machine publication fence. */
 export async function eraseManagedRepairReturnInTx(tx: Tx, source: ManagedRepairInstallation): Promise<void> {
-    const pending = await readPendingInTx(tx, source);
+    const { pending, missed } = await readRestartReturns(tx, source);
     if (pending?.repair) await deleteReceiptInTx(tx, pending);
+    const removedMiss = await tx.simpleCache.deleteMany({ where: { key: missedKeyFor(source) } });
+    if (pending?.repair || (missed?.repair?.explicit && removedMiss.count > 0)) {
+        await markRestartMachineChangedInTx(tx, source);
+    }
 }
 
 export async function eraseManagedRepairReturnsInTx(tx: Tx, accountId: string, machineIds: readonly string[]) {
-    for (const chunk of portableQueryChunks({ values: [...new Set(machineIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
+    for (const chunk of portableQueryChunks({ values: [...new Set(machineIds)], bindingsPerValue: 2, fixedBindings: 2 })) {
         const rows = await tx.simpleCache.findMany({
-            where: { key: { in: chunk.map(machineId => keyFor({ accountId, machineId })) } },
+            where: { key: { in: chunk.flatMap(machineId => [keyFor({ accountId, machineId }), missedKeyFor({ accountId, machineId })]) } },
             select: { key: true, value: true },
         });
         for (const row of rows) {
             const receipt = readReceipt(row.value);
             if (!receipt?.repair) continue;
             const cancelled = await tx.simpleCache.deleteMany({ where: row });
-            if (cancelled.count) afterTx(tx, () => cancelLocalAutomaticRestartDeadline(receipt.machineId, receipt.operationId));
+            if (cancelled.count && row.key === keyFor(receipt)) {
+                afterTx(tx, () => cancelLocalAutomaticRestartDeadline(receipt.machineId, receipt.operationId));
+            }
         }
     }
 }
@@ -158,9 +202,11 @@ export async function eraseManagedRepairReturnsInTx(tx: Tx, accountId: string, m
 export async function reportAutomaticMachineRestart(source: ManagedRepairInstallation, report: MachineAutomaticRestartReportV1):
     Promise<AutomaticRestartReceipt | true | null> {
     const key = keyFor(source);
-    // Installed reconnect without a pending restart only reads this Machine's receipt key.
+    // A reconnect with no restart to settle needs only a lookup of this Machine's receipt keys.
     if (report.phase !== 'dispatch' && report.phase !== 'start-limit'
-        && !await db.simpleCache.findUnique({ where: { key }, select: { key: true } })) return true;
+        && !await db.simpleCache.findFirst({
+            where: { key: { in: report.phase === 'ready' ? [key, missedKeyFor(source)] : [key] } }, select: { key: true },
+        })) return true;
     return inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [source.accountId], { intent: 'exclusive' });
         if (!await currentInstallationInTx(tx, source)) return null;
@@ -168,7 +214,8 @@ export async function reportAutomaticMachineRestart(source: ManagedRepairInstall
             await reportMachineStartLimitInTx(tx, source, report.occurredAt);
             return true;
         }
-        const pending = await readPendingInTx(tx, source);
+        const { pending, missed } = report.phase === 'ready'
+            ? await readRestartReturns(tx, source) : { pending: await readPendingInTx(tx, source), missed: null };
         if (report.phase === 'dispatch') {
             if (pending) return !pending.repair && pending.operationId === report.operationId ? pending : null;
             const machine = await tx.machine.findUniqueOrThrow({ where: { id: source.machineId },
@@ -184,14 +231,18 @@ export async function reportAutomaticMachineRestart(source: ManagedRepairInstall
             await saveReceiptInTx(tx, receipt);
             return receipt;
         }
-        if (!pending) return true;
-        // An explicit reboot may lose the SSH reply with the old boot time. In that case
-        // only an authenticated boot after admission can settle its receipt.
-        const priorBoot = pending.bootedAt ?? pending.dueAt - returnWindowMs;
         if (report.phase === 'cancel') {
-            if (report.operationId === pending.operationId) await deleteReceiptInTx(tx, pending);
-        } else if (pending.repair?.kind === 'service' ||
-            report.bootedAt > priorBoot + bootTimeResolutionMs) {
+            if (pending && !pending.repair && report.operationId === pending.operationId) {
+                // All claims share the pending receipt under the Machine lock. A replay cannot release another claim.
+                await releaseUnsentMachineRebootInTx(tx, pending);
+                await deleteReceiptInTx(tx, pending);
+            }
+            return true;
+        }
+        const clearedMiss = missed !== null && isProvenReturn(missed, report.bootedAt);
+        if (clearedMiss) await tx.simpleCache.delete({ where: { key: missedKeyFor(source) } });
+        let returnedRepair = false;
+        if (pending && isProvenReturn(pending, report.bootedAt)) {
             const repair = pending.repair;
             const returnedAt = repair?.kind === 'service' ? Date.now() : report.bootedAt;
             if (repair && returnedAt < pending.dueAt && isManagedRepairRunning(repair)) {
@@ -201,9 +252,14 @@ export async function reportAutomaticMachineRestart(source: ManagedRepairInstall
                 }
             } else {
                 await deleteReceiptInTx(tx, pending);
-                if (returnedAt >= pending.dueAt && !repair?.readyWhileRunning) await settleMissedRestartInTx(tx, pending);
+                if (returnedAt >= pending.dueAt && !repair?.readyWhileRunning) {
+                    await settleMissedRestartInTx(tx, pending, clearedMiss || repair !== undefined);
+                    return true;
+                }
+                returnedRepair = repair !== undefined;
             }
         }
+        if (clearedMiss || returnedRepair) await markRestartMachineChangedInTx(tx, source);
         return true;
     }, { transactionClass: 'artifact-create', isolationLevel: 'Serializable' });
 }
@@ -249,6 +305,8 @@ async function admitManagedRepair(input: RepairAdmissionInput, kind: 'service' |
         const receipt = { ...source, operationId: randomUUID(), bootedAt, dueAt: atMs + returnWindowMs,
             repair: { kind, setupId, ...(automatic ? {} : { explicit: true as const }) } };
         await saveReceiptInTx(tx, receipt);
+        await tx.simpleCache.deleteMany({ where: { key: missedKeyFor(source) } });
+        await markRestartMachineChangedInTx(tx, source);
         return { ok: true, receipt };
     }, { transactionClass: 'artifact-create', isolationLevel: 'Serializable', signal });
     if (result.ok) scheduleLocalAutomaticRestartDeadline(result.receipt);
@@ -276,10 +334,12 @@ export async function recordManagedServiceRestartOutcome(receipt: AutomaticResta
         if (pending?.operationId !== receipt.operationId || pending.repair?.kind !== 'service' || pending.dueAt <= atMs) return;
         if (pending.repair.readyWhileRunning || !result || missedBeforeDelivery(result)) {
             await deleteReceiptInTx(tx, pending);
+            await markRestartMachineChangedInTx(tx, pending);
             return;
         }
         const restartOutcome = result.outcome === 'service_active' || result.outcome === 'service_failed' ? result.outcome : 'uncertain';
         await saveReceiptInTx(tx, { ...pending, bootedAt: result.bootedAt ?? null, repair: { ...pending.repair, restartOutcome } });
+        if (restartOutcome === 'service_failed') await markRestartMachineChangedInTx(tx, pending);
     }, { transactionClass: 'artifact-create', isolationLevel: 'Serializable' });
 }
 
@@ -291,6 +351,7 @@ export async function recordManagedRepairRebootOutcome(receipt: AutomaticRestart
         if (pending?.operationId !== receipt.operationId || pending.repair?.kind !== 'reboot') return;
         if (pending.repair.readyWhileRunning || !result || missedBeforeDelivery(result)) {
             await deleteReceiptInTx(tx, pending);
+            await markRestartMachineChangedInTx(tx, pending);
             return;
         }
         await saveReceiptInTx(tx, { ...pending, bootedAt: result.bootedAt ?? pending.bootedAt,

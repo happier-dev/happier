@@ -57,10 +57,10 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
         }
         if (!repair.hostKey) return succeed({ state: 'pending' as const });
         const receipt = await readManagedRepairReturn(source);
-        return succeed({ state: 'ready' as const, ...(receipt?.repair
-            ? { awaiting: receipt.repair.kind, dueAt: receipt.dueAt,
-                ...(receipt.repair.restartOutcome === 'service_failed' ? { serviceFailureConfirmed: true as const } : {}) }
-            : {}) });
+        if (!receipt?.repair) return succeed({ state: 'ready' as const });
+        if (receipt.missed) return succeed({ state: 'ready' as const, dueAt: receipt.dueAt });
+        return succeed({ state: 'ready' as const, awaiting: receipt.repair.kind, dueAt: receipt.dueAt,
+            ...(receipt.repair.restartOutcome === 'service_failed' ? { serviceFailureConfirmed: true as const } : {}) });
     }
     if (!repair) return refuse('repair_off');
     if (repair.trustFailure === 'host_key_changed' || repair.trustFailure === 'authentication_failed') {

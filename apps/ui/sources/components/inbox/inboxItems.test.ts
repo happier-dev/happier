@@ -630,16 +630,18 @@ describe('one Inbox row projection', () => {
         expect(buildInboxItems(unavailable)[0]).toMatchObject({ type: 'decision' });
     });
 
-    it('opens a managed computer notice on its source Home and uses local names when available', () => {
+    it.each([undefined, true] as const)('opens a managed computer notice on its source Home and uses local names (grant changed: %s)', grantChanged => {
         const target = { kind: 'machine', id: 'computer' } as const;
         const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
             title: 'Stored title', page: undefined, source: { kind: 'host', topic: 'managed_computer', cause: 'missed_restart', target },
+            ...(grantChanged ? { automaticRestartNowAsks: grantChanged } : {}),
         } });
         const entry = { artifact, header: artifact.header };
         const project = (names?: ReadonlyMap<typeof entry, string>) => buildInboxItems({ ...emptyInput,
             accountServerId: 'focused-home', notices: [entry], managedComputerNoticeNames: names });
         expect(project(new Map([[entry, 'Workshop']]))[0]).toMatchObject({
-            title: 'Workshop didn’t come back after a restart', context: 'Automatic restarts now ask you first.', view: 'updates',
+            title: 'Workshop didn’t come back after a restart', view: 'updates',
+            context: grantChanged ? t('inbox.work.managedComputer.restartNowAsks') : null,
             focus: { serverId: 'sending-home' }, pageRoute: '/machines/computer?serverId=sending-home',
         });
         expect(project()[0]?.title).toBe('A computer didn’t come back after a restart');

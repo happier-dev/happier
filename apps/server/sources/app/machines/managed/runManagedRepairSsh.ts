@@ -29,7 +29,11 @@ export async function managedRepairRequiresPublicAddress(): Promise<boolean> {
 
 function failedBeforeSshDelivery(stderr: string, address: string, port: number): boolean {
     const connect = `ssh: connect to host ${address} port ${port}: `;
-    return stderr.split('\n').some(line => {
+    const lines = stderr.split('\n');
+    // Once authenticated, a disconnect can hide a result even when the command ran.
+    if (lines.some(line => line.startsWith('Authenticated to '))) return false;
+    return lines.some(line => {
+        if (line.trimEnd() === 'kex_exchange_identification: Connection closed by remote host') return true;
         if (line.startsWith(`ssh: Could not resolve hostname ${address}: `)) return true;
         if (!line.startsWith(connect)) return false;
         return /^(?:Connection refused|Connection timed out|Operation timed out|No route to host|Network is unreachable)$/u
@@ -79,7 +83,7 @@ export async function runManagedRepairSsh(input: Readonly<{
         await writeFile(knownHosts, `${host} ${input.hostKey}\n`, { mode: 0o600, flag: 'wx' });
         const result = await runOpenSshRemoteCommand({
             target, port: input.port, remoteCommand: [input.command], signal: input.signal,
-            sshConfigFile: 'none', knownHostsPath: knownHosts, knownHostsMode: 'app',
+            sshConfigFile: 'none', logLevel: 'VERBOSE', knownHostsPath: knownHosts, knownHostsMode: 'app',
             env: { ...process.env, LC_ALL: 'C' },
             auth: { mode: 'keyFile', privateKeyPath: keyFile, identitiesOnly: true },
             includeStdoutInError: false, rejectOnNonZero: false, errorPrefix: 'SSH repair command failed',
