@@ -1407,7 +1407,8 @@ function LegendListTranscriptRendererInner<TItem>(
         }
         const index = data.findIndex((item, index) => props.keyExtractor(item, resolveSourceIndex(index)) === snapshot.anchor.itemId);
         if (index < 0) return;
-        if (isWebFrame) {
+        if (isWebFrame && !options?.shownAgain) {
+            // A new list materializes the row itself once the browser can scroll that far.
             holdWebEntryAnchor({ ...snapshot.anchor, reason: 'entry-restore' });
             return;
         }
