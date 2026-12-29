@@ -181,8 +181,8 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
     headers: data?.responseHeaders ?? asRecord(record?.response)?.headers ?? record?.headers,
     body: { ...response, ...(record?.retryAfterMs === undefined ? {} : { retryAfterMs: record.retryAfterMs }) },
   }));
-  const reason = (limit.usageLimit?.limitCategory === 'usage_limit' && normalizeString(responseError?.message))
-    || wrapperReason;
+  const structuredUsageLimit = limit.usageLimit?.limitCategory === 'usage_limit' && responseError !== null;
+  const reason = structuredUsageLimit ? normalizeString(responseError.message) || undefined : wrapperReason;
   // OpenCode V2 cannot route the selected model or variant: the selection failed, and retrying it fails again.
   const typedFailureCause = nativeType === 'provider.no-route'
     ? { ...(failureCause ?? { phase: params.phase ?? 'turn', providerErrorCode: nativeType }),
@@ -192,7 +192,9 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
     code: params.code,
     source: authFailure ? 'auth_error' : limit.usageLimit?.limitCategory === 'usage_limit' ? 'usage_limit' : 'agent_session_error',
     // A refused request has its HTTP status on the first line and OpenCode's own sentence on the second.
-    message: projectPluginFailureText(new Error(message.split(/\r?\n/u, params.error instanceof OpenCodeServerHttpError ? 2 : 1).join('\n'))),
+    message: structuredUsageLimit
+      ? reason ? projectPluginFailureText(new Error(reason)) : null
+      : projectPluginFailureText(new Error(message.split(/\r?\n/u, params.error instanceof OpenCodeServerHttpError ? 2 : 1).join('\n'))),
     occurredAt: params.occurredAt,
     ...limit,
     ...(nativeProviderFailure ? { nativeProviderFailure } : {}),

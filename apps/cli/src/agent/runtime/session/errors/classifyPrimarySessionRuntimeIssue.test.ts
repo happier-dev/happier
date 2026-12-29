@@ -765,6 +765,27 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     expect(issue.usageLimit?.connectedService).toBeUndefined();
   });
 
+  it.each([
+    { label: 'hidden usage limit', status: 429, body: { error: { type: 'insufficient_quota', code: 'insufficient_quota' } },
+      line: 'Usage limit reached' },
+    { label: 'visible usage limit', status: 429, body: { error: { type: 'insufficient_quota', code: 'insufficient_quota',
+      message: 'Your API credit is exhausted.' } }, line: 'Usage limit reached: Your API credit is exhausted.' },
+  ])('publishes the human sentence for an OpenCode $label', async ({ status, body, line }) => {
+    const { buildOpenCodeProviderErrorIssue, projectOpenCodeRuntimeIssueDiagnostic } = await import('../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents');
+    const { readNativeFailureReason } = await import('@/api/session/client/transport/mutations/projectRuntimeIssueForServer');
+    const responseBody = JSON.stringify(body);
+    const nativeIssue = buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1_000,
+      error: { name: 'APIError', data: { statusCode: status,
+        message: `Provider request failed with HTTP ${status}: ${responseBody}`, responseBody } },
+    });
+    const issue = classifyPrimarySessionRuntimeIssue({
+      provider: 'opencode', cause: 'session_error', occurredAt: 1_000, error: projectOpenCodeRuntimeIssueDiagnostic(nativeIssue),
+    });
+    const published = projectRuntimeIssueForServer(issue);
+    expect(published).toMatchObject({ source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit' } });
+    expect(readNativeFailureReason(issue, published)?.line ?? published.sanitizedPreview).toBe(line);
+  });
+
   it.each([[null, 'manual'], ['pool-a', 'switch_account']] as const)(
     'publishes a key cap using the existing recovery decision with account group %s', async (groupId, recoverability) => {
       const { buildOpenCodeProviderErrorIssue } = await import('../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents');
