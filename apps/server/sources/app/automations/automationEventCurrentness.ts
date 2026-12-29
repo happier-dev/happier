@@ -270,14 +270,17 @@ export async function resolveCurrentAutomationEventContributionsTx(params: Reado
     machineId: string;
     machineInstallationId: string;
     prefetchedIntents?: ReadonlyMap<string, DeclarationIntentIdentity | null>;
+    skipMissingEvents?: boolean;
     definitions: readonly Readonly<{
         eventLocalId: string;
         sourceContractVersion: number;
     }>[];
 }>): Promise<ReadonlyMap<string, CurrentAutomationEventContributionV1>> {
     const manifest = await resolveCurrentAutomationEventManifestTx(params);
+    const declaredEventIds = params.skipMissingEvents ? new Set(manifest.contributes.events.map(event => event.id)) : undefined;
     const resolved = new Map<string, CurrentAutomationEventContributionV1>();
     for (const definition of params.definitions) {
+        if (declaredEventIds && !declaredEventIds.has(definition.eventLocalId)) continue;
         const current = resolveCurrentAutomationEventContributionFromManifest({
             manifest,
             eventLocalId: definition.eventLocalId,

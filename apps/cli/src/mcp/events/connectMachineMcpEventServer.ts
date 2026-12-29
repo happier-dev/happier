@@ -128,7 +128,7 @@ export function createMachineMcpEventConnector(input: Readonly<{
         const connected = await connectMachineMcpEventServer({ ...input, machineId, settings, serverId, signal, operation });
         if (!connected) return null;
         const transport: Sep3415ClientTransport = { ...connected.transport,
-            async publishCatalogObservation(descriptors, observationSignal) {
+            async publishCatalogObservation(observed, observationSignal, neededNames) {
                 if (!await isCurrent(observationSignal)) return;
                 await runWithServerHttpBaseUrl(operation.serverHttpBaseUrl, async () => {
                     const refreshStore = createCliMcpServerStore({ credentials: input.credentials, signal: observationSignal });
@@ -136,8 +136,11 @@ export function createMachineMcpEventConnector(input: Readonly<{
                     if (refreshed.status !== 'ready' || refreshed.authority !== 'active') return;
                     const current = refreshed.catalog.servers.find(server => server.id === serverId);
                     if (!current?.toolsSnapshot || !readMachineMcpServerEventsObservationV1(current, refreshed.catalog.bindings, machineId)
-                        || !isDeepStrictEqual(readMcpServerConnectionV1(current), readMcpServerConnectionV1(declared))
-                        || isDeepStrictEqual(current.toolsSnapshot.events?.descriptors, descriptors)) return;
+                        || !isDeepStrictEqual(readMcpServerConnectionV1(current), readMcpServerConnectionV1(declared))) return;
+                    const presentNames = new Set(observed.map(event => event.name));
+                    const previous = current.toolsSnapshot.events?.descriptors ?? [];
+                    const descriptors = [...observed, ...previous.filter(event => neededNames.has(event.name) && !presentNames.has(event.name))];
+                    if (isDeepStrictEqual(previous, descriptors)) return;
                     await refreshStore.mutate({ kind: 'tools-snapshot', serverId, snapshot: { ...current.toolsSnapshot,
                         events: { v: 1, configUpdatedAt: current.updatedAt, descriptors } } }, refreshed.revision, refreshed);
                 });

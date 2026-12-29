@@ -816,6 +816,35 @@ describe("Automation Event stored-definition projection", () => {
         });
     });
 
+    it("keeps a second Event observable when the first is removed from the declaration", async () => {
+        await seed(2);
+        const missing = "event-away";
+        const trigger = await db.automationTrigger.update({ where: { id: triggerId(1) }, data: automationTrigger(1, missing) });
+        const { normalizedManifest } = releaseFacts();
+        const release = { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID, version: PLUGIN_VERSION };
+        await db.accountPluginRelease.updateMany({ where: release, data: { normalizedManifest: {
+            ...normalizedManifest,
+            contributes: { ...normalizedManifest.contributes, events: [
+                ...normalizedManifest.contributes.events,
+                ...releaseFacts({ eventLocalId: missing }).normalizedManifest.contributes.events,
+            ] },
+        } } });
+        const request = { accountId: ACCOUNT_ID, caller, input: { transport: { kind: "checkpointedPull" } } };
+        const before = await readAutomationEventStoredDefinitionsV1(request);
+        if (before.kind !== "page") throw new Error("Expected the first definitions page");
+        expect(before.definitions.map(row => row.triggerId)).toEqual([triggerId(1), triggerId(2)]);
+
+        await db.accountPluginRelease.updateMany({ where: release, data: { normalizedManifest } });
+        const after = await readAutomationEventStoredDefinitionsV1(request);
+        if (after.kind !== "page") throw new Error("Expected the updated definitions page");
+        expect(after.definitions.map(row => row.triggerId)).toEqual([triggerId(2)]);
+        await expect(readAutomationEventStoredDefinitionsV1({
+            ...request,
+            input: { ...request.input, definition: { automationId: trigger.automationId, triggerId: trigger.id,
+                triggerRevision: trigger.revision, sourceSelectorId: trigger.sourceSelectorId } },
+        })).rejects.toMatchObject({ code: "event_contribution_not_current" });
+    });
+
     it("lists every matching Event trigger without choosing one trigger from an Automation", async () => {
         await seed(1);
         const secondTriggerId = AutomationTriggerIdSchema.parse("automation-trigger-0001-second");

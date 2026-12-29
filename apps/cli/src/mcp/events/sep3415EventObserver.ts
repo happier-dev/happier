@@ -124,7 +124,7 @@ export type Sep3415ClientTransport = Readonly<{
     signal?: AbortSignal,
   ): Promise<void>;
   onListChanged?(listener: () => void): () => void;
-  publishCatalogObservation?(events: McpEventDefinitionV1[], signal: AbortSignal): Promise<void>;
+  publishCatalogObservation?(events: McpEventDefinitionV1[], signal: AbortSignal, neededNames: ReadonlySet<string>): Promise<void>;
 }>;
 
 const MCP_RELATED_REQUEST_ID_META_KEY = 'io.modelcontextprotocol/related-request-id';
@@ -780,7 +780,7 @@ export function createSep3415EventObserverManager(
     transport: Sep3415ClientTransport;
     abortController: AbortController;
     unregister?: () => void;
-    subscriptionIds: Set<string>;
+    subscriptionNames: Map<string, string>;
     inFlightRefresh?: Promise<void>;
     refreshPending?: boolean;
   };
@@ -793,12 +793,7 @@ export function createSep3415EventObserverManager(
       watcher.refreshPending = true;
       return;
     }
-    const run = refreshServerCatalog(
-      watcher.serverId,
-      watcher.serverTitle,
-      watcher.transport,
-      watcher.abortController.signal,
-    ).finally(() => {
+    const run = refreshServerCatalog(watcher).finally(() => {
       watcher.inFlightRefresh = undefined;
       if (watcher.refreshPending && !watcher.abortController.signal.aborted) {
         watcher.refreshPending = false;
@@ -826,7 +821,7 @@ export function createSep3415EventObserverManager(
         ...(spec.serverTitle ? { serverTitle: spec.serverTitle } : {}),
         transport,
         abortController,
-        subscriptionIds: new Set(),
+        subscriptionNames: new Map(),
       };
       nextWatcher.unregister = transport.onListChanged?.(() => {
         triggerServerCatalogRefresh(spec.serverId);
@@ -836,30 +831,26 @@ export function createSep3415EventObserverManager(
     } else if (spec.serverTitle && !watcher.serverTitle) {
       watcher.serverTitle = spec.serverTitle;
     }
-    watcher.subscriptionIds.add(spec.subscriptionId);
+    watcher.subscriptionNames.set(spec.subscriptionId, spec.eventName);
   }
 
   function releaseServerCatalogWatcher(serverId: string, subscriptionId: string): void {
     const watcher = serverCatalogWatchers.get(serverId);
     if (!watcher) return;
-    watcher.subscriptionIds.delete(subscriptionId);
-    if (watcher.subscriptionIds.size === 0) {
+    watcher.subscriptionNames.delete(subscriptionId);
+    if (watcher.subscriptionNames.size === 0) {
       watcher.abortController.abort();
       watcher.unregister?.();
       serverCatalogWatchers.delete(serverId);
     }
   }
 
-  async function refreshServerCatalog(
-    serverId: string,
-    serverTitle: string | undefined,
-    transport: Sep3415ClientTransport,
-    signal: AbortSignal,
-  ): Promise<void> {
+  async function refreshServerCatalog(watcher: ServerCatalogWatcher): Promise<void> {
+    const { serverId, serverTitle, transport, abortController: { signal } } = watcher;
     if (!options.onCatalogRefreshed || signal.aborted) return;
     try {
       const events = await discoverMcpEventDefinitions({ transport, signal });
-      await transport.publishCatalogObservation?.(events, signal);
+      await transport.publishCatalogObservation?.(events, signal, new Set(watcher.subscriptionNames.values()));
       const catalog = projectMcpEventsToAutomationCatalog({
         ...options.catalogProjectionOptions,
         serverId,

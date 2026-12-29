@@ -113,7 +113,7 @@ export function createDaemonMcpEventActivationOwner(
           stopWatchingList = undefined;
         };
       },
-      publishCatalogObservation: async (events, requestSignal) => open?.publishCatalogObservation?.(events, requestSignal),
+      publishCatalogObservation: async (...args) => open?.publishCatalogObservation?.(...args),
     });
     return {
       isOpen: () => open !== undefined,
