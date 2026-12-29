@@ -557,7 +557,11 @@ export function projectPluginDeclarativeModelComparisonV1(
       actions: model.declarativeInventory.actions
         .map((action) => ({ ...withoutOccurrence(action), enabled: false }))
         .sort((left, right) => left.qualifiedId < right.qualifiedId ? -1 : left.qualifiedId > right.qualifiedId ? 1 : 0),
-      destinations: model.declarativeInventory.destinations.map(withoutOccurrence),
+      // The daemon includes other installed plugins' destinations for qualified navigation.
+      // Authored references still appear in the root. The rest of that catalog is deployment state.
+      destinations: model.declarativeInventory.destinations
+        .filter((destination) => destination.identity.pluginId === model.identity.pluginId)
+        .map(withoutOccurrence),
       ...(model.declarativeInventory.dragSources ? { dragSources: model.declarativeInventory.dragSources.map(withoutOccurrence) } : {}),
       ...(model.declarativeInventory.dropTargets ? { dropTargets: model.declarativeInventory.dropTargets.map(withoutOccurrence) } : {}),
     },
