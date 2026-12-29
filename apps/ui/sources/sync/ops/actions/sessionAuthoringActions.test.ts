@@ -45,6 +45,9 @@ import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/ne
 import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
 import { createExistingSessionComposerDocumentOwner } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
 import { projectComposerDocumentSnapshot } from '@/components/sessions/composer/composerSnapshotProjection';
+import { readAttachmentDraftRecord } from '@/components/sessions/attachments/attachmentDraftPersistence';
+import { registerSideChatActionOwner } from '@/components/sessions/sideChat/sideChatActionOwner';
+import { createSideChatPresentation } from '@/components/sessions/sideChat/sideChatPresentation';
 import { registerSessionComposerPresentationTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -175,6 +178,7 @@ describe('session.authoring.open: one owner reads and presents the result', () =
     { source: 'supplied', text: 'Pending marked Work', draftName: 'design-markup.png', approval: true },
     { source: 'supplied', text: 'Approve marked Work from Studio', draftName: 'design-markup.png', inbox: 'available' },
     { source: 'supplied', text: 'Approve marked Work with an unreadable draft', draftName: 'design-markup.png', inbox: 'restoreFailure' },
+    { source: 'supplied', text: 'Approve marked Work when saving the local attachment fails', draftName: 'design-markup.png', inbox: 'saveFailure' },
     { source: 'image', text: 'Redesign this image as editable frames.', draftName: 'mockup.png' },
     { source: 'window', text: 'Redesign this captured app window as editable frames.', draftName: 'window.png' },
     { source: 'image', text: 'Redesign this image in a new draft.', draftName: 'mockup.png', newDraft: true },
@@ -215,14 +219,30 @@ describe('session.authoring.open: one owner reads and presents the result', () =
     }) } }));
     const existing = createExistingSessionComposerDocumentOwner({ scope, ref });
     existing.replaceDocument({ text: 'Prior notes', structuredInputMentions: [], composerAttachments: [] });
-    const release = registerSessionComposerPresentationTarget(session, {
+    const mountComposer = (address: typeof session) => registerSessionComposerPresentationTarget(address, {
       readScope: () => scope, readRevision: () => existing.read().revision, replace: () => existing.read().revision,
       readSnapshot: () => projectComposerDocumentSnapshot({ owner: existing, attachmentCatalog: { entriesById: null },
         presentation: { layout: 'wrap', focused: true, editable: true, submittable: true, submitting: false, running: false } }),
       commitDocument: ({ expectedRevision, mutation }) => existing.apply(expectedRevision, mutation),
       commitDocumentEmitsChange: true,
     });
-    onTestFinished(release);
+    let releaseComposer: (() => void) | undefined;
+    if (inbox) {
+      const presentation = createSideChatPresentation(scope.serverId, true);
+      onTestFinished(registerSideChatActionOwner({
+        lifetime: lifetime(), presentation, isWindowPresented: () => true,
+        open: async target => {
+          expect(target).toEqual(session);
+          presentation.open(target);
+          releaseComposer = mountComposer(target);
+          return { status: 'applied' };
+        },
+        close: presentation.close,
+      }));
+    } else {
+      releaseComposer = mountComposer(session);
+    }
+    onTestFinished(() => releaseComposer?.());
     const suppliedBase64 = encodeBase64(new Uint8Array(pixelBytes));
     // Observe the active native allocation boundary, including runtimes that prefer Uint8Array.fromBase64.
     const nativeBytes = Uint8Array as typeof Uint8Array & { fromBase64?: (input: string) => Uint8Array<ArrayBuffer> };
@@ -266,13 +286,41 @@ describe('session.authoring.open: one owner reads and presents the result', () =
       const { artifactId } = proposed.result as { artifactId: string };
       expect(existing.read().document.text).toBe('Prior notes');
       expect(getAttachmentDraftsSnapshotForKey(composerAttachmentKey)).toEqual([]);
+      const record = `${serverAccountScopedStorageKey('composer-attachment-sources-v1', scope)}:${composerAttachmentKey}`;
+      const saveAborted = inbox === 'saveFailure' ? createDeferred<void>() : undefined;
       if (inbox === 'restoreFailure') {
         const { updateBrowserRecords } = await import('@/sync/domains/state/browserRecordStorage');
-        const record = `${serverAccountScopedStorageKey('composer-attachment-sources-v1', scope)}:${composerAttachmentKey}`;
         await updateBrowserRecords([], () => ({ values: new Map([[record, 'unreadable saved attachment']]), result: undefined }));
       }
+      if (saveAborted) {
+        const put = IDBObjectStore.prototype.put;
+        let abortNext = true;
+        const boundary = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, value, key) {
+          const request = put.call(this, value, key);
+          if (key === record && abortNext) {
+            abortNext = false;
+            this.transaction.addEventListener('abort', () => saveAborted.resolve(), { once: true });
+            this.transaction.abort();
+          }
+          return request;
+        });
+        onTestFinished(() => boundary.mockRestore());
+      }
+      expect(releaseComposer).toBeUndefined();
       const approved = await decideApprovalAsInbox(scope.serverId, artifactId, 'approve');
       expect(approved.ok).toBe(true);
+      expect(releaseComposer).toBeDefined();
+      if (inbox !== 'restoreFailure') {
+        await saveAborted?.promise;
+        releaseComposer?.();
+        const reopened = createExistingSessionComposerDocumentOwner({ scope, ref }).read().document;
+        const durable = await readAttachmentDraftRecord(composerAttachmentKey, scope);
+        expect(reopened.structuredInputMentions).toEqual(durable.map(draft => expect.objectContaining({
+          ref: buildMentionRefV1(INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, draft.id),
+        })));
+        expect(durable.map(draft => draft.source.kind === 'web' ? draft.source.file.name : draft.source.name))
+          .toEqual(inbox === 'available' ? [draftName] : []);
+      }
       const approvalResults = createPluginSurfaceApprovalResultStore(lifetime(), pluginId);
       try {
         const receipt = await approvalResults.getEntry({ hostRead: 'approval.result',
@@ -285,13 +333,15 @@ describe('session.authoring.open: one owner reads and presents the result', () =
         if (inbox === 'available') return settled;
         expect(settled).toMatchObject({ ok: true, result: { kind: 'failed', phase: 'compose', failure: {
           ok: false, errorCode: 'attachment_persistence_failed', effectAttempted: false,
-          failureCause: { phase: 'attachment.draft.restore' },
+          failureCause: { phase: inbox === 'restoreFailure' ? 'attachment.draft.restore' : 'attachment.draft.persist' },
         } } });
         if (!settled.ok) throw new Error('The handoff failure was lost in the approval settlement');
         const handoff = SessionInputHandoffResultV1Schema.parse(settled.result);
         if (handoff.kind !== 'failed') throw new Error('Studio did not receive the failed compose result');
-        expect(presentActionExecutionFailure(handoff.failure, undefined, { pluginId }).reason)
-          .toBe(t('attachments.alerts.recoveryFailedBody'));
+        if (inbox === 'restoreFailure') {
+          expect(presentActionExecutionFailure(handoff.failure, undefined, { pluginId }).reason)
+            .toBe(t('attachments.alerts.recoveryFailedBody'));
+        }
         expect(existing.read().document.text).toBe('Prior notes');
         expect(getAttachmentDraftsSnapshotForKey(composerAttachmentKey)).toEqual([]);
         return null;

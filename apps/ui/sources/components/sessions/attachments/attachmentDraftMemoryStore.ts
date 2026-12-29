@@ -110,14 +110,14 @@ function load(key: string, entry: Entry): Promise<void> {
     return entry.loading;
 }
 
-async function persist(key: string, entry: Entry): Promise<void> {
+async function persist(key: string, entry: Entry, append: readonly AttachmentDraft[] = EMPTY_DRAFTS): Promise<void> {
     if (!entry.scope) return;
     const scope = entry.scope;
     await load(key, entry);
     if (entry.loadError) throw entry.loadError;
     try {
         const { writeAttachmentDraftRecord } = await import('./attachmentDraftPersistence');
-        await writeAttachmentDraftRecord(key, scope, entry.drafts);
+        await writeAttachmentDraftRecord(key, scope, append.length === 0 ? entry.drafts : [...entry.drafts, ...append]);
     } catch (error) {
         const { t } = await import('@/text');
         const failureCause = projectActionFailureCauseV1(error, 'attachment.draft.persist');
@@ -156,6 +156,22 @@ function save(key: string, entry: Entry): void {
         await previous?.catch(() => {});
         await persist(key, entry);
     })());
+}
+
+/** Save admitted sources before the composer publishes references to them. */
+export function appendDurableAttachmentDraftsForKey(key: string, drafts: readonly AttachmentDraft[]): Promise<void> {
+    const entry = entryFor(key);
+    const previous = entry.saving;
+    const saving = (async () => {
+        await previous?.catch(() => {});
+        await persist(key, entry, drafts);
+        entry.drafts = [...entry.drafts, ...drafts];
+        notify(key, 'changed');
+    })();
+    // A refused append had no in-memory effect. The delivery receives the
+    // refusal directly. Only a previous ordinary save can still need recovery.
+    observeSave(key, entry, saving.catch(() => previous));
+    return saving;
 }
 
 export async function loadAttachmentDraftsForKey(key: string): Promise<void> {
