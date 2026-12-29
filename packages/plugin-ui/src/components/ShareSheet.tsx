@@ -146,7 +146,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const idPrefix = testID === `${adapter.namespace}-editor` ? '' : `${testID}:`;
     const headerHosted = props.publishHeaderActions !== undefined;
     // A tabbed sheet (People | Link): the link editor is the Link tab's body, the summary closes People and Publish to
-    // Store is one row under both. Both panes stay mounted once opened, so a half-made link survives a look at People.
+    // Store is one row at the end of either. Both panes stay mounted once opened, so a half-made link survives a look at People.
     const linkTab = presentation !== 'inline' && adapter.publicLink?.placement === 'tab' && adapter.publicLink.renderContent
         ? adapter.publicLink.renderContent : null;
     const [tab, setTab] = React.useState<'people' | 'link'>(() => linkTab && props.openRowRequest?.key === 'public-link' ? 'link' : 'people');
@@ -225,6 +225,11 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         ? <HappierShareSummary host={presentationHost} testID={`${idPrefix}${adapter.namespace}-summary`}
             facts={adapter.summary.map(fact => ({ text: fact.text, icon: <host.Icon name={fact.icon} size="line" /> }))} />
         : null;
+    const publish = peopleComposition ? adapter.publishToStore : undefined;
+    const publishRow = publish ? <host.NavigationRow icon="store" title={publish.label} subtitle={publish.description}
+        testID={`${idPrefix}${adapter.namespace}-publish-to-store`} onPress={publish.onOpen} /> : null;
+    // Only Done stays in view: the row closes the shown pane's scrolled content, so it never stands on a pane's own action.
+    const peopleFoot = tab === 'people' && !directoryKind ? publishRow : null;
     const list = <host.List rootStep={rootStep} syncActiveStep={activeStep ?? undefined}
         onActiveStepChange={(step) => {
             setDirectoryKind(model.directory.sections.find((section) => step.id === shareSheetStepId(adapter.namespace, section.kind))?.kind);
@@ -244,7 +249,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
             loading={inviting} disabled={inviting} /> } : {})}
         autoFocusInputOnWeb={!phone && presentation !== 'inline' && tab === 'people'} autoFocusInputOnNative={false}
         surface={presentation === 'inline' ? 'none' : undefined}
-        bodyFooter={help || summary ? <>{help}{summary}</> : undefined}
+        bodyFooter={help || summary || peopleFoot ? <>{help}{summary}{peopleFoot}</> : undefined}
         // A popover has no footer beside Done: its list keeps the note in view below the rows.
         pinnedRow={presentation === 'compact' && adapter.footnote
             ? <View style={[PINNED_NOTE, { borderTopColor: presentationHost.borderColor }]}>
@@ -266,7 +271,6 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         ...(adapter.publishToStore ? [{ testID: `${idPrefix}${adapter.namespace}-publish-to-store`,
             label: adapter.publishToStore.label, onPress: adapter.publishToStore.onOpen }] : []),
     ];
-    const publish = peopleComposition ? adapter.publishToStore : undefined;
     // A full sheet's pane takes the room the list would; a popover's pane is as tall as what it holds.
     const paneShown = presentation === 'full' ? PANE_FILL : PANE_FIT;
     return <HappierShareSheet testID={testID} presentation={presentation} phone={phone} host={presentationHost} Button={host.Button}
@@ -289,12 +293,11 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
                 {list}
             </View>
             {/* The link editor stands on the rows' text edge, its field on the line the People field has. */}
-            {linkTab && (linkOpened || tab === 'link') ? <ScrollView style={tab === 'link' ? paneShown : PANE_HIDDEN} contentContainerStyle={LINK_PANE_CONTENT}
+            {linkTab && (linkOpened || tab === 'link') ? <ScrollView style={tab === 'link' ? paneShown : PANE_HIDDEN}
                 testID={`${idPrefix}${adapter.namespace}-pane:link`} keyboardShouldPersistTaps="handled">
-                {linkTab(sectionContext)}
+                <View style={LINK_PANE_CONTENT}>{linkTab(sectionContext)}</View>
+                {tab === 'link' ? publishRow : null}
             </ScrollView> : null}
-            {publish ? <host.NavigationRow icon="store" title={publish.label} subtitle={publish.description}
-                testID={`${idPrefix}${adapter.namespace}-publish-to-store`} onPress={publish.onOpen} /> : null}
         </> : list}
     </HappierShareSheet>;
 }
