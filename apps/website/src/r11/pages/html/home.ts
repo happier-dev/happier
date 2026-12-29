@@ -248,14 +248,6 @@ export const STYLE = `
   .dla__web svg { transition: transform .35s var(--ease-out); }
   .dla__web:hover svg { transform: translateX(2px); }
   .dla__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 16px; font-size: 13px; color: var(--fg-3); }
-  .dla__cli { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; font: 400 12.5px/1.4 var(--mono); color: var(--fg-2); }
-  .dla__cli b { font-weight: 400; color: var(--fg-4); margin-right: 3px; }
-  .dla__cli em { font: 400 13px/1.4 var(--sans); font-style: normal; color: var(--fg-3); margin-right: 6px; white-space: nowrap; }
-  .dla__cli span { min-width: 0; overflow-wrap: anywhere; }
-  .dla__cli button { flex: none; position: relative; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border-radius: 6px; font: 500 12px/1 var(--sans); color: var(--fg-3); transition: color .2s, background-color .2s; }
-  .dla__cli button::after { content: ""; position: absolute; inset: -9px -6px; }
-  .dla__cli button:hover { color: var(--fg); background: var(--fill-2); }
-  .dla__cli button[data-done] { color: var(--live); }
   .dla__count { font-variant-numeric: tabular-nums; }
   .dlb > .dlb__go:only-child { padding: 0 20px; } /* a label without a mark or a menu (Join 0.3 Alpha) */
   .dlmenu { position: fixed; z-index: 60; width: 292px; padding: 6px; border-radius: var(--r-2); --glass-fill: light-dark(rgba(255, 255, 255, 0.5), rgba(44, 42, 46, 0.46)); --glass-filter: blur(32px) saturate(1.6); transform-origin: var(--ox, 50%) var(--oy, 0%); animation: dlmenu-in .18s var(--ease-out); }
@@ -293,12 +285,6 @@ export const STYLE = `
     .dla__web { justify-self: center; height: 36px; }
     .dla__row > .dla__web:last-child:nth-child(3) { justify-self: center; }
     .dla__foot { flex-direction: column; gap: 2px; }
-    .dla__cli { display: flex; flex-wrap: wrap; justify-content: center; font-size: clamp(10px, 2.82vw, 11.5px); }
-    #install .dla__cli { display: none; } /* the install command is for the computer that runs the agents: the hero on a phone keeps it in #get-started */
-    .dla__cli em { flex: 1 1 100%; text-align: center; margin: 0 0 1px; font-size: 12.5px; }
-    .dla__cli span { white-space: nowrap; }
-    .dla__cli b { display: none; }
-    .dla__cli button .label { display: none; }
     .dlmenu { width: min(292px, calc(100vw - 32px)); }
   }
 
@@ -353,7 +339,7 @@ export const HTML = `<svg width="0" height="0" style="position:absolute" aria-hi
   </section>
   ${scenesHTML()}
   <!-- Closing: the same planet, low on the horizon, and the downloads once more -->
-  <section class="dusk" id="dusk" data-sky="ember" aria-labelledby="dusk-h">
+  <section class="dusk" id="dusk" data-sky="ember" aria-labelledby="dusk-h">${ALPHA_MODE ? '<span class="sc__at" id="get-started"></span><span class="sc__at" id="apps"></span>' : ''}
     <div class="stage" id="duskStage"></div>
     <div class="wrap dusk__inner" data-quiet>
       <h2 class="h2" id="dusk-h" data-reveal>Ready when you are. <span class="soft">Bring your agents.</span></h2>

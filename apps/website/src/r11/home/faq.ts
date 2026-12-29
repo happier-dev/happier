@@ -49,7 +49,7 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
         'API keys work too, and so do alternative endpoints: DeepSeek, Z.AI, MiniMax, Azure OpenAI, Vertex AI, or your own gateway, chosen per session with a backend profile. Anthropic’s own Remote Control documentation rules that path out on its side: “API keys are not supported”, and as of Claude Code v2.1.196 Remote Control is “disabled when <code>ANTHROPIC_BASE_URL</code> points at a host other than <code>api.anthropic.com</code>, such as an LLM gateway or proxy”.',
     ] },
     { id: 'claudeCodeFromPhone', q: 'Can I actually run Claude Code from my phone?', a: [
-        'Yes, and the distinction that matters is where it runs: Claude Code runs on your computer, and your phone is the window. Install the CLI once, leave the background service running, and you can start a session from the app: the runtime on your computer receives the request and launches <code>claude</code> locally, in your repo, with your MCP servers and your config.',
+        'Yes, and the distinction that matters is where it runs: Claude Code runs on your computer, and your phone is the window. Connect the computer once with the desktop app, leave it running, and you can start a session from the app: the runtime on your computer receives the request and launches <code>claude</code> locally, in your repo, with your MCP servers and your config.',
         'A session you already started in your terminal is reachable too. Direct sessions let you browse and follow the Claude Code, Codex and OpenCode sessions that already exist on that computer without importing them first, and you can take one over from the phone when you want to steer it.',
     ] },
     { id: 'multiDevice', q: 'Can I have the same session open on more than one device?', a: [
@@ -84,7 +84,7 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
         'If you want work to survive the lid closing, run it somewhere that stays awake (a desktop, a VPS, a box that stays plugged in) and install the background service so that computer is ready to start sessions without a terminal open.',
     ] },
     { id: 'otherMachines', q: 'Can my agents run on a VPS or a cloud machine?', a: [
-        'Yes. Install the CLI on any computer you control, a desktop, a VPS or a dev box, and pick which one runs each session from the machine picker, which marks the ones that are online. Every session on every machine shows up in the same list on your phone and your laptop, and a session on one machine can message a session on another and wait for its answer.',
+        'Yes. Connect any computer you control, a desktop, a VPS or a dev box, and pick which one runs each session from the machine picker, which marks the ones that are online. Every session on every machine shows up in the same list on your phone and your laptop, and a session on one machine can message a session on another and wait for its answer.',
         'You can also create a cloud machine from the app through a provider plugin such as Hetzner or DigitalOcean: pick a provider and a size, and it runs on your own cloud account. The provider bills you for the machine as usual; Happier adds nothing on top.',
     ] },
     { id: 'closingApp', q: 'What happens when I close the app?', a: [
@@ -96,7 +96,7 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
         'The difference is what happens when you are not at a keyboard. SSH gives you a terminal on a phone screen; Happier gives you a push notification when a permission is waiting, a tap to approve it, a readable diff of what the agent changed, file and Git surfaces, and one list covering every session on every computer you have connected. On a laptop the two are close. On a phone at a bus stop they are not.',
     ] },
     { id: 'platforms', q: 'Does it work on Windows and Linux?', a: [
-        'Yes. The CLI installs on macOS, Linux and Windows: <code>curl -fsSL https://happier.dev/install | bash</code>, or <code>iwr https://happier.dev/install.ps1 -useb | iex</code> on Windows. There are native iOS and Android apps, a desktop app, and a web app at cloud.happier.dev.',
+        'Yes. The desktop app runs on macOS, Windows and Linux and connects that computer for you, so your agents can work on it. There are native iOS and Android apps and a web app at cloud.happier.dev, and a command-line version for servers without a screen.',
         'Windows gets its own session-hosting model: a session started from the app can run hidden, in Windows Terminal, or in a console host, and <code>happier attach</code> brings that host back to the foreground. Some agent CLIs are better supported on Unix than on Windows: that is the CLI vendor’s coverage, not Happier’s, and the app tells you which ones are available on the computer you selected.',
     ] },
     { id: 'mobileApp', q: 'Do I need the mobile app?', a: [

@@ -12,7 +12,7 @@ const scenes = [...page.querySelectorAll('.scenes > section')];
 describe('Home', () => {
     it('reads in the approved order', () => {
         const names = [...page.querySelectorAll<HTMLElement>('body > section, .scenes > section')].map((s) => s.dataset.scene ?? (s.id || s.className));
-        expect(names).toEqual(['hero', 's proof', 'swarm', 'needs', 'workflow', 'index', 'laptop', 'phone', 'switch', 'voice', 'factory', 'design', 'reviews', 'ship', 'bots', 'team', 'slack', 'boards', 'plans', 'app', 'privacy', 'own', 'start', 'faq', 'dusk']);
+        expect(names).toEqual(['hero', 's proof', 'swarm', 'needs', 'workflow', 'index', 'laptop', 'phone', 'switch', 'voice', 'factory', 'design', 'reviews', 'ship', 'bots', 'team', 'slack', 'boards', 'plans', 'app', 'privacy', 'own', 'faq', 'dusk']);
     });
 
     it('says everything in its HTML: a named heading per section and all questions with their answers', () => {
@@ -24,6 +24,11 @@ describe('Home', () => {
         const questions = [...page.querySelectorAll('#faq details.qa')];
         expect(questions).toHaveLength(26);
         expect(questions.filter((q) => !q.querySelector('p')?.textContent)).toEqual([]);
+    });
+
+    it('offers no install while nobody can install 0.3', () => {
+        expect(page.body.textContent).not.toMatch(/happier\.dev\/install|install \| bash/);
+        expect(page.getElementById('dusk')?.textContent).toContain('Join 0.3 Alpha');
     });
 
     it('starts each scene from a module of its own', () => {

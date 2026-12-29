@@ -442,16 +442,11 @@
 .sc .ow__d { margin: 0; padding-top: 20px; border-top: 1px solid var(--line); display: flex; align-items: baseline; gap: 12px; font-size: 15px; color: var(--live); }
 .sc .ow__d b { font-size: 22px; font-weight: 500; letter-spacing: -.03em; color: var(--fg); }
 .sc .st { width: min(860px, calc(100% - 32px)); margin: 40px auto clamp(80px, 11vh, 130px); text-align: center; }
-.sc--start .sc__h a { color: var(--fg); text-decoration: underline; text-decoration-color: var(--fg-3); text-underline-offset: 3px; }
-.sc .st__t { display: inline-flex; gap: 4px; }
-.sc .st__t button { height: 40px; padding: 0 14px; border-radius: 12px; font-size: 15px; font-weight: 500; color: var(--fg-3); }
-.sc .st__t [aria-pressed="true"] { background: var(--fill-2); color: var(--fg); }
-.sc .st__c { display: flex; align-items: center; gap: 12px; width: fit-content; max-width: 100%; margin: 14px auto 0; padding: 8px 8px 8px 24px; border-radius: 20px; background: var(--fill-2); }
-.sc .st__c code { font: 400 clamp(13px, 1.3vw, 18px)/1.5 var(--mono); text-align: left; overflow-wrap: anywhere; }
-.sc .st__c button { flex: none; height: 46px; padding: 0 20px; border-radius: 14px; background: var(--btn); color: var(--on-btn); font-size: 15px; font-weight: 500; }
+.sc .st__t { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 0; }
+.sc .st__t a { display: inline-flex; align-items: center; height: 48px; padding: 0 22px; border-radius: 14px; background: var(--fill-2); color: var(--fg); font-size: 16px; font-weight: 500; }
+.sc .st__t [data-on] { background: var(--btn); color: var(--on-btn); }
 .sc .st ol { list-style: none; padding: 0; margin: 58px 0 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; font-size: 15.5px; line-height: 1.5; color: var(--fg-2); }
 .sc .st li b { display: block; font-size: 19px; font-weight: 500; letter-spacing: -.02em; color: var(--fg); margin-bottom: 3px; }
-.sc .st li code { font: 400 .92em var(--mono); }
 .sc .st__a { margin: 56px 0 0; font-size: 15px; color: var(--fg-3); }
 .sc .st__a a { color: var(--fg); font-weight: 500; margin: 0 0 0 16px; white-space: nowrap; }
 

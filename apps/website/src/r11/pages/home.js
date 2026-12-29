@@ -624,8 +624,8 @@ function paintIcons() {
   document.querySelectorAll('canvas[data-dot-icon]').forEach((c) => paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size: +(c.dataset.size || 56), theme: theme(), pitch: +(c.dataset.pitch || (+(c.dataset.size || 56) < 40 ? 1.9 : 2.5)), depth: +(c.dataset.size || 56) < 40 ? 0.9 : 2, accent: c.dataset.accent ? +c.dataset.accent : 0 }));
 }
 
-// ── Downloads: one lead for this visitor, the rest quieter, the command as a line. URLs and platforms: downloads.js ─────────
-const { DESKTOP_PLATFORMS, DESKTOP_RELEASES_PAGE, LINUX_APPIMAGE_REQUIREMENTS_URL, APP_STORE_URL, ANDROID_PLAY_URL, ANDROID_APK_URL, WEB_APP_URL, INSTALL_COMMAND_UNIX, INSTALL_COMMAND_WINDOWS, DOWNLOAD_TOTAL, fetchDownloadTotal, detectPlatform, readArchitecture } = DL_SRC;
+// ── Downloads: one lead for this visitor, the rest quieter. The command line lives on /download. URLs and platforms: downloads.js ─────────
+const { DESKTOP_PLATFORMS, DESKTOP_RELEASES_PAGE, LINUX_APPIMAGE_REQUIREMENTS_URL, APP_STORE_URL, ANDROID_PLAY_URL, ANDROID_APK_URL, WEB_APP_URL, DOWNLOAD_TOTAL, fetchDownloadTotal, detectPlatform, readArchitecture } = DL_SRC;
 const BRAND = {
   apple: { viewBox: '0 0 24 24', markup: '<path d="M17.0473 12.7227C17.0763 15.8597 19.8 16.9047 19.83 16.917C19.807 16.9897 19.402 18.405 18.387 19.866C17.508 21.131 16.598 22.391 15.165 22.416C13.756 22.441 13.302 21.586 11.692 21.586C10.082 21.586 9.578 22.391 8.244 22.441C6.86 22.491 5.808 21.067 4.92 19.807C3.106 17.228 1.72 12.515 3.582 9.337C4.506 7.755 6.161 6.752 7.957 6.727C9.317 6.702 10.601 7.62 11.432 7.62C12.262 7.62 13.821 6.517 15.461 6.682C16.149 6.71 18.078 6.961 19.317 8.79C19.217 8.852 17.022 10.118 17.047 12.7227M14.39 4.95C15.123 4.064 15.617 2.83 15.482 1.6C14.434 1.642 13.166 2.297 12.408 3.182C11.728 3.967 11.134 5.221 11.293 6.427C12.46 6.518 13.656 5.836 14.39 4.95"/>' },
   android: { viewBox: '0 0 24 24', markup: '<path d="M6.8 8.2h10.4a.6.6 0 0 1 .6.6v7.4a1.4 1.4 0 0 1-1.4 1.4H7.6a1.4 1.4 0 0 1-1.4-1.4V8.8a.6.6 0 0 1 .6-.6Z"/><rect x="3" y="8.6" width="2.3" height="6.6" rx="1.15"/><rect x="18.7" y="8.6" width="2.3" height="6.6" rx="1.15"/><rect x="8" y="17.8" width="2.3" height="4.4" rx="1.15"/><rect x="13.7" y="17.8" width="2.3" height="4.4" rx="1.15"/><path d="M8.4 7.1a4.2 4.2 0 0 1 7.2 0" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/><circle cx="9.6" cy="5.4" r="0.62"/><circle cx="14.4" cy="5.4" r="0.62"/><path d="M8.5 3 7.8 1.9M15.5 3l.7-1.1" fill="none" stroke="#fff" stroke-width="1.1" stroke-linecap="round"/>' },
@@ -634,7 +634,6 @@ const BRAND = {
 };
 const CHEV = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 const ARROW = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
-const COPY_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>';
 const platform = detectPlatform(), handheld = ['ios', 'ipados', 'android'].includes(platform);
 const isMobileStore = { ios: 'app-store', ipados: 'app-store', android: 'google-play' }[platform];
 let arch = 'unknown';
@@ -662,11 +661,9 @@ function ctaHTML(place) {
   const store = `<div class="dlb${isMobileStore === 'app-store' ? ' dlb--lead' : ''}"><a href="${APP_STORE_URL}" target="_blank" rel="noopener">${iconCanvas('apple')}<span>App Store</span></a></div>`;
   const play = `<div class="dlb${isMobileStore === 'google-play' ? ' dlb--lead' : ''}"><a href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener">${iconCanvas('android')}<span>Google Play</span></a><button class="dlb__more" type="button" data-dl-open="android" aria-haspopup="menu" aria-expanded="false" aria-label="Other Android downloads">${CHEV}</button></div>`;
   const web = `<a class="dla__web" href="${WEB_APP_URL}" target="_blank" rel="noopener">Web app ${ARROW}</a>`;
-  const cmd = platform === 'windows' ? INSTALL_COMMAND_WINDOWS : INSTALL_COMMAND_UNIX;
-  // A phone needs its store; the desktop builds are a line away in #apps, and the command is for the computer that runs the agents.
+  // A phone needs its store; the desktop builds are a line away in #apps.
   const row = handheld ? (platform === 'android' ? play : store) + web + `<a class="dla__web" href="#apps">All downloads ${ARROW}</a>` : desktop + store + play + web;
-  return `<div class="dla"><div class="dla__row">${row}</div>
-    <div class="dla__foot"><span class="dla__cli">${handheld ? '<em>On your computer</em>' : ''}<b>$</b><span>${esc(cmd)}</span><button type="button" data-copy="${esc(cmd)}" aria-label="Copy the install command">${COPY_ICON}<span class="label">Copy</span></button></span>${place === 'hero' ? `<span class="dla__count" title="stats.happier.dev">${DOWNLOAD_TOTAL.toLocaleString('en')} downloads</span>` : ''}</div></div>`;
+  return `<div class="dla"><div class="dla__row">${row}</div>${place === 'hero' ? `<div class="dla__foot"><span class="dla__count" title="stats.happier.dev">${DOWNLOAD_TOTAL.toLocaleString('en')} downloads</span></div>` : ''}</div>`;
 }
 const NAV_ROWS = () => `<a role="menuitem" href="${APP_STORE_URL}" target="_blank" rel="noopener"><b>App Store</b><small>iPhone and iPad</small></a><a role="menuitem" href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener"><b>Google Play</b><small>Android</small></a><a role="menuitem" href="${ANDROID_APK_URL}"><b>Android APK</b><small>Direct download</small></a><a role="menuitem" href="${WEB_APP_URL}" target="_blank" rel="noopener"><b>Web app</b><small>cloud.happier.dev</small></a>`;
 const menu = document.createElement('div'); menu.className = 'dlmenu glass'; menu.hidden = true; menu.setAttribute('role', 'menu'); document.body.appendChild(menu);

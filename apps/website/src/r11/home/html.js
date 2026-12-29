@@ -1,5 +1,6 @@
 // Home's scenes as HTML, in the order they are read. Everything a scene says is here at build time, for search engines, for a
 // page without JavaScript and for reduced motion; mount.js adds what moves when a scene comes near.
+import { ALPHA_MODE } from '../engines/alpha-shim.js';
 import { homeTreeHTML } from '../engines/home-tree-html.js';
 import { FEATURE_GROUPS } from '../navigation';
 import { faqHTML } from './faq';
@@ -51,7 +52,8 @@ const SCENES = [
   { name: 'app', id: 'modular', html: app, more: feature('extensibility') },
   { name: 'privacy', id: 'yours', was: ['seat', 'how'], html: privacy, more: link('/security', 'Read what our server can see') },
   { name: 'own', id: 'own', html: own, more: feature('self-hosting') },
-  { name: 'start', id: 'get-started', html: start },
+  // Nobody can install 0.3 before the alpha is out: until then the closing dusk, with Join 0.3 Alpha, answers these addresses.
+  ...(ALPHA_MODE ? [] : [{ name: 'start', id: 'get-started', html: start }]),
 ];
 
 const anchors = (ids = []) => ids.map((id) => `<span class="sc__at" id="${id}"></span>`).join('');
