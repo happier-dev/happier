@@ -5407,7 +5407,6 @@ export async function startDaemon(
                     }, work, signal) : undefined;
                   },
                   postWorkflowMessage,
-                  restoreWorkflowRunWait: async request => await apiMachineForSessions?.restoreWorkflowRunWait(request),
                   sessionStartup: input.sessionStartup ?? (async request => {
                     const client = apiMachineForSessions;
                     const stamp = input.requesterWorkAttributionV1;
@@ -5503,6 +5502,7 @@ export async function startDaemon(
                   cancelWorkflowSessionInput,
                   ...(installation ? { installationIdentity: installation } : {}),
                   ...(workflowServerIdentityId ? { serverIdentityId: workflowServerIdentityId } : {}),
+                  restoreWorkflowRunWait: async request => await apiMachineForSessions?.restoreWorkflowRunWait(request),
                   postWorkflowMessage });
               },
             }

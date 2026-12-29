@@ -369,9 +369,6 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     isAcceptedAuthorizationCurrent,
     createCoordinatorForMachine(input: Readonly<{
       machineId: string;
-      restoreWorkflowRunWait?: (request: Parameters<import('./detachedRunRecovery').RestoreWorkflowRunWait>[0] & {
-        accountId: string;
-      }) => ReturnType<import('./detachedRunRecovery').RestoreWorkflowRunWait>;
       /** The Home delegated this Account's first start to the computer it made; its sign-in can't read the Home's record. */
       homeMadeOwnComputer?: true;
       copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
@@ -889,6 +886,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     },
     createRecoveryForMachine(input: Readonly<{
       machineId: string;
+      restoreWorkflowRunWait?: (request: Parameters<import('./detachedRunRecovery').RestoreWorkflowRunWait>[0] & {
+        accountId: string;
+      }) => ReturnType<import('./detachedRunRecovery').RestoreWorkflowRunWait>;
       readInputContinuation?: import('./production').WorkflowProductionExecutionDeps['readInputContinuation'];
       cancelWorkflowSessionInput?: typeof cancelSessionInput;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
