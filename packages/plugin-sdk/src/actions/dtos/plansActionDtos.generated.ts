@@ -481,6 +481,7 @@ export type PlansActionResultById = {
             status: 'settled';
             purchasedMinutes?: number | undefined;
         };
+        checkoutRefunded?: true | undefined;
     };
     readonly "supporter.profile.get": ActionDtoShape_2125ac3f6493ddd6;
     readonly "supporter.profile.update": {
