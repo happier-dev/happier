@@ -358,6 +358,7 @@ describe('Account Action targeted-contribution services', () => {
         let saved: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse> | undefined;
         let revision = 0;
         let teams: string[] = [];
+        let damaged = false;
         const sourceId = 'original-database-login';
         const sourceRef = formatSharedSavedSecretRefV1(sourceId);
         const connectionString = 'postgresql://writer:db-password@database.test/checkout';
@@ -380,6 +381,8 @@ describe('Account Action targeted-contribution services', () => {
                     }] });
                     if (!saved) return Response.json({ resources: [] });
                     expect(id).toBe(saved.resourceId);
+                    if (damaged) return Response.json({ resources: [{ entry: { materialStatus: 'resource_corrupt', relationship: 'owner',
+                        repair: { kind: 'delete_resource', resourceId: saved.resourceId, expectedRevision: revision } } }] });
                     return Response.json({ resources: [{ resourceId: saved.resourceId, encryptionMode: 'plain', recipientEnvelope: null,
                         storedContent: saved.storedContent, entry: { ref: 'happier:shared-secret:v1:' + saved.resourceId,
                             source: 'shared_resource', relationship: 'owner', ownerAccountId: 'alice', encryptionMode: 'plain',
@@ -430,6 +433,8 @@ describe('Account Action targeted-contribution services', () => {
             await expect(extended.prepare({ ...login, sourceRef: ref })).resolves.toEqual({ ref });
             await extended.share({ ref, teamGrants: ['engineering', 'research'] });
             expect(teams).toEqual(['engineering', 'research']);
+            damaged = true;
+            await expect(extended.prepare({ ...login, sourceRef: ref })).rejects.toMatchObject({ code: 'resource_corrupt' });
             expect(revision).toBe(3);
         } finally {
             for (const service of services) service.dispose();

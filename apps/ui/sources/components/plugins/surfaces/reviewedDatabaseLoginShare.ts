@@ -133,8 +133,11 @@ export async function readReviewedDatabaseSecret(account: LazyActionAccountConte
         if (code === 'resource_not_found') return null;
         return refuse(code);
     }
-    const entry = found.resources.find(resource => resource.entry.ref === ref)?.entry;
-    if (!entry) return null;
+    // A row that can't be read has no resource ID. The read asked for this one row, so it is the damaged one.
+    const resource = found.resources.find(candidate => !('resourceId' in candidate) || candidate.entry.ref === ref);
+    if (!resource) return null;
+    if (!('resourceId' in resource)) return refuse('resource_corrupt');
+    const { entry } = resource;
     const mode = await account.resolveAccountMode(signal);
     if (entry.relationship !== 'owner' || !entry.capabilities.manageAccess
         || (entry.owner?.accountId ?? entry.ownerAccountId) !== account.accountId
