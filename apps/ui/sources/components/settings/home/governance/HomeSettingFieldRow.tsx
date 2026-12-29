@@ -14,6 +14,7 @@ import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Typography } from '@/constants/Typography';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 
 import { HomeDeploymentFixedNote } from './HomeDeploymentFixedNote';
@@ -61,16 +62,17 @@ const HomeSettingListControl = React.memo(function HomeSettingListControl(props:
     const savedText = fieldText(entry);
     const [items, setItems] = React.useState(() => listItems(entry, staged));
     const [checked, setChecked] = React.useState(false);
-    const expectedText = staged?.kind === 'text' ? staged.text : savedText;
+    const draftText = staged?.kind === 'text' ? staged.text : undefined;
+    const expectedText = draftText ?? savedText;
     const latest = React.useRef({ entry, staged, items });
     latest.current = { entry, staged, items };
     React.useEffect(() => {
         const current = latest.current;
-        // A draft echo keeps blank rows and partial input. Cancel or reload supplies different text.
-        if (listText(current.items) === expectedText) return;
-        setItems(listItems(current.entry, current.staged));
+        // Keep blank rows and partial input for a draft echo. A cleared draft shows the saved rows.
+        if (draftText !== undefined && listText(current.items) === expectedText) return;
+        setItems(retainShallow(current.items, listItems(current.entry, current.staged)));
         setChecked(false);
-    }, [expectedText]);
+    }, [draftText, expectedText]);
     const change = React.useCallback((next: string[]) => {
         setItems(next);
         const text = listText(next);

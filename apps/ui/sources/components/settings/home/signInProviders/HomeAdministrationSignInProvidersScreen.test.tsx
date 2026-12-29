@@ -532,7 +532,7 @@ describe('Sign-in providers page', () => {
         const disclosure = `${card}.access.header`;
         const list = `home-sign-in-platform-setting:${key}.list`;
 
-        async function openList() {
+        async function openList(savedValues?: string[]) {
             const serverId = await harness.addHome({ name: 'Acme Home', serverUrl: 'https://acme-github-list.example', accountId: 'owner-1' });
             harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
             const entries = [
@@ -546,7 +546,10 @@ describe('Sign-in providers page', () => {
                 body: homeSettingsProjectionFixture({ revision: 4, entries }),
             });
             harness.answer(serverId, '/v1/home/settings/set', {
-                body: homeSettingsProjectionFixture({ revision: 5, entries }),
+                body: homeSettingsProjectionFixture({
+                    revision: 5,
+                    entries: entries.map(entry => savedValues && entry.key === key ? { ...entry, value: savedValues } : entry),
+                }),
             });
             const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
             await waitForHomeGovernance(() => expect(screen.findByTestId(`${card}.header`)).not.toBeNull());
@@ -573,6 +576,29 @@ describe('Sign-in providers page', () => {
                 expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([
                     { expectedRevision: 4, values: { [key]: shown } },
                 ]);
+            });
+        });
+
+        it('shows the saved list and clears the duplicate warning after Save', async () => {
+            const saved = ['first-entry', 'second-entry'];
+            const screen = await openList(saved);
+            await screen.pressByTestIdAsync(`${list}.add`);
+            await act(async () => { screen.changeTextByTestId(`${list}.item.1`, 'second-entry'); });
+            await screen.pressByTestIdAsync(`${list}.add`);
+            await act(async () => {
+                screen.changeTextByTestId(`${list}.item.2`, 'first-entry');
+                screen.findByTestId(`${list}.item.2`)?.props.onBlur?.();
+            });
+            expect(screen.findByTestId(`${list}.item.2.error`)).not.toBeNull();
+
+            await screen.pressByTestIdAsync(`${card}.save`);
+            await waitForHomeGovernance(() => {
+                expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([
+                    { expectedRevision: 4, values: { [key]: saved } },
+                ]);
+                expect([0, 1, 2].map((index) => screen.findByTestId(`${list}.item.${index}`)?.props.value))
+                    .toEqual(['first-entry', 'second-entry', undefined]);
+                expect(screen.findByTestId(`${list}.item.2.error`)).toBeNull();
             });
         });
 
