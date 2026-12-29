@@ -441,7 +441,7 @@ class DesignRepoParser extends Parser {
         this.impliedClose = undefined;
         super.onclosetag(start, end);
         if (this.closedSourceTag) {
-            if (this.impliedClose) this.issue(this.html.lastIndexOf('</', start), 'Unsupported tag markup.');
+            if (this.impliedClose) this.issue(this.html.lastIndexOf('</', start), `Missing closing tag </${this.impliedClose}>.`);
             return;
         }
         const name = this.html.slice(start, end).toLowerCase();

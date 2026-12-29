@@ -3,6 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
 import type { z } from 'zod/v4';
+import { projectDesignFrameHandoff } from '../artifacts/designExport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
 
 import {
@@ -12,8 +13,11 @@ import {
     collectDesignFrameAssetIds, computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
     encodeDesignRepoFrame, encodeDesignRepoManifest, type DesignRepoManifest,
 } from '../artifacts/designRepoFormat.js';
-import { collectDesignSceneAssetIds, designLayerEditUsesMode, DesignWorkV1Schema, setDesignWorkPages, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import { editDesignWithLinkedTokens } from '../render/resolveDesignRenderScene.js';
+import {
+    collectDesignSceneAssetIds, designLayerEditRemovesToken, designLayerEditUsesMode, DesignWorkV1Schema,
+    setDesignWorkPages, type DesignFrameV1, type DesignWorkV1,
+} from '../artifacts/designWorkV1.js';
+import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens } from '../render/resolveDesignRenderScene.js';
 import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
 import { applyDesignFrameOperations, checksAfterEdit } from './designFrameEditing.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
@@ -476,6 +480,31 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
         effective => applyDesignFrameOperations(effective, frameId, operations, 1, allowLocked, image?.assetId));
     const updated = DesignWorkV1Schema.safeParse(next.work);
     if (!updated.success) fail('design_invalid_edit', 'The updated work has invalid scene references.');
+    const tokenRemovals = operations.filter(designLayerEditRemovesToken);
+    let guardedFrameFiles: string[] | undefined;
+    if (tokenRemovals.length) {
+        const effective = designWorkWithEffectiveTokens(updated.data, opened.repoTokenModes);
+        const removed = tokenRemovals.flatMap(({ modeId, token }) => {
+            const previousMode = before.themeModes.find(mode => mode.id === modeId);
+            const mode = effective.themeModes.find(mode => mode.id === modeId);
+            return mode && previousMode && Object.hasOwn(previousMode.tokens, token) && !Object.hasOwn(mode.tokens, token)
+                ? [{ mode, token }] : [];
+        });
+        if (removed.length) {
+            // Other frames can add a binding without touching the manifest. Use their admitted bytes
+            // for the dependency check and the same hashes when publishing the token removal.
+            guardedFrameFiles = Object.values(manifest.value.frames).flatMap(frameFiles);
+            for (const file of guardedFrameFiles) {
+                if (repoSaveBasis.files[file] !== operands.hashes.get(file)) conflict(file);
+            }
+            for (const { mode, token } of removed) {
+                const tokenScope = { ...effective, themeModes: [mode] };
+                if (Object.values(effective.frames).some(frame => projectDesignFrameHandoff(tokenScope, frame).tokenNames.includes(token))) {
+                    fail('design_invalid_edit', 'The updated work has invalid scene references.');
+                }
+            }
+        }
+    }
     const asset = image && await image.acquire();
     if (asset && !updated.data.assets.includes(asset.assetId)) {
         fail('design_invalid_edit', 'The updated work has invalid scene references.');
@@ -483,6 +512,7 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
     const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work: updated.data, confirmUnsupportedMarkup,
         ...(opened.repoTokenModes ? { linkedTokens: true } : {}),
         ...(asset ? { media: { assets: [asset] } } : {}),
+        guardedFrameFiles,
     }, manifest, operands);
     const frameRevision = saved.frameRevisions[frameId]!;
     updated.data.frames[frameId] = { ...updated.data.frames[frameId]!, frameRevision };
@@ -517,7 +547,8 @@ export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
     return writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true });
 }
 
-async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput & { observeSceneAssets?: true },
+async function writeDesignRepoWork(checkout: DesignRepoCheckout,
+    input: SaveInput & { observeSceneAssets?: true; guardedFrameFiles?: readonly string[] },
     observed?: ObservedManifest, operands?: Awaited<ReturnType<typeof openDesignRepoManifest>>['operands']): Promise<DesignRepoSaveResult> {
     const { ref, repoSaveBasis, before, work, media } = input;
     const write = writer(checkout);
@@ -539,6 +570,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
         files[file] = hash;
         pathsToGuard[folder + file] = hash;
     };
+    for (const file of input.guardedFrameFiles ?? []) guard(file);
     const guardExistingAsset = (assetId: string, selectedBytes?: Uint8Array) => {
         const file = previous.assets[assetId]?.file;
         if (file) guard(file, selectedBytes);

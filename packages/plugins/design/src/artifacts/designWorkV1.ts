@@ -166,9 +166,18 @@ export function designLayerEditUsesMode(edit: DesignLayerEditV1): boolean {
     return edit.op === 'make_token' || edit.op === 'restore_token_binding';
 }
 
+export function designLayerEditRemovesToken(edit: DesignLayerEditV1):
+    edit is Extract<DesignLayerEditV1, { op: 'restore_token_binding' }> & { value: null } {
+    return edit.op === 'restore_token_binding' && edit.value === null;
+}
+
+export function designLayerEditUsesParameters(edit: DesignLayerEditV1): boolean {
+    return edit.op === 'set_parameters' || edit.op === 'rename_parameter';
+}
+
 /** These edits use the Work as their basis even when sent through a single frame. */
 export function designLayerEditRequiresWorkRevision(edit: DesignLayerEditV1): boolean {
-    return designLayerEditUsesMode(edit) || edit.op === 'set_parameters' || edit.op === 'rename_parameter';
+    return designLayerEditUsesMode(edit) || designLayerEditUsesParameters(edit);
 }
 
 /** The mistake furthest inside the input: a union reports its own place, which says nothing about the layer or field to correct. */

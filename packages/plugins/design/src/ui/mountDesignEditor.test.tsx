@@ -6834,6 +6834,80 @@ describe('Studio editing commands', () => {
         expect(textOnCanvas().textContent).toBe(scope === 'same layer' ? 'Colleague text' : 'Owner text');
     });
 
+    it.each([
+        ['Undo', 'same layer'], ['Undo', 'another layer'],
+        ['Redo', 'same layer'], ['Redo', 'another layer'],
+    ] as const)('retries only the pressed %s when an unseen peer edits %s', async (direction, scope) => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const otherTextId = Object.entries(f.nodes()).find(([id, node]) => id !== textId && node.kind === 'text')![0];
+        const textOnCanvas = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const baseline = textOnCanvas().textContent;
+        const originalOther = f.scene().frames.checkout!.layerTree.nodes[textId];
+        const saveOther = async () => {
+            await f.saveObservedText(textId, 'Earlier on Other', ownAgent, 'checkout');
+            await act(async () => f.publishRevision());
+        };
+        if (direction === 'Undo') await saveOther();
+        await act(async () => {
+            textOnCanvas().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            textOnCanvas().textContent = 'Local on Hero';
+            textOnCanvas().dispatchEvent(new FocusEvent('blur'));
+        });
+        if (direction === 'Redo') {
+            await saveOther();
+            await act(async () => button('Undo').click());
+            await act(async () => button('Undo').click());
+        }
+        expect(button(direction).disabled).toBe(false);
+
+        const peerText = scope === 'same layer' ? textId : otherTextId;
+        await f.saveObservedText(peerText, 'Unseen peer on Hero', { kind: 'person', accountId: 'collaborator' });
+        const persistedBefore = f.persist.mock.calls.length;
+        await act(async () => button(direction).click());
+        expect(f.persist).toHaveBeenCalledTimes(persistedBefore);
+        expect(f.writes().at(-1)?.[1]).toMatchObject({ frameId: f.frameId });
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toEqual(direction === 'Undo'
+            ? { ...originalOther, text: 'Earlier on Other' } : originalOther);
+        expect(f.persist).toHaveBeenCalledTimes(persistedBefore + (scope === 'same layer' ? 0 : 1));
+        if (scope === 'same layer') {
+            expect(f.status).toHaveBeenLastCalledWith('This Design version is unavailable.');
+        } else {
+            expect(f.writes().at(-1)?.[1]).toMatchObject({ frameId: f.frameId });
+        }
+        await f.reload();
+        expect(textOnCanvas().textContent).toBe(scope === 'same layer' ? 'Unseen peer on Hero'
+            : direction === 'Undo' ? baseline : 'Local on Hero');
+        expect(f.nodes()[peerText]).toMatchObject({ text: 'Unseen peer on Hero' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toEqual(direction === 'Undo'
+            ? { ...originalOther, text: 'Earlier on Other' } : originalOther);
+    });
+
+    it('refuses the stale Side Chat Undo without touching its earlier edit on Other', async () => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        await f.saveObservedText(textId, 'Earlier on Other', ownAgent, 'checkout');
+        await act(async () => f.publishRevision());
+        const receipt = await f.saveObservedText(textId, 'Agent on Hero', ownAgent);
+        await act(async () => f.publishRevision());
+        await act(async () => receipt());
+        const offer = f.publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
+        expect(offer).toMatchObject({ state: 'applied', input: { frameId: f.frameId } });
+
+        await f.saveObservedText(textId, 'Unseen peer on Hero', { kind: 'person', accountId: 'collaborator' });
+        await expect(f.executeAction(DESIGN_ACTION_IDS.edit, offer!.input)).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(f.persist).toHaveBeenCalledTimes(3);
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Unseen peer on Hero' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Earlier on Other' });
+    });
+
     it('offers Undo for a directly approved Agent edit and keeps the collaborator’s other frame', async () => {
         const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;

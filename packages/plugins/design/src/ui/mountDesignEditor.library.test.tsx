@@ -766,7 +766,112 @@ describe('Studio component library', () => {
       reopen: async () => ({ artifactId: 'work', revision: head('work'), title: 'Pricing', work: JSON.parse(bodies.get('work')!.at(-1)!) as DesignWorkV1 }),
     };
   }
-  it.each(['single placement', 'grouped placements', 'competing save'] as const)(
+  it.each(['Retry', 'reconnect', 'refused write', 'peer edits another frame', 'peer edits the inserted frame'] as const)(
+    'reopens a Library insert after %s without saving a second copy', async recovery => {
+      const library = 'acme';
+      const work = createPricingWork();
+      const server = versionedHome(work, {
+        [library]: [{ title: 'Hero CTA', html: '<article data-name="Library CTA">Call to action</article>', revision: 1 }],
+      });
+      const reopen = vi.fn(server.reopen);
+      const onStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
+      const { host } = await mount(work, server.execute, { reopen, onStatus });
+      const panel = await openInsertPanel(host, 'components');
+      const roots = async () => {
+        const { work } = await server.reopen();
+        const { roots, nodes } = work.frames[frameId]!.layerTree;
+        return roots.filter(id => readDesignBlockProvenance(nodes[id])?.systemId === library);
+      };
+      const peerFrame = recovery === 'peer edits the inserted frame' ? frameId : 'checkout';
+      const peerStylesheet = '.peer { color: red; }';
+      const savePeerChange = async () => {
+        const { work, revision } = await server.reopen();
+        await server.execute(DESIGN_ACTION_IDS.edit, {
+          ref: home('work'), expectedRevision: revision, mutationId: 'peer-change', frameId: peerFrame,
+          expectedFrameRevision: work.frames[peerFrame]!.frameRevision,
+          operations: [{ op: 'set_stylesheet', stylesheet: peerStylesheet }],
+        });
+      };
+
+      if (recovery === 'refused write') await savePeerChange();
+      else reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+      await act(async () => insertChoice(panel, 'Hero CTA').click());
+      expect(server.head('work').bodyVersion).toBe(2);
+      const firstRoots = await roots();
+      expect(firstRoots).toHaveLength(recovery === 'refused write' ? 0 : 1);
+      expect(reopen).toHaveBeenCalledTimes(1);
+      const retry = onStatus.mock.lastCall?.[1];
+      expect(retry?.label).toBe('Retry');
+      if (recovery === 'peer edits another frame' || recovery === 'peer edits the inserted frame') await savePeerChange();
+      const beforeRecovery = server.head('work').bodyVersion;
+      if (recovery === 'reconnect') {
+        await act(async () => { window.dispatchEvent(new Event('online')); });
+      } else {
+        await act(async () => retry!.run());
+      }
+
+      expect(reopen).toHaveBeenCalledTimes(2);
+      const reopenedRoots = await roots();
+      expect.soft(reopenedRoots).toHaveLength(1);
+      if (firstRoots.length) expect.soft(reopenedRoots).toEqual(firstRoots);
+      const undo = host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+      if (recovery === 'peer edits the inserted frame') {
+        expect(undo.disabled).toBe(true);
+        expect(server.head('work').bodyVersion).toBe(beforeRecovery);
+        expect((await server.reopen()).work.frames[peerFrame]!.stylesheet).toBe(peerStylesheet);
+        return;
+      }
+
+      expect(undo.disabled).toBe(false);
+      await act(async () => undo.click());
+      expect(await roots()).toHaveLength(0);
+      expect(server.head('work').bodyVersion).toBe(beforeRecovery + (recovery === 'refused write' ? 2 : 1));
+      if (recovery === 'refused write' || recovery === 'peer edits another frame') {
+        expect((await server.reopen()).work.frames[peerFrame]!.stylesheet).toBe(peerStylesheet);
+      }
+    },
+  );
+
+  it('keeps the inverse of a Library Update whose reopening read failed', async () => {
+    const library = 'acme';
+    const layerName = 'Library CTA';
+    const server = versionedHome(createPricingWork(), {
+      [library]: [{ title: 'Hero CTA', html: `<article data-name="${layerName}">Original</article>`, revision: 1 }],
+    });
+    await server.execute(DESIGN_BLOCK_ACTION_IDS.insert, {
+      ref: home('work'), expectedRevision: server.head('work'), frameId, systemRef: home(library), blockId: 'cta',
+    });
+    const opened = await server.reopen();
+    const placedNode = layerIdByName(opened.work, frameId, layerName);
+    await server.execute(DESIGN_BLOCK_ACTION_IDS.put, {
+      ref: home(library), expectedRevision: server.head(library), blockId: 'cta', title: 'Hero CTA',
+      layerTree: importDesignHtml(`<article data-name="${layerName}">Updated</article>`),
+    });
+    const reopen = vi.fn(server.reopen);
+    const onStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
+    const { host } = await mount(opened.work, server.execute, {
+      opened, reopen, onStatus, editorOptions: { initialSelection: { frameId, layerId: placedNode } },
+    });
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Library update available"]')).not.toBeNull());
+    reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+    await act(async () => button(host, 'Update')!.click());
+    const updated = await server.reopen();
+    expect(updated.revision.bodyVersion).toBe(opened.revision.bodyVersion + 1);
+    const retry = onStatus.mock.lastCall?.[1];
+    expect(retry?.label).toBe('Retry');
+    await act(async () => retry!.run());
+    expect(server.head('work')).toEqual(updated.revision);
+    const undo = host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+    expect(undo.disabled).toBe(false);
+    await act(async () => undo.click());
+    const restored = await server.reopen();
+    expect(restored.revision.bodyVersion).toBe(updated.revision.bodyVersion + 1);
+    const layers = restored.work.frames[frameId]!.layerTree;
+    expect(layers.roots.filter(id => readDesignBlockProvenance(layers.nodes[id])?.systemId === library)).toHaveLength(1);
+    expect(layers.nodes).toEqual(opened.work.frames[frameId]!.layerTree.nodes);
+  });
+
+  it.each(['single placement', 'grouped placements', 'competing save', 'group conflict'] as const)(
     'preserves separate Hide and Library Update history for %s', async scenario => {
       const library = 'acme';
       const otherFrame = 'checkout';
@@ -774,7 +879,8 @@ describe('Studio component library', () => {
       const server = versionedHome(createPricingWork(), {
         [library]: [{ title: 'Card', html: `<section data-name="${layerName}">Library one</section>`, revision: 1 }],
       });
-      const frames = scenario === 'grouped placements' ? [frameId, otherFrame] : [frameId];
+      const grouped = scenario === 'grouped placements' || scenario === 'group conflict';
+      const frames = grouped ? [frameId, otherFrame] : [frameId];
       for (const target of frames) {
         await server.execute(DESIGN_BLOCK_ACTION_IDS.insert, {
           ref: home('work'), expectedRevision: server.head('work'), frameId: target, systemRef: home(library), blockId: 'cta',
@@ -788,6 +894,7 @@ describe('Studio component library', () => {
       });
 
       const peerStylesheet = '.peer { color: red; }';
+      const status = vi.fn();
       const { host } = await mount(opened.work, async (id, value) => {
         const result = await server.execute(id, value);
         if (id === DESIGN_BLOCK_ACTION_IDS.refresh && scenario === 'competing save') {
@@ -799,7 +906,7 @@ describe('Studio component library', () => {
           });
         }
         return result;
-      }, { opened, reopen: server.reopen, editorOptions: { initialSelection: { frameId, layerId: placedNode } } });
+      }, { opened, reopen: server.reopen, onStatus: status, editorOptions: { initialSelection: { frameId, layerId: placedNode } } });
       const historyButton = (direction: 'Undo' | 'Redo') =>
         host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${direction}"]`)!;
       const press = async (direction: 'Undo' | 'Redo') => {
@@ -821,7 +928,7 @@ describe('Studio component library', () => {
       await expectSaved(1, 1, true);
       expect(historyButton('Undo').disabled).toBe(false);
 
-      if (scenario === 'grouped placements') {
+      if (grouped) {
         await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="2 updates from your libraries"]')!.click());
         const popover = host.querySelector('[role="dialog"][aria-label="Library updates"]')!;
         await act(async () => button(popover, 'Update all')!.click());
@@ -839,6 +946,23 @@ describe('Studio component library', () => {
       }
 
       await expectSaved(2, 2, true);
+      if (scenario === 'group conflict') {
+        const saved = await server.reopen();
+        await server.execute(DESIGN_ACTION_IDS.edit, {
+          ref: home('work'), expectedRevision: saved.revision, mutationId: 'peer-change', frameId: otherFrame,
+          expectedFrameRevision: saved.work.frames[otherFrame]!.frameRevision,
+          operations: [{ op: 'set_stylesheet', stylesheet: peerStylesheet }],
+        });
+        await press('Undo');
+        await expectSaved(3, 2, true);
+        const retry = status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        await expectSaved(3, 2, true);
+        expect((await server.reopen()).work.frames[otherFrame]!.stylesheet).toBe(peerStylesheet);
+        expect(status).toHaveBeenLastCalledWith('This Design version is unavailable.');
+        return;
+      }
       await press('Undo');
       await expectSaved(3, 1, true);
       await press('Undo');
@@ -1925,6 +2049,7 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   type Row = { header: { kind: string; title: string }; revision: { headerVersion: number; bodyVersion: number }; body: string | { mime: string; blobId: string; sha256: string; sizeBytes: number }; bytes?: Uint8Array };
   const rows = new Map<string, Row>();
   let refuseWorkSave = false;
+  let refuseWorkReopen = false;
   const showStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
   const listeners = new Set<(event: 'invalidated') => void>();
   const image = FILL_TEMPLATE_HERO;
@@ -2003,7 +2128,13 @@ it('carries real library revisions into Layers and matching tiles, focuses child
     opened: { artifactId: 'work', revision: opened.revision, title: 'Pricing', work: opened.work },
     binary: { async read({ artifactId }) { return rows.get(artifactId)!.bytes!; }, async releaseRead() {},
       async withStagedUpload() { throw new Error('All library package writes go through the Action binary-transfer boundary'); } },
-    reopen: async () => ({ artifactId: 'work', title: 'Pricing', ...await read() }),
+    reopen: async () => {
+      if (refuseWorkReopen) {
+        refuseWorkReopen = false;
+        throw new PluginError({ code: 'network_error' });
+      }
+      return { artifactId: 'work', title: 'Pricing', ...await read() };
+    },
     onStatus: showStatus,
     editorOptions: { initialSelection: { frameId, layerId: childId } },
     async watchLibrary(systemId, changed, options) {
@@ -2083,9 +2214,15 @@ it('carries real library revisions into Layers and matching tiles, focuses child
     .toEqual([['Components', 'false', false], ['Images', 'true', true]]);
   await vi.waitFor(() => expect(insertChoice(images, 'Sand texture')).toBeDefined());
   expect(studioSystemReads.at(-1)).toEqual({ artifactId: 'acme', revision: rows.get('acme')!.revision });
+  const beforeImage = (await read()).revision.bodyVersion;
+  refuseWorkReopen = true;
   await act(async () => insertChoice(images, 'Sand texture').click());
-  await vi.waitFor(async () => expect(Object.values((await read()).work.frames[frameId]!.layerTree.nodes).some(node => node.kind === 'element' && node.tag === 'img' && node.assetId === image.assetId)).toBe(true));
+  expect((await read()).revision.bodyVersion).toBe(beforeImage + 1);
+  const retryImage = showStatus.mock.lastCall?.[1];
+  expect(retryImage?.label).toBe('Retry');
+  await act(async () => retryImage!.run());
   const imageWork = await read();
+  expect.soft(imageWork.revision.bodyVersion).toBe(beforeImage + 1);
   expect(Object.values(imageWork.work.frames[frameId]!.layerTree.nodes).some(node => node.kind === 'element' && node.tag === 'img' && node.assetId === image.assetId)).toBe(true);
   expect(rows.get('work')!.bytes && decodeDesignPackageV1(rows.get('work')!.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
   await act(async () => host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.click());

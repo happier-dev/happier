@@ -824,6 +824,7 @@ export function DesignCommentPopover(props: {
     const linkRecipient = linkReplyTo ? linkRecipients?.find(recipient => recipient.messageId === linkReplyTo) : linkRecipients?.[0];
     const commentMode = props.thread ? props.thread.encryptionMode : itemEncryptionMode;
     const inSession = props.tell?.inSession === true;
+    const canCompose = !props.thread?.resolved && (props.canComment || Boolean(props.tell));
     const audience = useId();
     const [submittedStatus, setStatus] = useState<DesignTellStatus | null>(null);
     const clearStatus = () => setStatus(current => current?.approvalPending ? current : null);
@@ -1095,8 +1096,8 @@ export function DesignCommentPopover(props: {
             {props.onRefineNote ? <div className="aud">
                 <button type="button" className="dce-btn ghost" onClick={props.onRefineNote}>{say('plugins.design.ui.refineWithThis', 'Refine with this')}</button>
             </div> : null}
-            {props.tell && !props.thread?.resolved ? <div className="aud">
-                {props.canComment ? <Segmented name={say('plugins.design.ui.whoItsFor', 'Who it’s for')} value={target} describedBy={audience} disabled={submitting || !draftReadable}
+            {canCompose ? <div className="aud">
+                {props.tell && props.canComment ? <Segmented name={say('plugins.design.ui.whoItsFor', 'Who it’s for')} value={target} describedBy={audience} disabled={submitting || !draftReadable}
                     options={[['agent', say('plugins.design.ui.tellTheAgent', 'Tell the agent')], ['comment', say('plugins.design.ui.commentOnDesign', 'Comment on design')]]}
                     onPick={next => {
                         if (next === target) return;
@@ -1174,9 +1175,9 @@ export function DesignCommentPopover(props: {
                         onClick={() => { drawing.onRemove(); clearStatus(); }}><DesignIcon name="x" size={14} /></button>
                 </>}
             </div> : null}
-            {!props.thread?.resolved && (props.canComment || props.tell) ? <div className="compose">
+            {canCompose ? <div className="compose">
                 <textarea ref={composer} className="dce-prompt" rows={1} value={draft} readOnly={submitting || !draftReadable} autoFocus={!props.thread}
-                    aria-label={telling ? say('plugins.design.ui.feedbackForTheAgent', 'Feedback for the agent') : say('plugins.design.ui.comment', 'Comment')} aria-describedby={props.tell ? audience : undefined}
+                    aria-label={telling ? say('plugins.design.ui.feedbackForTheAgent', 'Feedback for the agent') : say('plugins.design.ui.comment', 'Comment')} aria-describedby={audience}
                     placeholder={telling ? say('plugins.design.ui.tellTheAgentWhatYou', 'Tell the agent what you think') : props.thread ? say('plugins.design.ui.replyOrMention', 'Reply or @mention') : say('plugins.design.ui.addAComment', 'Add a comment')}
                     role={suggestExpressions ? 'combobox' : undefined}
                     aria-expanded={suggestExpressions ? shortcodes.rows.length > 0 : undefined}

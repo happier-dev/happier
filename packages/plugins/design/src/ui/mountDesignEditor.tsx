@@ -432,6 +432,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   let root: Root | null = createRoot(input.element);
   type SaveWrite = ((snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) => Promise<void>) & {
+    reopenSaved?: () => Promise<void>;
     restoreDraft?: () => void;
     keepDraftHistory?: () => void;
     deviceSaved?: Promise<boolean>;
@@ -1913,6 +1914,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return true;
   }
 
+  /** Retry and reconnect finish reopening the acknowledged save through the same queued operation. */
+  function enqueueReopeningMutation<Saved extends { result: unknown }>(
+    send: (refuse: RefuseSave) => Promise<Saved | undefined>,
+    onReopened: (saved: Saved) => void,
+  ) {
+    const write: SaveWrite = async (_snapshot, refuse) => {
+      const saved = await send(refuse);
+      if (!saved) return;
+      write.reopenSaved = async () => {
+        await reopen(undefined, undefined, 'own-write');
+        if (!stopped()) onReopened(saved);
+      };
+      await adoptMutation(saved.result);
+      await write.reopenSaved();
+    };
+    return enqueue(write);
+  }
+
   function mutationBasis(): Record<string, JsonValue> {
     if (repo) return {
       ref: repo.ref, repoSaveBasis: repo.basis,
@@ -2099,7 +2118,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     mode: 'reset' | 'detach' | 'swap',
     swapTarget?: Readonly<{ systemId: string; blockId: string; systemBodyVersion?: number }>,
   ) {
-    return enqueue(async (_snapshot, refuse) => {
+    return enqueueReopeningMutation(async refuse => {
       const systemBodyVersion = swapTarget ? swapTarget.systemBodyVersion : placement.systemBodyVersion;
       const payload: Record<string, JsonValue> = {
         ...mutationBasis(),
@@ -2122,10 +2141,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!isRecord(result) || typeof result.frameRevision !== 'number') {
         throw new Error(say('plugins.design.ui.theLibraryBlockChangeCould', 'The library block change could not be read.'));
       }
-      await adoptMutation(result);
+      return { result, frameRevision: result.frameRevision };
+    }, ({ result, frameRevision }) => {
+      if (committed?.frames[placement.frameId]?.frameRevision !== frameRevision) return;
       const inverse = DesignLayerEditV1Schema.array().safeParse(result.inverse);
-      await reopen(undefined, undefined, 'own-write');
-      if (committed?.frames[placement.frameId]?.frameRevision !== result.frameRevision) return;
       const entry = inverse.success && inverse.data.length ? { frameId: placement.frameId, inverse: inverse.data } : undefined;
       if (entry) layerHistory.record(entry);
       const message = mode === 'reset'
@@ -2272,7 +2291,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function updateLibraryPlacements(placements: readonly DesignLibraryPlacement[], quiet = false) {
     if (!placements.length) return;
-    return enqueue(async (_snapshot, refuse) => {
+    return enqueueReopeningMutation(async refuse => {
       const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.refresh, {
         ...mutationBasis(),
         placements: placements.map(({ frameId, nodeId, systemId, systemBodyVersion }) => ({
@@ -2281,9 +2300,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         })),
       }, options);
       if (awaitingApproval(result, 'library update', refuse)) return;
+      return { result };
+    }, ({ result }) => {
       const frames = readLayerHistorySteps(result);
-      await adoptMutation(result);
-      await reopen(undefined, undefined, 'own-write');
       if (!frames.every(frame => committed?.frames[frame.frameId]?.frameRevision === frame.frameRevision)) return;
       const first = frames[0];
       if (!first) return;
@@ -2438,7 +2457,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     open: readLibrary,
     async onInsert(target: DesignLayerInsertTarget, block: DesignLibraryInsertItem) {
       let placed: readonly string[] | undefined;
-      await enqueue(async (_snapshot, refuse) => {
+      await enqueueReopeningMutation(async refuse => {
         const image = 'assetId' in block;
         const result = await input.executeAction(image ? DESIGN_BLOCK_ACTION_IDS.insertImage : DESIGN_BLOCK_ACTION_IDS.insert, {
           ...mutationBasis(), frameId: target.frameId, parentId: target.parentId ?? null,
@@ -2448,14 +2467,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }, options);
         if (awaitingApproval(result, 'library block', refuse)) return;
         if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error(say('plugins.design.ui.theLibraryBlockCouldNotBe', 'The library block could not be inserted.'));
-        await adoptMutation(result);
+        return { result, frameRevision: result.frameRevision };
+      }, ({ result, frameRevision }) => {
+        if (committed?.frames[target.frameId]?.frameRevision !== frameRevision) return;
         const inverse = DesignLayerEditV1Schema.array().parse(result.inverse);
-        await reopen(undefined, undefined, 'own-write');
-        if (committed?.frames[target.frameId]?.frameRevision === result.frameRevision) {
-          placed = Array.isArray(result.insertedRootIds) ? result.insertedRootIds.filter(id => typeof id === 'string') : [];
-          layerHistory.record({ frameId: target.frameId, inverse });
-          render();
-        }
+        placed = Array.isArray(result.insertedRootIds) ? result.insertedRootIds.filter(id => typeof id === 'string') : [];
+        layerHistory.record({ frameId: target.frameId, inverse });
+        render();
       });
       return placed;
     },
@@ -3833,6 +3851,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         return;
       }
       if (repo?.failure) { refuse(repo.failure.cause); return; }
+      if (write?.reopenSaved) return write.reopenSaved();
       if (!committed) await reopen();
       if (stopped()) return;
       if (!canEdit && write?.waitingText) {
@@ -3856,16 +3875,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!repo) {
         const offline = Boolean(write && !input.readOnly && !input.frozenPreview && isDesignNetworkFailure(error));
         const cause = offline && !isPluginError(error) ? new PluginError({ code: 'network_error' }) : error;
+        const reopening = Boolean(write?.reopenSaved);
+        const fallback = reopening ? say('plugins.design.ui.theWorkCouldNotBe', 'The design could not be reopened.')
+          : say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.');
         const reason = cause instanceof Error && !isPluginError(cause) ? cause.message
-          : await failureText(cause, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'), input.presentFailure, input.signal);
-        const message = write && isPluginError(error) && error.code === 'version_mismatch'
+          : await failureText(cause, fallback, input.presentFailure, input.signal);
+        const message = !reopening && write && isPluginError(error) && error.code === 'version_mismatch'
           && isRecord(error.details) && typeof error.details.frameRevision === 'number'
           ? `${reason} ${say('plugins.design.ui.retryReplacesTheOtherVersion', 'Retry replaces the other version, which stays in History.')}`
           : reason;
         if (!root || input.signal.aborted) return;
         if (offline) {
           write?.keepDraftHistory?.();
-        } else if (committed) {
+        } else if (committed && !reopening) {
           const lastConfirmed = committed;
           write?.restoreDraft?.();
           try {
@@ -3880,7 +3902,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         if (!root || input.signal.aborted) return;
         if (retrying && !offline && canEdit && committed && write?.recoverUnplacedText?.(committed)) return;
-        if (write && (offline || isPluginError(error) || !committed)) {
+        if (write && (reopening || offline || isPluginError(error) || !committed)) {
           const retry: SaveRetry = { offline, message, writes: [{ write, savesRestoredDraft }] };
           if (offline) offlineRetry = retry;
           failure = { cause: error, retry };
@@ -3962,7 +3984,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         void refusalText(error, error.message).then(message => { if (root && !input.signal.aborted) input.onStatus(message); });
         return false;
       }
-      if (!repo && !isDesignNetworkFailure(error)) layerHistory.invalidate(entry => 'frameId' in entry && entry.frameId === frameId);
+      const replayConflict = write.replaying && isPluginError(error) && error.code === 'version_mismatch';
+      // A revision conflict reopens the Work. Let its overlap check decide which steps still apply.
+      if (!repo && !replayConflict && !isDesignNetworkFailure(error)) {
+        layerHistory.invalidate(entry => 'frameId' in entry && entry.frameId === frameId);
+      }
       throw error;
     }
   }
@@ -4353,9 +4379,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         return edit(step.frameId, step.inverse, undefined, undefined, { direction, entry });
       }
     }
+    // Resolve queued presses in order, and keep the first attempted step through Retry or reconnect.
+    let attempted: DesignLayerHistoryEntry | undefined;
     return enqueue(async (snapshot, refuse) => {
       const entry = layerHistory.peek(direction);
+      if (attempted && (entry !== attempted || !editable())) {
+        const message = say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.');
+        refuse(new Error(message));
+        input.onStatus(message);
+        return;
+      }
       if (!entry || 'checkoutRefresh' in entry || 'restore' in entry || !editable() || (requested && requested !== entry)) return;
+      attempted = entry;
       const steps = designHistorySteps(entry);
       if (steps.length === 1) {
         const step = steps[0]!;

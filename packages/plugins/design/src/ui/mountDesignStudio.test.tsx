@@ -55,6 +55,7 @@ import { buildDesignCommentParts } from './editor/designCollaboration.js';
 type StudioScenario = Readonly<{
   subPath?: string;
   width?: number;
+  accountEncryptionMode?: SurfaceContext['accountEncryptionMode'];
   launchInput?: DesignStudioLaunch & { artifactId?: string; revision?: ArtifactRevisionV1; originalRevision?: ArtifactRevisionV1; frameId?: string };
   readArtifact?: (input: { artifactId?: string; revision?: { bodyVersion: number; headerVersion?: number } }) => Promise<{ result: JsonValue; bytes: Uint8Array }>;
   readResource?: PluginUiHostApi['readResource'];
@@ -289,6 +290,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
       : { kind: scenario.fileViewer?.owner ?? 'app' },
     accountScope: { serverId: 'home', accountId: 'person' },
     colorScheme: 'light',
+    accountEncryptionMode: scenario.accountEncryptionMode,
     ...(scenario.resolveExpression ? { postedGifRevision: 0 } : {}),
   });
   const listeners = new Set<(surface: SurfaceContext) => void>();
@@ -1175,11 +1177,12 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
 
 it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling of a draft under a new full lock',
   'save text under a new style lock', 'save a draft after an ordinary unlock', 'type twice while saving the restored draft', 'delete after Undo', 'undo and redo after Refresh on touch',
-  'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'a mounted agent edit observed before its receipt', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
+  'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'a mounted agent edit observed before its receipt', 'parameter undo after Refresh', 'parameter undo after return', 'parameter redo after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
   'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'the picture read fails after Add Page', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
+  const sharedParameter = recovery.startsWith('parameter ');
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const touchHistory = recovery === 'undo and redo after Refresh on touch';
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-checkout-'));
@@ -1249,6 +1252,17 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   const otherFrame = Object.keys(initialWork.frames).find(id => id !== FRAME)!;
   if (fillPhoto) initialWork.frames = { [FRAME]: initialWork.frames[FRAME]! };
   else initialWork.frames[otherFrame] = { ...initialWork.frames[otherFrame]!, layerTree: repoWork('Launch', 58).frames[FRAME]!.layerTree };
+  if (sharedParameter) {
+    initialWork.parameters = [
+      { kind: 'text', key: 'heading', label: 'Heading', defaultValue: 'Initial heading' },
+      { kind: 'text', key: 'caption', label: 'Caption', defaultValue: 'Initial caption' },
+    ];
+    for (const [id, key] of [[FRAME, 'heading'], [otherFrame, 'caption']] as const) {
+      const layer = initialWork.frames[id]!.layerTree.nodes.headline;
+      if (layer?.kind !== 'element') throw new Error('Expected the parameter layer.');
+      layer.attributes['data-design-param'] = key;
+    }
+  }
   if (peerPhoto) initialWork.assets.push(peerAsset.assetId, unusedAsset.assetId);
   await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work', work: initialWork,
     ...(peerPhoto ? { media: { assets: [originalAsset, peerAsset, unusedAsset] } }
@@ -1305,7 +1319,7 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   let checkoutOffline = false;
   const firstSaveReceipt = Promise.withResolvers<void>();
   let holdWrite: Promise<void> | undefined;
-  let holdReceipt = true;
+  let holdReceipt = !sharedParameter;
   onTestFinished(() => {
     hostNotice.resolve(presentation);
     lateNotice.resolve(presentation);
@@ -1385,6 +1399,82 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
   expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }, expect.anything());
   await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
   expect(studio.root.querySelector('#work')?.getAttribute('data-design-open'), studio.root.querySelector('#status')?.textContent ?? '').toBe('');
+  if (sharedParameter) {
+    const subtitle = studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot
+      ?.querySelector<HTMLElement>('[data-sc-layer="subtitle"]');
+    expect(subtitle).toBeDefined();
+    await setRepoLayerText(subtitle!, 'Independent text edit');
+    await act(async () => { await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
+    expect(await readFile(framePath, 'utf8')).toContain('Independent text edit');
+    const headline = repoHeadline(studio.root);
+    await act(async () => {
+      for (const type of ['pointerdown', 'pointerup', 'click']) {
+        headline.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, clientX: 5, clientY: 5 }));
+      }
+    });
+    const row = studio.root.querySelector<HTMLButtonElement>('[aria-label="Layer parameter"] .dce-param-row');
+    expect(row?.textContent).toContain('Heading');
+    await act(async () => row!.click());
+    const defaultValue = studio.root.querySelector<HTMLTextAreaElement>('.dce-param textarea[name="default"]');
+    expect(defaultValue?.value).toBe('Initial heading');
+    const parameterWrite = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeLayerWrite = parameterWrite.resolve;
+    defaultValue!.value = 'My heading';
+    await act(async () => {
+      button(studio.root, 'Save parameter').click();
+      await (await parameterWrite.promise).result;
+    });
+    observeLayerWrite = undefined;
+    const expected = (heading: string, caption: string) => [
+      expect.objectContaining({ key: 'heading', defaultValue: heading }),
+      expect.objectContaining({ key: 'caption', defaultValue: caption }),
+    ];
+    expect((await readCheckout()).work.parameters).toEqual(expected('My heading', 'Initial caption'));
+
+    const redo = recovery === 'parameter redo after Refresh';
+    const replay = async (label: 'Undo' | 'Redo') => {
+      const control = button(studio.root, label);
+      if (control.disabled) return;
+      const write = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+      observeLayerWrite = write.resolve;
+      await act(async () => {
+        control.click();
+        await (await write.promise).result;
+      });
+      observeLayerWrite = undefined;
+    };
+    if (redo) {
+      await replay('Undo');
+      expect(button(studio.root, 'Redo').disabled).toBe(false);
+    }
+    const beforePeer = await readCheckout();
+    const peerSave = await account.invokeAction(DESIGN_ACTION_IDS.edit, {
+      ref: REPO, frameId: otherFrame, expectedFrameRevision: beforePeer.work.frames[otherFrame]!.frameRevision,
+      repoSaveBasis: beforePeer.repoSaveBasis, mutationId: 'peer-caption',
+      operations: [{ op: 'set_parameters', parameters: beforePeer.work.parameters!.map(parameter =>
+        parameter.key === 'caption' ? { ...parameter, defaultValue: 'Peer caption' } : parameter) }],
+    }, { surface: 'ui', accountScope: { ...accountScope, accountId: 'peer' } });
+    expect(peerSave).toMatchObject({ repoSaveBasis: expect.anything() });
+    const afterPeer = await readCheckout();
+    expect(afterPeer.work.frames[otherFrame]!.frameRevision).toBe(beforePeer.work.frames[otherFrame]!.frameRevision);
+
+    const returning = recovery === 'parameter undo after return';
+    const refreshed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+    observeRead = refreshed.resolve;
+    if (returning) await studio.comeBack();
+    await act(async () => {
+      if (!returning) button(studio.root, 'Refresh checkout').click();
+      await (await refreshed.promise).result;
+    });
+    observeRead = undefined;
+    if (redo) await replay('Redo');
+    expect(button(studio.root, 'Undo').disabled).toBe(false);
+    await replay('Undo');
+    const reopened = await readCheckout();
+    expect(reopened.work.parameters).toEqual(expected(redo ? 'Initial heading' : 'My heading', 'Peer caption'));
+    expect(await readFile(framePath, 'utf8')).toContain('In the checkout');
+    return;
+  }
   if (checkoutNoticeFirst) {
     holdReceipt = false;
     const opened = await readCheckout();
@@ -3137,6 +3227,29 @@ it('opens a saved Design System on system/<id> in its Soul preview, and its Back
     undefined,
     expect.anything(),
   );
+});
+
+it.each([1440, 390])('shows who can read an encrypted Design System comment at %ipx', async width => {
+  const { root } = await mountStudio({
+    subPath: 'system/northstar', width, accountEncryptionMode: 'e2ee',
+    async readArtifact() {
+      return { bytes: new Uint8Array(), result: { artifact: {
+        artifactId: 'northstar', header: { kind: SYSTEM.kind, title: 'Northstar' },
+        access: 'owner', ownerAccountId: 'person', storageMode: 'e2ee', seq: 1, createdAt: 1, updatedAt: 1,
+        body: JSON.stringify(SYSTEM), revision: { headerVersion: 1, bodyVersion: 1 },
+      } } };
+    },
+  });
+  await act(async () => button(root, 'Comment').click());
+  await act(async () => button(root, 'Add a comment').click());
+  const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
+  expect(field).not.toBeNull();
+  expect(root.querySelector('[role="radiogroup"][aria-label="Who it’s for"]')).toBeNull();
+  expect(button(root, 'Back')).toBeDefined();
+  expect(button(root, 'Post comment').disabled).toBe(true);
+  expect(root.textContent).toContain('Everyone who can open this design can read it. Agents following the discussion can see it.');
+  const descriptionId = field?.getAttribute('aria-describedby');
+  expect(descriptionId && document.getElementById(descriptionId)?.textContent).toContain('Everyone who can open this design can read it.');
 });
 
 it.each(['503', 'missing', 'not found', 'denied'] as const)('offers a saved System reread only when it can recover from %s', async failure => {

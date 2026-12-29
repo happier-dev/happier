@@ -28,6 +28,7 @@ import { mergeCheckoutDraft, readRepoDesignEditor } from '../ui/repoDesignEditor
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { runDesignRenderAction, type DesignRenderEffects } from './designRenderActions.js';
 import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoAssetChunkResultSchema, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia, resolveDesignRepoActionMedia } from './designRepoContracts.js';
+import { designHistoryOverlaps } from '../ui/editor/designLayerHistory.js';
 import { copyDesignWorkToRepo, editDesignRepoFrame, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
 
 const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' } as const;
@@ -980,6 +981,63 @@ it('publishes Make Token and Undo together with their HTML and leaves the previo
     expect(undone.work.frames.Frame?.stylesheet).toBe(externalCss);
 });
 
+it.each(['before replay', 'during publication', 'with a refreshed basis'] as const)(
+    'preserves a sibling binding when Undo removes a shared token (%s)', async timing => {
+    const io = await checkout();
+    const token = '--sc-shared-width';
+    const initial = {
+        ...work,
+        themeModes: [{ id: 'light', name: 'Light', kind: 'light' as const, tokens: {} }],
+    };
+    await seed(io.port, initial);
+    const apply = (basis: Awaited<ReturnType<typeof openDesignRepoWork>>, frameId: string,
+        operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        editDesignRepoFrame(io.port, { ref, repoSaveBasis: basis.repoSaveBasis, edit: {
+            frameId, expectedFrameRevision: basis.work.frames[frameId]!.frameRevision, operations: [...operations],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+    const first = await openDesignRepoWork(io.port, ref);
+    const make = await apply(first, 'Frame', [
+        { op: 'set_styles', nodeId: 'image', styles: { width: '48px' } },
+        { op: 'make_token', nodeId: 'image', modeId: 'light', token, value: '48px' },
+    ]);
+    const afterMake = await openDesignRepoWork(io.port, ref);
+    expect(afterMake.work.themeModes[0]!.tokens[token]).toBe('48px');
+    const bindOnSibling = () => apply(afterMake, 'frame', [
+        { op: 'set_styles', nodeId: 'image', styles: { width: `var(${token})` } },
+    ]);
+    if (timing === 'during publication') {
+        io.beforeWrite(async path => {
+            if (path === ref.path) await bindOnSibling();
+        });
+    } else await bindOnSibling();
+
+    const refreshed = timing === 'with a refreshed basis';
+    const basis = refreshed ? await openDesignRepoWork(io.port, ref) : afterMake;
+    if (refreshed) {
+        expect.soft(designHistoryOverlaps({ frameId: 'Frame', inverse: make.result.inverse }, afterMake.work, basis.work)).toBe(true);
+        expect(designHistoryOverlaps({
+            frameId: 'CON', inverse: [{ op: 'set_text', nodeId: 'title', text: 'Previous edit' }],
+        }, afterMake.work, basis.work)).toBe(false);
+    }
+    await expect.soft(apply(basis, 'Frame', make.result.inverse)).rejects.toMatchObject({
+        code: refreshed ? 'design_invalid_edit' : 'version_mismatch',
+    });
+    io.beforeWrite(undefined);
+    const reopened = await openDesignRepoWork(io.port, ref);
+    expect.soft(reopened.repoSaveBasis.manifestHash).toBe(afterMake.repoSaveBasis.manifestHash);
+    expect.soft(reopened.work.frames.frame!.layerTree.nodes.image).toMatchObject({ styles: { width: `var(${token})` } });
+    expect(reopened.work.themeModes[0]!.tokens[token]).toBe('48px');
+
+    // Ordinary edits keep using their own frame basis despite a peer changing a sibling.
+    await apply(afterMake, 'CON', [{ op: 'set_text', nodeId: 'title', text: 'Independent edit' }]);
+    expect((await openDesignRepoWork(io.port, ref)).work.frames.CON!.layerTree.nodes.title)
+        .toMatchObject({ text: 'Independent edit' });
+    const unbindBasis = await openDesignRepoWork(io.port, ref);
+    await apply(unbindBasis, 'frame', [{ op: 'set_styles', nodeId: 'image', styles: { width: null } }]);
+    await apply(await openDesignRepoWork(io.port, ref), 'Frame', make.result.inverse);
+    expect((await openDesignRepoWork(io.port, ref)).work.themeModes[0]!.tokens[token]).toBeUndefined();
+});
+
 it('reads mutation demand without fetching unrelated assets and classifies deleted observed files as conflicts', async () => {
     const io = await checkout();
     const manifest = await seed(io.port);
@@ -1139,8 +1197,8 @@ it.each([
     ['<p>Hand</p>\n<p>Change me</p>\n<widget', 3],
     ['<div data-design-repo-frame="">\n<p class="a" class="b">Hand</p>\n<p>Change me</p>\n</div>', 2],
     ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n</aside>\n<h1>Change me</h1>\n</div>', 3],
-    ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n<h1>Change me</h1>\n</div>', 4],
-] as const)('reports checkout markup that the parser drops before an edit: %s', async (markup, line) => {
+    ['<div data-design-repo-frame="">\n<section><p>Hand</p>\n<h1>Change me</h1>\n</div>', 4, 'Missing closing tag </section>.'],
+] as const)('reports checkout markup that the parser drops before an edit: %s', async (markup, line, message?) => {
     const { port } = await checkout();
     const file = (await seed(port)).frames.Frame!.file;
     const path = join(root, folder, file);
@@ -1150,7 +1208,9 @@ it.each([
     const nodeId = Object.entries(layerTree.nodes).find(([, node]) => node.kind === 'text' && node.text === 'Change me')![0];
     const input = { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
         work: editDesignWorkLayers(opened.work, 'Frame', [{ op: 'set_text', nodeId, text: 'Changed' }], frameRevision).work };
-    expect(opened.diagnostics).toContainEqual(expect.objectContaining({ code: 'unsupported_markup', file, line }));
+    expect(opened.diagnostics).toContainEqual(expect.objectContaining({
+        code: 'unsupported_markup', file, line, ...(message === undefined ? {} : { message }),
+    }));
     await expect(saveDesignRepoWork(port, input)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
     await expect(readFile(path, 'utf8')).resolves.toBe(markup);
     await saveDesignRepoWork(port, { ...input, confirmUnsupportedMarkup: [file] });

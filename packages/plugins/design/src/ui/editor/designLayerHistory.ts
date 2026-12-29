@@ -1,7 +1,11 @@
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type { ArtifactRevisionV1, readArtifactRevisionDisplayAuthorV1 } from '@happier-dev/plugin-sdk/resources';
+import { projectDesignFrameHandoff } from '../../artifacts/designExport.js';
 import { sameDesignLayer, type DesignLayerTreeV1 } from '../../artifacts/designMarkup.js';
-import { deriveObservedDesignLayerUndo, designLayerEditRequiresWorkRevision, designLayerEditUsesMode, designLayerLockFor, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import {
+  deriveObservedDesignLayerUndo, designLayerEditRemovesToken, designLayerEditRequiresWorkRevision, designLayerEditUsesMode,
+  designLayerEditUsesParameters, designLayerLockFor, type DesignLayerEditV1, type DesignWorkV1,
+} from '../../artifacts/designWorkV1.js';
 
 export type DesignLayerHistoryStep = Readonly<{ frameId: string; inverse: DesignLayerEditV1[]; allowLocked?: boolean }>;
 export type DesignLayerHistoryEntry = DesignLayerHistoryStep & Readonly<{
@@ -121,7 +125,17 @@ export function designHistoryOverlaps(entry: DesignLayerHistoryEntry, previous: 
   opened: DesignWorkV1, acceptedFrameId?: string, outsideBodyAdvance = false): boolean {
   if (outsideBodyAdvance && designHistoryRequiresWorkRevision(entry)) return true;
   for (const step of designHistorySteps(entry)) {
+    if (step.inverse.some(designLayerEditUsesParameters)
+      && !pluginJsonValuesEqual(previous?.parameters, opened.parameters)) return true;
     if (step.inverse.some(designLayerEditUsesMode) && !pluginJsonValuesEqual(previous?.themeModes, opened.themeModes)) return true;
+    for (const edit of step.inverse.filter(designLayerEditRemovesToken)) {
+      const mode = opened.themeModes.find(mode => mode.id === edit.modeId);
+      if (!mode || !Object.hasOwn(mode.tokens, edit.token)) continue;
+      const tokenScope = { ...opened, themeModes: [mode] };
+      if (Object.values(opened.frames).some(frame => frame.frameId !== step.frameId
+        && previous?.frames[frame.frameId]?.frameRevision !== frame.frameRevision
+        && projectDesignFrameHandoff(tokenScope, frame).tokenNames.includes(edit.token))) return true;
+    }
     if (step.frameId === acceptedFrameId) continue;
     const before = previous?.frames[step.frameId];
     const after = opened.frames[step.frameId];
