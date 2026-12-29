@@ -120,9 +120,10 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       } }) });
       if (!executed.ok || isDeferredApprovalResult(executed)) return settle(executed);
       if (!isCurrent()) return refuse('cancelled');
+      const deliveryOptions = { isCurrent, action: 'save' } as const;
       let fileDelivery;
       if (received.document) {
-        fileDelivery = await deliverUsageExportDocument(received.document, isCurrent);
+        fileDelivery = await deliverUsageExportDocument(received.document, deliveryOptions);
       } else {
         // Headless callers can supply the wire file envelope through their admitted child executor.
         const file = UsageFileResultSchema.parse(executed.result);
@@ -133,7 +134,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
           const receipt = ClipboardWriteResultSchema.safeParse(copied.result);
           return receipt.success ? settle({ ...copied, result: receipt.data }) : refuse('invalid_action_output');
         }
-        fileDelivery = await deliverUsageTextDocument({ content, fileName: file.fileName, mimeType: file.mediaType, isCurrent });
+        fileDelivery = await deliverUsageTextDocument({ content, fileName: file.fileName, mimeType: file.mediaType, ...deliveryOptions });
       }
       if (fileDelivery.kind === 'cancelled') return refuse('cancelled');
       if (fileDelivery.kind === 'delivered') return settle({ ok: true, result: fileDelivery });

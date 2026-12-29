@@ -15,9 +15,13 @@ import { shareNativeDownload } from '@/sync/runtime/files/nativeCacheFileSink';
  */
 
 type UsageExportDelivery = Pick<UsageExportDocument, 'fileName' | 'mediaType' | 'bytes'>;
+type UsageFileDeliveryOptions = Readonly<{
+    isCurrent?: () => boolean;
+    action?: 'save' | 'share';
+}>;
 
 export async function deliverUsageExportDocument(input: UsageExportDelivery,
-    isCurrent?: () => boolean): Promise<UsageRecapDeliveryOutcome> {
+    { isCurrent, action }: UsageFileDeliveryOptions = {}): Promise<UsageRecapDeliveryOutcome> {
     if (isCurrent?.() === false) return { kind: 'cancelled' };
     try {
         const fill = async (sink: Readonly<{ writeBytes: (bytes: Uint8Array) => Promise<void> }>) => {
@@ -28,7 +32,7 @@ export async function deliverUsageExportDocument(input: UsageExportDelivery,
             if (isCurrent?.() === false) return false;
         };
         if (Platform.OS !== 'web') {
-            const result = await shareNativeDownload({ name: input.fileName, mimeType: input.mediaType, isCurrent }, fill);
+            const result = await shareNativeDownload({ name: input.fileName, mimeType: input.mediaType, isCurrent, action }, fill);
             if (result.status === 'cache_unavailable') throw new Error(result.error);
             if (result.status === 'canceled') return { kind: 'cancelled' };
             if (result.status === 'unavailable') return { kind: 'unavailable', reason: 'delivery_target_unavailable' };
@@ -59,8 +63,7 @@ type UsageTextDocument = Readonly<{
     content: string;
     fileName: string;
     mimeType: string;
-    isCurrent?: () => boolean;
-}>;
+}> & UsageFileDeliveryOptions;
 
 export async function deliverUsageTextDocument(input: UsageTextDocument): Promise<UsageRecapDeliveryOutcome> {
     if (input.isCurrent?.() === false) return { kind: 'cancelled' };
@@ -69,7 +72,7 @@ export async function deliverUsageTextDocument(input: UsageTextDocument): Promis
         return { kind: 'delivered' };
     }
     return deliverUsageExportDocument({ fileName: input.fileName, mediaType: input.mimeType,
-        *bytes() { yield new TextEncoder().encode(input.content); } }, input.isCurrent);
+        *bytes() { yield new TextEncoder().encode(input.content); } }, input);
 }
 
 /** Existing calendar and Team export buttons acknowledge the platform handoff. */
