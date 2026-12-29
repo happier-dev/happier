@@ -4,6 +4,7 @@ import claudeToolFailures from './claudeToolFailureFixtures.json';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createDeferred,
   createTestSessionTranscriptSource,
   renderWithSessionTranscriptSource as renderScreen,
   standardCleanup,
@@ -12,6 +13,7 @@ import { createUseSettingMock } from '@/dev/testkit/mocks/storage';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { readDecodedToolResult, resolveToolCallOutcome } from '../presentation/resolveToolCallOutcome';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
@@ -28,6 +30,12 @@ vi.mock('@/sync/sync', () => ({
   sync: { ensureSidechainMessagesLoaded: vi.fn() },
 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+
+const operationRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
+  machineRpcWithServerScope: operationRpc,
+}));
 
 const approvalNavigation = vi.hoisted(() => ({ push: vi.fn() }));
 
@@ -52,6 +60,10 @@ installToolShellCommonModuleMocks({
 });
 
 const { getStorage } = await import('@/sync/domains/state/storage');
+const {
+  getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot,
+} = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
 const { ToolFullView } = await import('./ToolFullView');
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
 const { ToolView } = await import('./ToolView');
@@ -668,6 +680,73 @@ describe('ToolFullView as the tool-details page', () => {
 
     expect(await header('Worker that asks')).toContain('requester=Worker that asks');
     expect(await header(null)).not.toContain('askedBy');
+  });
+
+  it.each(['declined', 'succeeded'] as const)('shows a %s Run SQL after admission, while open and when reopened', async (outcome) => {
+    const actionId = 'happier.database/actions/statement/run';
+    const operationId = 'run-sql-' + outcome;
+    const serverId = 'run-sql-home';
+    const machineId = 'run-sql-machine';
+    const sessionId = 'run-sql-session';
+    const decline = 'The person declined. Nothing changed.';
+    const tool = makeToolCall({
+      ...archiveCall,
+      input: { actionId, input: { sql: 'UPDATE tasks SET done = 1' } },
+      result: { content: [{ type: 'text', text: JSON.stringify({ status: 'accepted', operationId, machineId }) }] },
+    });
+    const open = () => renderScreen(
+      <ToolFullView tool={tool} owningMessageId="sql-call" sessionId={sessionId} serverId={serverId}
+        header={(resolved) => <ToolDetailsPageHeader tool={resolved} metadata={null} />} />,
+      createTestSessionTranscriptSource({ sessionId, serverId }),
+    );
+
+    const accountId = 'run-sql-account';
+    const snapshot = ActionOperationSnapshotV1Schema.parse({
+      version: 1, operationId, actionId, state: outcome === 'declined' ? 'failed' : 'succeeded',
+      revision: 2, title: 'Run SQL', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported',
+      scope: { accountId, sessionId, machineId },
+      ...(outcome === 'declined' ? { error: { errorCode: 'approval_rejected', error: decline } }
+        : { result: { ok: true, results: [{ affectedRows: '3', rows: [], columns: [] }] } }),
+    });
+    const previousHome = getAppliedActiveServerSnapshot();
+    const previousAvailability = isAppliedActiveServerRuntimeAvailable();
+    const previousScope = getStorage().getState().profileScope;
+    const pending = createDeferred<unknown>();
+    operationRpc.mockReturnValue(pending.promise);
+    getStorage().getState().activateProfileScope({ serverId, accountId });
+    publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://run-sql.test', generation: previousHome.generation + 1 });
+
+    const verify = (details: Awaited<ReturnType<typeof open>>) => {
+      expect(headerOutcome(details)).toBe(outcome === 'declined'
+        ? formatApprovalStatusLabel('rejected') : 'toolView.outcome.completed');
+      if (outcome === 'declined') expect(details.getTextContent()).toContain(decline);
+      else expect(details.getTextContent()).toMatch(/"affectedRows"\s*:\s*"3"/);
+      expect(details.getTextContent()).not.toContain(operationId);
+    };
+
+    try {
+      const screen = await open();
+      expect(headerOutcome(screen)).toBe('toolView.outcome.pending');
+      await act(async () => {
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [snapshot], snapshotComplete: true });
+      });
+      verify(screen);
+      await screen.unmount();
+
+      actionOperationStore.reset();
+      operationRpc.mockReset().mockResolvedValue({ kind: 'found', operation: snapshot });
+      const reopened = await open();
+      await vi.waitFor(() => verify(reopened));
+      expect(operationRpc).toHaveBeenCalledWith(expect.objectContaining({ serverId, accountId, machineId,
+        payload: { operationId, waitForTerminal: true } }));
+      await reopened.unmount();
+    } finally {
+      operationRpc.mockReset();
+      actionOperationStore.reset();
+      if (previousScope) getStorage().getState().activateProfileScope(previousScope);
+      else getStorage().getState().clearProfileScope();
+      publishAppliedActiveServerSnapshot(previousHome, previousAvailability);
+    }
   });
 
   it('reads an accepted, unsettled Create session as in progress, by meaning, never as Completed', async () => {

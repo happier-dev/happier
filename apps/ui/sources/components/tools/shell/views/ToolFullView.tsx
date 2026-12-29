@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { ToolCall, Message } from "@happier-dev/session-core/messages";
+import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { CodeView } from '@/components/ui/media/CodeView';
 import { Metadata } from '@happier-dev/session-core/state';
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -51,6 +52,10 @@ import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOut
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useHistoricalTranscriptAgentId } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
+import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { readContributedActionToolReceipt } from '../presentation/resolveToolCallOutcome';
 import type { DeclinedApprovalDisposition } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 
 
@@ -89,6 +94,25 @@ export function ToolFullView(props: ToolFullViewProps) {
     return <SessionTranscriptSourceProvider source={detailSource}><ToolFullViewContent {...props} /></SessionTranscriptSourceProvider>;
 }
 
+function useContributedActionToolSettlement(tool: ToolCall, serverId: string | null, sessionId: string): ToolCall {
+    const receipt = React.useMemo(() => readContributedActionToolReceipt(tool), [tool]);
+    const lifetime = useActiveServerAccountScopeLifetime(receipt !== null);
+    const scope = selectActiveServerAccountScopeForServer(lifetime?.scope ?? null, serverId);
+    const operation = useActionOperation(receipt && scope && serverId ? { serverId, operationId: receipt.operationId } : null,
+        receipt && scope ? { actionId: receipt.actionId, machineId: receipt.machineId, lifetime } : undefined);
+    const snapshot = operation?.snapshotComplete ? operation.snapshot : null;
+    return React.useMemo(() => {
+        if (!snapshot || !receipt || !scope || snapshot.actionId !== receipt.actionId
+            || snapshot.scope.machineId !== receipt.machineId || snapshot.scope.accountId !== scope.accountId
+            || snapshot.scope.sessionId !== sessionId) return tool;
+        const terminal = readActionOperationTerminalResultV1(snapshot);
+        if (!terminal) return tool;
+        return terminal.ok
+            ? { ...tool, state: 'completed', result: terminal.result }
+            : { ...tool, state: 'error', result: terminal };
+    }, [receipt, scope, sessionId, snapshot, tool]);
+}
+
 function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, pendingRunTurnInFlight, header, declinedApproval }: ToolFullViewProps) {
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
@@ -99,11 +123,11 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     // Composed at render time: the module-scope stylesheet evaluates once, so a
     // baked-in `layout.maxWidth` would freeze the user's content-width preference.
     const contentMaxWidthStyle = useLayoutMaxWidthStyle();
-    const { currentTool, toolForRendering } = React.useMemo(() => {
+    const { currentTool, normalizedTool } = React.useMemo(() => {
         const currentTool = applyLoadedToolOutput(tool, detachedOutput);
         return {
             currentTool,
-            toolForRendering: resolveInactiveSessionToolCallFailure({
+            normalizedTool: resolveInactiveSessionToolCallFailure({
                 tool: normalizeToolCallForRendering(currentTool),
                 permissionDisabledReason: interaction?.permissionDisabledReason,
                 machineOffline: interaction?.machineOffline,
@@ -111,6 +135,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         };
     }, [detachedOutput, interaction?.machineOffline, interaction?.permissionDisabledReason, tool]);
 
+    const toolForRendering = useContributedActionToolSettlement(normalizedTool, serverId ?? source.serverId, sessionId ?? source.sessionId);
     const renderedHeader = typeof header === 'function' ? header(toolForRendering) : header;
     const outputExpired = toolForRendering.toolOutputAvailability?.status === 'expired';
     const detachedStatus = detachedToolOutputStatusText(detachedOutput);
