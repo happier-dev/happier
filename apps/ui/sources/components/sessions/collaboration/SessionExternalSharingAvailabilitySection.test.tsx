@@ -31,9 +31,10 @@ function availability(overrides: Partial<ExternalSessionSharingAvailability>): E
         materializeInFlight: false,
         startMaterialization: vi.fn(),
         stoppedReason: null,
+        checkImportStatusAgain: null,
         resumeTitle: t('externalSessions.operationActionResume'),
         canResumePartialImport: false,
-        resumeInFlight: false,
+        continueImportInFlight: false,
         resumePartialImport: vi.fn(),
         ...overrides,
     } as ExternalSessionSharingAvailability;

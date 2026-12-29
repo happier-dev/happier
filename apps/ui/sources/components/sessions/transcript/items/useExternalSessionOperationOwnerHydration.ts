@@ -15,15 +15,14 @@ import {
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
- * The SETTLED exact-owner status read for ONE operation identity.
+ * The exact owner's status display for one operation identity.
  *
  * `unavailable` is a first-class outcome, not the absence of a read: a transient status
  * read failure must stay distinguishable from "this reader is not the owner" and from
  * "the machine is offline", because only the failure is recoverable by asking again.
  *
- * Only settled outcomes are recorded, and a revalidation cannot blank an already-hydrated
- * matching row: the reader keeps seeing the last good progress until a newer good read lands.
- * An initial read failure remains `unavailable`; a later refresh failure does not erase detail.
+ * A revalidation keeps the matching row's last good progress until a newer good read lands.
+ * A failed first read keeps its recovery action visible and updates its busy state while rechecking.
  */
 type OwnerHydrationRead =
     | Readonly<{
@@ -31,7 +30,16 @@ type OwnerHydrationRead =
         outcome: 'ready';
         progress: ExternalSessionOperationProgressV1 | null;
     }>
-    | Readonly<{ key: string; outcome: 'unavailable' }>;
+    | Readonly<{ key: string; outcome: 'unavailable'; checkingAgain: boolean }>;
+
+type OwnerHydrationReadOutcome = OwnerHydrationRead['outcome'] | 'superseded';
+
+type OwnerHydrationReadTarget = Readonly<{
+    key: string;
+    machineId: string;
+    presentation: ExternalSessionOperationSharedPresentationV1;
+    serverId: string;
+}>;
 
 export type ExternalSessionOperationOwnerHydrationStatus =
     | 'not_owner'
@@ -123,11 +131,10 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
         key: null,
         readEligible: false,
     });
-    const requestSequenceRef = React.useRef(0);
-    const requestControllerRef = React.useRef<AbortController | null>(null);
-    const latestRequestRef = React.useRef<Readonly<{
+    const pendingReadRef = React.useRef<Readonly<{
         key: string;
-        sequence: number;
+        controller: AbortController;
+        outcome: Promise<OwnerHydrationReadOutcome>;
     }> | null>(null);
     const mountedRef = React.useRef(true);
     const [hydrated, setHydrated] = React.useState<OwnerHydrationRead | null>(null);
@@ -143,49 +150,33 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
-            requestControllerRef.current?.abort();
+            pendingReadRef.current?.controller.abort();
         };
     }, []);
     React.useEffect(() => {
-        const abortRead = () => { requestControllerRef.current?.abort(); };
+        const abortRead = () => { pendingReadRef.current?.controller.abort(); };
         const unfollow = followSignal(layoutPresentation, (presented) => presented ? undefined : abortRead());
         return () => { unfollow(); abortRead(); };
     }, [currentKey, layoutPresentation, readEligible]);
 
-    const loadCurrent = React.useCallback(async (
-        snapshot: Readonly<{
-            key: string;
-            machineId: string;
-            presentation: ExternalSessionOperationSharedPresentationV1;
-            serverId: string;
-        }>,
-    ): Promise<'ready' | 'unavailable' | 'superseded'> => {
-        requestControllerRef.current?.abort();
-        const controller = new AbortController();
-        requestControllerRef.current = controller;
-        const retirement = captureActiveServerAccountScopeCurrentness().onRetire(() => controller.abort());
-        const sequence = requestSequenceRef.current + 1;
-        requestSequenceRef.current = sequence;
-        latestRequestRef.current = {
-            key: snapshot.key,
-            sequence,
-        };
+    const readCurrent = React.useCallback(async (
+        target: OwnerHydrationReadTarget,
+        controller: AbortController,
+    ): Promise<OwnerHydrationReadOutcome> => {
         try {
             const result = await machineExternalSessionOperationStatus({
-                machineId: snapshot.machineId,
+                machineId: target.machineId,
                 sessionId,
-                operationId: snapshot.presentation.operationId,
-                revision: snapshot.presentation.revision,
-            }, { serverId: snapshot.serverId, signal: controller.signal });
+                operationId: target.presentation.operationId,
+                revision: target.presentation.revision,
+            }, { serverId: target.serverId, signal: controller.signal });
             const current = currentRef.current;
-            if (!mountedRef.current) return 'superseded';
-            if (
-                latestRequestRef.current?.key !== snapshot.key
-                || latestRequestRef.current.sequence !== sequence
-            ) return 'superseded';
+            if (!mountedRef.current || controller.signal.aborted || pendingReadRef.current?.controller !== controller) {
+                return 'superseded';
+            }
             if (
                 !current.authorized
-                || current.key !== snapshot.key
+                || current.key !== target.key
                 || !result.ok
                 || !current.presentation
                 || !('presentation' in result
@@ -194,17 +185,22 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
                             === createExternalSessionOperationPresentationIdentity(current.presentation)
                     : matchesExternalSessionOperationPresentation(result.progress, current.presentation))
             ) {
-                if (current.key === snapshot.key) {
+                if (current.key === target.key) {
                     const settled = hydratedRef.current;
-                    if (settled?.key !== snapshot.key || settled.outcome !== 'ready') {
-                        commitRead({ key: snapshot.key, outcome: 'unavailable' });
+                    if (settled?.key !== target.key || settled.outcome !== 'ready') {
+                        commitRead({ key: target.key, outcome: 'unavailable', checkingAgain: false });
                         return 'unavailable';
                     }
                 }
                 return 'superseded';
             }
+            const previous = hydratedRef.current;
+            if (previous?.key === target.key && previous.outcome === 'unavailable') {
+                // A successful recheck has already served the recovery edge it creates.
+                readEpisodeRef.current = { key: target.key, readEligible: true };
+            }
             commitRead({
-                key: snapshot.key,
+                key: target.key,
                 outcome: 'ready',
                 progress: 'progress' in result ? result.progress : null,
             });
@@ -212,22 +208,43 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
         } catch {
             if (
                 mountedRef.current
-                && latestRequestRef.current?.key === snapshot.key
-                && latestRequestRef.current.sequence === sequence
-                && currentRef.current.key === snapshot.key
+                && !controller.signal.aborted
+                && pendingReadRef.current?.controller === controller
+                && currentRef.current.key === target.key
             ) {
                 const settled = hydratedRef.current;
-                if (settled?.key !== snapshot.key || settled.outcome !== 'ready') {
-                    commitRead({ key: snapshot.key, outcome: 'unavailable' });
+                if (settled?.key !== target.key || settled.outcome !== 'ready') {
+                    commitRead({ key: target.key, outcome: 'unavailable', checkingAgain: false });
                     return 'unavailable';
                 }
             }
             return 'superseded';
-        } finally {
-            retirement.dispose();
-            if (requestControllerRef.current === controller) requestControllerRef.current = null;
         }
     }, [commitRead, sessionId]);
+
+    const loadCurrent = React.useCallback((target: OwnerHydrationReadTarget) => {
+        pendingReadRef.current?.controller.abort();
+        const controller = new AbortController();
+        const retirement = captureActiveServerAccountScopeCurrentness().onRetire(() => controller.abort());
+        const outcome = readCurrent(target, controller).finally(() => {
+            retirement.dispose();
+            if (pendingReadRef.current?.controller !== controller) return;
+            pendingReadRef.current = null;
+            const read = hydratedRef.current;
+            if (mountedRef.current && read?.key === target.key && read.outcome === 'unavailable' && read.checkingAgain) {
+                commitRead({ ...read, checkingAgain: false });
+            }
+        });
+        pendingReadRef.current = { key: target.key, controller, outcome };
+        const read = hydratedRef.current;
+        if (read?.outcome === 'unavailable') {
+            const checkingAgain = read.key === target.key;
+            if (read.checkingAgain !== checkingAgain) {
+                commitRead({ ...read, checkingAgain });
+            }
+        }
+        return outcome;
+    }, [commitRead, readCurrent]);
 
     React.useEffect(() => {
         if (!authorized || !currentKey || !machineId || !presentation || !serverId) {
@@ -305,9 +322,8 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
 
     /**
      * The exact owner's ONE manual recovery for a failed status read. It re-issues the
-     * same read against the CURRENT operation identity — never a captured stale one — and
-     * the existing request-sequence fence still discards any superseded response. It is
-     * inert unless the current read actually failed, so it cannot become a poll.
+     * read against the current operation identity, joining a read already in flight.
+     * Each caller gets that read's outcome. It is inert unless the current read failed.
      *
      * The boolean settlement tells the row-host focus owner what happened: `true` only
      * when the re-read succeeded (the control will be replaced by its result), `false`
@@ -326,17 +342,16 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
         ) return false;
         const read = hydratedRef.current;
         if (read?.key !== current.key || read.outcome !== 'unavailable') return false;
-        const outcome = await loadCurrent({
-            key: current.key,
-            machineId: current.machineId,
-            presentation: current.presentation,
-            serverId: current.serverId,
-        });
-        if (outcome === 'ready') {
-            // This explicit read already serves the recovery edge its successful reply creates.
-            readEpisodeRef.current = { key: current.key, readEligible: true };
-        }
-        return outcome === 'ready';
+        const pending = pendingReadRef.current;
+        const outcome = pending?.key === current.key && !pending.controller.signal.aborted
+            ? pending.outcome
+            : loadCurrent({
+                key: current.key,
+                machineId: current.machineId,
+                presentation: current.presentation,
+                serverId: current.serverId,
+            });
+        return await outcome === 'ready';
     }, [layoutPresentation, loadCurrent]);
 
     const currentRead = currentKey !== null && hydrated?.key === currentKey
@@ -366,10 +381,13 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
                         ? 'ready'
                         : 'loading';
 
+    const checkingAgain = status === 'unavailable' && currentRead?.outcome === 'unavailable' && currentRead.checkingAgain;
+
     return React.useMemo(() => ({
         checkAgain,
+        checkingAgain,
         onActionResult,
         progress,
         status,
-    }), [checkAgain, onActionResult, progress, status]);
+    }), [checkAgain, checkingAgain, onActionResult, progress, status]);
 }

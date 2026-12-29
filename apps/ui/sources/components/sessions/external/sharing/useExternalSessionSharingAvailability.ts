@@ -176,6 +176,9 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
             : null
     ), [operationMachine, operationMachineReachable, operationPresence?.reachability, operationOwnerHydration.progress]);
     const operationStopped = sharingPresentation.action === 'resume_awaiting_action_owner' && operationPresentation !== null;
+    const checkImportStatusAgain = operationStopped && operationOwnerHydration.status === 'unavailable'
+        ? operationOwnerHydration.checkAgain
+        : null;
     // The same words the Session's own page uses for this stop; its pushed status until the owner's details are read.
     const stoppedReason = operationStopped
         ? t(operationProgressPresentation?.detailKey ?? operationProgressPresentation?.summaryKey
@@ -238,9 +241,10 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
         sourceMachineUnavailableReason, updateSharedCopySubtitle,
         materializeInFlight: materializeRequestInFlight || sharingPresentation.action === 'materialize_in_flight',
         canStartMaterialization: canStartNewMaterialization && !materializeRequestInFlight,
-        startMaterialization, canResumePartialImport, stoppedReason,
+        startMaterialization, canResumePartialImport, stoppedReason, checkImportStatusAgain,
         resumeTitle: t(continueAction && continueActionKind === 'retry' ? 'common.retry' : 'externalSessions.operationActionResume'),
-        resumeInFlight, resumePartialImport,
+        continueImportInFlight: resumeInFlight || (operationStopped && operationOwnerHydration.checkingAgain),
+        resumePartialImport,
     };
 }
 
