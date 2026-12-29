@@ -4,6 +4,8 @@ import { Server } from 'socket.io';
 import { io as connect, type Socket as ClientSocket } from 'socket.io-client';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -122,7 +124,12 @@ describe('committed delivery access (SQLite)', () => {
                 deliveryAccess: written.deliveryAccess }))));
         await until(() => f.ownerUpdates.length > 0 && f.viewerUpdates.length > 0);
 
-        expect(f.ownerUpdates).toEqual([expect.objectContaining({ body: expect.objectContaining({ t: 'new-message' }) })]);
+        expect(f.ownerUpdates.map(update => UpdateContainerSchema.parse(update).body)).toEqual([
+            expect.objectContaining({ t: 'new-message', delivery: 'full', message: expect.objectContaining({
+                messageActionReference: { v: 1, sessionId: f.session.id, messageId: written.message.id,
+                    observedRevision: `message-updated-at:${written.message.updatedAt.getTime()}` },
+            }) }),
+        ]);
         expect(f.viewerUpdates).toEqual([expect.objectContaining({ body: expect.objectContaining({ t: 'new-message' }) })]);
         // RED (HEAD 3ba6310f489): 3 — fan-out access reads per recipient Account.
         expect(published.sessionReads).toBe(0);

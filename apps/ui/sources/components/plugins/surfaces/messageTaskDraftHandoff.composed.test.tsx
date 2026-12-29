@@ -8,6 +8,7 @@ import { createPluginRegistrationScope } from '@/sync/domains/plugins/registrati
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { derivePluginClientContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { MessageActionAvailableSnapshotV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { resolveMessageActionSnapshotFromCurrentMessageV1 } from '@happier-dev/session-core/messages';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
@@ -47,6 +48,9 @@ describe('Action → Tasks draft through the host shared scope', () => {
         const attachment = scenario === 'Account picture' ? { name: 'Screenshot.png', mimeType: 'image/png' }
             : scenario === 'Account file' || scenario === 'Account captioned file' ? { name: 'Notes. Revised.txt', mimeType: 'text/plain' } : null;
         const caption = scenario === 'Account captioned file' ? 'Investigate the notes' : '';
+        const picture = scenario === 'Account picture';
+        const photoHandle = { v: 1 as const, sessionId: 'session', id: 'picture-storage-handle' };
+        const displayText = picture ? formatInlineReferenceTokenV1({ label: 'Image #1', ref: 'attachment:uploaded-picture' }) : caption;
         const identity = fromReview ? { executionOrigin } : { pluginGenerationId: selection.custodyId };
         const occurrenceId = 'happier.triage:81';
         const actionScope = getPluginUiEphemeralSharedScope({ accountLifetime,
@@ -92,8 +96,9 @@ describe('Action → Tasks draft through the host shared scope', () => {
                 reference: { v: 1, sessionId: source.sessionId, messageId: source.messageId, observedRevision: source.observedRevision },
                 durableResolution: { status: 'available', message: source },
                 currentMessage: { ...source, decryptedContent: { role: 'user', content: { type: 'text', text: 'Agent-facing input' },
-                    meta: { displayText: caption, ...buildAttachmentMessageMeta([buildUploadedAttachment({
+                    meta: { displayText, ...buildAttachmentMessageMeta([buildUploadedAttachment({
                         ...attachment, path: 'uploads/' + attachment.name, sizeBytes: 42,
+                        ...(picture ? { id: 'uploaded-picture', attachmentHandle: photoHandle } : {}),
                     })]) } } },
             });
             if (resolution && resolution.status !== 'available') throw new Error('Message Action refused: ' + resolution.status);

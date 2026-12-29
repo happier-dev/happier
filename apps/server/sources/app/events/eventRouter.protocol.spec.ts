@@ -8,6 +8,7 @@ import {
     buildDeleteSessionUpdate,
     buildNewMachineUpdate,
     buildNewMessageUpdate,
+    buildMessageUpdatedUpdate,
     buildPendingResolvedMessageUpdate,
     buildNewSessionUpdate,
     buildPublicShareCreatedUpdate,
@@ -83,7 +84,7 @@ describe("eventRouter payloads (protocol container)", () => {
         expect(UpdateContainerSchema.parse(payload).body).toMatchObject(projection);
     });
 
-    it("buildNewMessageUpdate emits a full container", () => {
+    it("publishes the current message Action reference on full delivery and revisions", () => {
         const payload = buildNewMessageUpdate(
             {
                 id: "m1",
@@ -104,6 +105,17 @@ describe("eventRouter payloads (protocol container)", () => {
         expect(UpdateContainerSchema.safeParse(payload).success).toBe(true);
         expect((payload.body as any).sid).toBe("s1");
         expect((payload.body as any).id).toBe("s1");
+        expect(UpdateContainerSchema.parse(payload).body).toMatchObject({
+            t: "new-message", delivery: "full",
+            message: { messageActionReference: { v: 1, sessionId: "s1", messageId: "m1", observedRevision: "message-updated-at:1" } },
+        });
+        expect(UpdateContainerSchema.parse(buildMessageUpdatedUpdate({
+            id: "m1", seq: 1, localId: "l1", messageRole: "user", content: { t: "encrypted", c: "updated" },
+            createdAt: new Date(1), updatedAt: new Date(2),
+        }, "s1", 102, "upd-2")).body).toMatchObject({
+            t: "message-updated", delivery: "full",
+            message: { messageActionReference: { v: 1, sessionId: "s1", messageId: "m1", observedRevision: "message-updated-at:2" } },
+        });
         expect((payload.body as any).message.messageRole).toBe("user");
         expect((payload.body as any).message.deliveryResolution).toEqual({ v: 1, kind: "manual_handled" });
         expect(Object.prototype.hasOwnProperty.call((payload.body as any).message ?? {}, "sidechainId")).toBe(false);

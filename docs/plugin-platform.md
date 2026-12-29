@@ -4939,11 +4939,14 @@ They require no Machine transport; Machine-origin Actions retain their Machine
 admission and RPC path. On a shared Machine the Home admits the acting person for
 the exact Session, and the daemon opens the selected Message as the person that
 Session runs for. The Machine's own custodian always reads as their own Account.
-A selected Message never changes the Action's placement. For a user Message
-with an upload and no visible text, the shared resolver uses the first upload's
-display name as the bounded `structuredPresentationSummary`. Triage's Create
-task Action proposes a title from visible text or uses that display name in full
-for an attachment-only Message. Both use the same selected Message as the draft
+A selected Message never changes the Action's placement. Committed socket
+updates and transcript pages issue the same opaque Message reference. When a
+user Message contains uploads and its visible text is blank or consists only
+of inline references to those uploads, the shared resolver uses the first
+referenced upload's name (or the first upload's name for blank text) as the
+bounded `structuredPresentationSummary`. Triage's Create task Action proposes
+a title from visible text or uses that display name in full for an
+attachment-only Message. Both use the same selected Message as the draft
 origin. A supplied title takes precedence, and opening the draft performs no
 task write. Loaded-runtime verification and registry publication remain
 separate from this development-source contract.

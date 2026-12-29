@@ -20,6 +20,7 @@ import { type SessionMessageDeliveryResolutionV1, type SessionMessageNotDelivere
 import { type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { issueSessionMessageActionReference } from "@/app/session/sessionMessageActionLookup";
 import { applySessionTranscriptPublicationCeiling } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { projectSessionInputAdmissionReceipt } from "@/app/session/messages/sessionInputAdmission";
 import { projectSessionFollowWakeBatchDelivery } from "@/app/session/follow/projectSessionFollowWakeBatchDelivery";
@@ -73,7 +74,7 @@ type UpdateMessagePayloadOptions = Readonly<{
 
 type SerializedUpdateMessage = SessionMessageV1 & { localId: string | null; updatedAt: number };
 
-function serializeUpdateMessage(message: UpdateMessagePayloadInput, options?: UpdateMessagePayloadOptions): SerializedUpdateMessage {
+function serializeUpdateMessage(sessionId: string, message: UpdateMessagePayloadInput, options?: UpdateMessagePayloadOptions): SerializedUpdateMessage {
     const serialized: Record<string, unknown> = {
         id: message.id,
         seq: message.seq,
@@ -95,6 +96,10 @@ function serializeUpdateMessage(message: UpdateMessagePayloadInput, options?: Up
     if (options?.attentionImpact) serialized.attentionImpact = options.attentionImpact;
     serialized.createdAt = message.createdAt.getTime();
     serialized.updatedAt = message.updatedAt.getTime();
+    const messageActionReference = issueSessionMessageActionReference({
+        sessionId, messageId: message.id, updatedAt: message.updatedAt,
+    });
+    if (messageActionReference) serialized.messageActionReference = messageActionReference;
     if (message.sourceCreatedAt) serialized.sourceCreatedAt = message.sourceCreatedAt.getTime();
     if (message.sourceUpdatedAt) serialized.sourceUpdatedAt = message.sourceUpdatedAt.getTime();
     if (message.transcriptObservationProvenance) {
@@ -220,7 +225,7 @@ export function buildNewMessageUpdate(
             sid: sessionId,
             // Compatibility: some clients use `id` for sessionId.
             id: sessionId,
-            message: serializeUpdateMessage(message, options),
+            message: serializeUpdateMessage(sessionId, message, options),
         },
         createdAt: Date.now()
     };
@@ -242,7 +247,7 @@ export function buildMessageUpdatedUpdate(
             sid: sessionId,
             // Compatibility: some clients use `id` for sessionId.
             id: sessionId,
-            message: serializeUpdateMessage(message, options),
+            message: serializeUpdateMessage(sessionId, message, options),
             ...(options?.append ? { append: options.append } : {}),
         },
         createdAt: Date.now()
