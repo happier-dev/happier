@@ -6741,7 +6741,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
       expect(teamReads).toEqual(plainAccount ? [] : ['pick Bearer synthetic-person-sign-in']);
       expect(ownerReads).toEqual([]);
-      expect(teamModelMaterial).toMatchObject({ recipientAccountId: 'another-person',
+      expect(teamModelMaterial?.payload).toMatchObject({ recipientAccountId: 'another-person',
         sourceMember: { connectionId: 'team-lender-gateway' }, material: { kind: 'provider_api_key', value: teamKey } });
       expect(Object.values(launched ?? {})).not.toContain(teamKey);
     },
@@ -6768,7 +6768,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
     // Nobody's sign-in asked for the Team's models: not the member's, which isn't here, and not the Machine owner's.
     expect({ teamReads, ownerReads }).toEqual({ teamReads: [], ownerReads: [] });
-    expect(teamModelMaterial?.material).toMatchObject({ kind: 'provider_api_key', value: teamKey });
+    expect(teamModelMaterial?.payload.material).toMatchObject({ kind: 'provider_api_key', value: teamKey });
     expect(Object.values(launched ?? {})).not.toContain(teamKey);
   });
 

@@ -406,8 +406,22 @@ it('reopens a guest Session with the restored broker revision when the runner re
   const agentTargetKey = 'agent:happier.agent.codex/codex';
   let revision = 0;
   let entitled = true;
+  let nextSettingsReadFails = false;
+  let failedSettingsReads = 0;
+  let settingsVersion = 0;
   const openedRevisions: number[] = [];
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
+    freshRequesterCustody: true,
+    machineAccess: { custodianAccountId: 'custodian', role: 'use' },
+    readAdditionalHttpResponse: async url => {
+      if (!url.endsWith('/v2/account/settings')) return undefined;
+      if (nextSettingsReadFails) {
+        nextSettingsReadFails = false;
+        failedSettingsReads++;
+        throw new axios.AxiosError('Requester Home connection interrupted', 'ERR_NETWORK');
+      }
+      return { status: 200, data: { content: { t: 'plain', v: {} }, version: settingsVersion } };
+    },
     openTeamCredentialProviderBinding: async input => {
       expect(input.providerSettingsOperationContext?.credentials.token).toBe(h.requester.bootstrap.credentials.token);
       expect(input.providerSettingsOperationContext?.credentials.token).not.toBe('custodian-token');
@@ -441,7 +455,11 @@ it('reopens a guest Session with the restored broker revision when the runner re
       || !fields.phase.startsWith('team_binding_')) return [];
     return [fields];
   });
-  expect(await open()).toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
+  settingsVersion = 1;
+  nextSettingsReadFails = true;
+  await h.f.channel.hintSettings(settingsVersion);
+  await expect(open()).resolves.toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
+  expect(failedSettingsReads).toBe(1);
   expect(bindingTimings()).toEqual(['requester_custody', 'accepted_selection', 'publish_currentness'].map(phase => ({
     sessionId: h.sessionId, phase: `team_binding_${phase}`, status: 'completed', startedAtMs: expect.any(Number), durationMs: expect.any(Number),
   })));
@@ -567,9 +585,9 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     dataKey: sessionKey, scope: { purpose: 'session', sessionId: h.sessionId }, randomBytes: tweetnacl.randomBytes,
     installation: { homeId: homeServerIdentityId, accountId: 'custodian', machineId: 'machine', installationId, installationXWingPk },
   });
-  const directMaterial = (value: string, resourceId = 'resource') => TeamCredentialDirectMaterialPayloadV1Schema.parse({
+  const directMaterial = (value: string, resourceId = 'resource', resourceRevision = 3) => TeamCredentialDirectMaterialPayloadV1Schema.parse({
     v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId,
-    teamId: 'team', resourceId, resourceRevision: 3, recipientAccountId: attribution.accountId,
+    teamId: 'team', resourceId, resourceRevision, recipientAccountId: attribution.accountId,
     sourceMember: { kind: 'provider_credential_slot', connectionId: 'pc_gateway', credentialSlotId: 'apiKey' },
     sourceVersion: value,
     material: { kind: 'provider_api_key', value, runtimeBinding: {
@@ -582,7 +600,8 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     } },
   });
   const lent = deliveryMode === 'direct' ? directMaterial('previous-fixture-key') : undefined;
-  const rotated = deliveryMode === 'direct' ? directMaterial('rotated-fixture-key') : undefined;
+  // The participant's prepared material predates the accepted Session grant.
+  const rotated = deliveryMode === 'direct' ? directMaterial('rotated-fixture-key', 'resource', 2) : undefined;
   const sealGrant = (payload: ReturnType<typeof directMaterial>) => sealMachineSessionSecretGrantV1({
     sessionCipher: createSessionDataKeyCipher(sessionKey), issuer: { homeId: homeServerIdentityId, accountId: attribution.accountId },
     subject: { v: 1, kind: 'session', sessionId: h.sessionId, machineId: 'machine', installationId,
@@ -612,7 +631,7 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
   if (!restored?.spawnOptions) throw new Error('Missing restored Team runner options');
   const reattached = buildTrackedSessionFromMarker({ marker, startedByFallback: 'reattached', spawnOptions: restored.spawnOptions });
   Object.assign(h.tracked, { requesterWorkAttributionV1: undefined, requesterSessionRuntimeContext: undefined,
-    lentTeamModelMaterial: lent, scopedSessionRequester: reattached.scopedSessionRequester, spawnOptions: reattached.spawnOptions });
+    lentTeamModelMaterial: lent ? { grantRevision: 3, payload: lent } : undefined, scopedSessionRequester: reattached.scopedSessionRequester, spawnOptions: reattached.spawnOptions });
   const signedAs = (headers: unknown) => {
     const sent = AxiosHeaders.from(headers as never);
     return { bearer: sent.get('Authorization'), start: sent.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER), signed: Boolean(sent.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) };

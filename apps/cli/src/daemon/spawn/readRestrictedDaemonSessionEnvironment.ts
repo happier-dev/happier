@@ -42,7 +42,8 @@ export type RestrictedDaemonSessionTeamGrant = Readonly<{
 /** The member's Team model on this Session, as their Home recorded it. A direct one comes with its material, a brokered one is reached with their sign-in. */
 export type RestrictedDaemonSessionTeamModel = Readonly<{
   binding: TeamModelSelection['pick'];
-  material?: TeamGrantContent['payload'];
+  /** The revision of the authenticated Session grant. The prepared material can predate it. */
+  material?: Readonly<{ grantRevision: number; payload: TeamGrantContent['payload'] }>;
 }>;
 
 /** What a Restricted birth's own grants carry: secret values by name, each picked connected account's credential by service, each direct Team pick's material, the Skills chosen for the Session, and the person's Project. */
@@ -169,7 +170,9 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
         ...(project.projectWorkspaceRef ? { projectWorkspaceRef: project.projectWorkspaceRef } : {}) } : {}),
       ...(broughtSignIn?.kind === 'requesterSignIn' ? { signIn: broughtSignIn.credentials } : {}),
       ...(teamModel ? { teamModel: { binding: teamModel.pick,
-        ...(modelMaterial?.kind === 'teamCredential' ? { material: modelMaterial.payload } : {}) } } : {}),
+        ...(teamModel.direct && modelMaterial?.kind === 'teamCredential' ? {
+          material: { grantRevision: teamModel.direct.credential.resourceRevision, payload: modelMaterial.payload },
+        } : {}) } } : {}),
       ...(chosenSkills.length > 0 ? { startSkills: { chosen: chosenSkills,
         contents: new Map(skills?.kind === 'startSkills' ? skills.skills.map(skill => [skill.skillId, skill]) : []) } } : {}) });
   };

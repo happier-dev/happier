@@ -1120,7 +1120,8 @@ describe('commitDaemonLaunchSession', () => {
                 teamModelGrants.push(await sealTeamModel(replacement, 'replacement-fixture-key'));
                 expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({
                   ok: true, session: { sessionId, created: false, restrictedTeamModelMaterial: {
-                    resourceId: replacement.resourceId, material: { value: 'replacement-fixture-key' },
+                    grantRevision: replacement.expectedResourceRevision,
+                    payload: { resourceId: replacement.resourceId, material: { value: 'replacement-fixture-key' } },
                   }, options: { modelSelection: { ref: { resourceId: replacement.resourceId, modelId: 'model-b' } } } },
                 });
 

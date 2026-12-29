@@ -19,6 +19,7 @@ import {
   type ResolveRequesterSessionRuntimeContext,
 } from './requesterSessionCredentials';
 import { isCurrentTrackedSession, type ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { readRequesterHomeWithinActionLifetime } from './requesterCurrentness';
 import { retainRequesterSessionRuntimeContext } from './requesterSessionRuntimeContextLifetime';
 
 type RetainedAttribution = TrackedSession['requesterWorkAttributionV1'];
@@ -41,7 +42,8 @@ export type RequesterSessionAccountContextCustody = Readonly<{
     observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot) => Promise<RequesterSessionRuntimeContext | null>;
   withSessionAccountContext: <T>(sessionId: string | null,
     operation: (context: RequesterSessionRuntimeContext | null) => Promise<T>,
-    retainedAttribution?: RetainedAttribution, signal?: AbortSignal, admittedRead?: SessionReadContext) => Promise<T>;
+    retainedAttribution?: RetainedAttribution, signal?: AbortSignal, admittedRead?: SessionReadContext,
+    options?: Readonly<{ waitForHome?: boolean }>) => Promise<T>;
   /**
    * For work that needs no Account of the Session's person from here: this Machine stops its process, asks its
    * runner or reads what was applied to it, and a binding uses the accounts it was made with. A Session whose
@@ -208,9 +210,10 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
     return null;
   };
   const withSessionAccountContext: RequesterSessionAccountContextCustody['withSessionAccountContext'] = async (
-    sessionId, operation, retainedAttribution, signal, admittedRead,
+    sessionId, operation, retainedAttribution, signal, admittedRead, options,
   ) => {
-    const context = await resolveSessionAccountContext(sessionId, retainedAttribution, signal, admittedRead);
+    const read = () => resolveSessionAccountContext(sessionId, retainedAttribution, signal, admittedRead);
+    const context = options?.waitForHome ? await readRequesterHomeWithinActionLifetime(read, signal) : await read();
     const releaseOperation = context ? retainRequesterSessionRuntimeContext(context) : null;
     try {
       return await operation(context);

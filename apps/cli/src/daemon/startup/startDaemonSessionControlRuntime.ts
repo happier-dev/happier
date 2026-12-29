@@ -16260,7 +16260,7 @@ export async function startDaemonSessionControlRuntime(
                 token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl }, scoped) : null;
               const signedReads = signedStart ? createScopedSessionTeamModelReads({ authority: signedStart.authority,
                 token: params.credentials.token, sessionId }) : undefined;
-              opened = await (signedReads ? withSessionProcessContext : withSessionAccountContext)(sessionId, async requester => {
+              const openBinding = async (requester: RequesterSessionRuntimeContext | null) => {
                 finishRequesterCustody?.('completed');
                 finishRequesterCustody = undefined;
                 const result = await withSessionAccountHome(requester, async () => {
@@ -16317,7 +16317,7 @@ export async function startDaemonSessionControlRuntime(
                       ...(teamBinding.nativeDelivery ? { nativeDelivery: teamBinding.nativeDelivery } : {}) };
                   })();
                   if (!binding) throw new SessionTeamCredentialLaunchUnavailableError();
-                  let lentDirectMaterial: typeof tracked.lentTeamModelMaterial | null;
+                  let lentDirectMaterial: NonNullable<typeof tracked.lentTeamModelMaterial>['payload'] | null | undefined;
                   if (scoped && binding.acceptedDirect) {
                     const accepted = binding.acceptedDirect;
                     const teamSelection = readRestrictedSpawnTeamSelectionV1({
@@ -16333,8 +16333,8 @@ export async function startDaemonSessionControlRuntime(
                     const material = read && 'grants' in read ? read.grants.teamModel?.material : undefined;
                     if (material) tracked.lentTeamModelMaterial = material;
                     const retained = tracked.lentTeamModelMaterial;
-                    lentDirectMaterial = retained?.teamId === accepted.teamId && retained?.resourceId === accepted.resourceId
-                      && retained.resourceRevision === accepted.expectedResourceRevision ? retained : null;
+                    lentDirectMaterial = retained && retained.payload.teamId === accepted.teamId && retained.payload.resourceId === accepted.resourceId
+                      && retained.grantRevision === accepted.expectedResourceRevision ? retained.payload : null;
                   }
                   const acceptedDirectSelection = binding.acceptedDirect?.providerModelSelection;
                   const placedBroker = binding.deliveryMode === 'brokered'
@@ -16412,7 +16412,10 @@ export async function startDaemonSessionControlRuntime(
                   await result.cleanup().catch(() => logger.warn('[DAEMON RUN] Team provider binding cleanup failed'));
                   throw error;
                 }
-              }, undefined, signal);
+              };
+              opened = signedReads
+                ? await withSessionProcessContext(sessionId, openBinding, undefined, signal)
+                : await withSessionAccountContext(sessionId, openBinding, undefined, context.signal, undefined, { waitForHome: true });
             } catch (error) {
               finishRequesterCustody?.('failed');
               if (error instanceof LentConnectedAccountsRefusedError) {

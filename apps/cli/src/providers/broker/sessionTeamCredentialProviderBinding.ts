@@ -638,7 +638,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     });
     return await materializeDirectTeamCredentialBinding({
       ...input, materializationScopeId, resourceId: input.binding.resourceId,
-      resourceRevision: input.lentDirectMaterial.resourceRevision,
+      resourceRevision: input.binding.expectedResourceRevision,
       descriptor, sourceRevision: sourceVersion, sharedEndpoint: match.endpoint, credentialValue: material.value,
       ...(admittedEffort ? { reasoningEffortAtAdmission: admittedEffort.value } : {}),
     });
