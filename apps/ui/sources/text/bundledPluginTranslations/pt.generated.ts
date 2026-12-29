@@ -10210,6 +10210,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.errorsShare": "{share} de erros",
   "plugins.telemetry.widgets.last24h": "últimas 24 h",
   "plugins.telemetry.widgets.last7d": "últimos 7 dias",
+  "plugins.telemetry.widgets.latestMeasuredInterval": "Último intervalo medido",
   "plugins.telemetry.widgets.meanTime": "Tempo médio",
   "plugins.telemetry.widgets.metric": "Métrica do aplicativo",
   "plugins.telemetry.widgets.metric.beforeDeploy": "era {value} antes do último deploy",

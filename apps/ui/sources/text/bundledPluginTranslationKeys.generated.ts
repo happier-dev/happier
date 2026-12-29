@@ -10208,6 +10208,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.widgets.errorsShare'
     | 'plugins.telemetry.widgets.last24h'
     | 'plugins.telemetry.widgets.last7d'
+    | 'plugins.telemetry.widgets.latestMeasuredInterval'
     | 'plugins.telemetry.widgets.meanTime'
     | 'plugins.telemetry.widgets.metric'
     | 'plugins.telemetry.widgets.metric.beforeDeploy'
@@ -22198,6 +22199,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.widgets.errorsShare",
   "plugins.telemetry.widgets.last24h",
   "plugins.telemetry.widgets.last7d",
+  "plugins.telemetry.widgets.latestMeasuredInterval",
   "plugins.telemetry.widgets.meanTime",
   "plugins.telemetry.widgets.metric",
   "plugins.telemetry.widgets.metric.beforeDeploy",
