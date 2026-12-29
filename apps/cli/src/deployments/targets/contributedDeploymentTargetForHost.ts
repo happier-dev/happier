@@ -888,7 +888,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                         if (stopped) {
                             transitionAttempted = true;
                             const settledAtMs = Date.now();
-                            return writeObservation({ ...receipt!, deployment: stopped }, content, {
+                            return writeObservation({ ...receipt!, deployment: {
+                                ...stopped, contentArtifactId: receipt!.deployment.contentArtifactId } }, content, {
                                 ...content.platform.observation, state: 'cancelled', observedAtMs: settledAtMs,
                                 steps: content.steps.map(step => step.state === 'running'
                                     ? { ...step, state: 'cancelled', settledAtMs } : step),
