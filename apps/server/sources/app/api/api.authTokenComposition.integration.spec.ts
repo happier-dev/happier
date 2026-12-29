@@ -1,4 +1,5 @@
 import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
+import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import Fastify from "fastify";
 import { createHash } from "node:crypto";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -73,7 +74,13 @@ function createDirectoryKeyLoginPayload(
     signing: tweetnacl.SignKeyPair,
     challenge: KeyChallengeV2IssueResponse,
 ) {
+    const contentPublicKey = tweetnacl.box.keyPair().publicKey;
     return {
+        contentPublicKey: encodeOwned(contentPublicKey),
+        contentPublicKeySig: encodeOwned(signAccountContentKeyBindingV1({
+            accountSigningSecretKey: signing.secretKey,
+            contentPublicKey,
+        })),
         proofSuite: "ed25519",
         challengeId: challenge.challengeId,
         publicKey: encodeOwned(signing.publicKey),
@@ -417,6 +424,8 @@ describe("API auth-token composition (integration)", () => {
                 headers: { authorization: `Bearer ${token}` },
             });
             expect(directoryResponse.statusCode).toBe(200);
+            // Its key protects the Account, although this Home makes plain Accounts by default.
+            expect(directoryResponse.json()).toMatchObject({ encryptionMode: "e2ee" });
 
             const homeResponse = await app.inject({
                 method: "GET",
