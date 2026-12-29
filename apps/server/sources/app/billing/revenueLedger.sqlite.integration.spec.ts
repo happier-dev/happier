@@ -164,6 +164,35 @@ describe('verified revenue movements on SQLite', () => {
             expect(settled.revenue).toEqual([{ currency: 'usd', grossCents: 150, feeCents: 0, netCents: 150, feeEstimated: true }]);
             expect(settled).not.toHaveProperty('periodStatus');
 
+            const lostAt = '2026-03-30T12:00:00.000Z';
+            const wonAt = '2026-04-02T12:00:00.000Z';
+            const monthlyNet = async () => Promise.all([
+                readOperatorEconomicsOverview('2026-03-01', '2026-04-01'),
+                readOperatorEconomicsOverview('2026-04-01', '2026-04-03'),
+            ]).then(months => months.map(month => month.revenue.find(row => row.currency === 'usd')?.netCents ?? 0));
+            for (const [sequence, net] of [
+                [['won'], [0, 0]],
+                [['lost'], [-300, 0]],
+                [['lost', 'won'], [-300, 300]],
+                [['won', 'lost'], [-300, 300]],
+                [['stale-win', 'lost'], [-300, 0]],
+                [['lost', 'stale-win'], [-300, 0]],
+            ] as const) {
+                const previous = await monthlyNet();
+                const dispute = { id: randomUUID(), order_id: order.id, amount: 300, currency: 'usd' };
+                for (let delivery = 0; delivery < 2; delivery++) {
+                    for (const status of sequence) {
+                        const result = await deliver('dispute.updated', {
+                            ...dispute, status: status === 'stale-win' ? 'won' : status,
+                            modified_at: status === 'stale-win' ? '2026-03-29T12:00:00.000Z' : status === 'lost' ? lostAt : wonAt,
+                        });
+                        expect(result.statusCode, result.body).toBe(200);
+                    }
+                    expect.soft(await monthlyNet(), `${sequence.join(', ')} delivery ${delivery + 1}`)
+                        .toEqual(previous.map((amount, index) => amount + net[index]!));
+                }
+            }
+
             const now = new Date();
             const currentMonth = now.toISOString().slice(0, 7);
             const nextDay = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);

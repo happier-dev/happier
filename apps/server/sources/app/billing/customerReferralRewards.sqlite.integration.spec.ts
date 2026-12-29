@@ -130,6 +130,8 @@ describe('settled customer referral rewards', () => {
     it.each([
         { source: 'app_store', scenario: 'revokes an unused reward on a full refund', dispute: false },
         { source: 'app_store', scenario: 'revokes an unused reward on a lost dispute', dispute: true },
+        { source: 'app_store', scenario: 'keeps an unused reward when a newer win arrives first', dispute: true, correction: 'win-first' },
+        { source: 'app_store', scenario: 'restores an unused reward after a later dispute win', dispute: true, correction: 'loss-first' },
         { source: 'polar', scenario: 'keeps a Polar credit until an invoice is eligible', dispute: false },
         { source: 'polar', scenario: 'removes its unused Polar credit after a lost dispute', dispute: true },
         { source: 'polar', scenario: 'removes its unused Polar credit on refund readback', dispute: false, refundReadback: true },
@@ -141,7 +143,7 @@ describe('settled customer referral rewards', () => {
         { source: null, scenario: 'allows the twelfth reward across calendar years', dispute: false, priorRewards: 11 },
         { source: null, scenario: 'expires the thirteenth reward within the calendar year', dispute: false, priorRewards: 12 },
         { source: null, scenario: 'earns from a reused Polar customer its subscription proves', dispute: false, reusedCustomer: true },
-    ])('$scenario after the second settled month', async ({ source, dispute, refundReadback, priorRewards, reusedCustomer, lossFirst, team }) => {
+    ])('$scenario after the second settled month', async ({ source, dispute, refundReadback, priorRewards, reusedCustomer, lossFirst, team, correction }) => {
         const paidEndsAt = new Date(Date.now() + 10 * dayMs);
         const [referrer, friend, previous] = await Promise.all([
             db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', plan: source ? 'max' : null, planSource: source, planEndsAt: source ? paidEndsAt : null, planRenews: source === 'polar' } }),
@@ -345,6 +347,41 @@ describe('settled customer referral rewards', () => {
                 });
                 expect(notice.statusCode, notice.body).toBe(200);
                 expect(notice.json()).not.toHaveProperty('referralExtension');
+                if (correction) {
+                    const id = randomUUID();
+                    const amount = renewal.net_amount;
+                    const deliver = async (status: 'won' | 'lost') => {
+                        const modified_at = new Date(Date.now() - (status === 'lost' ? dayMs : 0)).toISOString();
+                        const result = await app.inject(signedWebhook('dispute.updated', {
+                            id, order_id: renewal.id, amount, status, currency: 'usd', modified_at,
+                        }));
+                        expect(result.statusCode, result.body).toBe(200);
+                    };
+                    const steps = correction === 'win-first' ? ['won', 'lost'] as const : ['lost', 'won'] as const;
+                    await deliver(steps[0]);
+                    await expect(rewards()).resolves.toEqual([expect.objectContaining({
+                        state: steps[0] === 'lost' ? 'revoked' : 'qualified', deliveredAt: null,
+                    })]);
+                    await deliver(steps[1]);
+                    const qualified = [expect.objectContaining({ state: 'qualified', renewalOrderId: renewal.id, deliveredAt: null })];
+                    await expect(rewards()).resolves.toEqual(qualified);
+                    for (const status of steps) await deliver(status);
+                    await refreshAsFriend();
+                    await expect(rewards()).resolves.toEqual(qualified);
+                    if (correction === 'loss-first') {
+                        const refund = { id: randomUUID(), order_id: renewal.id, amount, currency: 'usd',
+                            created_at: new Date().toISOString() };
+                        const withdrawn = await app.inject(signedWebhook('refund.created', { ...refund, status: 'succeeded' }));
+                        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                        const restored = await app.inject(signedWebhook('refund.updated', {
+                            ...refund, status: 'failed', modified_at: new Date().toISOString(),
+                        }));
+                        expect(restored.statusCode, restored.body).toBe(200);
+                        await refreshAsFriend();
+                        await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'revoked', deliveredAt: null })]);
+                    }
+                    return;
+                }
                 if (dispute) {
                     await loseDispute(renewal);
                 } else {

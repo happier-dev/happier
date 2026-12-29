@@ -14,7 +14,7 @@ import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } f
 import { isPolarSettledOrderStatus, teamCustomerId, type PolarDisputeWebhook, type PolarOrder, type PolarRefund } from './polarClient';
 import { isRevenueCatRefund, type RevenueCatWebhookEvent } from './revenueCatClient';
 import { hasYearlyPlusProductTag, productKind } from './polarProductFacts';
-import { polarDisputeEntryId, polarOrderEntryId, readPolarReferralOrderLossesInTx } from './polarOrderCorrections';
+import { isPolarDisputeWonAfterLoss, polarDisputeEntryId, polarOrderEntryId, readPolarReferralOrderCorrectionsInTx } from './polarOrderCorrections';
 
 const CURRENCY_CODE_RE = /^[a-z]{3}$/i;
 export const SETTLED_POLAR_ORDER = 'order';
@@ -374,11 +374,13 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
                 ...(debit ? reversedRefundAmounts(debit) : { grossCents: 0, netCents: 0 }),
             }, update: {}, select: { id: true } });
             // No refund stands for the lost dispute any more, so the loss itself is the movement, unless it was won back.
-            if (debit?.disputeId && !await hasStandingDisputeRefundInTx(tx, debit.disputeId)
-                && !await tx.billingRevenueEntry.count({ where: { id: polarDisputeEntryId(debit.disputeId, 'won') } })) await tx.billingRevenueEntry.updateMany({
-                where: { id: polarDisputeEntryId(debit.disputeId, 'lost'), grossCents: 0 },
-                data: { grossCents: debit.grossCents, netCents: debit.grossCents },
-            });
+            if (debit?.disputeId && !await hasStandingDisputeRefundInTx(tx, debit.disputeId)) {
+                const { lost, won } = await readPolarDisputeMovementsInTx(tx, debit.disputeId, orderEntryId, currency);
+                if (lost?.grossCents === 0 && !isPolarDisputeWonAfterLoss(lost.occurredAt, won?.occurredAt)) {
+                    await tx.billingRevenueEntry.update({ where: { id: lost.id },
+                        data: { grossCents: debit.grossCents, netCents: debit.grossCents }, select: { id: true } });
+                }
+            }
             return;
         }
         const grossCents = -refund.amount;
@@ -403,7 +405,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
             await tx.billingRevenueEntry.updateMany({ where: { provider: 'polar', disputeId: refund.dispute.id,
                 kind: 'dispute' }, data: { grossCents: 0, netCents: 0 } });
         }
-        if ((await readPolarReferralOrderLossesInTx(tx, [order])).has(order.id)) {
+        if ((await readPolarReferralOrderCorrectionsInTx(tx, [order])).losses.has(order.id)) {
             await revokeUnusedReferralRewardsForOrderInTx(tx, order.id);
             return order.id;
         }
@@ -417,7 +419,17 @@ async function hasStandingDisputeRefundInTx(tx: Tx, disputeId: string): Promise<
     return refunds.length > reversed;
 }
 
-/** Record only financially settled dispute transitions; a loss that a linked refund already debited moves nothing. */
+async function readPolarDisputeMovementsInTx(tx: Tx, disputeId: string, orderEntryId: string, currency: string) {
+    const lostId = polarDisputeEntryId(disputeId, 'lost');
+    const wonId = polarDisputeEntryId(disputeId, 'won');
+    const movements = await tx.billingRevenueEntry.findMany({
+        where: { id: { in: [lostId, wonId] }, relatedEntryId: orderEntryId, currency },
+        select: { id: true, occurredAt: true, grossCents: true },
+    });
+    return { lost: movements.find(({ id }) => id === lostId), won: movements.find(({ id }) => id === wonId) };
+}
+
+/** A signed win carries its date even when the loss arrives later. */
 export async function recordVerifiedPolarDispute(
     order: PolarOrder, dispute: PolarDisputeWebhook, env: NodeJS.ProcessEnv,
 ): Promise<string | undefined> {
@@ -430,22 +442,31 @@ export async function recordVerifiedPolarDispute(
     return inTx(async tx => {
         const orderEntry = await recordVerifiedPolarOrderInTx(tx, order);
         if (!orderEntry) return;
-        const lost = await tx.billingRevenueEntry.findUnique({ where: { id: polarDisputeEntryId(dispute.id, 'lost') }, select: { grossCents: true } });
-        if (outcome === 'won' && !lost) return;
+        const orderEntryId = polarOrderEntryId(order.id);
+        const { lost, won } = await readPolarDisputeMovementsInTx(tx, dispute.id, orderEntryId, currency);
         const id = polarDisputeEntryId(dispute.id, outcome);
-        const grossCents = outcome === 'won' ? 0 - lost!.grossCents
+        const grossCents = outcome === 'won'
+            ? lost && isPolarDisputeWonAfterLoss(lost.occurredAt, occurredAt) ? -lost.grossCents : 0
             : await hasStandingDisputeRefundInTx(tx, dispute.id) ? 0 : -dispute.amount!;
-        await tx.billingRevenueEntry.upsert({ where: { id }, create: {
+        const stored = await tx.billingRevenueEntry.upsert({ where: { id }, create: {
             id, accountId: orderEntry.accountId, provider: 'polar', kind: 'dispute', externalId: dispute.id,
-            relatedEntryId: polarOrderEntryId(order.id), disputeId: dispute.id,
+            relatedEntryId: orderEntryId, disputeId: dispute.id,
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
             currency, featureKey: polarRevenueProductKey(order), occurredAt,
-        }, update: {}, select: { id: true } });
-        if (outcome === 'lost' && (await readPolarReferralOrderLossesInTx(tx, [order])).has(order.id)) {
+        }, update: {}, select: { relatedEntryId: true, currency: true, occurredAt: true, grossCents: true } });
+        if (stored.relatedEntryId !== orderEntryId || stored.currency !== currency) return;
+        const loss = outcome === 'lost' ? stored : lost;
+        const win = outcome === 'won' ? { ...stored, id } : won;
+        if (win) {
+            const returnedCents = loss && isPolarDisputeWonAfterLoss(loss.occurredAt, win.occurredAt) ? -loss.grossCents : 0;
+            if (win.grossCents !== returnedCents) await tx.billingRevenueEntry.update({ where: { id: win.id },
+                data: { grossCents: returnedCents, netCents: returnedCents }, select: { id: true } });
+        }
+        if (outcome === 'lost' && (await readPolarReferralOrderCorrectionsInTx(tx, [order])).losses.has(order.id)) {
             await revokeUnusedReferralRewardsForOrderInTx(tx, order.id);
             return order.id;
         }
-    });
+    }, { isolationLevel: 'Serializable' });
 }
 
 /** Purchase sync obtains exact order IDs from Polar, including separate orders on one subscription. */

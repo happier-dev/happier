@@ -518,6 +518,7 @@ function buildRevenueAccountsCtes(
               AND ${id('occurredAt')} >= ${startVal}
               AND ${id('occurredAt')} < ${endVal}
               AND ${id('kind')} <> ${PENDING_POLAR_REFUND_REVERSAL}
+              AND (${id('kind')} <> 'dispute' OR ${id('grossCents')} <> 0)
               ${accountFilter}
         ),
         revenue_arms AS (
