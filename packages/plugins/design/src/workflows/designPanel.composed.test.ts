@@ -283,6 +283,7 @@ it.each([
     const kept = work(keptText, keptFrame);
     const expectedRequest = {
         brief: 'Create a clearer hero',
+        mode: 'approaches',
         note: 'Calmer',
         references: [{ ...keptFrame, nodeIds: ['card', 'copy'] }],
         partLines: [

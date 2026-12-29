@@ -42,7 +42,12 @@ const panelInputs = z.strictObject({
     judgeEngine: engineSelection.nullish(),
     keep: z.array(DesignPanelKeepSchema).optional(),
 });
+const generationInput = z.strictObject({
+    directions: z.array(z.string()).min(1).optional(),
+    retryContext: z.string().optional(),
+});
 const input = panelInputs.partial().extend({
+    generation: generationInput.optional(),
     runId: z.optional(WorkflowDirectRunAdmissionIdV1Schema),
     sessionId: z.optional(designId),
     improve: DesignPanelImproveInputSchema.optional(),
@@ -89,8 +94,17 @@ export function readDesignPanelAcceptedInput(accepted: unknown) {
         judgeEngine: judgeEngine ?? null, ...(previous === undefined ? {} : { previous }), ...(keep === undefined ? {} : { keep }) };
 }
 
+export function readDesignPanelGeneration(accepted: unknown): z.infer<typeof generationInput> {
+    const request = isRecord(accepted) && isRecord(accepted.request) ? accepted.request : undefined;
+    return generationInput.parse({
+        ...(request?.directions === undefined ? {} : { directions: request.directions }),
+        ...(request?.retryContext === undefined ? {} : { retryContext: request.retryContext }),
+    });
+}
+
 export function designPanelRegenerationInput(accepted: unknown, sessionId: string) {
-    const next = input.parse({ ...readDesignPanelAcceptedInput(accepted), runId: globalThis.crypto.randomUUID(), sessionId });
+    const next = input.parse({ ...readDesignPanelAcceptedInput(accepted), generation: readDesignPanelGeneration(accepted),
+        runId: globalThis.crypto.randomUUID(), sessionId });
     return projectNativeJsonValueForTransport(next);
 }
 
@@ -140,7 +154,8 @@ async function saveNewDesignTarget(context: PluginAccountActionContext, { title,
 
 export const designPanelStartAction = {
     ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelStart, { key: 'plugins.design.actions.panel.start', fallback: 'Start a Design panel' }, input, true,
-        async ({ runId = globalThis.crypto.randomUUID(), sessionId, previous, note, improve, engineLabels, designs, ...explicit }, context) => {
+        async ({ runId = globalThis.crypto.randomUUID(), sessionId, previous, note, improve, engineLabels, designs, generation, ...explicit }, context) => {
+            const recoveryRunId = previous?.recoveryRunId;
             const targets = context.sessionTargetsV1?.targets;
             const session = sessionId && targets?.length === 1 ? targets[0] : undefined;
             if ((sessionId || previous || improve) && !session) {
@@ -189,9 +204,10 @@ export const designPanelStartAction = {
             let previousInputs: Record<string, unknown> | undefined;
             let previousBoardItemId: string | undefined;
             if (previous && session) {
+                const sourceRunId = recoveryRunId ?? previous.runId;
                 const prior = await context.services.actions.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
-                    { runId: previous.runId, includeUsage: false }, { signal: context.signal });
-                const observation = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
+                    { runId: sourceRunId, includeUsage: false }, { signal: context.signal });
+                const observation = readDesignPanelRunResult(prior, sourceRunId, session.sessionId, context.plugin.id);
                 previousInputs = observation.acceptedContext.inputs;
                 const improved = DesignPanelImproveInputSchema.safeParse(previousInputs.improve).data;
                 const { previous: _priorRound, keep: _keptParts, note: _priorNote, ...defaults } = improved
@@ -204,6 +220,8 @@ export const designPanelStartAction = {
                 const publication = observation.acceptedContext.inputs.publication;
                 if (isRecord(publication) && publication.runId === previous.runId) {
                     previousBoardItemId = previous.runId;
+                } else if (recoveryRunId && previousInputs.previousBoardItemId === previous.runId) {
+                    previousBoardItemId = previous.runId;
                 }
             }
             if (session && isRecord(fields) && fields.engines === undefined) {
@@ -213,7 +231,9 @@ export const designPanelStartAction = {
                 if (agentTarget) fields = { ...fields, engines: Array.from({ length: designs ?? 3 }, () => ({ agentTarget, ...(modelSelection ? { modelSelection } : {}) })) };
             }
             const parsed = panelInputs.safeParse(fields);
-            const brief = readDesignPanelSentBrief(parsed.data?.brief ?? '');
+            const editBrief = previous?.editBrief === true;
+            const brief = readDesignPanelSentBrief((editBrief ? explicit.brief ?? note : parsed.data?.brief) ?? '');
+            const roundNote = editBrief ? undefined : note;
             if (!parsed.success || !brief) {
                 throw new PluginError({ code: 'invalid_input', message: 'Choose a Design brief, target and at least one engine.' });
             }
@@ -223,8 +243,9 @@ export const designPanelStartAction = {
                 throw new PluginError({ code: session ? 'session_target_unavailable' : 'design_content_unavailable',
                     message: 'Select Design references on this Home.' });
             }
-            const previousRequest = previousInputs?.request;
-            const usedExploreDirections = previousInputs?.mode === mode && isRecord(previousRequest) && Array.isArray(previousRequest.directions);
+            const priorDirection = previousInputs?.mode === mode ? readDesignPanelGeneration(previousInputs).directions?.[0] : undefined;
+            const roundGeneration = generation ?? (previous && note !== undefined
+                ? { directions: designPanelExploreDirections(mode, priorDirection) } : {});
             const drawing = engines.map(selectEngine);
             const judging = judgeEngine == null ? [] : [selectEngine(judgeEngine)];
             const [openedKeptParts] = openingKeptParts ? await openingKeptParts : [];
@@ -235,11 +256,12 @@ export const designPanelStartAction = {
             return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
                 runId,
                 source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id), pluginVersion: context.plugin.version },
-                inputs: { request: { brief, ...(note?.trim() ? { note } : {}),
-                    ...(previous && note !== undefined && drawing.length > 1 && !usedExploreDirections ? { directions: designPanelExploreDirections(mode) } : {}),
+                inputs: { request: { brief, mode, ...(roundNote?.trim() ? { note: roundNote } : {}),
+                    ...roundGeneration,
                     references: keep, ...kept }, mode, target: drawnOn, system: system ?? null, evidence: evidence ?? [], engines: drawing,
                     judgeSelection: judging,
-                    ...(note === undefined ? {} : { note }), ...(previous ? { previous } : {}), ...(previousBoardItemId ? { previousBoardItemId } : {}),
+                    ...(roundNote === undefined ? {} : { note: roundNote }),
+                    ...(previous ? { previous: { runId: previous.runId, round: previous.round } } : {}), ...(previousBoardItemId ? { previousBoardItemId } : {}),
                     ...(publication ? { publication } : {}) },
                 executionTarget: session ? { kind: 'session' } : { kind: 'detached_run' },
             }, { signal: context.signal, ...(session ? { sessionAddress: session } : {}) });

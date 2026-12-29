@@ -59,8 +59,8 @@ export type DesignPanelVariant = Readonly<{
   selectionPin?: DesignMixPinned;
   /** `queued` hasn't started; `unopenable` was saved, but its exact revision couldn't be read. */
   status: 'queued' | 'building' | 'ready' | 'failed' | 'unopenable' | 'history-unavailable';
-  /** Drawn, and saving it waits for the person's approval. */
-  awaitingApproval?: boolean;
+  /** The step waiting for the person's approval. */
+  awaitingApproval?: 'start' | 'save';
   /** Why a variant failed or couldn't be opened, as its owner said it. */
   error?: string;
   /** A failed improve round that was drawn, but not reviewed. */
@@ -171,8 +171,8 @@ export type DesignPanelCardProps = Readonly<{
   onShowDrawn?: (variantId: string, drawn: boolean) => void;
   /** Refine found a newer revision than the one on screen. */
   stale?: Readonly<{ detail?: string; onRefineLatest: () => void; onCancel: () => void }>;
-  /** Nothing was drawn because the parts don't fit the round's request. */
-  tooLarge?: Readonly<{ onChangeParts: () => void }>;
+  /** The round's request did not fit. */
+  tooLarge?: Readonly<{ editBrief: boolean; onEdit: () => void }>;
   /** What the last press did, once, under the card. */
   notice?: DesignPanelNotice;
   /** The app's appearance: previews open in the matching mode when the work has one. */
@@ -569,7 +569,9 @@ function VariantState({
   keepFrom?: Readonly<{ title: string; onPress: () => void }>;
 }) {
   if (variant.status === 'queued') return <div className="dpc-state"><span>{say('plugins.design.ui.thisDesignIsNext', 'This design is next')}</span></div>;
-  if (variant.status === 'building' && variant.awaitingApproval)
+  if (variant.status === 'building' && variant.awaitingApproval === 'start')
+    return <div className="dpc-state"><span role="status">{say('plugins.design.ui.approveTheNewDesignPanel', 'Approve the new Design panel to start it.')}</span></div>;
+  if (variant.status === 'building' && variant.awaitingApproval === 'save')
     return <div className="dpc-state"><span role="status">{say('plugins.design.ui.thisDesignIsDrawnApprove', 'This design is drawn. Approve saving it to see it here.')}</span></div>;
   if (variant.status === 'building')
     return (
@@ -724,12 +726,16 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     </div>
   ) : null;
   if (props.tooLarge) {
+    const { editBrief, onEdit } = props.tooLarge;
+    const brief = say('plugins.design.text.brief', 'Brief');
     return (
       <DesignPanelCardStatus title={props.title} appearance={props.appearance} tone="failed" notice={notice}
-        heading={say('plugins.design.ui.thesePartsAreTooLarge', 'These parts are too large to explore from')} text={say('plugins.design.ui.nothingWasDrawnUseFewer', 'Nothing was drawn. Use fewer parts, or Mix them exactly in the first card.')}>
-        <button type="button" className="dce-btn secondary" onClick={props.tooLarge.onChangeParts}>
-          <DesignIcon name="parts" />
-          {say('plugins.design.ui.changeParts', 'Change parts')}
+        heading={editBrief ? undefined : say('plugins.design.ui.thesePartsAreTooLarge', 'These parts are too large to explore from')}
+        text={editBrief ? focus?.error ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.')
+          : say('plugins.design.ui.nothingWasDrawnUseFewer', 'Nothing was drawn. Use fewer parts, or Mix them exactly in the first card.')}>
+        <button type="button" className="dce-btn secondary" onClick={onEdit}>
+          <DesignIcon name={editBrief ? 'pen' : 'parts'} />
+          {editBrief ? say('plugins.design.ui.edit', 'Edit {name}', { name: brief }) : say('plugins.design.ui.changeParts', 'Change parts')}
         </button>
       </DesignPanelCardStatus>
     );
@@ -768,7 +774,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     const shape = drawnWork && drawnFrame ? designPreviewViewport(drawnWork, drawnFrame, true) : { width: 1280, height: 720 };
     const { rounds } = props;
     const tabName = (variant: DesignPanelVariant) =>
-      rounds ? variant.title : variant.status === 'queued' ? say('plugins.design.ui.next', 'Next') : variant.status === 'building' ? variant.awaitingApproval ? say('plugins.design.ui.drawn', 'Drawn') : say('plugins.design.ui.drawing', 'Drawing…') : variant.title;
+      rounds ? variant.title : variant.status === 'queued' ? say('plugins.design.ui.next', 'Next') : variant.status === 'building' ? variant.awaitingApproval === 'save' ? say('plugins.design.ui.drawn', 'Drawn') : variant.awaitingApproval === 'start' ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval') : say('plugins.design.ui.drawing', 'Drawing…') : variant.title;
     // "Variant 2" already carries its number; only a hypothesis name gets the `#N` beside it.
     const numbered = (variant: DesignPanelVariant) => !rounds && tabName(variant) !== say('plugins.design.ui.variant', 'Variant {index}', { index: variant.index });
     const pickTab = (variantId: string) => {

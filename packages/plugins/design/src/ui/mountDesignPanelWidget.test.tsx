@@ -10,7 +10,7 @@ import {
 import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema, type SessionInputHandoffResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import { ComposerTransactionV1Schema, type ComposerSnapshotV1, type PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
-import { DesignExploreAttachmentValueSchema } from '../artifacts/designExplore.js';
+import { DesignExploreAttachmentValueSchema, designExploreDispatchContext } from '../artifacts/designExplore.js';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { designActions } from '../actions/designActions.js';
 import { DesignFrameV1Schema, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
@@ -26,6 +26,7 @@ import {
     WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, prepareCanvasDiscussionMutationV1, type PluginAccountActionContext,
 } from '@happier-dev/plugin-sdk/actions';
 import { executeCanvasEditDecisionV1, resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { materializeWorkflowStepInput } from '../../../../../apps/cli/src/daemon/workflows/input.js';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { designPanelRegenerationInput, designPanelStartAction } from '../actions/designPanelActions.js';
@@ -256,7 +257,7 @@ it.each([
         expect(accepted?.request).not.toHaveProperty('note');
         const firstExplore = accepted;
         await start({ previous: { runId: exploreRunId, round: 2 }, note: '', designs: 6 });
-        expect(accepted?.request).not.toHaveProperty('directions');
+        expect(accepted?.request).toHaveProperty('directions', [...directions!.slice(1), directions![0]]);
         expect(directions).not.toEqual(Array.from({ length: 6 }, (_, index) => designPanelDirection('approaches', index)));
         accepted = firstExplore;
     }
@@ -306,21 +307,24 @@ it('drops earlier parts for an empty new round while Try again carries them to o
     let admitted: Record<string, unknown> | undefined;
     const reads: string[] = [];
     let priorReply: Promise<void> | undefined;
+    const runs = new Map<string, Record<string, unknown>>();
     const context = {
         plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
         sessionTargetsV1: { targets: [session] },
         accountScope: { serverId: session.serverId, accountId: 'account-a' },
-        services: { actions: { async execute(id: string, value: { inputs?: Record<string, unknown> }) {
+        services: { actions: { async execute(id: string, value: { runId?: string; inputs?: Record<string, unknown> }) {
             reads.push(id);
             if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
                 await priorReply;
-                return get({ finished: true, inputs: original, output: outcome });
+                const observed = get({ finished: true, inputs: runs.get(value.runId!) ?? original, output: outcome });
+                return { ...observed, run: { ...observed.run, id: value.runId ?? runId } };
             }
             if (id === 'artifact.get') return { artifact: { artifactId: ref.artifactId, revision,
                 header: { kind: seed.kind, title: 'Pinned variant' }, body: JSON.stringify(seed) } };
             if (id === 'session.board.get') return { layout: null };
             expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
             admitted = value.inputs;
+            runs.set(value.runId!, admitted!);
             return { kind: 'started' };
         } } },
     } as unknown as PluginAccountActionContext;
@@ -354,13 +358,63 @@ it('drops earlier parts for an empty new round while Try again carries them to o
     expect(reads).toContain(WORKFLOW_RUN_GET_ACTION_ID_V1);
     expect(reads).toContain(WORKFLOW_RUN_START_ACTION_ID_V1);
     expect(admitted).toMatchObject({ target, evidence, mode: 'styles', judgeSelection: [],
-        request: { brief: expect.stringMatching(/Explain the plans[\s\S]*Try this direction:[\s\S]*Designs already drawn:/), references: keep },
-        engines: [(original!.engines as unknown[])[1]],
+        request: { references: keep }, engines: [(original!.engines as unknown[])[1]],
     });
-    expect(admitted).toMatchObject({ request: { brief: expect.stringContaining(`Designs already drawn: ${hypothesis}, Pricing comparison.`) } });
+    const retryRun = [...runs.keys()].at(-1)!;
+    const variants = DESIGN_PANEL_WORKFLOW.definition.blocks.find(block => block.id === 'variants');
+    const draft = variants?.kind === 'loop' ? variants.body.find(block => block.id === 'draft') : undefined;
+    if (draft?.kind !== 'step') throw new Error('Missing drawing step');
+    const task = async (inputs: unknown) => materializeWorkflowStepInput({
+        document: { text: draft.document.text, references: draft.document.references ?? [], attachments: draft.document.attachments ?? [] },
+        references: draft.input,
+        runtime: {
+            inputs: inputs as Parameters<typeof materializeWorkflowStepInput>[0]['runtime']['inputs'],
+            item: { index: 0, position: 1, count: 1, value: null },
+            resolveResult: async () => ({ work: JSON.parse(JSON.stringify(seed)) }),
+            resolveWorkspace: async () => { throw new Error('Drawing unexpectedly opened a workspace'); },
+        },
+    });
+    const retry = await task(admitted);
+    expect(retry.text).toContain(hypothesis);
+    expect(retry.text).toContain('Pricing comparison');
+    const retryInputs = admitted;
+    await designPanelStartAction.run(designPanelRegenerationInput(retryInputs, session.sessionId), context);
+    expect((await task(admitted)).text).toBe(retry.text);
 
-    await designPanelStartAction.run(designPanelRegenerationInput(admitted, session.sessionId), context);
-    expect(admitted).toMatchObject({ judgeSelection: [], engines: [(original!.engines as unknown[])[1]] });
+    async function explore(before: string, mode: 'styles' | 'approaches', next: string) {
+        const previousInputs = runs.get(before)!;
+        const widget = await fixture(async id => {
+            if (id !== WORKFLOW_RUN_GET_ACTION_ID_V1) throw new Error(id);
+            const observed = get({ finished: true, inputs: previousInputs, output: { variants: [candidate(0, centered)] } });
+            return { ...observed, run: { ...observed.run, id: before } };
+        }, { ...launchInput, panelRunId: before }, undefined, undefined, { explore: {
+            active: async () => false,
+            open: async value => {
+                const badge = designExploreDispatchContext({ ...value, mode });
+                await designPanelStartAction.run({ runId: next, sessionId: session.sessionId,
+                    previous: badge.previous, mode: badge.mode, note: '' }, context);
+                return value;
+            },
+            restore: async () => undefined,
+        } });
+        await act(async () => widget.button('Explore other approaches').click());
+        expect(admitted).toMatchObject({ mode, request: { brief: 'Explain the plans', references: [] },
+            judgeSelection: [], engines: [(original!.engines as unknown[])[1]] });
+        const directions = (admitted!.request as { directions: string[] }).directions;
+        const materialized = await task(admitted);
+        expect(materialized.text).not.toContain(hypothesis);
+        expect(materialized.text).not.toContain('Pricing comparison');
+        expect(materialized.text).toContain(directions[0]);
+        return { direction: directions[0], text: materialized.text };
+    }
+    const followUp = globalThis.crypto.randomUUID();
+    const styles = await explore(retryRun, 'styles', followUp);
+    expect(styles.text).not.toBe(retry.text);
+    const switched = globalThis.crypto.randomUUID();
+    const approaches = await explore(followUp, 'approaches', switched);
+    const next = await explore(switched, 'approaches', globalThis.crypto.randomUUID());
+    expect(approaches.direction).not.toBe(styles.direction);
+    expect(next.direction).not.toBe(approaches.direction);
 });
 
 describe('mounted Design panel result', () => {
@@ -440,8 +494,13 @@ describe('mounted Design panel result', () => {
         const show = (invocationDetails: readonly unknown[]) => act(async () => {
             deliver(WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails }));
         });
-        await show([step('draft', 0, 'completed', 1), step('variant', 0, 'waiting_for_approval', 2), step('draft', 1, 'completed', 3)]);
         const live = () => panel.element.querySelector('.dpc-live')?.textContent;
+        await show([step('draft', 0, 'waiting_for_approval', 1)]);
+        expect(live()).toContain('Approve');
+        expect(live()).not.toContain('This design is drawn');
+        await show([step('draft', 0, 'running', 1)]);
+        expect(live()).toBe('Drawing…');
+        await show([step('draft', 0, 'completed', 1), step('variant', 0, 'waiting_for_approval', 2), step('draft', 1, 'completed', 3)]);
         expect(live()).toMatch(/approve/i);
         await act(async () => panel.tab(2).click());
         expect(live()).toBe('Drawing…');
@@ -536,6 +595,53 @@ describe('mounted Design panel result', () => {
         await act(async () => activate());
         expect(reads).toEqual([centered.artifactId, split.artifactId, centered.artifactId]);
         expect(panel.element.querySelector('[aria-label="Comments"]')?.textContent).toContain('A new comment');
+    });
+
+    it('joins a pending comment read when returning to the same design', async () => {
+        const discussions = publishedDiscussions(session.serverId, 'reviewer');
+        const pending = Promise.withResolvers<ReturnType<typeof discussions.list>>();
+        const reads: string[] = [];
+        const panel = await fixture(async (id, value) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: {
+                variants: [candidate(0, centered), candidate(1, split)],
+            } });
+            expect(id).toBe('discussion.list');
+            const { anchorCanvasArtifactId } = value as { anchorCanvasArtifactId: string };
+            reads.push(anchorCanvasArtifactId);
+            return anchorCanvasArtifactId === centered.artifactId ? pending.promise : discussions.list(anchorCanvasArtifactId);
+        });
+        await act(async () => panel.tab(2).click());
+        await act(async () => panel.tab(1).click());
+        expect(reads).toEqual([centered.artifactId, split.artifactId]);
+        await act(async () => pending.resolve(discussions.list(centered.artifactId)));
+    });
+
+    it('keeps new published feedback when an older passive read finishes after an activity refresh', async () => {
+        const discussions = publishedDiscussions(session.serverId, 'reviewer');
+        const pending = Promise.withResolvers<ReturnType<typeof discussions.list>>();
+        const empty = discussions.list(centered.artifactId);
+        let activate!: () => void;
+        let reads = 0;
+        const panel = await fixture(async (id, value) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants: [candidate(0, centered)] } });
+            expect(id).toBe('discussion.list');
+            const { anchorCanvasArtifactId } = value as { anchorCanvasArtifactId: string };
+            return ++reads === 1 ? pending.promise : discussions.list(anchorCanvasArtifactId);
+        }, launchInput, undefined, undefined, { onActivity(onActive) { activate = onActive; return () => {}; } });
+        const frame = createPricingHeroResult().frames.f1!;
+        const { revision, ...ref } = centered;
+        const written = prepareCanvasDiscussionMutationV1({
+            target: { v: 1, ref, baseRevision: revision, frameId: frame.frameId,
+                frameRevision: frame.frameRevision, nodeId: frame.layerTree.roots[0]! },
+            localId: 'published-after-passive-read', content: { v: 1, parts: [{ t: 'text', text: 'Feedback after refresh' }] },
+        }, session.serverId);
+        discussions.create(DiscussionCreateInputV1Schema.parse(written.input), null);
+        const shown = () => panel.element.querySelector('[aria-label="Comments"]')?.textContent;
+        await act(async () => activate());
+        expect(shown()).toContain('Feedback after refresh');
+        await act(async () => pending.resolve(empty));
+        expect(shown()).toContain('Feedback after refresh');
+        expect(reads).toBe(2);
     });
 
     it('says why the design review did not run, in the host’s words for its typed cause', async () => {
@@ -830,7 +936,7 @@ describe('mounted Design panel result', () => {
         const changeParts = [...refused.element.querySelectorAll('button')].filter(button => button.textContent?.trim() === 'Change parts');
         expect(changeParts).toHaveLength(1);
         await act(async () => changeParts[0]!.click());
-        expect(explore.restore).toHaveBeenCalledExactlyOnceWith({ intent: 'explore', previous, mode: 'styles',
+        expect(explore.restore).toHaveBeenCalledExactlyOnceWith({ intent: 'explore', previous: { ...previous, recoveryRunId: runId }, mode: 'styles',
             parts: [{ ...frame, nodeId: 'headline', ...name }] }, note);
         expect(refused.readCandidate).not.toHaveBeenCalled();
         const partial = await fixture(async () => get({ finished: true, inputs, output: { variants: [candidate(0, centered), failed(1)] } }),
@@ -2809,7 +2915,7 @@ describe('Design Panel journeys from the mounted card', () => {
         const previous = { runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac', round: 1 };
         const address = pinned('destination');
         const { nodeId, name, designName } = { nodeId: 'headline', name: 'Header', designName: 'Earlier design' };
-        const selection = { intent: 'explore', previous, mode: 'styles', parts: [{ ...address, nodeId, name, designName }] };
+        const selection = { intent: 'explore', previous: { ...previous, recoveryRunId: runId }, mode: 'styles', parts: [{ ...address, nodeId, name, designName }] };
         const note = 'Keep the comparison';
         const inputs = { previous, mode: selection.mode, note, engines: [{}],
             request: { brief: 'Explore the header', references: [{ ...address, nodeIds: [nodeId] }],
@@ -2857,6 +2963,114 @@ describe('Design Panel journeys from the mounted card', () => {
         ]);
         expect(alerts().some(text => text?.includes(reason))).toBe(false);
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual([WORKFLOW_RUN_GET_ACTION_ID_V1]);
+    });
+
+    it('resends a Change parts recovery with the failed round’s accepted overrides', async () => {
+        const previous = { runId: globalThis.crypto.randomUUID(), round: 1 };
+        const pinnedPart = pinned('destination');
+        const engine = (name: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${name}`, localId: name } } });
+        const engines = [engine('claude'), engine('claude')];
+        const target = { ref: pinnedPart.ref, revision: pinnedPart.revision,
+            frames: [{ frameId: pinnedPart.frameId, frameRevision: pinnedPart.frameRevision }] };
+        const system = { ref: { serverId: targetSession.serverId, artifactId: 'paper-84' }, revision: pinnedPart.revision };
+        const failed = { previous, previousBoardItemId: previous.runId, target, system, mode: 'styles', note: '', engines, judgeSelection: [],
+            request: { brief: 'Explain the changed prices', references: [{ ...pinnedPart, nodeIds: ['headline'] }],
+                partLines: [{ name: 'Header', designName: 'Earlier design', text: 'Keep Header' }], content: [] } };
+        const original = { target, system: { ...system, ref: { ...system.ref, artifactId: 'paper-42' } }, mode: 'approaches',
+            engines: Array.from({ length: 3 }, () => engine('codex')), judgeSelection: [],
+            request: { brief: 'Explain the plans' }, publication: { runId: previous.runId } };
+        const snapshot: ComposerSnapshotV1 = {
+            revision: 1, text: '', ref: { kind: 'session', sessionId: targetSession.sessionId },
+            references: [], attachments: [], layout: 'wrap',
+            capabilities: { text: true, references: true, attachments: true, submit: true },
+            state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+        };
+        let badge: unknown;
+        const mounted = await mountJourney(runId, {
+            executeAction: async id => {
+                if (id !== WORKFLOW_RUN_GET_ACTION_ID_V1) throw new Error(id);
+                const loaded = get({ finished: true, sessionId: targetSession.sessionId, inputs: failed });
+                return { ...loaded, run: { ...loaded.run, state: 'failed', errorCode: 'workflow_input_too_large' } };
+            },
+            readComposer: async () => ({ status: 'ready', snapshot }),
+            applyComposer: async (_ref, input) => {
+                const add = ComposerTransactionV1Schema.parse(input).operations.find(op => op.kind === 'attachment.add');
+                badge = add?.value.value;
+                return { status: 'applied', revision: 2 };
+            },
+            focusComposer: async () => ({ status: 'focused' }),
+        });
+        await mounted.click('Change parts');
+        const restored = DesignExploreAttachmentValueSchema.parse(badge);
+        expect(restored.parts).toHaveLength(1);
+        const edited = { ...restored, parts: [] };
+        let accepted: unknown;
+        const context = {
+            plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+            sessionTargetsV1: { targets: [targetSession] },
+            services: { actions: { async execute(id: string, value: { runId?: string; inputs?: unknown }) {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                    const loaded = get({ finished: true, sessionId: targetSession.sessionId, inputs: value.runId === runId ? failed : original });
+                    return { ...loaded, run: { ...loaded.run, id: value.runId } };
+                }
+                if (id === 'session.board.get') return { layout: null };
+                expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+                accepted = value.inputs;
+                return { kind: 'started' };
+            } } },
+        } as unknown as PluginAccountActionContext;
+        await designPanelStartAction.run({ sessionId: targetSession.sessionId, previous: edited.previous, mode: edited.mode, note: '' }, context);
+        expect(accepted).toMatchObject({ previous, previousBoardItemId: previous.runId, system, engines,
+            mode: 'styles', request: { brief: 'Explain the changed prices', references: [] } });
+    });
+
+    it('opens the brief in the composer when an oversized draw has no parts to change', async () => {
+        const part = pinned('destination');
+        const target = { ref: part.ref, revision: part.revision,
+            frames: [{ frameId: part.frameId, frameRevision: part.frameRevision }] };
+        const failed = { target, mode: 'styles', judgeSelection: [],
+            engines: ['agent:happier.agent.codex/codex'], request: { brief: '"'.repeat(65_000), references: [], partLines: [] } };
+        const snapshot: ComposerSnapshotV1 = {
+            revision: 1, text: '', ref: { kind: 'session', sessionId: targetSession.sessionId },
+            references: [], attachments: [], layout: 'wrap',
+            capabilities: { text: true, references: true, attachments: true, submit: true },
+            state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+        };
+        let operations: ReturnType<typeof ComposerTransactionV1Schema.parse>['operations'] = [];
+        const loaded = get({ finished: true, inputs: failed });
+        const mounted = await mountJourney(runId, {
+            executeAction: async id => {
+                if (id !== WORKFLOW_RUN_GET_ACTION_ID_V1) throw new Error(id);
+                return { ...loaded, run: { ...loaded.run, state: 'failed', errorCode: 'workflow_input_too_large' } };
+            },
+            readComposer: async () => ({ status: 'ready', snapshot }),
+            applyComposer: async (_ref, transaction) => {
+                operations = ComposerTransactionV1Schema.parse(transaction).operations;
+                return { status: 'applied', revision: 2 };
+            },
+            focusComposer: async () => ({ status: 'focused' }),
+        });
+        expect(mounted.element.textContent).not.toContain('Change parts');
+        await mounted.click('Edit Brief');
+        const add = operations.find(op => op.kind === 'attachment.add');
+        const resolved = DesignExploreAttachmentValueSchema.parse(add?.value.value);
+        expect(operations).toContainEqual({ kind: 'text.set', text: failed.request.brief });
+        let accepted: unknown;
+        const context = {
+            plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+            sessionTargetsV1: { targets: [targetSession] },
+            services: { actions: { async execute(id: string, value: { inputs?: unknown }) {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return loaded;
+                if (id === 'session.board.get') return { layout: null };
+                expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+                accepted = value.inputs;
+                return { kind: 'started' };
+            } } },
+        } as unknown as PluginAccountActionContext;
+        await designPanelStartAction.run({ sessionId: targetSession.sessionId, previous: resolved.previous, mode: resolved.mode,
+            note: 'Explain the plans' }, context);
+        expect(accepted).toMatchObject({ target, mode: 'styles', request: { brief: 'Explain the plans', references: [] } });
+        expect(accepted).not.toHaveProperty('request.note');
     });
 
     it('opens the exact Session when Explore cannot reach its composer and keeps the selected parts', async () => {

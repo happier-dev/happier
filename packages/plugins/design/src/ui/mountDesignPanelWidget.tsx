@@ -15,7 +15,7 @@ import type { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { projectDesignDiscussionMessage, readDesignCanvasDiscussions } from '../actions/designCommentActions.js';
-import { designPanelRegenerationInput, readDesignPanelAcceptedInput, readDesignPanelRunResult } from '../actions/designPanelActions.js';
+import { designPanelRegenerationInput, readDesignPanelAcceptedInput, readDesignPanelGeneration, readDesignPanelRunResult } from '../actions/designPanelActions.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelDirection } from '../workflows/designPanel.js';
 import { DesignExploreAttachmentValueSchema, DesignPinnedFrameSchema, type DesignExploreAttachmentValue } from '../artifacts/designExplore.js';
 import {
@@ -291,13 +291,23 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     const [comments, setComments] = useState<ReadonlyMap<string, DesignPanelVariant['comments']>>(new Map());
     const focusedRef = focusedRow?.selection?.ref;
     // The comments add to the card: when they can't be read, it stays as it is and Details says why.
-    function readComments({ serverId, artifactId }: JudgeThread['canvas']['ref']) {
-        void readCardComments(input.executeAction, { serverId, artifactId }, input.selfAccountId, signal).then(read => {
-            if (!signal.aborted) setComments(known => new Map(known).set(artifactId, read));
-        }, () => undefined);
+    const commentReads = useRef(new Map<string, ReturnType<typeof readCardComments>>());
+    function readComments(ref: JudgeThread['canvas']['ref'], refresh = false) {
+        const { artifactId } = ref;
+        const reads = commentReads.current;
+        if (!refresh && reads.has(artifactId)) return;
+        const reading = readCardComments(input.executeAction, ref, input.selfAccountId, signal);
+        reads.set(artifactId, reading);
+        void reading.then(read => {
+            if (!signal.aborted && reads.get(artifactId) === reading) {
+                setComments(known => new Map(known).set(artifactId, read));
+            }
+        }, () => {
+            if (reads.get(artifactId) === reading) reads.delete(artifactId);
+        });
     }
     const readFocusedComments = useEffectEvent((refresh = false) => {
-        if (focusedRef && (refresh || !comments.has(focusedRef.artifactId))) readComments(focusedRef);
+        if (focusedRef) readComments(focusedRef, refresh);
     });
     useEffect(() => { readFocusedComments(); }, [focusedRef?.artifactId]);
     const [mixOpen, setMixOpen] = useState(Boolean(inDetails));
@@ -667,7 +677,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                     catch { throw new Error(say('plugins.design.ui.thePreviousExplorationCouldNot', 'The previous exploration could not be shown. It may no longer be on this Board.')); }
                 }); } } : {}) }}
             explore={input.explore || input.onOpenSession ? { active: activeExplore, onOpen: () => { void runControl(() => explore([])); } } : undefined}
-            tooLarge={tooLarge && input.explore ? { onChangeParts: () => { void runControl(async () => {
+            tooLarge={tooLarge && input.explore ? { editBrief: tooLarge.value.previous.editBrief === true, onEdit: () => { void runControl(async () => {
                 setNotice(undefined);
                 finishExplore(await input.explore!.restore(tooLarge.value, tooLarge.note));
             }); } } : undefined}
@@ -708,7 +718,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         <DesignImproveSheetHost setup={improving} models={models} onClose={() => setImproving(undefined)} />
         {input.feedbackPresentation && feedbackOn ? <DesignFeedbackSheet presentation={input.feedbackPresentation} sessionId={input.session.sessionId}
             subject={feedbackOn} waitForMarkupApproval={input.waitForMarkupApproval}
-            executeAction={input.executeAction} signal={input.signal} onPosted={() => readComments(feedbackOn.ref)} onClose={() => setFeedbackOn(undefined)}
+            executeAction={input.executeAction} signal={input.signal} onPosted={() => readComments(feedbackOn.ref, true)} onClose={() => setFeedbackOn(undefined)}
             {...(input.presentFailure ? { presentFailure: input.presentFailure } : {})} /> : null}
     </div>;
 }
@@ -848,12 +858,14 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 if (outcome?.status !== 'completed') continue;
                 titles.push(row.selection ? row.variant.title : outcome.results.variant.hypothesis || row.variant.title);
             }
-            const directions = isRecord(accepted.request) ? accepted.request.directions : undefined;
-            const direction = Array.isArray(directions) ? directions[index % directions.length] : undefined;
-            const idea = engines.length > 1 ? (typeof direction === 'string' ? direction : designPanelDirection(mode, index)) : undefined;
-            const brief = [source.brief, ...(idea ? [`Try this direction: ${idea}`] : []),
-                ...(titles.length ? [`Designs already drawn: ${titles.join(', ')}.`] : [])].join('\n\n');
-            await start({ runId: globalThis.crypto.randomUUID(), sessionId: session.sessionId, brief, engines: [engine], previous: current,
+            const { directions, retryContext } = readDesignPanelGeneration(accepted);
+            const idea = directions ? directions[index % directions.length] : engines.length > 1 ? designPanelDirection(mode, index) : undefined;
+            const generation = {
+                ...(idea ? { directions: [idea] } : {}),
+                ...(titles.length ? { retryContext: `Designs already drawn: ${titles.join(', ')}.` }
+                    : retryContext ? { retryContext } : {}),
+            };
+            await start({ runId: globalThis.crypto.randomUUID(), sessionId: session.sessionId, generation, engines: [engine], previous: current,
                 judgeEngine: null, ...(source.note === undefined ? {} : { note: source.note }), ...(Array.isArray(source.keep) ? { keep: source.keep } : {}) });
         }
         async function readPinned(source: NonNullable<DesignMixPart['source']>) {
@@ -1137,7 +1149,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                     if (variant.success) openings.push(observe({ index, status: 'completed', results: { variant: variant.data } }));
                 } else if ((blockId === 'draft' || blockId === 'variant')
                     && ['admitting', 'running', 'waiting_for_approval', 'completed'].includes(record.lifecycle)) {
-                    reached.set(index, { status: 'building', awaitingApproval: record.lifecycle === 'waiting_for_approval' });
+                    reached.set(index, { status: 'building',
+                        awaitingApproval: record.lifecycle === 'waiting_for_approval' ? blockId === 'draft' ? 'start' : 'save' : undefined });
                 } else if ((blockId === 'draft' || blockId === 'variant') && record.lifecycle === 'failed' && !outcomes.has(index)) {
                     openings.push(observe({ index, status: 'failed', reason: progress.reason?.message ?? progress.reason?.code ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.') }));
                 } else if ((blockId === 'draft' || blockId === 'variant') && ['needs_attention', 'outcome_uncertain'].includes(record.lifecycle)) {
@@ -1148,7 +1161,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             for (const [index, { status, awaitingApproval, error }] of reached) {
                 const row = rows.get(index);
                 if (outcomes.has(index) || !row || row.variant.status === status
-                    && Boolean(row.variant.awaitingApproval) === Boolean(awaitingApproval) && row.variant.error === error) continue;
+                    && row.variant.awaitingApproval === awaitingApproval && row.variant.error === error) continue;
                 rows.set(index, { ...row, variant: { ...row.variant, status, awaitingApproval, error } });
                 changed = true;
             }
@@ -1219,8 +1232,14 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                         designName: isRecord(part) ? part.designName : undefined };
                 });
             });
-            const restored = DesignExploreAttachmentValueSchema.safeParse({ intent: 'explore', mode, previous: previous ?? current, parts });
-            if (restored.success) tooLarge = { value: restored.data, note: typeof accepted.note === 'string' ? accepted.note : '' };
+            const editBrief = parts.length === 0;
+            const restored = DesignExploreAttachmentValueSchema.safeParse({
+                intent: 'explore', mode, previous: { ...(previous ?? current), recoveryRunId: runId, ...(editBrief ? { editBrief } : {}) }, parts,
+            });
+            if (restored.success) {
+                const note = typeof accepted.note === 'string' ? accepted.note : '';
+                tooLarge = { value: restored.data, note: editBrief ? [request.brief, note].filter(Boolean).join('\n\n') : note };
+            }
         }
         async function readReview(
             ref: JudgeThread['canvas']['ref'],

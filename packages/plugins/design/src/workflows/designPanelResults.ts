@@ -12,7 +12,12 @@ import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 export const DesignExplorationModeSchema = z.enum(['approaches', 'styles']);
 export type DesignExplorationMode = z.infer<typeof DesignExplorationModeSchema>;
 export const DEFAULT_DESIGN_EXPLORATION_MODE: DesignExplorationMode = 'approaches';
-export const DesignPanelPreviousSchema = z.strictObject({ runId: WorkflowRunIdV1Schema, round: z.number().int().positive() });
+export const DesignPanelPreviousSchema = z.strictObject({
+    runId: WorkflowRunIdV1Schema,
+    round: z.number().int().positive(),
+    recoveryRunId: z.optional(WorkflowRunIdV1Schema),
+    editBrief: z.literal(true).optional(),
+});
 export type DesignPanelPrevious = z.infer<typeof DesignPanelPreviousSchema>;
 
 export const DesignPanelVariantRefSchema = z.strictObject({

@@ -114,8 +114,10 @@ const exploreApproachDirections = [
     'Start with a lightweight draft people can adjust. Test whether editing a working starting point is easier than setting everything up.',
 ];
 
-export function designPanelExploreDirections(mode: DesignExplorationMode) {
-    return mode === 'styles' ? exploreStyleDirections : exploreApproachDirections;
+export function designPanelExploreDirections(mode: DesignExplorationMode, priorDirection?: string) {
+    const directions = mode === 'styles' ? exploreStyleDirections : exploreApproachDirections;
+    const start = priorDirection === undefined ? 0 : (directions.indexOf(priorDirection) + 1) % directions.length;
+    return [...directions.slice(start), ...directions.slice(0, start)];
 }
 
 export function designPanelDirection(mode: DesignExplorationMode, index: number) {
@@ -157,13 +159,13 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                         kind: 'step', id: 'draft', name: 'Design an independent variant',
                         document: document([
                             'Draft one independent Design Work variant using the brief, the supplied pinned Work and target frames, design system and evidence.',
-                            'The mode follows the brief. The last two values are your zero-based candidate index and the candidate count.',
+                            'Use request.mode when present, otherwise use the mode following the request. The last two values are your zero-based candidate index and the candidate count.',
                             'Approaches changes how the design solves the problem. Use the indexed structural direction as a hypothesis and adapt it to the brief. Change composition, information order or interaction, beyond styling.',
                             ...approachDirections.map((direction, index) => `Approaches ${index}. ${direction}`),
                             'Styles keeps the brief’s structure and varies typography, color, visual weight and atmosphere.',
                             ...styleDirections.map((direction, index) => `Styles ${index}. ${direction}`),
-                            'For several candidates, use request.directions in place of the defaults when supplied. Select the direction at index modulo the length of that list. With one candidate, follow the brief directly. Preserve brand constraints.',
-                            'Use request.brief for the goal. A request.note is what the person wants different in this round: follow it, also where it departs from the brief. The request keeps each selected part’s label and layer tree in matching order. Treat these parts as inspiration.',
+                            'Use request.directions when supplied, also for one candidate. Select the direction at index modulo the length of that list. Without this list, use the defaults for several candidates and follow the brief directly for one. Preserve brand constraints.',
+                            'Use request.brief for the goal. A request.note is what the person wants different in this round: follow it, also where it departs from the brief. The request keeps each selected part’s label and layer tree in matching order. Treat these parts as inspiration. Follow request.retryContext when present.',
                             `The supplied Work's assets array lists existing asset ids. Reuse an image from its layers with <img ${designRepoMarkup.assetBindingAttribute}="EXISTING_ASSET_ID">, using its exact asset id. Do not invent ids or image URLs.`,
                             'Preserve the supplied font-family references and font tokens when reusing the seed typography; the saved Work carries the referenced packaged fonts.',
                             'Return only a JSON object with title, hypothesis and html. The hypothesis is one sentence explaining what your design tests. Give it a short title drawn from that hypothesis. HTML is a self-contained fragment with inline styles for one editable frame.',
