@@ -622,9 +622,10 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               runId: transition.run.id, code: 'pull_request_publication_unavailable',
             });
           });
-          if (!publication && !transition.locatorRepair) return;
-          const repair = startLocatorRepair(transition);
-          return { followUps: Promise.all([publication, repair]).then(() => {}) };
+          if (!transition.locatorRepair) return publication ? { followUps: publication } : undefined;
+          return {
+            followUps: publication ? publication.then(() => startLocatorRepair(transition)) : startLocatorRepair(transition),
+          };
         },
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler(notices),
         resolveAccountEncryption: resolveRunEncryption,

@@ -47,8 +47,6 @@ import {
   AutomationRunCauseSchema,
   WorkflowDefinitionV1Schema,
   AutomationTriggerIdSchema,
-  AutomationSourceSelectorIdV1Schema,
-  PluginJsonValueV2Schema,
   AutomationStoredWorkflowDefinitionV2Schema,
   AutomationDefinitionDetailSchema,
   AutomationV3WorkerClaimResponseSchema,
@@ -100,12 +98,9 @@ import {
   WorkflowRunStartRequestV1Schema, WorkflowRunSummariesRequestV1Schema,
 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createWorkflowPullRequestPublisher, workflowRunFollowUpActionExecution } from './workflowPullRequestPublisher';
-import { createWorkflowPullRequestPublicationTestkit } from './workflowPullRequestPublication.testkit';
-import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
-import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
-import { GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { buildWorkflowPullRequestAutomationFixture, createWorkflowPullRequestPublicationTestkit } from './workflowPullRequestPublication.testkit';
 import { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
-import { CONFIGURED_ACCOUNT, pullRequestBody } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
+import { CONFIGURED_ACCOUNT } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -8615,24 +8610,10 @@ async function pullRequestPublicationFixture() {
       savedBy: { kind: 'person', accountId: author }, body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) });
     }
     const runId = randomUUID();
-    const automationId = 'qa-suite';
-    const triggerId = AutomationTriggerIdSchema.parse('github-pr-trigger');
-    const raw = pullRequestBody({ headSha });
-    const repository = GITHUB_REPOSITORY_RESPONSE;
-    const event = normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: runId, receivedAtMs: 1,
-      rawBody: new TextEncoder().encode(JSON.stringify({ repository, number: GITHUB_PULL_REQUEST_RESPONSE.number,
-        action: 'opened', pull_request: { ...raw,
-          base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, repo: repository }, head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: headSha, repo: fork ? { ...repository, id: repository.id + 1,
-            name: 'suite-fork', full_name: 'contributor/suite-fork', owner: { ...repository.owner, login: 'contributor' } } : repository },
-        } })),
-    }).automationEvents.find(observation => observation.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
-    if (!event) throw new Error('Expected the normalized pull request event');
-    const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
-      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
-      occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
-    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
-      occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
-      evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+    const { cause, triggerId: _triggerId, ...claimInputs } = buildWorkflowPullRequestAutomationFixture({
+      runId, headSha, definitionId, accountId: owner, directory, scopeSessionId: sessionId, triggerAsks, fork,
+    });
+    const { automationId } = claimInputs;
     const storageFixture = createWorkflowRunStorageTestkit({ runId, machineId, accountId: owner, state: 'claimed',
       origin: { kind: 'automation', automationId, cause } });
     runStores.set(runId, storageFixture);
@@ -8706,23 +8687,8 @@ async function pullRequestPublicationFixture() {
         return { followUps: published };
       },
     });
-    const claim = { runId, attempt: 0, expectedRevision: storage.run().revision, automationId, workflowDefinitionId: definitionId,
-      scopeSessionId: sessionId,
-      causeWorkDepth: 0, accountCurrentness: currentness, automationCause: cause,
-      definitionEnvelope: JSON.stringify({ t: 'plain', v: { workspace: { directory }, executionTarget: { kind: 'session' },
-        workflowTarget: { workflowDefinitionId: definitionId, owner: { kind: 'account', accountId: owner } },
-        ...(triggerAsks ? { actionAsks: [triggerId] } : {}),
-      } }),
-      automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
-      triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
-          eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId },
-        definition: { v: 1, sourceInstanceId: `github:repository:${repository.id}`,
-          defaultApprovalProfileId: triggerAsks ? 'builtin:external_restricted' : null,
-          sourceConfig: { v: 1, credentialRef: CONFIGURED_ACCOUNT, repository: { v: 1, repositoryId: String(repository.id),
-            owner: repository.owner.login, name: repository.name, nameWithOwner: repository.full_name } },
-          displayLabel: repository.full_name, filter: null, maximumObservationAgeMs: null },
-      })),
+    const claim = { runId, attempt: 0, expectedRevision: storage.run().revision, workflowDefinitionId: definitionId,
+      ...claimInputs, accountCurrentness: currentness, automationCause: cause,
     };
     const readAccepted = async () => {
       const loaded = await storage.execute({ operation: 'get', runId });

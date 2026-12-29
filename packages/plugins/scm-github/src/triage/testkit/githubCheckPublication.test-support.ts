@@ -16,6 +16,9 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
   let lostResponse = false;
   let onPending: (() => void) | undefined;
   let holdPendingResponse: Promise<void> | undefined;
+  let onTerminal: (() => void) | undefined;
+  let holdTerminalResponse: Promise<void> | undefined;
+  let terminalRefused = false;
   let nextId = 1;
   let nextStatusId = 91;
   const comments = new Map<string, string>();
@@ -42,10 +45,16 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
         expect(request.method).toBe('POST');
         const body = readRecordedJsonBody(request);
         if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new TypeError('Expected a GitHub status object');
+        const pending = 'state' in body && body.state === 'pending';
+        if (!pending) {
+          onTerminal?.();
+          await holdTerminalResponse;
+          if (terminalRefused) return json({ message: 'Status publication forbidden' }, 403);
+        }
         const latestStatus = { ...body, id: nextStatusId++ };
         statuses.set(pathname.split('/').at(-1)!, latestStatus);
         writes.push({ operation: 'status', id: String(latestStatus.id) });
-        if ('state' in body && body.state === 'pending') {
+        if (pending) {
           onPending?.();
           await holdPendingResponse;
         }
@@ -87,5 +96,10 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
   });
   return { stub, writes, comments, statuses, setHead: (sha: string) => { headSha = sha; },
     observePending: (onWrite: (() => void) | undefined) => { onPending = onWrite; },
-    holdPending: (gate: Promise<void>) => { holdPendingResponse = gate; }, loseResponse: () => { lostResponse = true; } };
+    holdPending: (gate: Promise<void>) => { holdPendingResponse = gate; },
+    observeTerminal: (onRequest: (() => void) | undefined) => { onTerminal = onRequest; },
+    holdTerminal: (gate: Promise<void>) => { holdTerminalResponse = gate; },
+    refuseTerminal: () => { terminalRefused = true; },
+    loseResponse: () => { lostResponse = true; },
+  };
 }

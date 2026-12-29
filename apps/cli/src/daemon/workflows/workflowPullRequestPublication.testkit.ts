@@ -3,7 +3,16 @@ import { TriageConfiguredSourceInstanceV1Schema, TriageSourceDescriptorV1Schema 
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginInvocationContext, PluginServices } from '@happier-dev/plugin-sdk';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import {
+  AutomationRunCauseSchema,
+  AutomationSourceSelectorIdV1Schema,
+  AutomationTriggerIdSchema,
+  deriveAutomationOccurrenceKeyV1,
+  PluginJsonValueV2Schema,
+  TargetActionApprovalRequestV1Schema,
+  type TargetActionApprovalRequestV1,
+} from '@happier-dev/protocol';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 import { createDaemonExternalActionContributedInvoker, createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -19,15 +28,82 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createUnavailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
+import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
+import { GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 import { activate, activateAccount } from '../../../../../packages/plugins/scm-github/src/activate';
 import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '../../../../../packages/plugins/scm-github/src/manifest';
 import { GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
 import { createGithubCheckPublicationFixture } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubCheckPublication.test-support';
-import { CONFIGURED_ACCOUNT, configuredInstance } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
+import { CONFIGURED_ACCOUNT, configuredInstance, pullRequestBody } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../../../../../packages/plugins/triage/src/manifest';
 import { createTestkitCorpusCollections } from '../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support';
 import { toCorpusStoredValue } from '../../../../../packages/plugins/triage/src/corpus/collections/rowCodec';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../../packages/plugins/triage/src/corpus/collections/ids';
+
+export function buildWorkflowPullRequestAutomationFixture(input: Readonly<{
+  runId: string;
+  headSha: string;
+  definitionId: string;
+  accountId: string;
+  directory: string;
+  scopeSessionId?: string;
+  fork?: boolean;
+  triggerAsks?: boolean;
+}>) {
+  const { runId, headSha, definitionId, accountId, directory, scopeSessionId, fork, triggerAsks } = input;
+  const automationId = 'qa-suite';
+  const triggerId = AutomationTriggerIdSchema.parse('github-pr-trigger');
+  const repository = GITHUB_REPOSITORY_RESPONSE;
+  const headRepository = fork ? {
+    ...repository,
+    id: repository.id + 1,
+    name: 'suite-fork',
+    full_name: 'contributor/suite-fork',
+    owner: { ...repository.owner, login: 'contributor' },
+  } : repository;
+  const event = normalizeGithubWebhookDelivery({
+    eventType: 'pull_request', providerDeliveryId: runId, receivedAtMs: 1,
+    rawBody: new TextEncoder().encode(JSON.stringify({
+      repository,
+      number: GITHUB_PULL_REQUEST_RESPONSE.number,
+      action: 'opened',
+      pull_request: {
+        ...pullRequestBody({ headSha }),
+        base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, repo: repository },
+        head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: headSha, repo: headRepository },
+      },
+    })),
+  }).automationEvents.find(observation => observation.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
+  if (!event) throw new Error('Expected the normalized pull request event');
+  const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
+    sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+    occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
+  const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+    occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+    evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+  return {
+    automationId,
+    triggerId,
+    cause,
+    ...(scopeSessionId === undefined ? {} : { scopeSessionId }),
+    causeWorkDepth: 0 as const,
+    definitionEnvelope: JSON.stringify({ t: 'plain', v: { workspace: { directory }, executionTarget: { kind: 'session' },
+      workflowTarget: { workflowDefinitionId: definitionId, owner: { kind: 'account', accountId } },
+      ...(triggerAsks ? { actionAsks: [triggerId] } : {}),
+    } }),
+    automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+    triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+        eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId },
+      definition: { v: 1, sourceInstanceId: `github:repository:${repository.id}`,
+        defaultApprovalProfileId: triggerAsks ? 'builtin:external_restricted' : null,
+        sourceConfig: { v: 1, credentialRef: CONFIGURED_ACCOUNT, repository: { v: 1, repositoryId: String(repository.id),
+          owner: repository.owner.login, name: repository.name, nameWithOwner: repository.full_name } },
+        displayLabel: repository.full_name, filter: null, maximumObservationAgeMs: null },
+    })),
+  };
+}
 
 export async function createWorkflowPullRequestPublicationTestkit(requester: string, machineId: string) {
   const provider = createGithubCheckPublicationFixture();
@@ -174,7 +250,7 @@ export async function createWorkflowPullRequestPublicationTestkit(requester: str
       },
     }),
   });
-  return { provider, prepare: executor.prepare, asks, invocations,
+  return { provider, prepare: executor.prepare, asks, invocations, accountRegistry: registry,
     approve: (index: number) => executor.execute('approval.request.decide',
       { artifactId: artifactIdAt(index), decision: 'approve' },
       { surface: 'ui', authority: 'present_user', runtimeAccountId: requester, serverIdentityId: 'srv_qa-home', serverId: 'server-1' }),

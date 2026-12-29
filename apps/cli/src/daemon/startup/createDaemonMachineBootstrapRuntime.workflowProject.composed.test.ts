@@ -33,6 +33,12 @@ import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol
 import { writeDaemonState, writeStoredCredentialsForServerId } from '@/persistence';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
+import { buildWorkflowPullRequestAutomationFixture, createWorkflowPullRequestPublicationTestkit } from '@/daemon/workflows/workflowPullRequestPublication.testkit';
+import { createGitWorkflowWorkspaceTestDependencies } from '@/daemon/workflows/workflowWorkspace.testkit';
+import * as pluginRuntime from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import * as workspaceCheckout from '@/scm/workspace/workspaceCheckoutOperations';
+import * as workspaceLocation from '@/scm/workspace/workspaceLocationInspection';
 
 // Before a detached start, the Home relays the Agent check to this computer.
 // The Home socket is the boundary; the computer's own registered handler answers.
@@ -497,7 +503,7 @@ it.each(['follow-up', 'renewal', 'kilo', 'acp', 'acp-failure', 'external', 'fore
   await coordinating?.catch(() => undefined);
 }, 120_000);
 
-it('hands a settled red suite to the real repair start before disposing the claimed requester', async () => {
+it.each(['direct', 'held', 'refused'] as const)('hands a settled red suite to the real repair start before disposing the claimed requester (%s)', async scenario => {
   const { randomUUID } = await import('node:crypto');
   const { deriveServerIdFromUrl } = await import('@/server/serverId');
   const { logger } = await import('@/ui/logger');
@@ -513,7 +519,8 @@ it('hands a settled red suite to the real repair start before disposing the clai
   const { setActionApprovalOverride, normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
   const { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
   const accountId = 'repair-requester';
-  const custodianAccountId = 'repair-custodian';
+  const fromPullRequest = scenario !== 'direct';
+  const custodianAccountId = fromPullRequest ? accountId : 'repair-custodian';
   const signIn = (id: string) => ({
     token: `e30.${Buffer.from(JSON.stringify({ sub: id,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
@@ -521,7 +528,7 @@ it('hands a settled red suite to the real repair start before disposing the clai
   });
   const credentials = signIn(accountId);
   const installed = signIn(custodianAccountId);
-  const homeServerIdentityId = 'srv_workflow-repair-home';
+  const homeServerIdentityId = 'srv_qa-home';
   const serverUrl = 'https://session-home.test';
   const serverId = deriveServerIdFromUrl(serverUrl);
   vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', serverUrl);
@@ -555,6 +562,38 @@ it('hands a settled red suite to the real repair start before disposing the clai
   const runId = randomUUID();
   const definitionId = randomUUID();
   const searchRunId = workflowLocatorRepairSearchRunIdV1(runId);
+  const github = fromPullRequest ? await createWorkflowPullRequestPublicationTestkit(accountId, machineId) : undefined;
+  const terminalResponse = Promise.withResolvers<void>();
+  let terminalAttempts = 0;
+  let pullRequest: ReturnType<typeof buildWorkflowPullRequestAutomationFixture> | undefined;
+  if (github) {
+    onTestFinished(github.dispose);
+    onTestFinished(() => terminalResponse.resolve());
+    // Use real Git at the SCM plugin boundary. The daemon still chooses, pins, and verifies the checkout.
+    const git = createGitWorkflowWorkspaceTestDependencies();
+    const realizeCheckout = workspaceCheckout.realizeWorkspaceCheckoutWithScmWorkspaceSource;
+    vi.spyOn(workspaceCheckout, 'realizeWorkspaceCheckoutWithScmWorkspaceSource').mockImplementation(input =>
+      git.runWithRuntime(() => realizeCheckout({ ...input, registry: git.registry })));
+    const inspectLocation = workspaceLocation.inspectWorkspaceLocationWithScmWorkspace;
+    vi.spyOn(workspaceLocation, 'inspectWorkspaceLocationWithScmWorkspace').mockImplementation(input =>
+      git.runWithRuntime(() => inspectLocation({ ...input, registry: git.registry })));
+    runGit(h.cwd, ['init']);
+    runGit(h.cwd, ['-c', 'user.name=Workflow Test', '-c', 'user.email=workflow@example.test', 'commit', '--allow-empty', '-m', 'Suite head']);
+    const headSha = runGit(h.cwd, ['rev-parse', 'HEAD']);
+    github.provider.setHead(headSha);
+    github.provider.observeTerminal(() => {
+      terminalAttempts++;
+    });
+    if (scenario === 'held') github.provider.holdTerminal(terminalResponse.promise);
+    if (scenario === 'refused') github.provider.refuseTerminal();
+    pullRequest = buildWorkflowPullRequestAutomationFixture({ runId, headSha, definitionId, accountId, directory: h.cwd });
+    // Supply the plugin execution boundary after the real Account placement owner has selected it.
+    const resolveRegistry = pluginRuntime.resolveExecutablePluginRuntimeRegistry;
+    vi.spyOn(pluginRuntime, 'resolveExecutablePluginRuntimeRegistry').mockImplementation(input =>
+      input?.accountExecution?.credentials.token === credentials.token
+        ? Promise.resolve({ ...github.accountRegistry, dispose: async () => {} })
+        : resolveRegistry(input));
+  }
   const currentness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
   const revision = { headerVersion: 1, bodyVersion: 1 };
   const savedBy = { kind: 'person' as const, accountId };
@@ -575,12 +614,13 @@ it('hands a settled red suite to the real repair start before disposing the clai
     WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'test', defaults: { permissionMode: 'yolo' }, blocks })] as const));
   const definition = WorkflowDefinitionV1Schema.parse({
     version: 1, purpose: 'suite',
+    ...(pullRequest ? { pullRequests: { status: true, comment: 'off' } } : {}),
     defaults: { permissionMode: 'yolo', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.kilo', localId: 'kilo' } } },
     blocks: [...children.keys()].map((workflowRef, i) => ({
       kind: 'workflow', id: `test-${i}`, workflowRef, input: {}, onFailure: { then: 'continue' },
     })),
   });
-  const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
+  const accepted = pullRequest ? undefined : await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
     source: { kind: 'saved', definitionId, revision, savedBy }, inputs: {}, machineId,
     executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId, directory: h.cwd, checkoutRootPath: h.cwd } },
     authorization: { principal: { kind: 'host' } },
@@ -593,20 +633,26 @@ it('hands a settled red suite to the real repair start before disposing the clai
       return child && ref.kind === 'artifact' ? { sourceKey: ref.artifactId, definition: child } : null;
     },
   } });
-  if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
-  const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-    binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot }));
-  const red = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, state: 'claimed',
-    acceptedEnvelope: envelope, keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId, accountId }) });
+  if (accepted && !accepted.ok) throw new Error(JSON.stringify(accepted.error));
+  const envelope = accepted ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot })) : undefined;
+  const red = createWorkflowRunStorageTestkit({ runId, machineId,
+    origin: pullRequest ? { kind: 'automation', automationId: pullRequest.automationId, cause: pullRequest.cause } : { kind: 'direct' },
+    state: 'claimed', acceptedEnvelope: envelope, keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId, accountId }) });
   const search = createWorkflowRunStorageTestkit({ runId: searchRunId, machineId, origin: { kind: 'direct' },
     keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId: searchRunId, accountId }) });
   let searchAdmission: string | undefined;
+  const readingRepairOccurrences = Promise.withResolvers<void>();
+  const enteringSearch = Promise.withResolvers<void>();
   const finishAdmission = Promise.withResolvers<void>();
   onTestFinished(() => finishAdmission.resolve());
   const storedArtifacts = new Map<string, { id: string } & Record<string, unknown>>();
   const reads: string[] = [];
   const writes: string[] = [];
   const storageOperations: string[] = [];
+  type CoordinationResult = Awaited<ReturnType<ReturnType<
+    ReturnType<typeof createProductionDaemonWorkflowRuntime>['createCoordinatorForMachine']
+  >>>;
   const coordination = Promise.withResolvers<unknown>();
   let repairFailure: unknown;
   const warnings = vi.spyOn(logger, 'warnLocalFile');
@@ -620,7 +666,7 @@ it('hands a settled red suite to the real repair start before disposing the clai
     reads.push('fetch ' + new URL(String(url)).pathname);
     return fetchHome(url, options);
   });
-  onTestFailed(() => console.error({ reads, writes, storageOperations, requesterRetained: Boolean(readRequester?.()), red: red.operations(), search: search.operations(),
+  onTestFailed(() => console.error({ publication: github?.invocations, terminalAttempts, reads, writes, storageOperations, requesterRetained: Boolean(readRequester?.()), red: red.operations(), search: search.operations(),
     diagnostics: workflowDiagnostics.mock.calls.flatMap(([value]) => {
       try {
         const { operation, errorCode, errorClass } = JSON.parse(value);
@@ -642,7 +688,7 @@ it('hands a settled red suite to the real repair start before disposing the clai
       return { status: 200, data: { ok: true } };
     }
     if (path === '/v1/artifacts') {
-      const artifact = { ...body, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+      const artifact = { ...body, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId };
       storedArtifacts.set(artifact.id, artifact);
       return { status: 200, data: artifact };
@@ -653,8 +699,13 @@ it('hands a settled red suite to the real repair start before disposing the clai
       const id = operation.operation === 'list' ? operation.request.runId : 'runId' in operation ? operation.runId : undefined;
       storageOperations.push(`${operation.operation} (${id === searchRunId ? 'search' : id === runId ? 'red' : 'unspecified'})`);
       const store = id === searchRunId ? search : red;
+      if (scenario === 'held' && id === runId && red.run().state === 'failed' && operation.operation === 'invocations.list'
+        && Array.isArray(operation.lifecycles) && operation.lifecycles.length === 1 && operation.lifecycles[0] === 'failed') {
+        readingRepairOccurrences.resolve();
+      }
       if (store === search && operation.operation === 'admit') {
         searchAdmission = authorization;
+        enteringSearch.resolve();
         await finishAdmission.promise;
       }
       return { status: 200, data: await store.execute(operation) };
@@ -663,11 +714,17 @@ it('hands a settled red suite to the real repair start before disposing the clai
       expect(AutomationV3WorkerClaimRequestSchema.parse(body).machineId).toBe(machineId);
       const requested = authorization === `Bearer ${credentials.token}` && !claimed;
       if (requested) claimed = true;
+      const common = { id: runId, attempt: 1, leaseExpiresAt: Date.now() + 120_000, revision: 0,
+        recipeKind: 'workflow-v2', triggerRetired: false, machineAdmission };
       return { data: AutomationV3WorkerClaimResponseSchema.parse(requested ? {
-        run: { id: runId, automationId: null, attempt: 1, leaseExpiresAt: Date.now() + 120_000, revision: 0,
-          recipeKind: 'workflow-v2', triggerId: null, triggerRetired: false, origin: { kind: 'direct' },
-          workflowAcceptedSnapshotEnvelope: envelope, machineAdmission },
-        automation: null, accountCurrentness: currentness,
+        run: pullRequest ? { ...common, automationId: pullRequest.automationId, triggerId: pullRequest.triggerId,
+          cause: pullRequest.cause, causeWorkDepth: pullRequest.causeWorkDepth,
+          executionInputEnvelope: pullRequest.definitionEnvelope, automationEvidenceEnvelope: pullRequest.automationEvidenceEnvelope,
+          triggerDefinitionEnvelope: pullRequest.triggerDefinitionEnvelope,
+        } : { ...common, automationId: null, triggerId: null, origin: { kind: 'direct' }, workflowAcceptedSnapshotEnvelope: envelope },
+        automation: pullRequest ? { id: pullRequest.automationId, name: 'Pull request suite', enabled: true,
+          workflowDefinitionId: definitionId, scopeSessionId: pullRequest.scopeSessionId } : null,
+        accountCurrentness: currentness,
       } : { run: null, automation: null, accountCurrentness: null }) };
     }
     if (path.endsWith('/heartbeat')) return { data: AutomationV3WorkerHeartbeatResponseSchema.parse({ ok: true, leaseExpiresAt: Date.now() + 120_000 }) };
@@ -710,7 +767,7 @@ it('hands a settled red suite to the real repair start before disposing the clai
   vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
   vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
   let readRequester: (() => unknown) | undefined;
-  let coordinateAgain: (() => Promise<unknown>) | undefined;
+  let coordinateAgain: (() => Promise<CoordinationResult>) | undefined;
   const agentIsolation = { read: () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] }) };
   const bootstrap = createDaemonMachineBootstrapRuntime({ api, credentials: installed, controlPort: 43129, requesterServerId: serverId,
     resolveCurrentServerIdentityId: () => homeServerIdentityId, agentIsolation, runtimeId: 'workflow-repair',
@@ -737,7 +794,9 @@ it('hands a settled red suite to the real repair start before disposing the clai
         },
       });
       return async claim => {
-        coordinateAgain = () => coordinate({ ...claim, expectedRevision: red.run().revision });
+        coordinateAgain = () => coordinate({
+          ...claim, expectedRevision: red.run().revision, acceptedEnvelope: red.acceptedEnvelope() ?? undefined,
+        });
         try {
           const result = await coordinate(claim);
           coordination.resolve(result);
@@ -762,7 +821,7 @@ it('hands a settled red suite to the real repair start before disposing the clai
     attribution: { serverId: binding.serverId, accountId, machineId, installationId: binding.installationId }, machineAdmission,
   });
   worker.handleServerUpdate({ id: 'workflow-repair-wake', seq: 1, createdAt: Date.now(), body: {
-    t: 'automation-run-updated', runId, automationId: null, state: 'queued', attempt: 0, scheduledAt: Date.now(), startedAt: null,
+    t: 'automation-run-updated', runId, automationId: pullRequest?.automationId ?? null, state: 'queued', attempt: 0, scheduledAt: Date.now(), startedAt: null,
     finishedAt: null, updatedAt: Date.now(), machineId: null, targetMachineId: machineId, requesterScope: { kind: 'workflow_trigger', id: runId },
   } });
   let result: unknown;
@@ -781,11 +840,33 @@ it('hands a settled red suite to the real repair start before disposing the clai
     return [index.id];
   });
   expect(expected).toHaveLength(2);
+  if (github) {
+    await vi.waitFor(() => expect(terminalAttempts, JSON.stringify(warnings.mock.calls)).toBe(1), { timeout: 5000 });
+    if (scenario === 'held') {
+      // Observe the first storage read made by the repair as well as the admission it leads to.
+      const first = await Promise.race([
+        readingRepairOccurrences.promise.then(() => 'repair read started'),
+        enteringSearch.promise.then(() => 'search admitted'),
+        new Promise<string>(resolve => setTimeout(() => resolve('response still held'), 500)),
+      ]);
+      expect(first).toBe('response still held');
+      expect(searchAdmission).toBeUndefined();
+      terminalResponse.resolve();
+    }
+  }
   await vi.waitFor(() => expect({ admitted: Boolean(searchAdmission) }, JSON.stringify(repairFailure)).toEqual(
     { admitted: true },
   ), { timeout: 5000 });
   expect(searchAdmission).toBe(`Bearer ${credentials.token}`);
   expect(readRequester?.()).toBeTruthy();
+  if (scenario === 'refused') {
+    expect(red.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
+    expect(warnings).toHaveBeenCalledWith('[WORKFLOW] Pull request publication failed', { runId, code: 'github_forbidden' });
+  }
+  const recovered = await coordinateAgain?.();
+  expect(recovered).toMatchObject({ state: 'failed', reason: 'workflow_tests_failed' });
+  if (recovered && 'followUps' in recovered) await recovered.followUps;
+  if (github) expect(terminalAttempts).toBe(scenario === 'refused' ? 2 : 1);
   finishAdmission.resolve();
   await vi.waitFor(() => {
     expect(search.acceptedEnvelope()).not.toBeNull();
@@ -800,6 +881,5 @@ it('hands a settled red suite to the real repair start before disposing the clai
   expect(marker?.runId).toBe(runId);
   expect(marker?.occurrences).toEqual(expect.arrayContaining(expected));
   expect(marker?.occurrences).toHaveLength(2);
-  await coordinateAgain?.();
   expect(search.operations().filter(operation => operation === 'admit')).toHaveLength(1);
-}, 30_000);
+}, 120_000);
