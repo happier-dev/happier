@@ -1318,6 +1318,47 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
+    it('reconciles an unnamed arrival after routing returns for a named arrival', async () => {
+        const dir = await makeTempWatchDir();
+        const { context, readExecutionRouting } = createMemoryStorageContext();
+        const definition = makeDefinition(dir);
+        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        const watchAtBoundary = ((_path: string, callback: (event: string, filename: string | null) => void) => {
+            watcher.on('change', callback);
+            return watcher;
+        }) as unknown as typeof watch;
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchAtBoundary);
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const sub = adapter.subscribeWake!(wake);
+        try {
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+            await writeFile(join(dir, 'named.pdf'), 'named arrival');
+            watcher.emit('change', 'rename', 'named.pdf');
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+            const unnamed = join(dir, 'unnamed.pdf');
+            await writeFile(unnamed, 'unnamed arrival');
+            watcher.emit('change', 'rename', null);
+
+            readExecutionRouting.mockResolvedValueOnce(null);
+            await expect(adapter.observe(args)).rejects.toMatchObject({ code: 'target_unavailable' });
+            const recovered = await adapter.observe(args);
+            expect(recovered.status?.code).toBe('observation_gap');
+            expect(recovered.observations).toMatchObject([{ payload: { relativePath: 'named.pdf' } }]);
+            expect(recovered.checkpoint?.value.files).toHaveProperty(['unnamed.pdf']);
+            await adapter.save({ ...args, checkpoint: recovered.checkpoint! });
+
+            wake.mockClear();
+            await writeFile(unnamed, 'edited in place');
+            watcher.emit('change', 'change', 'unnamed.pdf');
+            await vi.waitFor(() => expect(wake).toHaveBeenCalled());
+            expect((await adapter.observe(args)).observations).toEqual([]);
+        } finally {
+            sub.dispose();
+        }
+    });
+
     it('retains a settled arrival across unavailable routing and a failed checkpoint save', async () => {
         const dir = await makeTempWatchDir();
         const { context, store, readExecutionRouting } = createMemoryStorageContext();

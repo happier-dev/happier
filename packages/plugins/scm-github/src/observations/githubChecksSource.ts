@@ -26,19 +26,19 @@ export function projectGithubChecksSourceEvents(repository: GithubAutomationEven
 }> {
   const snapshot = surface.observation;
   if (!snapshot) throw new PluginError({ code: 'github_checks_source_invalid', message: 'GitHub checks observation is unavailable.' });
-  const evidenceKey = createHash('sha256').update(JSON.stringify([snapshot, surface.observations])).digest('base64url');
+  const checks = [...surface.observations].sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
+  const evidenceKey = createHash('sha256').update(JSON.stringify([snapshot, checks])).digest('base64url');
   const occurrenceId = `${githubChecksSourceInstanceId(repository.repositoryId, snapshot)}:${evidenceKey}`;
   const events: GithubChecksEventObservationV1[] = [];
   const failedChecks: { key: string; name: string }[] = [];
   let providerOccurredAtMs: number | null = null;
-  for (const check of surface.observations) {
+  for (const check of checks) {
     if (readGithubCheckOutcomeV1(check) === 'failed') failedChecks.push({ key: check.key, name: check.name });
     const timestamp = check.completedAtMs ?? check.startedAtMs ?? check.checkSuiteCreatedAtMs;
     if (timestamp !== undefined && timestamp !== null) {
       providerOccurredAtMs = Math.max(providerOccurredAtMs ?? timestamp, timestamp);
     }
   }
-  failedChecks.sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
   for (const kind of ['checksCompleted', 'checksFailed', 'checksPassed'] as const) {
     if (!githubChecksEventMatches(GITHUB_AUTOMATION_EVENT_LOCAL_IDS[kind], snapshot)) continue;
     events.push({ ...normalizeGithubAutomationEvent({ kind, repository, checks: { ...snapshot, failedChecks } }), occurrenceId, providerOccurredAtMs });

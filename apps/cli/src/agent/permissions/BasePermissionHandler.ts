@@ -2,7 +2,7 @@ import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permi
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import type { SessionMessageProvenanceV2 } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
-import { readWorkflowActionInvocationV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
+import { readWorkflowAnswerInvocationV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 /**
  * Base Permission Handler
@@ -2141,7 +2141,7 @@ export abstract class BasePermissionHandler {
                         : undefined;
             const workflowRunId = workflowQuestionEligible ? verifiedAutomation?.workflowRunId : undefined;
             const localAction = rpcContext?.localActionContext;
-            const invocation = workflowRunId ? readWorkflowActionInvocationV1(workflowRunId,
+            const invocation = workflowRunId ? readWorkflowAnswerInvocationV1(workflowRunId,
                 localAction?.actionCaller?.kind === 'workflowRun' ? localAction.actionRequestId ?? undefined
                     : rpcContext?.callerInputAuthorization?.binding.workflowActionOrigin?.requestId) : null;
             const outcome = await this.handleIncomingPermissionResponse(response, {

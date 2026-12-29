@@ -379,6 +379,8 @@ function occurrenceKeyParts(input:
           // Cost keeps the existing once-per-Session identity even when its cause can name a turn.
           input.evidence.event === 'costThresholdReached' ? '' : input.evidence.sourceTurnId ?? '',
           input.evidence.event === 'turnCommitted' ? '' : input.evidence.signalId ?? String(input.evidence.occurredAt),
+          // One tool call can offer a replacement plan. Retries keep the original offer time.
+          ...(input.evidence.event === 'planProposed' ? [String(input.evidence.occurredAt)] : []),
         ];
       }
       if (!('sourceTurnId' in input.evidence)) {

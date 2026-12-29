@@ -24,6 +24,8 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, withoutWorkflowStepRole } from './workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
+import { createWorkflowCodeModeConnection } from './createWorkflowCodeModeConnection';
 import { createWorkflowDetachedExecutionRunStepExecutor } from './executionRunStepExecutor';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 
@@ -389,6 +391,37 @@ describe('D3 native request producer → Workflow → registered permission owne
         });
       }
       await expect(native.nativeResult).resolves.toMatchObject({ answers: { [questionId]: [noId] } });
+    } finally { await native.close(); }
+  });
+
+  it('records the Workflow invocation when Code answers the Session question', async () => {
+    const native = await createPendingNativeRequest('user_action');
+    const runId = 'native-code-run';
+    const invocationRecordId = 'code-answer';
+    const context = buildWorkflowActionContext({ runId, invocationRecordId,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+      automationId: 'native-automation', automationCause: native.cause });
+    const connection = createWorkflowCodeModeConnection({
+      executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        readActionsSettings: () => accountSettingsParse({}).actionsSettingsV1,
+        sessionStatusGet: native.cli.sessionStatusGet,
+        sessionUserActionAnswer: native.cli.sessionUserActionAnswer }),
+      context: { ...context, runtimeAccountId: 'native-owner', expectedAccountId: 'native-owner', defaultSessionId: sessionId,
+        actionCaller: { ...context.actionCaller!, stepSavedByOwner: true } as typeof context.actionCaller,
+        actionRequestId: createWorkflowActionRequestIdV1({ runId, logicalInvocationId: invocationRecordId, attempt: 1 }) },
+    });
+    try {
+      const signal = new AbortController().signal;
+      await expect(connection.execute('call', { tool: 'session.status.get', args: { sessionId } }, signal))
+        .resolves.toMatchObject({ ok: true });
+      const result = await connection.execute('call', { tool: 'session.user_action.answer', args: {
+        sessionId, requestId: 'native-request', answers: [{ question: questionId, values: [yesId] }],
+      } }, signal);
+      expect(result).toMatchObject({ ok: true });
+      await expect(native.nativeResult).resolves.toMatchObject({ answers: { [questionId]: [yesId] } });
+      expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({
+        answeredByWorkflow: { v: 2, kind: 'workflow_invocation', runId, invocationRecordId },
+      });
     } finally { await native.close(); }
   });
 

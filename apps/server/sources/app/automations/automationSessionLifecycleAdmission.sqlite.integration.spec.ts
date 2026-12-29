@@ -2346,11 +2346,11 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         } finally { publication.mockRestore(); }
     });
 
-    it("admits a second approval on one tool call without spending its budget on replay", async () => {
+    it.each(["userActionRequired", "planProposed"] as const)("admits a second %s on one tool call without spending its budget on replay", async event => {
         const current = await source();
         const attached = await trigger({
             ...current,
-            events: ["userActionRequired"],
+            events: [event],
             policy: { kind: "nextMatches", count: 2 },
         });
         const session = await db.session.findUniqueOrThrow({
@@ -2369,6 +2369,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                 requestId: "staged-tool-call",
                 sourceTurnId: current.turnId,
                 requestKind: "permission",
+                planProposed: true,
                 occurredAt,
                 followEvent: { kind: "needs_you", type: "approval" },
             }],

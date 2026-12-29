@@ -1,3 +1,4 @@
+import { createWorkflowCodeActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import {
   ActionIdSchema,
@@ -199,7 +200,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     signal: AbortSignal,
   ): Promise<ScriptToolResult> => {
     const callActionRequestId = typeof params.context.actionRequestId === 'string' && params.context.actionRequestId.length > 0
-      ? `${params.context.actionRequestId}:call:${++callSequence}`
+      ? createWorkflowCodeActionRequestIdV1(params.context.actionRequestId, ++callSequence)
       : undefined;
     const callContext: ActionExecutorContext = {
       ...params.context,

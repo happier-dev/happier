@@ -818,10 +818,12 @@ describe('GitHub pull request checks, run check now', () => {
     const lint = { id: 'check-b', name: 'lint' };
     const buildRerun = { id: 'check-c', name: 'build' };
     const readings = [];
+    const occurrenceIds: string[] = [];
     for (const checks of [[build], [lint, build], [build, lint], [buildRerun]]) {
       const reading = harness({ conclusion: 'FAILURE', eventLocalId, checks });
       await expect(reading.run()).resolves.toMatchObject({ kind: 'started' });
       readings.push(reading.admissions[0]!.payload);
+      occurrenceIds.push(reading.admissions[0]!.occurrenceId);
     }
     const lookup = (check: typeof build) => ({ key: `github-check-run:${check.id}`, name: check.name });
     expect(readings).toEqual([
@@ -831,6 +833,8 @@ describe('GitHub pull request checks, run check now', () => {
       expect.objectContaining({ checks: expect.objectContaining({ failedChecks: [lookup(buildRerun)] }) }),
     ]);
     expect(readings[2]).toEqual(readings[1]);
+    expect(occurrenceIds[2]).toBe(occurrenceIds[1]);
+    expect(occurrenceIds[3]).not.toBe(occurrenceIds[0]);
     for (const payload of readings) expect(accepts(payload)).toBe(true);
     const first = readings[0];
     if (!first || typeof first !== 'object' || !('checks' in first)) throw new Error('Expected checks event payload');

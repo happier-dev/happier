@@ -750,12 +750,18 @@ export function createFolderArrivalEventSourceAdapter(
                     continue;
                 }
                 if (subjectContexts === undefined) {
-                    const routing = await context.services.actions.getCurrentExecutionRouting?.({ signal: context.signal });
-                    context.signal.throwIfAborted();
-                    if (!routing) throw new PluginError({ code: 'target_unavailable', message: 'The Folder Watch Machine is unavailable.' });
-                    subjectContexts = [{ role: 'context', subject: {
-                        kind: 'machine', serverId: routing.serverIdentityId, machineId: routing.machineId,
-                    } }];
+                    try {
+                        const routing = await context.services.actions.getCurrentExecutionRouting?.({ signal: context.signal });
+                        context.signal.throwIfAborted();
+                        if (!routing) throw new PluginError({ code: 'target_unavailable', message: 'The Folder Watch Machine is unavailable.' });
+                        subjectContexts = [{ role: 'context', subject: {
+                            kind: 'machine', serverId: routing.serverIdentityId, machineId: routing.machineId,
+                        } }];
+                    } catch (error) {
+                        // This attempt cannot save the scan. Reconcile again when routing returns.
+                        state.observationGap ||= reconcile;
+                        throw error;
+                    }
                 }
                 const occurrenceId = computeCanonicalDomainSeparatedDigest('happier.machine.folder.file_arrived.v1', [
                     definition.sourceInstanceId,

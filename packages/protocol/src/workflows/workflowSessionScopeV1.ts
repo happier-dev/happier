@@ -28,6 +28,16 @@ export function readWorkflowActionInvocationV1(runId: string, actionRequestId: s
   return logical.success ? { logicalInvocationId: logical.data, attempt: parts[2]! } : null;
 }
 
+/** Each Code tool call has its own Action request identity. */
+export function createWorkflowCodeActionRequestIdV1(actionRequestId: string, callSequence: number): string {
+  return `${actionRequestId}:call:${callSequence}`;
+}
+
+/** Answer provenance points to the Workflow invocation containing the Action or Code call. */
+export function readWorkflowAnswerInvocationV1(runId: string, actionRequestId: string | undefined) {
+  return readWorkflowActionInvocationV1(runId, actionRequestId?.replace(/:call:[1-9][0-9]*$/, ''));
+}
+
 /** Protocol admission and Home storage enforce this same exact invocation corpus. */
 export function isWorkflowSessionScopeTargetV1(params: Readonly<{
   originSessionId?: string | null;
