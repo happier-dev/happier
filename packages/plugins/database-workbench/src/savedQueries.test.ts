@@ -5,7 +5,7 @@ import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { decideDatabaseAccessV1 } from '@happier-dev/databases';
 import type { PluginAccountCollectionDefinition, PluginAccountCollectionForDefinition, PluginAccountCollectionMigration } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import { PluginAccountCollectionContributionV1Schema, resolvePluginCollectionMigrationChainV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
@@ -221,6 +221,42 @@ describe('saved database query change Actions', () => {
         expect(action.surfaces).toContain('agent');
         expect(pluginActionRequiresPresentUserIntent(action, 'agent')).toBe(true);
         expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: false }, 'agent')).toBe(false);
+    });
+});
+
+describe('saved query choices', () => {
+    it('serves distinct pinned revisions for equal labels through the declared options Resource', async () => {
+        const optionResourceId = workbenchPlugin.manifest.contributes.inputTypes
+            ?.find(type => type.semantic === 'savedDatabaseQuery')?.options?.resource;
+        if (typeof optionResourceId !== 'string') throw new Error('Expected the saved query options Resource');
+        const { collection } = createWorkbenchAccountCollectionFixture({
+            definition: savedDatabaseQueries, pluginId: workbenchPlugin.manifest.id,
+        });
+        const accountId = 'owner';
+        const refs = [1, 2].map(revision => ({ ownerAccountId: accountId, rowId: `sales:${revision}`, revision }));
+        for (const ref of refs) {
+            await storeRevision(collection, { ...ref, queryId: 'sales', label: 'Sales',
+                connectionRef: { ownerAccountId: accountId, connectionId: 'sales' },
+                sql: 'SELECT 1', parameters: [], visibility: 'private' });
+        }
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection: declared => resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection),
+        };
+        const kit = await createPluginTestkit({ manifest: workbenchPlugin.manifest, module: workbenchPlugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        try {
+            const resource = kit.registration('resources', optionResourceId);
+            if (!resource) throw new Error('Expected the declared options Resource to be registered');
+            const requesterAccount = { accountId };
+            const bytes = await resource.read(createTestResourceInvocationContext({ requesterAccount,
+                readAction: async (target, input, options) => ({ ok: true,
+                    result: await kit.invokeAction(target.localId, input, { surface: 'plugin', requesterAccount, signal: options?.signal }) }),
+            }));
+            expect(JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes))).toEqual({
+                options: [...refs].reverse().map(value => ({ value, label: 'Sales', description: `#${value.revision}` })),
+            });
+        } finally { await kit.dispose(); }
     });
 });
 

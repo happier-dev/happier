@@ -400,6 +400,7 @@ describe('workflow editor declared bindings', () => {
 
     it('admits SQL typed into a manually added step on demand and on a schedule, including a bound write', async () => {
         const { addWorkflowEditorBlock } = await import('./WorkflowBlockListEditor');
+        const { HappierChoiceField } = await import('@happier-dev/plugin-ui/presentation');
         const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
         const { findTestInstanceByTypeContainingText, pressTestInstanceAsync } = await import('@/dev/testkit/render/renderScreen');
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -531,6 +532,7 @@ describe('workflow editor declared bindings', () => {
         const screen = await renderScreen(<Editor />);
         const field = (name: string) => `sql-action-${block.id}-field-${name}`;
         await vi.waitFor(() => expect(screen.findByTestId(`${field('mode')}-set`)).not.toBeNull());
+        expect(screen.findByTestId(`${field('savedQuery')}-literal`)).not.toBeNull();
         const targetMenu = () => screen.tree.root.findAllByType(DropdownMenu)
             .find(menu => menu.props.testID === `${field('target')}-connection`);
         const hasConnection = (label: string) => targetMenu()!.props.items.some((item: { title: string }) => item.title === label);
@@ -577,14 +579,14 @@ describe('workflow editor declared bindings', () => {
         await chooseConnection('Personal reporting');
         expect((draft.blocks[0] as WorkflowActionLeafV1).input.target).toEqual({ kind: 'literal', value: personal });
         await chooseConnection('Shared warehouse');
-        const reopen = async (sourceDraft = draft) => {
+        const reopen = async (sourceDraft = draft, editable = false) => {
             const saved = validateWorkflowEditorDraft(sourceDraft).normalizedDefinition;
             if (!saved) throw new Error('Expected to save the selected connection');
             const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: 'sql-reopened', name: 'SQL', definition: saved });
             const savedBlock = reopened.blocks[0];
             if (savedBlock?.kind !== 'action') throw new Error('Expected a saved Run SQL step');
             return renderScreen(<harness.WorkflowActionBlockEditor block={savedBlock} draft={reopened}
-                composerScope={{ kind: 'machine', machineId }} editable={false} ordinal={1} total={1} actions={[]}
+                composerScope={{ kind: 'machine', machineId }} editable={editable} selected={editable} ordinal={1} total={1} actions={[]}
                 onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="reopened" />);
         };
         const typeSql = async (sql: string) => {
@@ -703,6 +705,32 @@ describe('workflow editor declared bindings', () => {
         await vi.waitFor(() => expect(explainMenu()!.props.emptyLabel).toBe('plugins.database.catalogue.empty'));
         expect(explainMenu()!.props.items).toEqual([]);
         await explainEditor.unmount();
+
+        const ref = { ownerAccountId: 'account-a', rowId: 'orders:2', revision: 2 };
+        await answerExternalActionAccountForHome(home, serverId, {
+            actionId: 'action.options.resolve', tokenEpoch: 0, machineId, installationId: 'installation',
+            execute: () => ({ actionId, fieldPath: 'savedQuery', optionsSourceId: null,
+                options: [{ value: ref, label: 'Recent orders', description: '#2' }] }),
+        });
+        const savedEditor = await renderScreen(<Editor />);
+        const queryPicker = () => savedEditor.findAllByType(HappierChoiceField)
+            .find(choice => choice.props.triggerTestID === `${field('savedQuery')}-literal`);
+        await vi.waitFor(() => expect(queryPicker()?.props.options).toEqual([{ value: ref, label: 'Recent orders', description: '#2' }]));
+        await savedEditor.pressByTestIdAsync(`${field('savedQuery')}-literal`);
+        await pressTestInstanceAsync(findTestInstanceByTypeContainingText(savedEditor.tree, 'Pressable', 'Recent orders'), 'Recent orders');
+        expect(draft.blocks[0]).toMatchObject({ input: {
+            savedQuery: { kind: 'literal', value: ref }, mode: { kind: 'literal', value: 'read' },
+            parameters: { kind: 'literal', value: [] },
+        } });
+        expect(savedEditor.findByTestId(`${field('target')}-connection`)).toBeNull();
+        expect(savedEditor.findByTestId(`${field('statement')}-set`)).toBeNull();
+        expect(await admit(false)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [
+            { actionInput: { operation: 'statement.run', mode: 'read', savedQuery: ref, parameters: [] } },
+        ] } });
+        await savedEditor.unmount();
+        const reopenedSaved = await reopen(draft, true);
+        await vi.waitFor(() => expect(reopenedSaved.getTextContent()).toContain('Recent orders'));
+        await reopenedSaved.unmount();
     });
     it.each([
         { actionId: 'paths.list_recent', initialValues: {}, fields: { limit: 25 }, expected: { limit: 25 } },

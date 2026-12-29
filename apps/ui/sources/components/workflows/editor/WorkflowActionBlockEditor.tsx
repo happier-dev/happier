@@ -19,7 +19,7 @@ import { readWorkflowActionFieldRequests } from '@/components/workflows/presenta
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
-import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DatabaseConnectionTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { isAutoCompletedFixedInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
@@ -280,7 +280,10 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
         const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints);
-        const rows = choosesSeriesView ? allRows.filter(row => !WORKFLOW_SERIES_VIEW_FIELDS.includes(row.key))
+        const typedOperandBound = block.actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
+            && block.input.savedQuery === undefined && (block.input.target ?? block.input.statement ?? block.input.statements) !== undefined;
+        const rows = typedOperandBound ? allRows.filter(row => row.key !== 'savedQuery')
+            : choosesSeriesView ? allRows.filter(row => !WORKFLOW_SERIES_VIEW_FIELDS.includes(row.key))
             : sendTo !== null ? allRows.filter(row => row.key !== 'channelDestinations') : allRows;
         const offeredOptions = new Set(rows.flatMap(row => {
             if (!row.nestedFields) return [row.key];
@@ -326,8 +329,10 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     // Keep meaningful values, declared defaults and fields that need attention in view.
     // The selected step can disclose the other optional settings (owner 2026-11-06, lab round 1106 F1).
     const isDatabaseTargetField = (row: ActionFieldRow) => row.key === 'target' && isDatabaseActionIdV1(block.actionId);
+    const isSavedQueryField = (key: string) => key === 'savedQuery' && block.actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1;
     const [allSettingsShown, setAllSettingsShown] = React.useState(false);
     const quietRows = !editable || allSettingsShown ? NO_ROWS : rows.filter((row) =>
+        !isSavedQueryField(row.key) &&
         shownInput[row.key] === undefined && row.hint?.unsetLabel === undefined && !row.required
         && !isDatabaseTargetField(row) && props.fieldIssues?.[row.key] === undefined);
     const shownRows = quietRows.length === 0 ? rows : rows.filter((row) => !quietRows.includes(row));
@@ -337,6 +342,15 @@ export function WorkflowActionBlockEditor(props: Readonly<{
         // Send to is one field over two inputs: clearing or binding it leaves no recipients of an earlier choice behind.
         const replaced = key === 'channels' && sendTo !== null ? [key, 'channelDestinations'] : [key];
         const rest = Object.fromEntries(Object.entries(block.input).filter(([name]) => !replaced.includes(name)));
+        if (isSavedQueryField(key)) {
+            const { parameters, ...input } = rest;
+            // Writing either arm belongs to the field edit. Imported operands stay intact until edited.
+            props.onChangeBlock({ ...block, input: binding === undefined ? input : {
+                ...input, [key]: binding, mode: { kind: 'literal', value: 'read' },
+                parameters: parameters ?? { kind: 'literal', value: [] },
+            } });
+            return;
+        }
         props.onChangeBlock({ ...block, input: binding === undefined ? rest : { ...rest, [key]: binding } });
     };
     const setGroupOpen = (key: string, open: boolean) => setOpenGroups(current => {
@@ -410,7 +424,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const takesOneValue = !databaseTarget && row.hint !== null && row.nestedFields === undefined && ONE_VALUE_WIDGETS.has(row.hint.widget);
                 const holdsSeveral = takesOneValue && binding !== undefined && binding.kind !== 'text' && binding.kind !== 'list'
                     && binding.kind !== 'object' && binding.kind !== 'origin_session_id' && workflowValueHoldsSeveral(props.draft, binding);
-                const unsetLabel = choosesConnection && editable ? t('common.choose') : row.hint?.unsetLabel;
+                const unsetLabel = (choosesConnection || isSavedQueryField(row.key)) && editable ? t('common.choose') : row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
                 // A switch that can only be on is no longer set once it is off.
                 const bindLiteral = (next: unknown) => choosesSendTo ? chooseSendTo(next) : optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, row.hint?.widget === 'boolean' && next === undefined || unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))

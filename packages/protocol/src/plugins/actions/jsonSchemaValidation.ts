@@ -12,7 +12,7 @@ import type { ErrorObject } from 'ajv';
 import { z } from '../../zodRuntimePolicy.js';
 import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
 
-import { resolveLocalJsonSchemaReference } from './inputSchemaTraversal.js';
+import { expandDeclaredInputAlternatives, resolveLocalJsonSchemaReference } from './inputSchemaTraversal.js';
 import { compileProtocolJsonSchema } from './jsonSchemaCompiler.js';
 import { jsonSchemaContainsReference } from '../../actions/actionInputJsonSchema.js';
 
@@ -126,22 +126,42 @@ export function describePluginJsonSchemaValueIssues(
     error.schemaPath === '#/anyOf' || (error.schemaPath === '#/oneOf' && error.params.passingSchemas === null)
   ));
   if (!rootUnion) return issues;
-  const branches: unknown = Reflect.get(options.focusInputSchema, rootUnion.keyword);
-  return Array.isArray(branches) ? focusUnionFieldIssues(issues, rootUnion.schemaPath, branches.length) : issues;
+  const schema = options.focusInputSchema as PluginJsonSchemaV2;
+  const branches = rootUnion.keyword === 'oneOf' ? schema.oneOf : schema.anyOf;
+  if (!Array.isArray(branches)) return issues;
+  const unexpectedRootFields = new Set<string>();
+  for (const error of errors ?? []) {
+    if (error.keyword === 'additionalProperties' && error.instancePath === ''
+      && typeof error.params.additionalProperty === 'string') unexpectedRootFields.add(error.params.additionalProperty);
+  }
+  return focusUnionFieldIssues(issues, rootUnion.schemaPath, branches, schema, unexpectedRootFields);
 }
 
 function focusUnionFieldIssues(
-  issues: readonly PluginJsonSchemaValueIssue[], unionPath: string, branchCount: number,
+  issues: readonly PluginJsonSchemaValueIssue[], unionPath: string, branches: readonly PluginJsonSchemaV2[],
+  schema: PluginJsonSchemaV2, unexpectedRootFields: ReadonlySet<string>,
 ): readonly PluginJsonSchemaValueIssue[] {
   const branchPrefix = `${unionPath}/`;
   const branchOf = (issue: PluginJsonSchemaValueIssue) => issue.schemaPath.startsWith(branchPrefix)
     ? Number(issue.schemaPath.slice(branchPrefix.length).split('/', 1)[0]) : -1;
   const fieldOf = (issue: PluginJsonSchemaValueIssue) => issue.pointer.split('/', 2)[1] ?? '';
+  if (unexpectedRootFields.size > 0) {
+    // A supplied field can identify an alternative even when a different required field is missing.
+    // Focus only when every other alternative explicitly excludes that identifying field.
+    const arms = branches.map(branch => expandDeclaredInputAlternatives(branch, schema));
+    const selected = branches.flatMap((branch, index) => branch.required?.some(field =>
+      unexpectedRootFields.has(field) && Object.hasOwn(branch.properties ?? {}, field)
+      && arms.every((alternatives, other) => other === index || alternatives.every(arm =>
+        arm.type === 'object' && arm.additionalProperties === false && !('patternProperties' in arm)
+        && !Object.hasOwn(arm.properties ?? {}, field)))) ? [index] : []);
+    if (selected.length === 1) return issues.filter(issue => issue.schemaPath !== unionPath
+      && (branchOf(issue) === -1 || branchOf(issue) === selected[0]));
+  }
   // A referenced schema reports at its definition path, outside the union.
   // Keep those field errors and do not guess which alternative originated them.
   const referencedFields = issues.filter(issue => issue.schemaPath.startsWith('#/definitions/') || issue.schemaPath.startsWith('#/$defs/'))
     .map(fieldOf).filter(Boolean);
-  const fieldsByBranch = Array.from({ length: branchCount }, () => new Set(referencedFields));
+  const fieldsByBranch = Array.from({ length: branches.length }, () => new Set(referencedFields));
   for (const issue of issues) {
     fieldsByBranch[branchOf(issue)]?.add(fieldOf(issue));
   }
