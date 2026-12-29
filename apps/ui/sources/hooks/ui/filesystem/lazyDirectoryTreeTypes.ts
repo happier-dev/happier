@@ -3,7 +3,7 @@ import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/acti
 export type LazyDirectoryTreeEntry = Readonly<{
     name: string;
     path: string;
-    type: 'file' | 'directory';
+    type: FilesystemDirectoryContinuation['type'];
     sizeBytes?: number;
     modifiedMs?: number;
     source?: 'preview' | 'remote';
@@ -23,7 +23,7 @@ export type LazyDirectoryTreeLoadResult =
 export type LazyDirectoryTreeNode = Readonly<{
     path: string;
     name: string;
-    type: 'file' | 'directory' | 'error' | 'info';
+    type: LazyDirectoryTreeEntry['type'] | 'error' | 'info';
     depth: number;
     isExpanded: boolean;
     isLoadingChildren: boolean;

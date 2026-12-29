@@ -56,6 +56,31 @@ describe('Session shared browser changed-only, header and View menu', () => {
     }
     const rowId = (path: string) => `repository-tree-row-${toTestIdSafeValue(path)}`;
 
+    it('shows each listed name once without opening a non-file entry as a file', async () => {
+        const nested = await createSessionFilesViewFixture({
+            rootPath: '/files-with-links',
+            serverUrl: 'https://files-with-links.test',
+            rpc: request => request.method === RPC_METHODS.LIST_DIRECTORY
+                ? { success: true, entries: [{ name: 'target.txt', type: 'file' }, { name: 'alias.txt', type: 'other' }] }
+                : { success: false, error: 'Unavailable boundary operation' },
+        });
+        secondary.push(nested);
+        const { SessionRepositoryTreeBrowserView } = await import('./SessionRepositoryTreeBrowserView');
+        const open = vi.fn();
+        const screen = await nested.render(
+            <SessionRepositoryTreeBrowserView sessionId="s1" serverId={nested.scope.serverId} onOpenFile={open} />,
+        );
+
+        await vi.waitFor(() => {
+            expect(screen.findAllHostsByTestId(rowId('target.txt'))).toHaveLength(1);
+            expect(screen.findAllHostsByTestId(rowId('alias.txt'))).toHaveLength(1);
+        });
+        expect(screen.findByTestId(`${rowId('alias.txt')}-drop-target`)).toBeTruthy();
+        expect(screen.findByTestId(`repository-tree-row-menu-${toTestIdSafeValue('alias.txt')}`)).toBeNull();
+        await screen.pressByTestIdAsync(rowId('target.txt'));
+        expect(open).toHaveBeenCalledExactlyOnceWith('target.txt');
+    });
+
     it('prunes the same tree in place under Changed and restores all files under All', async () => {
         const { WorkspaceRepositoryTreeList } = await import('@/components/projects/files/WorkspaceRepositoryTreeList');
         const screen = await render();

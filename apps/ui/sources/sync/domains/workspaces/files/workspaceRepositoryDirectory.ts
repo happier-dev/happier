@@ -161,11 +161,11 @@ async function fetchWorkspaceRepositoryDirectoryEntries(input: Readonly<{
             if (!entry || typeof entry.name !== 'string') continue;
             const name = entry.name;
             if (!name) continue;
-            if (entry.type !== 'file' && entry.type !== 'directory') continue;
-            const sizeBytes = typeof entry.size === 'number' && Number.isFinite(entry.size) && entry.size >= 0
+            // Non-file entries contribute their own name, without target metadata.
+            const sizeBytes = entry.type !== 'other' && typeof entry.size === 'number' && Number.isFinite(entry.size) && entry.size >= 0
                 ? Math.floor(entry.size)
                 : undefined;
-            const modifiedMs = typeof entry.modified === 'number' && Number.isFinite(entry.modified)
+            const modifiedMs = entry.type !== 'other' && typeof entry.modified === 'number' && Number.isFinite(entry.modified)
                 ? Math.floor(entry.modified)
                 : undefined;
             entries.push({ name, type: entry.type, sizeBytes, modifiedMs,

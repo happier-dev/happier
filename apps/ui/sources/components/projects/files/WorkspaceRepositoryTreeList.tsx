@@ -278,7 +278,7 @@ function renderEntryIcon(node: WorkspaceRepositoryTreeNode, theme: AppTheme) {
     if (node.type === 'directory') {
         return <Icon name="folder" size={16} color={theme.colors.text.secondary} />;
     }
-    if (node.type === 'info') {
+    if (node.type === 'info' || node.type === 'other') {
         return <Icon name="info" size={16} color={theme.colors.text.secondary} />;
     }
     return <FileIcon fileName={node.name} size={16} appearance="line" />;

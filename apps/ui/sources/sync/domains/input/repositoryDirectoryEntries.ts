@@ -5,7 +5,7 @@ import type { WorkspaceListDirectoryResponse } from '@/sync/ops/workspaceFileSys
 export type RepositoryDirectoryEntry = {
     name: string;
     gitIgnored?: boolean;
-    type: 'file' | 'directory';
+    type: FilesystemDirectoryContinuation['type'];
     sizeBytes?: number;
     modifiedMs?: number;
 };
