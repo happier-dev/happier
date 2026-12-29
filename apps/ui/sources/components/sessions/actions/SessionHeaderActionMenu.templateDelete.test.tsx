@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
@@ -51,7 +52,7 @@ afterEach(async () => {
 
 it.each(['slow', 'failed'] as const)('keeps Delete available with a %s draft header read', async (outcome) => {
     previousState = storage.getState();
-    const pending = Promise.withResolvers<Response | null>();
+    const pending = createDeferred<Response | null>();
     home = await createPlainArtifactHomeFixture('https://template-header.test', { currentAccount: true,
         serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
         handleRequest: async (path, init) => path === '/v1/artifacts/read'

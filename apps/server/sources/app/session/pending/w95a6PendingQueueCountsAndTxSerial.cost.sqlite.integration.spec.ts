@@ -1102,6 +1102,7 @@ describe('W95A-6 Pending Queue Counts & Tx Serialization Contract (SQLite)', () 
                 turnId: sourceTurnId,
                 status: 'completed',
                 transcriptAnchorsJson: null,
+                lastRuntimeIssueJson: null,
             })),
         );
         console.info('[W95A6-METRIC] projectSessionInputRepliesFromTurnInTx(releaseObservers)', JSON.stringify({

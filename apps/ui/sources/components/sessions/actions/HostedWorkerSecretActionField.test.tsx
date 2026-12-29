@@ -270,7 +270,7 @@ it('saves a new token readable by the Home for status notices only after showing
   const view = await openSetup(
     () =>
       home!.creations.map((created) =>
-        entry(created.resourceId, created.displayName, {
+        entry(created.resourceId!, created.displayName, {
           revision: 1,
           hostedWorkerConsents: [NOTICE_CONSENT],
         }),

@@ -47,6 +47,7 @@ it.each(['partial', 'empty', 'explicit', 'late-partial', 'late-returned', 'witne
     });
     const stopped = { sessionId: 'session', turnId: 'stopped-turn',
         status: kind === 'witness-failed' ? 'failed' : kind === 'witness-completed' ? 'completed' : 'cancelled',
+        lastRuntimeIssueJson: null,
         transcriptAnchorsJson: witnessOnly ? null : JSON.stringify({ userMessageSeqs: [1, 4], ...(kind !== 'empty' ? { finalAssistantMessageSeq: 2 } : {}) }) };
     if (kind === 'late-partial' || kind === 'late-returned') {
         await inTx(tx => projectSessionInputRepliesFromTurnInTx(tx, {

@@ -91,7 +91,7 @@ async function setActionEnabled(boundary: ReturnType<typeof httpBoundary>, polic
         method: 'POST', body: JSON.stringify({ expectedVersion: previous.version, content: { t: 'plain', v: settings } }),
     })).json() as { success: boolean; version: number };
     expect(update.success).toBe(true);
-    await act(async () => current.applySettingsForScope(scope, settings, update.version));
+    await act(async () => { current.applySettingsForScope(scope, settings, update.version); });
 }
 
 describe('Companion widget write acknowledgement', () => {

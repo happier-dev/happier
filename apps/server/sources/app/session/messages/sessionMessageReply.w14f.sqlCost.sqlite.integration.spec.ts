@@ -218,6 +218,7 @@ describe('sessionMessageReply cross-session SQL cost contract (W14-F)', () => {
                     turnId: sourceTurnId,
                     status: 'completed',
                     transcriptAnchorsJson: null,
+                    lastRuntimeIssueJson: null,
                 }),
             ),
         );

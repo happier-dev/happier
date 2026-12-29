@@ -76,7 +76,7 @@ it('offers only the tokens the person let the Home read to deploy, and picks the
 
 it('retries first Cloud secret delegation after a specific Terms tick', async () => {
   const requests: Array<{ termsAcceptance?: { version: string } }> = [];
-  const view = await open(() => home!.creations.map(created => entry(created.resourceId, created.displayName)),
+  const view = await open(() => home!.creations.map(created => entry(created.resourceId!, created.displayName)),
     async (path, init) => {
       if (path !== '/v1/account/saved-secrets/resources' || init?.method !== 'POST') return null;
       const body = JSON.parse(String(init.body)) as { termsAcceptance?: { version: string } };
@@ -114,7 +114,7 @@ it('says the sessions stay end-to-end encrypted on an Account that is', async ()
 });
 
 it('saves a new token readable by the Home only after saying so, and chooses it', async () => {
-  const view = await open(() => home!.creations.map(created => entry(created.resourceId, created.displayName,
+  const view = await open(() => home!.creations.map(created => entry(created.resourceId!, created.displayName,
     { revision: 1, hostedWorkerConsents: [DEPLOY_CONSENT] })));
   try {
     const save = () => view.screen.root.findAll(node => node.props.testID === 'project-deployments.platform.homeToken.save'
