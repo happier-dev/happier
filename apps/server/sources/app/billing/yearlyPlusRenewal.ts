@@ -55,14 +55,17 @@ export async function deliverYearlyPlusRenewalNotice(input: Readonly<{
 }>): Promise<void> {
     const { accountId, subscriptions, config, mailDelivery } = input;
     const renewals = subscriptions.flatMap(subscription => {
-        const plan = readPolarAccountPlanFacts(subscription, config.plans);
-        const pendingProduct = subscription.pending_update?.product_id;
-        if (plan?.interval !== 'year' || subscription.status !== 'active' || subscription.cancel_at_period_end
-            || (pendingProduct && pendingProduct !== subscription.product_id)) return [];
-        return [{ subscription, subscriptionId: subscription.id, endsAtMs: Date.parse(subscription.current_period_end ?? '') }];
+        if (readPolarAccountPlanFacts(subscription, config.plans)?.interval !== 'year') return [];
+        const endsAtMs = Date.parse(subscription.current_period_end ?? '');
+        return Number.isFinite(endsAtMs) ? [{ subscription, subscriptionId: subscription.id, endsAtMs }] : [];
     });
     const now = Date.now();
-    const due = renewals.filter(({ endsAtMs }) => isYearlyPlusRenewalNoticeDue(endsAtMs, now));
+    const due = renewals.filter(({ subscription, endsAtMs }) => {
+        const pendingProduct = subscription.pending_update?.product_id;
+        return subscription.status === 'active' && !subscription.cancel_at_period_end
+            && (!pendingProduct || pendingProduct === subscription.product_id)
+            && isYearlyPlusRenewalNoticeDue(endsAtMs, now);
+    });
     if (due.length === 0) return;
 
     const key = yearlyPlusRenewalReceiptKey(accountId);
