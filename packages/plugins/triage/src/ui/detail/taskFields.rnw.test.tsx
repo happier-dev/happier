@@ -1024,6 +1024,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   internal?: true;
   native?: NativeTaskTest;
   labelOutcome?: 'refused' | 'uncertain';
+  setUnsavedChanges?: (isDirty: boolean) => void;
   taskFieldChoices?: TriageTaskFieldChoicesV1;
   rereadFails?: boolean;
   holdNotesReread?: Promise<void>;
@@ -1123,6 +1124,9 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
         ...(options.peopleDirectory === undefined ? {} : { peopleDirectory: options.peopleDirectory }) }),
       // Host Action transport is the genuine boundary; field drafts and capability decisions stay real.
       handlers: { openExternalLink: async ({ url }) => { opened.push(url); },
+        ...(options.setUnsavedChanges === undefined ? {} : {
+          setUnsavedChanges: ({ isDirty }) => options.setUnsavedChanges?.(isDirty),
+        }),
         notify: async ({ message }) => { notifications.push(message); }, executeAction: async ({ action, input }) => {
         if (typeof action === 'string') {
           if (action === 'tasks/check-write-v1') return checkTriageTaskWrite(scope, entryRef, fixture.context.hostApi,
@@ -1314,6 +1318,36 @@ it('shows the projected owner to a view-only recipient without an editor or an a
   expect(property?.querySelector('button, [role="button"], input')).toBeNull();
   expect(reads()).toBe(1);
   expect(saved).toEqual([]);
+});
+
+it('protects unsaved task title and notes until Cancel', async () => {
+  let shouldWarn = false;
+  const { fixture, saved } = await mountEditor({ internal: true, fields: ['title', 'body'],
+    values: { title: 'SAVE29 Part 2 Task', body: '' },
+    setUnsavedChanges: (isDirty) => { shouldWarn = isDirty; } });
+  const press = async (name: string) => {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
+  };
+  await press('Edit title and notes');
+  expect(shouldWarn).toBe(false);
+  const title = document.querySelector<HTMLInputElement>('input[aria-label="Title"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, 'task-online-reload-title');
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(shouldWarn).toBe(true);
+
+  const notes = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, 'SAVE29 Part 2 Task');
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(notes, 'task-online-reload-notes');
+    notes.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(shouldWarn).toBe(true);
+  expect(saved).toEqual([]);
+  await press('Cancel');
+  expect(shouldWarn).toBe(false);
 });
 
 it('keeps typing local, commits one edit, and does not replay an uncertain edit', async () => {

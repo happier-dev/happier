@@ -931,12 +931,20 @@ function TriageTaskTextEditor(props: Readonly<{
   onClose: () => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
+  const host = usePluginHostApi();
   const [editor, setEditor] = React.useState(() => ({ base: props.opened, draft: props.opened.fields }));
   const { base, draft } = editor;
   const [issues, setIssues] = React.useState<Record<string, string>>({});
   const changedText = (current: typeof editor, fields: typeof props.textFields = TASK_TEXT_FIELDS) => Object.fromEntries(fields
     .filter(field => !pluginJsonValuesEqual(current.draft[field], current.base.fields[field]))
     .map(field => [field, current.draft[field]]));
+  const isDirty = Object.keys(changedText(editor, props.textFields)).length > 0;
+  React.useLayoutEffect(() => {
+    void host.setUnsavedChanges(isDirty).catch(() => undefined);
+  }, [host, isDirty]);
+  React.useLayoutEffect(() => () => {
+    void host.setUnsavedChanges(false).catch(() => undefined);
+  }, [host]);
   const editText = (field: (typeof TASK_TEXT_FIELDS)[number], value: string) => {
     setEditor(previous => ({ ...previous, draft: { ...previous.draft, [field]: value } }));
     setIssues({});
