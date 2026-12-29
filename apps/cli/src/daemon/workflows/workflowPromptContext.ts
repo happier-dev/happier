@@ -115,12 +115,15 @@ export function renderWorkflowPromptContext(entries: readonly WorkflowPromptCont
   return renderDiscussionContextBlockV1(entries.flatMap(serializeWorkflowPromptContextEntry));
 }
 
+const preservesPromptResult = ({ reference }: WorkflowPromptContext) =>
+  reference.kind === 'result' && reference.preserveInPrompt === true;
+
 /** Reduce only the prompt projection. Exact values and source custody remain at their existing owners. */
 export function compactWorkflowPromptContext(entries: WorkflowPromptContext[], render: () => string, rendered: string): string | null {
   // Preserve the original question/request and the newest Discussion item. Older
   // messages become source references before any individual body is shortened.
   const discussionEntries = entries.filter(entry => isWorkflowJsonObject(entry.source) && entry.source.readAction === 'discussion.read');
-  const older = discussionEntries.slice(0, -1).filter(entry => !entry.incomplete);
+  const older = discussionEntries.slice(0, -1).filter(entry => !entry.incomplete && !preservesPromptResult(entry));
   if (older.length > 0) {
     let bytes = Buffer.byteLength(rendered, 'utf8');
     for (const entry of older) {
@@ -139,6 +142,7 @@ export function compactWorkflowPromptContext(entries: WorkflowPromptContext[], r
   // oldest turns; if that cannot fit, materialization must refuse unchanged.
   const candidates = entries
     .filter(entry => entry.reference.kind !== 'session_context'
+      && !preservesPromptResult(entry)
       && !(entry.reference.kind === 'input'
         && (entry.reference.name === 'question' || entry.reference.name === 'request'))
       && entry.value !== null)

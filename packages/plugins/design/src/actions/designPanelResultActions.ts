@@ -9,6 +9,7 @@ import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { collectDesignSceneAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, resolveDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
+import { designFrameViewports } from '../ui/editor/designWorkProjection.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designId, importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
 import {
@@ -51,6 +52,18 @@ const variantSaveInput = DesignPanelVariantDraftSchema.extend({
     breakpoints: DesignBreakpointProjectionSchema.shape.breakpoints.optional(),
     sharedBreakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)),
 });
+
+function projectPanelImproveScene(work: DesignWorkV1, frameId: string): DesignWorkV1 {
+    const frame = work.frames[frameId];
+    if (!frame) throw new PluginError({ code: 'stale_renderer', message: 'The selected Design frame is unavailable.' });
+    const scene = { ...work,
+        roots: [frameId],
+        nodes: { [frameId]: { ...work.nodes[frameId]!, children: [] } },
+        frames: { [frameId]: frame },
+        viewports: [...designFrameViewports(work, frameId, work.viewports)],
+    };
+    return { ...scene, assets: [...collectDesignSceneAssetIds(scene)] };
+}
 
 const [completedVariant, failedVariant] = DesignPanelVariantOutcomesSchema.element.options;
 // Strip the contributor draft from Workflow iteration results before publishing the summary.
@@ -208,9 +221,10 @@ export const designPanelResultActions = {
                     const { source, seed, best: previous, baseImage } = input;
                     const saved = previous && designPanelVariantRevisionKey({ ...previous.ref, revision: previous.revision })
                         !== designPanelVariantRevisionKey({ ...source.ref, revision: source.revision }) ? previous : undefined;
-                    const scene = saved
+                    const work = saved
                         ? (await openDesignWorkRevision(context, saved.ref, saved.revision, { includeAssets: false })).work
                         : seed;
+                    const scene = projectPanelImproveScene(work, source.frameId);
                     // The chosen version can be an earlier one: the first saved round then becomes the design's newest version.
                     const saveRevision = previous
                         ? previous.saveRevision ?? previous.revision

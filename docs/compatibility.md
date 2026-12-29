@@ -14555,6 +14555,12 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a Workflow Step result reference may require its complete
+value in the rendered prompt with `preserveInPrompt`. The materializer returns
+the existing `workflow_input_too_large` result when that context cannot fit.
+References without the field keep their current compaction behavior. The
+bundled Design workflows and the strict reference reader ship together.
+
 In unreleased 0.3, an exact Pending activation read can project the time a
 verified Session owner directly asked to deliver a queued input. It uses the
 retained activation and a Home-private receipt fact. Agent requests from the App

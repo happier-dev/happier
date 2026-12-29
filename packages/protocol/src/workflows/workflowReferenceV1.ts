@@ -133,6 +133,8 @@ export const WorkflowAuthoredResultReferenceSchema = lazyZodSchema(() => z.stric
   producer: WorkflowAuthoredProducerRefSchema,
   path: WorkflowResultPathSchema,
   optional: z.optional(z.literal(true)),
+  // The Step requires this entire result in its rendered prompt.
+  preserveInPrompt: z.optional(z.literal(true)),
 }));
 export type WorkflowAuthoredResultReference = z.infer<typeof WorkflowAuthoredResultReferenceSchema>;
 
