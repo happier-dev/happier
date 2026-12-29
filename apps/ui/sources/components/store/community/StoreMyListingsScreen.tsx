@@ -214,7 +214,7 @@ export function StoreMyListingsScreen(
   props: Readonly<{ slug: string | null; destinationId?: string }>,
 ): React.ReactNode {
   const scope = useAccountSettingsScope();
-  const { destinations, loading, communityNotOpen } = useStorePublishDestinations(scope);
+  const { destinations, loading, communityRefusal } = useStorePublishDestinations(scope);
   const requested = React.useMemo(() => {
     if (loading) return NO_DESTINATIONS;
     return props.destinationId === undefined
@@ -239,7 +239,9 @@ export function StoreMyListingsScreen(
         testID="store.mine.unavailable"
         size="page"
         kind="unavailable"
-        title={t(communityNotOpen ? 'capabilities.store.startHere.publishNotOpen' : 'capabilities.store.community.publish.errors.not_found')}
+        title={communityRefusal === 'unreachable'
+          ? t('promptLibrary.registriesStatus.unreachableSource', { source: t('capabilities.store.community.publish.destinationAccountService') })
+          : t(communityRefusal === 'notOpen' ? 'capabilities.store.startHere.publishNotOpen' : 'capabilities.store.community.publish.errors.not_found')}
       />
     );
   else if (mine.listings === null && mine.failure)

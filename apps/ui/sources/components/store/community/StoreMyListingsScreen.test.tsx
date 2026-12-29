@@ -115,6 +115,7 @@ async function open(
   listings = LISTINGS,
   index?: (request: ServedHomeRequest) => Promise<Response>,
   accountCatalog?: (path: string, init?: RequestInit) => Promise<Response | null> | null,
+  community?: 'closed' | 'outage',
 ) {
   const writes: ServedHomeRequest[] = [];
   let reads = 0;
@@ -124,7 +125,7 @@ async function open(
     throw new Error('Unable to enable the Community Index');
   // The Account Service lists community items; the Home without its own Index does not.
   const communityFeatures = createRootLayoutFeaturesResponse();
-  if (!tryWriteServerEnabledBitInPlace(communityFeatures, 'communityIndex', true)) throw new Error('Unable to open the community');
+  if (!tryWriteServerEnabledBitInPlace(communityFeatures, 'communityIndex', community !== 'closed')) throw new Error('Unable to open the community');
   const endpoint = 'https://community.example.test';
   const serverIdentityId = 'srv_community_publisher';
   served = await serveActionHomes({
@@ -141,6 +142,7 @@ async function open(
         });
         if (response) return response;
       }
+      if (community === 'outage' && request.home === 'community') return Response.json({ error: 'unavailable' }, { status: 503 });
       if (request.path === '/v1/features') return Response.json(request.home === 'community' ? communityFeatures : features);
       if (request.home === 'community' && request.path === '/v1/account-directory/community-index/publisher-credential') {
         return Response.json({ token: 'community-publisher-credential' });
@@ -197,6 +199,15 @@ async function open(
 }
 
 describe('Store → My listings', () => {
+  it.each([
+    ['closed', 'Publishing to Happier Community isn’t open yet.'],
+    ['outage', 'Couldn’t reach Happier Community'],
+  ] as const)('says why the community lists nothing here: %s', async (community, reason) => {
+    const { screen } = await open(null, true, undefined, LISTINGS, undefined, undefined, community);
+    await vi.waitFor(() => expect(screen.findByTestId('store.mine.unavailable')).toBeTruthy(), { timeout: 5000 });
+    expect(screen.getTextContent()).toContain(reason);
+  });
+
   it.each(['designTemplate', 'designSystem'] as const)('shows repository guidance only when a %s can come from a checkout', async kind => {
     const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
     const { storePublishArtifactKindsForRegistryKindV1 } = await import('@happier-dev/protocol/artifacts/artifactSharingV1');

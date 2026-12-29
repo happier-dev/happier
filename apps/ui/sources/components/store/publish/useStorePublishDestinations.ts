@@ -30,7 +30,8 @@ export function useStorePublishDestinations(scope: ServerAccountScope | null, en
   return {
     destinations,
     loading: cloudCommunityPublishEnabled && !!service.serverIdentityId && signIn.credentialReadKind === null || community.reading,
-    /** The person is signed in to the community's server, and it does not offer publishing (yet). */
-    communityNotOpen: cloudCommunityPublishEnabled && signIn.signedIn === true && !community.reading && !community.open,
+    /** Why a person signed in to the community's server cannot publish there: it does not offer it (yet), or it gave no answer. */
+    communityRefusal: !cloudCommunityPublishEnabled || signIn.signedIn !== true || community.reading || community.open ? null
+      : community.answered ? 'notOpen' as const : 'unreachable' as const,
   };
 }
