@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import { expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import {
   HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV, HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV,
@@ -40,6 +40,7 @@ import { presentSessionRuntimeIssue } from '../../../../ui/sources/components/se
 import { isTerminalComposerDraftBlockedEvent } from '../../../../ui/sources/components/sessions/terminalComposer/terminalComposerDraftBlockedEvent';
 import { readRuntimeIssueMessageMeta } from '../../../../ui/sources/components/sessions/transcript/events/runtimeIssueMessage';
 import { pageClaudeExternalSessionTranscript, readAfterClaudeExternalSessionTranscript } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
+import type { createProtectedFirstInputHomeHarness } from '../backends/protectedFirstInputHome.composed.testkit';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { createRunParentSession, openSession, startRun, withRuntimeObserver, type EngineConversation } from './host';
@@ -1222,11 +1223,25 @@ it.each([
     } finally { await session.dispose(); }
   }, true));
 
-it('waits with one draft notice and removes the App pending row when Claude accepts the input', () =>
-  withTerminal(async engine => {
+describe('protected terminal input', () => {
+  let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
+
+  // Cold Home startup has its own budget. Each replay creates a separate Account and Session.
+  beforeAll(async () => {
     const { createProtectedFirstInputHomeHarness } = await import('../backends/protectedFirstInputHome.composed.testkit');
-    const home = await createProtectedFirstInputHomeHarness();
-    try {
+    home = await createProtectedFirstInputHomeHarness();
+  }, 75_000);
+
+  afterAll(async () => { await home?.close(); });
+
+  async function advanceToDraftNotice(vendor: TerminalVendor, capturesBeforeSend: number): Promise<void> {
+    await vi.waitFor(() => expect(vendor.readDraftCaptures()).toBeGreaterThan(capturesBeforeSend), { timeout: 5_000 });
+    // The runtime requires four observations and a draft episode of at least 15 seconds.
+    await vi.advanceTimersByTimeAsync(20_000);
+  }
+
+  it('waits with one draft notice and removes the App pending row when Claude accepts the input', () =>
+    withTerminal(async engine => {
       const fixture = await home.createSession('Start the session', { enqueueViaAccountHttp: true, metadata: { path: engine.cwd } });
       try {
         const { vendor } = engine;
@@ -1249,23 +1264,26 @@ it('waits with one draft notice and removes the App pending row when Claude acce
 
           const draft = 'i was thinking';
           const text = 'Continue from the App';
+          vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
           vendor.writeDraft(draft);
           const capturesBeforeSend = vendor.readDraftCaptures();
           const localId = await fixture.enqueueOwnerInput(text);
           const readPendingRow = async () => (await fixture.readPending()).find(row => row.localId === localId);
 
-          // Let the real prolonged-draft notice and post-notice readiness wake fire.
+          await advanceToDraftNotice(vendor, capturesBeforeSend);
           await vi.waitFor(async () => {
             expect(vendor.readDraftCaptures() - capturesBeforeSend).toBeGreaterThan(3);
             expect(draftNotices(await readRows())).toHaveLength(1);
-          }, { timeout: 25_000 });
+          }, { timeout: 5_000 });
           expect(vendor.readDraft()).toBe(draft);
           expect(vendor.prompts).toHaveLength(1);
           const waiting = await readPendingRow();
           expect(waiting).toBeDefined();
 
           vendor.writeDraft('');
-          await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(['Start the session', text]), { timeout: 35_000 });
+          // Let the runtime's post-notice readiness wake observe the cleared composer.
+          await vi.advanceTimersByTimeAsync(30_000);
+          await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(['Start the session', text]), { timeout: 5_000 });
           await vendor.say('The queued message reached Claude.');
           await vendor.finishTurn();
           await vi.waitFor(async () => {
@@ -1296,30 +1314,28 @@ it('waits with one draft notice and removes the App pending row when Claude acce
             'Claude answered, so Home must retire the original pending row').toBeUndefined();
           expect(vendor.prompts).toHaveLength(2);
         } finally {
-          fixture.client.prepareForClose();
-          await session.dispose();
+          try {
+            fixture.client.prepareForClose();
+            await session.dispose();
+          } finally {
+            vi.useRealTimers();
+          }
         }
       } finally {
         await fixture.close();
       }
-    } finally {
-      await home.close();
-    }
-  }, true), 75_000);
+    }, true), 75_000);
 
-// Claude 2.1.358 screens as captured in tmux: the idle composer and both drafts.
-it.each([
-  { draft: 'i was thinking', modeId: 'ask-first', expectedMode: 'default' },
-  { draft: '/effort low', modeId: 'ask-first', expectedMode: 'default' },
-  { draft: 'i was thinking', modeId: 'plan', expectedMode: 'plan', paint: 'late', sendFirst: true },
-  { draft: 'i was thinking', modeId: 'plan', expectedMode: 'plan', paint: 'without-plan', sendFirst: true },
-] as const)('waits for a terminal draft before the first App message in $modeId ($draft, $paint)', scenario =>
-  withTerminal(async engine => {
-    const { draft, modeId, expectedMode } = scenario;
-    const paint = 'paint' in scenario ? scenario.paint : undefined;
-    const { createProtectedFirstInputHomeHarness } = await import('../backends/protectedFirstInputHome.composed.testkit');
-    const home = await createProtectedFirstInputHomeHarness();
-    try {
+  // Claude 2.1.358 screens as captured in tmux: the idle composer and both drafts.
+  it.each([
+    { draft: 'i was thinking', modeId: 'ask-first', expectedMode: 'default' },
+    { draft: '/effort low', modeId: 'ask-first', expectedMode: 'default' },
+    { draft: 'i was thinking', modeId: 'plan', expectedMode: 'plan', paint: 'late', sendFirst: true },
+    { draft: 'i was thinking', modeId: 'plan', expectedMode: 'plan', paint: 'without-plan', sendFirst: true },
+  ] as const)('waits for a terminal draft before the first App message in $modeId ($draft, $paint)', scenario =>
+    withTerminal(async engine => {
+      const { draft, modeId, expectedMode } = scenario;
+      const paint = 'paint' in scenario ? scenario.paint : undefined;
       const fixture = await home.createSession('', { enqueueImmediately: false, enqueueViaAccountHttp: true, metadata: { path: engine.cwd } });
       try {
         const session = await openSession(engine, null, undefined, undefined, fixture);
@@ -1328,7 +1344,9 @@ it.each([
           await session.openTerminal();
           expect(vendor.readPermissionMode()).toBe('default');
           const initialKeys = vendor.readTerminalKeys();
+          vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
           vendor.writeDraft(draft);
+          const capturesBeforeSend = vendor.readDraftCaptures();
           const text = 'Start from the App';
           let localId: string;
           if ('sendFirst' in scenario && scenario.sendFirst) {
@@ -1347,6 +1365,7 @@ it.each([
           });
           const countDraftNotices = (rows: Awaited<ReturnType<typeof readRows>>) =>
             rows.filter(row => row.role === 'event' && isTerminalComposerDraftBlockedEvent(row.content)).length;
+          await advanceToDraftNotice(vendor, capturesBeforeSend);
           await vi.waitFor(async () => {
             const pending = await readPendingRow();
             const rows = await readRows();
@@ -1359,23 +1378,25 @@ it.each([
             expect(countDraftNotices(rows)).toBe(1);
             expect(rows.filter(row => row.role === 'event' && row.content.type === 'runtime-config-outcome'
               && row.content.reason === 'user_draft')).toEqual([]);
-          }, { timeout: 25_000 });
+          }, { timeout: 5_000 });
           expect(vendor.readDraft()).toBe(draft);
           expect(vendor.readTerminalKeys()).toEqual(initialKeys);
           expect(vendor.prompts).toEqual([]);
 
           if (paint) vendor.replayNextModePaint(paint);
           vendor.writeDraft('');
+          // Let the runtime's post-notice readiness wake observe the cleared composer.
+          await vi.advanceTimersByTimeAsync(30_000);
           if (paint === 'without-plan') {
             await vi.waitFor(async () => expect(await readPendingRow()).toMatchObject({
               deliveryState: 'blocked', deliveryBlockedReason: 'runtime_config_blocked',
-            }), { timeout: 35_000 });
+            }), { timeout: 5_000 });
             expect((await readRows()).some(row => readRuntimeIssueMessageMeta(row.meta)?.inputRejected)).toBe(false);
             expect(vendor.prompts).toEqual([]);
             return;
           }
           await vi.waitFor(() => expect(vendor.prompts.map(prompt => [prompt.text, prompt.terminalMode]))
-            .toEqual([[text, expectedMode]]), { timeout: 35_000 });
+            .toEqual([[text, expectedMode]]), { timeout: 5_000 });
           await vendor.say('The first input reached Claude.');
           await vendor.finishTurn();
           await vi.waitFor(async () => expect(await readPendingRow()).toBeUndefined(), { timeout: 5_000 });
@@ -1388,16 +1409,18 @@ it.each([
             expect(modeKeys).toEqual(['ShiftTab', 'ShiftTab']);
           }
         } finally {
-          fixture.client.prepareForClose();
-          await session.dispose();
+          try {
+            fixture.client.prepareForClose();
+            await session.dispose();
+          } finally {
+            vi.useRealTimers();
+          }
         }
       } finally {
         await fixture.close();
       }
-    } finally {
-      await home.close();
-    }
-  }, true, 'app_only', false, true), 75_000);
+    }, true, 'app_only', false, true), 75_000);
+});
 
 it('clears the command left in the composer by a failed App setting submit', () =>
   withTerminal(async engine => {
