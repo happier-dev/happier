@@ -18,7 +18,6 @@ import { createReadOnlySessionTranscriptSource } from '@/components/sessions/tra
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 
 const SPECIMEN_SERVER = 'specimen';
-const BOT_CARD_MIN_WIDTH = 300;
 const BOT_CARD_MARK_PX = 32;
 const noop = () => {};
 
@@ -45,7 +44,6 @@ function StoreScene() {
         query={query}
         presented
         open={noop}
-        minCardWidth={BOT_CARD_MIN_WIDTH}
         markSize={BOT_CARD_MARK_PX}
       />
     </StoreKindFrame>

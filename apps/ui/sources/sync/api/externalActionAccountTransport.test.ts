@@ -54,7 +54,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import { ExternalActionRequesterInvocationV1Schema, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ExternalActionRequesterInvocationV1Schema, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
@@ -6501,11 +6501,11 @@ it.each(['apply', 'rollout'] as const)('seals a Full encrypted guest’s confirm
     } : { ...target, batches: [[{ ...target, scope: 'security',
         plan: createMachineSetupEffectPlan({ basis: { kind: 'updates', machineId, scope: 'security' }, steps: [], nativeFacts: [] }),
     }]], failurePolicy: 'fail_stop' });
-    const { presentUserConfirmation } = bindPresentUserActionConfirmationV1(actionId, input, {
+    const invocation = projectExternalActionRequesterInvocationV1({ actionId, account: captured, target: root.target, context: bindPresentUserActionConfirmationV1(actionId, input, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverIdentityId: homeId,
         runtimeAccountId: captured.accountId, actionRequestId: requestId, externalActionTarget: root.target,
-    });
-    if (!presentUserConfirmation) throw new Error('Expected the App to confirm the Setup request');
+    }) });
+    if (!invocation?.presentUserConfirmation) throw new Error('Expected the App to confirm the Setup request');
     const received = vi.fn();
     const mint = vi.fn();
     homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
@@ -6528,8 +6528,7 @@ it.each(['apply', 'rollout'] as const)('seals a Full encrypted guest’s confirm
     } });
 
     const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
-        binding: root, input, authority: 'present_user', invocation: { surface: 'ui', authority: 'present_user',
-            caller: { kind: 'host' }, presentUserConfirmation },
+        binding: root, input, authority: 'present_user', invocation,
         machineCustody: { accountMode: 'e2ee', accessClass: 'full', installationId, installationPublicKey: installation.publicKey, custodian },
     });
 
