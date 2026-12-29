@@ -4,7 +4,7 @@ import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { QualifiedConnectedAccountPurposeBindingsV1, QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
+import { PluginManifestV2Schema, resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { resolveRegistryConnectedAccountActionPurposeBindingSnapshot } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -22,6 +22,7 @@ import { createStablePluginConnectedAccountsHost } from './connectedAccounts';
 import type { PluginInvocationServicesSeed } from './types';
 import { createUnavailablePluginServices } from './unavailable';
 
+const manifest = PluginManifestV2Schema.parse(PLUGIN_MANIFEST);
 const service = { pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_CONNECTED_ACCOUNT_ID };
 const origin = new URL(organizationsCloudPage.request.url).origin;
 const firstOrg = organizationsCloudPage.body[0]!;
@@ -111,8 +112,9 @@ describe('deployment settlement through Sentry discovery custody', () => {
             const { localId } = id;
             expect(id.pluginId).toBe(SENTRY_PLUGIN_ID);
             const qualifiedId = `${SENTRY_PLUGIN_ID}/actions/${localId}`;
-            const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === localId)!;
-            const requests = resolvePluginContributionHostAccessRequestsV2({ manifest: PLUGIN_MANIFEST, pluginId: SENTRY_PLUGIN_ID,
+            const declaration = manifest.contributes.actions.find(action => action.id === localId);
+            if (!declaration) throw new Error(`Expected Sentry Action declaration for ${localId}`);
+            const requests = resolvePluginContributionHostAccessRequestsV2({ manifest, pluginId: SENTRY_PLUGIN_ID,
                 contribution: { family: 'actions', localId }, requestIds: declaration.hostAccess ?? [] });
             const scopes = projectConnectedAccountHostAccessScopes(SENTRY_PLUGIN_ID, requests);
             const snapshot = await resolveRegistryConnectedAccountActionPurposeBindingSnapshot({
@@ -125,7 +127,7 @@ describe('deployment settlement through Sentry discovery custody', () => {
                 subject: { kind: 'operation', operationId: 'settlement', consumer: id, isCurrent: () => true },
             }) : undefined;
             const seed: PluginInvocationServicesSeed = {
-                plugin: { id: SENTRY_PLUGIN_ID, version: PLUGIN_MANIFEST.version }, contribution: { id: localId, qualifiedId },
+                plugin: { id: SENTRY_PLUGIN_ID, version: manifest.version }, contribution: { id: localId, qualifiedId },
                 occurrenceId: 'fixture', correlationId: 'settlement', surface: 'plugin',
                 signal, retirementSignal: signal, isOccurrenceCurrent: () => true, admittedRequesterAccountId: requester,
             };

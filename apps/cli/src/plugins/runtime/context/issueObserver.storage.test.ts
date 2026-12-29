@@ -14,6 +14,7 @@ import { logger } from '@/ui/logger';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createStablePluginConnectedAccountsHost } from '../invocation/services/connectedAccounts';
 import type { PluginConnectedAccountBindingScope } from '../invocation/services/types';
+import { createUnavailablePluginServices } from '../invocation/services/unavailable';
 import { createAccountPluginDataStorageHost } from './accountPluginDataStorage';
 import { runSentryIssueObserver } from '../../../../../../packages/plugins/sentry/src/source/issueObserver';
 import { scanSentrySource } from '../../../../../../packages/plugins/sentry/src/source/operations';
@@ -340,14 +341,15 @@ it('keeps separate notices for the same issue on two watched sources with overla
     });
     let firstSourceResolved = false;
     const scans: string[] = [];
-    const scanServices = {
+    const scanServices: Parameters<typeof scanSentrySource>[1]['services'] = {
         connectedAccounts: {
-            listAccounts: async () => ({ status: 'complete' as const, accounts: configuredInstances.map(({ binding }) => ({
-                account: binding.account, state: 'connected' as const,
+            ...createUnavailablePluginServices().connectedAccounts,
+            listAccounts: async () => ({ status: 'complete', accounts: configuredInstances.map(({ binding }) => ({
+                account: binding.account, displayName: binding.account.accountId, state: 'connected',
                 connectedAccountOrigins: ['https://us.sentry.io'], connectedAccountBases: ['https://us.sentry.io'],
             })) }),
-            materializeListedAccount: async ({ account }: { account: typeof instance.binding.account | typeof otherInstance.binding.account }) =>
-                ({ kind: 'httpHeaders' as const, headers: { authorization: 'Bearer fixture-' + account.accountId } }),
+            materializeListedAccount: async ({ account }) =>
+                ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-' + account.accountId } }),
         },
         http: createPluginHttpFixture({ request: async input => {
             const credential = new Headers(input.headers).get('authorization');

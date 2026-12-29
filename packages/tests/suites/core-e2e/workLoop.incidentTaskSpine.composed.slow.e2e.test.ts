@@ -66,7 +66,7 @@ import { applyTrustedLocalPluginFixture } from '../../src/testkit/externalSessio
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
-import { startConnectedAccountTlsRecordingProxy, writeConnectedAccountTlsProxyPreload } from '../../src/testkit/providers/connectedAccountTlsRecordingProxy';
+import { startConnectedAccountTlsRecordingProxy, writeConnectedAccountTlsProxyPreload, type ConnectedAccountTlsResponse } from '../../src/testkit/providers/connectedAccountTlsRecordingProxy';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { sleep, waitFor } from '../../src/testkit/timing';
 import { execGit } from '../../src/testkit/uiE2e/gitRepoFixtures';
@@ -199,7 +199,7 @@ it('releases the Run slot at PR open and closes the linked incident after deploy
   let pull: { head: string; base: string; title: string; body: string; headSha: string; url: string; mergeSha?: string } | undefined;
   const proxy = await startConnectedAccountTlsRecordingProxy({
     additionalDnsNames: ['github.com', 'api.github.com', sentryHost],
-    async responseForRequest(request, { rawBody }) {
+    async responseForRequest(request, { rawBody }): Promise<ConnectedAccountTlsResponse> {
       const { hostname, pathname, search } = new NodeURL(request.path, `https://${request.connectTarget}`);
       const method = request.method;
       if (hostname === 'github.com' && pathname.startsWith(`/${repository}.git/`)) {
