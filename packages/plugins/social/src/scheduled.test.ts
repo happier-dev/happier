@@ -1271,6 +1271,52 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
+    it('does not count the same tracked-link click twice across two campaign publications', async () => {
+        let post = 0;
+        const fixture = harness(() => ({ data: { id: String(++post) } }));
+        const host = await fixture.actionHost();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        const site = { id: 'release-site', baseUrl: 'https://site.example/launch', serverId: 'approved-home',
+            environmentId: 'approved-environment' };
+        const publicToken = 'release.link';
+        const campaign = 'release';
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation((id, raw, options) => {
+            if (id === 'deployments.environments.get') return Promise.resolve({ ok: true, environment: { telemetryPlacement: 'hosted' } });
+            if (id === 'deployments.environments.analytics.query') {
+                const { since, until } = (raw as { input: { since: number; until: number } }).input;
+                const count = since <= 1500 && 1500 < until ? 1 : 0;
+                return Promise.resolve({ ok: true, result: { rows: [], attribution: { since, until, observedEntries: 2,
+                    lastEntryAt: 2500, posts: [{ postKey: publicToken, siteClicks: count, cohortLandings: count, goals: [] }] },
+                } });
+            }
+            if (typeof id !== 'string' && id.pluginId === 'happier.seo' && id.localId === 'sites/list') {
+                return Promise.resolve({ items: [site] });
+            }
+            return execute(id, raw, options);
+        });
+        try {
+            for (const [at, text] of [[1000, 'Announcing'], [2000, 'Following up']] as const) {
+                clock.mockReturnValue(at);
+                const preview = await host.invokeAction(SOCIAL_ACTIONS.preview, { siteId: site.id, campaign,
+                    targets: [{ account, parts: [{ text: text + ' ' + site.baseUrl }], publicToken }] }, fixture.context(at));
+                await expect(host.invokeAction(SOCIAL_ACTIONS.publish, preview, fixture.context(at)))
+                    .resolves.toMatchObject({ targets: [{ outcome: { status: 'published' } }] });
+            }
+            clock.mockReturnValue(3000);
+            const result = await host.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign }, fixture.context(3000)) as {
+                items: { id: string; publicToken: string; outcome: { publishedAt: number } }[];
+            };
+            expect(result.items.map(item => item.publicToken)).toEqual([publicToken, publicToken]);
+            expect(result.items.map(item => item.outcome.publishedAt).sort()).toEqual([1000, 2000]);
+            const visits = await host.invokeAction(SOCIAL_ACTIONS.siteVisits, {
+                scheduledPostIds: result.items.map(item => item.id),
+            }, fixture.context(3000)) as { items: { siteVisits: { status: 'available'; count: number } | { status: 'unavailable' } }[] };
+            const total = visits.items.reduce((sum, { siteVisits }) => sum + (siteVisits.status === 'available' ? siteVisits.count : 0), 0);
+            expect(total).toBe(1);
+        } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
     it.each(['immediate', 'scheduled'] as const)('measures the %s publication from its bound Site and chosen goal', async mode => {
         const fixture = harness(request => request.method === 'POST'
             ? { data: { id: 'public-1' } }

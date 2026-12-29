@@ -333,14 +333,19 @@ async function readSiteVisits(siteId: string, posts: readonly AttributedPost[], 
     const { signal, invokedAtMs } = reader;
     const every = (visits: SiteVisits) => () => visits;
     try {
-        // Posts can carry the same explicit link key. It counts from its first publication.
-        const starts = new Map<string, number>();
-        for (const post of posts) starts.set(post.publicToken, Math.min(starts.get(post.publicToken) ?? Infinity, post.publishedAt));
-        const since = Math.min(...starts.values());
+        // A shared link has one measurable window, starting at its first publication.
+        const firstPublications = new Map<string, AttributedPost>();
+        for (const post of posts) {
+            const first = firstPublications.get(post.publicToken);
+            if (!first || post.publishedAt < first.publishedAt) firstPublications.set(post.publicToken, post);
+        }
+        const windows = [...firstPublications.values()].map(({ publicToken, publishedAt }) =>
+            ({ postKey: publicToken, since: publishedAt }));
+        const since = Math.min(...windows.map(window => window.since));
         const result = await reader.readSiteAnalytics(siteId, { since, until: invokedAtMs + 1 },
-            [...starts.values()].every(start => start === since)
-                ? { postKeys: [...starts.keys()] }
-                : { postWindows: [...starts].map(([postKey, start]) => ({ postKey, since: start })) });
+            windows.every(window => window.since === since)
+                ? { postKeys: [...firstPublications.keys()] }
+                : { postWindows: windows });
         if (result === null) return every(unavailableVisits);
         const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(result);
         if (!parsed.success) return every({ ...unavailableVisits, code: 'analytics_result_unavailable' });
@@ -348,7 +353,9 @@ async function readSiteVisits(siteId: string, posts: readonly AttributedPost[], 
         if (!attribution) return every(unavailableVisits);
         const { since: measuredSince, lastEntryAt, observedEntries } = attribution;
         const byToken = new Map(attribution.posts.map(post => [post.postKey, post]));
-        return ({ publicToken, publishedAt }: AttributedPost): SiteVisits => {
+        return (post: AttributedPost): SiteVisits => {
+            const { publicToken, publishedAt } = post;
+            if (firstPublications.get(publicToken) !== post) return unavailableVisits;
             const measured = byToken.get(publicToken);
             const sameWindow = publishedAt === measuredSince;
             // Older Analytics responses only establish coverage for the whole window.
