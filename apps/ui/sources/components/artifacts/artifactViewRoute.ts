@@ -13,21 +13,29 @@ export function readArtifactThreadRouteParam(value: unknown): string | undefined
     return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
-type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string }>;
+/** The version a link names; anything else opens the latest, as a link without one does. */
+export function readArtifactBodyVersionRouteParam(value: unknown): number | undefined {
+    if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return undefined;
+    const version = Number(value);
+    return Number.isSafeInteger(version) ? version : undefined;
+}
 
-type ReviewViewAnchor = ArtifactViewAnchor & Readonly<{ roundOrdinal?: number; step?: string }>;
+type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string; bodyVersion?: number }>;
 
-function withAnchor<P extends string>(path: P, anchor: ReviewViewAnchor | undefined): P {
+type ReviewViewAnchor = Omit<ArtifactViewAnchor, 'bodyVersion'> & Readonly<{ roundOrdinal?: number; step?: string }>;
+
+function withAnchor<P extends string>(path: P, anchor: (ArtifactViewAnchor & ReviewViewAnchor) | undefined): P {
     const params = [
         anchor?.thread === undefined ? null : `thread=${encodeURIComponent(anchor.thread)}`,
         anchor?.serverId === undefined ? null : `serverId=${encodeURIComponent(anchor.serverId)}`,
+        anchor?.bodyVersion === undefined ? null : `bodyVersion=${anchor.bodyVersion}`,
         anchor?.roundOrdinal === undefined ? null : `roundOrdinal=${anchor.roundOrdinal}`,
         anchor?.step === undefined ? null : `step=${encodeURIComponent(anchor.step)}`,
     ].filter(Boolean);
     return (params.length ? `${path}?${params.join('&')}` : path) as P;
 }
 
-/** A Doc's view; `thread` opens it at that passage thread. */
+/** A Doc's view; `thread` opens it at that passage thread, `bodyVersion` at exactly that version. */
 export function artifactViewRoute(artifactId: string, anchor?: ArtifactViewAnchor): `/artifacts/${string}` {
     return withAnchor(`${DOC_VIEW_PREFIX}${encodeURIComponent(artifactId)}` as const, anchor);
 }
