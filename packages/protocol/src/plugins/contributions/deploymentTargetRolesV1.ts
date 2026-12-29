@@ -119,6 +119,12 @@ export const DeploymentManagedDataPresentationV1Schema = lazyZodSchema(() => z.s
 }));
 export type DeploymentManagedDataPresentationV1 = z.infer<typeof DeploymentManagedDataPresentationV1Schema>;
 
+/** The owner's signature over the target they confirmed. Its signed form belongs to the deploy intent. */
+export const DeploymentTargetClaimV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1), signature: z.string().check(z.regex(/^[A-Za-z0-9_-]+$/u)),
+}));
+export type DeploymentTargetClaimV1 = z.infer<typeof DeploymentTargetClaimV1Schema>;
+
 /** Protected provider link content; the host remains the sole association writer. */
 export const DeploymentTargetLinkProviderContentV1Schema = lazyZodSchema(() => z.strictObject({
     /** Create can acknowledge adoption or branch-only creation; the host strips unacknowledged markers before storing the link. */
@@ -133,6 +139,7 @@ export const DeploymentTargetLinkProviderContentV1Schema = lazyZodSchema(() => z
     ownedTelemetryDestinations: z.optional(DeploymentOwnedTelemetryDestinationsV1Schema),
     data: z.optional(DeploymentManagedDataPresentationV1Schema),
     providerUrl: z.optional(publicUrl),
+    targetClaim: z.optional(DeploymentTargetClaimV1Schema),
 }));
 export type DeploymentTargetLinkProviderContentV1 = z.infer<typeof DeploymentTargetLinkProviderContentV1Schema>;
 export const DeploymentTargetLinkProviderContentV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetLinkProviderContentV1Schema);

@@ -64,6 +64,7 @@ const PLAN: AccountPlanResponseV1 = { plan: null, limits: LIMITS, usage: { pinne
       managedServers: { active: 0, included: 3, addOnUnits: 0, unitPriceCents: 400, enrolledMachines: [] },
       serverMonitors: { active: 0, included: 25, addOnPackSize: 25, addOnUnits: 0, packPriceCents: 500 } } } };
 const TOKEN = { resourceId: 'deploy-token', resourceRevision: 2 };
+const TARGET_CLAIM = { v: 1, signature: 'confirmed-target' };
 const REPOSITORY = {
   provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
   repository: { nameWithOwner: 'alice/app', cloneUrl: 'https://github.com/alice/app.git', defaultBranch: 'main' },
@@ -130,7 +131,7 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   const linked: unknown[] = [];
   homes.answer(serverId, 'POST /v1/deployments/environments/home-env/targets', { select: payload => {
     linked.push(payload);
-    return { body: { ok: true, environmentId: 'home-env', revision: 2, targetLinkId: 'home-link', targetLinkRevision: 1 } };
+    return { body: { ok: true, environmentId: 'home-env', revision: 2, targetLinkId: 'home-link', targetLinkRevision: 1, targetClaim: TARGET_CLAIM } };
   } });
   const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
   const homeEnvironment = { ...createDeploymentEnvironmentHeaderV1({ id: 'home-env', projectSourceId, serverId: `srv_${'7'.repeat(32)}`,
@@ -194,6 +195,8 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   } });
   await publishMachineInventoryForTest(account.accountLifetime.scope,
     machines.map(id => createMachineFixture({ id, installationId: `${id}-installation`, activeAt: Date.now() })));
+  const actions = createDeploymentActions(account.accountLifetime, 'source-app');
+  const deploy = vi.spyOn(actions, 'deploy');
   const frames: DeploymentDraftFrame[] = [];
   const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
   const screen = await renderScreen(options.fresh ? <NewAppScreen serverId={serverId} onClose={() => {}} /> : options.discard ? (
@@ -208,7 +211,7 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
       phone={false} setupActive={false} steps={steps} onLeave={() => {}} />
   ) : (
     <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app" phone={false} platformAvailable
-      initialTargetKey={`${pluginId}/beta`} actions={createDeploymentActions(account.accountLifetime, 'source-app')}
+      initialTargetKey={`${pluginId}/beta`} actions={actions}
       steps={steps} onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />
   ));
   const frame = () => frames[frames.length - 1]!;
@@ -220,7 +223,7 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
     account.dispose();
     storage.setState(previous);
   };
-  return { screen, frame, settle, editor, checks, optionReads, created, linked, deployed, provider, pluginId, sourceWrites,
+  return { screen, frame, settle, editor, checks, optionReads, created, linked, deployed, deploy, provider, pluginId, sourceWrites,
     scope: account.accountLifetime.scope,
     get sourceReads() { return sourceReads; }, dispose };
 }
@@ -273,6 +276,9 @@ it.each([
       machines: [], hostedProvider: { t: 'plain', v: view.provider } });
     await view.settle(() => expect(view.deployed, view.screen.getTextContent()).toHaveLength(1));
     expect(view.deployed[0]).toMatchObject({ environmentId: 'home-env', targetLinkId: 'home-link', hostedCredential: TOKEN, branch: 'main' });
+    if (!pasted) expect(view.deploy.mock.calls[0]?.[0]).toMatchObject({ hostedReview: {
+      target: `${view.pluginId}/${DeploymentHostedTargetLinkInputV1Schema.parse(view.linked[0]).targetKind}`, targetLocalId: 'beta',
+      claim: { ...view.provider, targetClaim: TARGET_CLAIM } } });
     // Until the platform reports its build, the card says the Home deploys it (f-e8).
     await view.settle(() => expect(captionOf(view.screen), view.screen.getTextContent())
       .toBe(t('newApp.deploy.liveHomeCaption', { home: 'Deploy from Home' })));

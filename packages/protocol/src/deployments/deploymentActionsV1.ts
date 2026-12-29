@@ -119,7 +119,7 @@ import { DeploymentPreviewPullRequestIdV1Schema as deploymentPreviewPullRequestI
   DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
 
 
-import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetDataInputV1Schema, DeploymentTargetFindPreviewPullRequestRefV1Schema, DeploymentTargetFindPreviewResultV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { DeploymentTargetClaimV1Schema, DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetDataInputV1Schema, DeploymentTargetFindPreviewPullRequestRefV1Schema, DeploymentTargetFindPreviewResultV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
@@ -818,6 +818,8 @@ export function projectDeploymentTargetLinkFailureV1(actionId: string, value: un
 export const DeploymentTargetLinkResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, targetLinkId: DeploymentIdentifierV1Schema, targetLinkRevision: DeploymentRevisionV1Schema,
     hostedBrokerEntry: z.optional(HostedDeploymentBrokerEntryV1Schema),
+    /** Added by the signing App for a deploy that follows without reading the link again. */
+    targetClaim: z.optional(DeploymentTargetClaimV1Schema),
     productionBranchOutcome: z.optional(DeploymentTargetProductionBranchOutcomeV1Schema),
     createdResourceName: z.optional(DeploymentTextV1Schema),
     failureObserver: z.optional(z.union([

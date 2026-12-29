@@ -17,6 +17,8 @@ import { createBrokerOperationSigningInputV1, DeploymentBrokerEnrollmentPackageV
     type PrivateBrokerTargetPinV1, type SignedPrivateBrokerOperationV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createBrokerEffectSigningInputV1, PrivateBrokerEffectRequestV1Schema, type PrivateBrokerDeploymentEffectIntentV1,
     type SignedPrivateBrokerEffectV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import { createDeploymentTargetClaimSigningInputV1, type DeploymentTargetClaimSubjectV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import type { DeploymentTargetClaimV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
@@ -161,6 +163,27 @@ export async function withInstalledBrokerJobSigningSeed<T>(authority: InstalledB
     } finally {
         seed.fill(0);
     }
+}
+
+/** Signs the target its owner confirms; null when this installation holds no signing key. */
+export function signInstalledDeploymentTargetClaim(authority: InstalledBrokerJobAuthority,
+    subject: DeploymentTargetClaimSubjectV1): Promise<DeploymentTargetClaimV1 | null> {
+    return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, seed) => ({
+        v: 1, signature: encodeBase64(await signAccountMlDsa65(createDeploymentTargetClaimSigningInputV1({
+            ...subject, homeId, accountId: authority.accountId,
+        }), seed, getRandomBytes), 'base64url'),
+    }));
+}
+
+/** Whether this installation's own key signed exactly this target; null when it holds no signing key. */
+export function verifyInstalledDeploymentTargetClaim(authority: InstalledBrokerJobAuthority,
+    subject: DeploymentTargetClaimSubjectV1, claim: DeploymentTargetClaimV1 | undefined): Promise<boolean | null> {
+    return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, seed) => {
+        if (!claim) return false;
+        const { verifyBrokerOwnerSignatureV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+        return verifyBrokerOwnerSignatureV1(encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'), claim.signature,
+            createDeploymentTargetClaimSigningInputV1({ ...subject, homeId, accountId: authority.accountId }));
+    });
 }
 
 type InstalledBrokerEntryInput = Readonly<{
@@ -411,14 +434,16 @@ function readReviewedBrokerEnrollment(authority: InstalledAccountSigningAuthorit
 }
 
 export async function preparePrivateBrokerDeploymentEffect(authority: InstalledAccountSigningAuthority,
-    trustedEnrollment: unknown, source: ReviewedPrivateBrokerSource, intent: PrivateBrokerDeploymentEffectIntentV1,
-    operationId: string): Promise<SignedPrivateBrokerEffectV1 | null> {
-    const enrollment = readReviewedBrokerEnrollment(authority, trustedEnrollment, source, true);
+    trustedEnrollment: unknown, reviewed: ReviewedPrivateBrokerSource
+        & Pick<PrivateBrokerTargetPinV1, 'providerAccountId' | 'providerProjectId' | 'providerEnvironment'>,
+    intent: PrivateBrokerDeploymentEffectIntentV1, operationId: string): Promise<SignedPrivateBrokerEffectV1 | null> {
+    const enrollment = readReviewedBrokerEnrollment(authority, trustedEnrollment, reviewed, true);
     if (!enrollment) return null;
+    const { providerAccountId, providerProjectId, providerEnvironment } = reviewed;
     const issuedAt = Date.now();
     const expiresAt = issuedAt + enrollment.proofLifetimeMs;
-    const parsed = PrivateBrokerEffectRequestV1Schema.safeParse({ ...enrollment.binding, ...enrollment.target, ...intent,
-        operationId, issuedAt, expiresAt });
+    const parsed = PrivateBrokerEffectRequestV1Schema.safeParse({ ...enrollment.binding, ...enrollment.target,
+        providerAccountId, providerProjectId, providerEnvironment, ...intent, operationId, issuedAt, expiresAt });
     if (!parsed.success) return null;
     const signature = await signInstalledPrivateBrokerProof(authority, enrollment.accountSigningPublicKey, createBrokerEffectSigningInputV1(parsed.data));
     return signature && Date.now() < expiresAt ? { request: parsed.data, signature } : null;

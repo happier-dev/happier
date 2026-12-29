@@ -7,6 +7,7 @@ import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/
 import { brokerFailure } from './privateBroker/runPrivateBrokerOperation';
 import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { deriveDeploymentTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { selectUnlinkedRuntimePredecessorV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import type { DeploymentTargetLinkHeaderV1, DeploymentTargetLinkInputV1 } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
@@ -395,6 +396,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const plugin = input.source?.kind === 'plugin' ? input.source : null;
     if (!('hostedProvider' in input) && !hasDeploymentArtifactContentV1(input)) return deploymentFailure('deployment_content_unavailable');
     const authored = 'hostedProvider' in input ? input : null;
+    const targetClaim = authored?.hostedProvider.v.targetClaim;
     if (loaded.row.controllerMachineId && authored) return deploymentFailure('unsupported_action');
     if (!loaded.row.controllerMachineId) {
         if (!isHostedDeploymentOwner(loaded.admission.owner, actorAccountId)) return deploymentFailure('deployment_access_denied');
@@ -427,7 +429,9 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const standaloneRepeat = preparation?.creatingEnvironment ? null : {
         now: await readTransactionDatabaseTime(tx),
         key: `deployments.targets.link:${actorAccountId}:${input.environmentId}:${input.requestKey}`,
-        digest: deploymentIntentDigest(input),
+        // A repeated press signs the same target again, and every signature differs.
+        digest: deploymentIntentDigest(targetClaim && authored ? { ...authored, hostedProvider: { ...authored.hostedProvider,
+            v: { ...authored.hostedProvider.v, targetClaim: undefined } } } : input),
     };
     if (standaloneRepeat) {
         const repeated = await fetchRepeatKey(tx, standaloneRepeat.key, standaloneRepeat.now);
@@ -512,6 +516,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             ...content, revision: { increment: 1 },
         } })
         : await tx.deploymentTargetLink.create({ data: {
+        ...(targetClaim ? { id: deriveDeploymentTargetLinkIdV1(input.environmentId, input.requestKey) } : {}),
         environmentId: input.environmentId, role: input.role,
         ...(plugin ? { sourceKind: 'plugin', pluginId: plugin.contribution.pluginId, contributionLocalId: plugin.contribution.localId,
             machineId: input.machineId, installationId: input.installationId }

@@ -667,7 +667,7 @@ export function readHostedDeploymentTarget(
     ...(operation && source.kind === 'plugin' && providerIdentity && providerEnvironment ? hostedDeploymentReview({
       hostedCredential, claim: { ...selected.content, credentialPrincipal: principal, providerIdentity, providerEnvironment },
       source: facts?.source,
-      priorDeployment: facts?.priorDeployment, target: `${source.contribution.pluginId}/${targetKind}`,
+      priorDeployment: facts?.priorDeployment, target: { pluginId: source.contribution.pluginId, targetKind, targetId: source.contribution.localId },
       environmentRevision: detail.environment.revision, targetLinkRevision,
     }) : {}),
   };
@@ -678,14 +678,15 @@ export function hostedDeploymentReview(input: Readonly<{
   claim?: DeploymentTargetLinkProviderContentV1;
   source?: ProjectSourceV1 | null;
   priorDeployment?: HostedDeploymentReviewV1['priorDeployment'];
-  target?: string;
+  target?: Readonly<{ pluginId: string; targetKind: string; targetId: string }> | null;
   environmentRevision: number;
   targetLinkRevision?: number;
 }>): { hostedReview?: HostedDeploymentReviewV1 } {
   const { hostedCredential, claim, source, priorDeployment, target, environmentRevision, targetLinkRevision } = input;
-  if (isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)
+  if (isDeploymentBrokerGrantResourceIdV1(hostedCredential.resourceId)
     || !target || !claim || targetLinkRevision === undefined) return {};
-  return { hostedReview: { environmentRevision, targetLinkRevision, target, claim, priorDeployment,
+  return { hostedReview: { environmentRevision, targetLinkRevision, claim, priorDeployment,
+    target: `${target.pluginId}/${target.targetKind}`, targetLocalId: target.targetId,
     ...(source ? { source: { id: source.id, revision: source.revision,
       defaultBranch: source.repository?.repository.defaultBranch ?? undefined } } : {}) } };
 }

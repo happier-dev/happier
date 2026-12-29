@@ -310,8 +310,10 @@ describe('reviewed private Vercel inspection signer', () => {
         const intent = { operation: 'vercel.deploy', environmentId: 'environment', targetLinkId: 'target',
             expectedTargetLinkRevision: 1, branch: 'reviewed-branch' } as const;
         const operationId = 'cee8fa9f-abc1-4ad0-9c4a-0f65a3da5ff9';
-        expect(await preparePrivateBrokerDeploymentEffect(authority, enrollment, { ...source, sourceRevision: 5 }, intent, operationId)).toBeNull();
-        const proof = await preparePrivateBrokerDeploymentEffect(authority, enrollment, source, intent, operationId);
+        const reviewed = { ...enrollment.target, providerProjectId: 'prj_linked' };
+        expect(await preparePrivateBrokerDeploymentEffect(authority, enrollment, { ...reviewed, sourceRevision: 5 }, intent, operationId)).toBeNull();
+        const proof = await preparePrivateBrokerDeploymentEffect(authority, enrollment, reviewed, intent, operationId);
+        expect(proof?.request).toMatchObject({ providerAccountId: 'team_exact', providerProjectId: 'prj_linked' });
         expect(proof?.request).toMatchObject({ ...intent, operationId, projectSourceId: source.projectSourceId });
         if (!proof || proof.request.operation !== 'vercel.deploy') throw new Error('Expected the reviewed deploy to sign');
         const verify = (request: typeof proof.request) => verifyAccountMlDsa65(createBrokerEffectSigningInputV1(request),
@@ -319,6 +321,46 @@ describe('reviewed private Vercel inspection signer', () => {
         await expect(verify(proof.request)).resolves.toBe(true);
         await expect(verify({ ...proof.request, branch: 'substituted-branch' })).resolves.toBe(false);
         await expect(verify({ ...proof.request, targetLinkId: 'other-target' })).resolves.toBe(false);
+    });
+});
+
+describe('confirmed deployment target', () => {
+    const subject = {
+        environmentId: 'environment', targetLinkId: 'link', target: 'happier.deploy.vercel/vercel', targetLocalId: 'runtime',
+        provider: {
+            providerIdentity: { providerAccountId: 'team', providerResourceId: 'project', providerEnvironment: 'production' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            repositoryAccess: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } },
+            preparedNative: { projectName: 'app', gitBranch: 'main', gitSource: { type: 'github', repoId: '123' } },
+        },
+    } as const;
+
+    it('is recognized on every device with the Account key and only for the same link and target', async () => {
+        const { authority } = await fixture();
+        const { signInstalledDeploymentTargetClaim, verifyInstalledDeploymentTargetClaim } = await import('./actionAccountAutomationArming');
+        const claim = await signInstalledDeploymentTargetClaim(authority, subject);
+        if (!claim) throw new Error('Expected the installed Account to sign its target');
+        const secondDevice = { ...authority, credentials: { ...authority.credentials,
+            token: createAccountTokenForTests(accountId, { currentAccount: true }) } };
+        await expect(verifyInstalledDeploymentTargetClaim(secondDevice, subject, claim)).resolves.toBe(true);
+        const { provider } = subject;
+        const changes = {
+            home: verifyInstalledDeploymentTargetClaim({ ...authority, homeId: 'srv_other' }, subject, claim),
+            key: verifyInstalledDeploymentTargetClaim({ ...authority, credentials: { ...authority.credentials,
+                secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') } }, subject, claim),
+            ...Object.fromEntries(Object.entries({
+                environment: { ...subject, environmentId: 'other' },
+                link: { ...subject, targetLinkId: 'other' },
+                target: { ...subject, target: 'happier.deploy.vercel/other' },
+                contribution: { ...subject, targetLocalId: 'other' },
+                team: { ...subject, provider: { ...provider, providerIdentity: { ...provider.providerIdentity, providerAccountId: 'other' } } },
+                selection: { ...subject, provider: { ...provider, providerEnvironment: { kind: 'native' as const, selection: { kind: 'preview' } } } },
+                repository: { ...subject, provider: { ...provider, repositoryAccess: { ...provider.repositoryAccess,
+                    repository: { ...provider.repositoryAccess.repository, repository: 'example/other' } } } },
+            }).map(([name, changed]) => [name, verifyInstalledDeploymentTargetClaim(authority, changed, claim)])),
+            unsigned: verifyInstalledDeploymentTargetClaim(authority, subject, undefined),
+        };
+        for (const [name, answer] of Object.entries(changes)) await expect(answer, name).resolves.toBe(false);
     });
 });
 

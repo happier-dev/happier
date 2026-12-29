@@ -42,7 +42,7 @@ import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_CR
 import { DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1,
     DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
@@ -108,6 +108,8 @@ import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../cli/
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { claimHostedDeploymentInTx } from '@/app/deployments/deploymentService';
+import { createHostedDeploymentStoredContentInTx } from '@/app/deployments/deploymentStoredContent';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
 import { createProjectSourceInTx, deleteProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -694,6 +696,9 @@ describe('hosted deployment admission', () => {
                 await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
                 const linked = await db.deploymentTargetLink.findFirstOrThrow({ where: { environmentId: environment.environmentId } });
                 expect(linked.targetKind).toBe('vercel');
+                expect(homeWrites.find(write => write.path.endsWith('/targets'))?.input).toMatchObject({
+                    hostedProvider: { v: { targetClaim: { v: 1, signature: expect.any(String) } } },
+                });
                 const stored = homeWrites.find(write => write.path === '/v1/account/saved-secrets/resources');
                 expect(stored?.input).toMatchObject({ storedContent: { broker: { entryDigest: expect.any(String) } } });
                 if (!stored?.input || typeof stored.input !== 'object' || !('resourceId' in stored.input)
@@ -708,9 +713,8 @@ describe('hosted deployment admission', () => {
                 const relayCount = transport.length;
                 const ownerRefusal = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, unsignedCheck, credentials.token);
                 expect(ownerRefusal.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
-                // A2 currently denies automation at admission before it reaches the signer check.
                 const agentRefusal = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, unsignedCheck, agent, 'account_automation');
-                expect(agentRefusal.json()).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+                expect(agentRefusal.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
                 expect(transport).toHaveLength(relayCount);
             } finally {
                 await screen.unmount();
@@ -885,7 +889,7 @@ describe('hosted deployment admission', () => {
                         accountCurrentness: { mode },
                     } });
                     expect(linked.statusCode, linked.body).toBe(200);
-                    const { targetLinkId, targetLinkRevision } = linked.json<{ targetLinkId: string; targetLinkRevision: number }>();
+                    let { targetLinkId, targetLinkRevision } = linked.json<{ targetLinkId: string; targetLinkRevision: number }>();
                     const scope = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential: credential };
                     const press = async (role: 'deploy' | 'rollback', prior?: { deploymentId: string; revision: number }) => {
                         const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
@@ -921,6 +925,7 @@ describe('hosted deployment admission', () => {
                         body: createAccountEncryptionCurrentnessFixtureForCredentials(authority.credentials),
                     });
                     const effectRequests = new Map<string, Record<string, unknown>>();
+                    let refuseUnexpectedDeploy = false;
                     const homeRequests: string[] = [];
                     const connection = await restoreServerAccountForTest({
                         serverUrl: homeOrigin, serverIdentityId: serverId, accountId: account.id, credentials: authority.credentials,
@@ -933,6 +938,9 @@ describe('hosted deployment admission', () => {
                             }
                             if (init?.body && address.pathname.startsWith(path)) {
                                 effectRequests.set(address.pathname, JSON.parse(String(init.body)));
+                            }
+                            if (refuseUnexpectedDeploy && address.pathname === `${path}/deploy`) {
+                                throw new Error('This press may not reach the deployment route');
                             }
                             const answer = await app.inject({
                                 method: (init?.method ?? 'GET') as 'GET' | 'POST', url: address.pathname + address.search,
@@ -1063,7 +1071,7 @@ describe('hosted deployment admission', () => {
                         return { ...target, hostedReview: target.hostedReview, hostedBrokerEntry: target.hostedBrokerEntry,
                             environmentId: env.environmentId, commitSha: sha };
                     };
-                    const { hostedBrokerEntry, ...deploymentInput } = currentPagePress();
+                    let { hostedBrokerEntry, ...deploymentInput } = currentPagePress();
                     const ordinary = await appDeploy(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, {
                         serverId: connection.serverId, environmentId: env.environmentId,
                     }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
@@ -1078,6 +1086,92 @@ describe('hosted deployment admission', () => {
                     ]);
                     expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(0);
                     expect(provider).not.toHaveBeenCalled();
+
+                    const uiContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+                    const answerOf = (press: Promise<unknown>) => press.catch((error: { code?: string; details?: unknown }) =>
+                        ({ ok: false, errorCode: error.code, details: error.details }));
+                    const expectNoJob = async (press: () => Promise<unknown>, name: string,
+                        refusal: object = { errorCode: 'client_required', details: { requiredFact: 'targetLinkedForEnvironment' } }) => {
+                        const relayed = relay.mock.calls.length;
+                        const writes = provider.mock.calls.length;
+                        homeRequests.length = 0;
+                        expect(await answerOf(press()), name).toMatchObject({ ok: false, ...refusal });
+                        expect(homeRequests, name).toEqual([`GET ${path}`]);
+                        expect(relay.mock.calls, name).toHaveLength(relayed);
+                        expect(provider.mock.calls, name).toHaveLength(writes);
+                    };
+                    const deployPage = () => appUi.deploy(currentPagePress(), { confirmed: true });
+                    // A target linked before its owner signed it asks for the link once.
+                    await expectNoJob(deployPage, 'unsigned link');
+                    const confirmTarget = async (v: DeploymentTargetLinkProviderContentV1) => {
+                        const { hostedReview } = currentPagePress();
+                        const request = {
+                            serverId: connection.serverId, environmentId: env.environmentId, expectedRevision: hostedReview.environmentRevision,
+                            requestKey: randomUUID(), role: 'runtime' as const, targetId: 'runtime', targetKind: 'vercel', machines: [],
+                            source: { kind: 'plugin' as const, contribution: { pluginId, localId: 'runtime' } },
+                            replacesLinkId: targetLinkId, expectedTargetLinkRevision: hostedReview.targetLinkRevision,
+                            hostedProvider: { t: 'plain' as const, v },
+                        };
+                        const saved = await appDeploy(DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, request, uiContext);
+                        expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, targetClaim: { v: 1 } });
+                        if (!saved.ok || !('targetLinkId' in saved) || !('targetLinkRevision' in saved)
+                            || typeof saved.targetLinkId !== 'string' || typeof saved.targetLinkRevision !== 'number') throw new Error('Expected the saved target');
+                        const repeated = await appDeploy(DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, request, uiContext);
+                        expect(repeated).toMatchObject({ ok: true, targetLinkId: saved.targetLinkId });
+                        ({ targetLinkId, targetLinkRevision } = saved);
+                        scope.targetLinkId = targetLinkId;
+                        await page.refresh({ supersede: true });
+                    };
+                    const refuseChangedTargets = async (press: () => Promise<unknown>, role: string) => {
+                        const row = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId } });
+                        const { contentArtifactId, contentHeaderVersion, contentBodyVersion, contributionLocalId } = row;
+                        const original = currentPagePress().hostedReview.claim;
+                        const { providerIdentity, preparedNative } = original;
+                        for (const [name, change] of Object.entries({
+                            repository: { preparedNative: { ...preparedNative, gitSource: { type: 'github', repoId: '999' } } },
+                            project: { providerIdentity: { ...providerIdentity, providerResourceId: 'prj_unlinked' } },
+                            team: { providerIdentity: { ...providerIdentity, providerAccountId: 'team_other' } },
+                            branch: { preparedNative: { ...preparedNative, gitBranch: 'other' } },
+                            contribution: {},
+                        })) {
+                            await db.deploymentTargetLink.update({ where: { id: targetLinkId }, data: {
+                                ...await inTx(tx => createHostedDeploymentStoredContentInTx(tx, account.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+                                    { ...original, ...change }, 'Hosted runtime', env.environmentId)),
+                                ...(name === 'contribution' ? { contributionLocalId: 'other' } : {}),
+                            } });
+                            await page.refresh({ supersede: true });
+                            expect(currentPagePress().hostedReview.claim, name).toEqual({ ...original, ...change });
+                            await expectNoJob(press, `${role}: ${name}`);
+                        }
+                        await db.deploymentTargetLink.update({ where: { id: targetLinkId }, data: {
+                            contentArtifactId, contentHeaderVersion, contentBodyVersion, contributionLocalId } });
+                        await page.refresh({ supersede: true });
+                    };
+                    await confirmTarget({ ...claim, preparedNative: { ...claim.preparedNative, gitBranch: 'main' } });
+                    await refuseChangedTargets(deployPage, 'deploy');
+                    // The owner's own change of the target signs it anew.
+                    await confirmTarget(claim);
+                    const keptOnDevice = [...nativeSecureStore];
+                    nativeSecureStore.clear();
+                    if (mode === 'plain') await expectNoJob(deployPage, 'another device', { errorCode: 'broker_signer_unavailable' });
+                    refuseUnexpectedDeploy = true;
+                    try {
+                        // Where it builds or which computer runs it isn't part of the confirmed target.
+                        if (mode === 'plain') for (const [key, value] of keptOnDevice) nativeSecureStore.set(key, value);
+                        const detail = page.getSnapshot().value;
+                        if (!detail) throw new Error('Expected the page to hold its Environment');
+                        const moved = presentation.readHostedDeploymentTarget({ ...detail, environment: { ...detail.environment,
+                            revision: detail.environment.revision + 1, buildMachineId: 'another-computer', edgeMachineId: 'another-computer' } }, targetLinkId,
+                        { operation: 'vercel.deploy', commitSha: sha }, { source: source.source });
+                        if (!moved) throw new Error('Expected the moved Environment to keep its target');
+                        homeRequests.length = 0;
+                        await answerOf(appUi.deploy({ ...moved, environmentId: env.environmentId, commitSha: sha }, { confirmed: true }));
+                        expect(homeRequests).toEqual([`GET ${path}`, `POST ${path}/deploy`]);
+                    } finally { refuseUnexpectedDeploy = false; }
+                    for (const [key, value] of keptOnDevice) nativeSecureStore.set(key, value);
+                    expect(relay).not.toHaveBeenCalled();
+                    expect(provider).not.toHaveBeenCalled();
+                    ({ hostedBrokerEntry, ...deploymentInput } = currentPagePress());
 
                     if (mode === 'plain') {
                         const { createDefaultActionExecutor } = await import('../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
@@ -1179,6 +1273,14 @@ describe('hosted deployment admission', () => {
                         expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(1);
                         expect(provider.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
 
+                        await page.refresh({ supersede: true });
+                        await refuseChangedTargets(() => {
+                            const target = presentation.readHostedDeploymentTarget(page.getSnapshot().value, targetLinkId,
+                                { operation: 'vercel.rollback', priorDeploymentId: previous.id }, { priorDeployment: { environmentId: env.environmentId,
+                                    deploymentId: previous.id, expectedRevision: previous.revision, providerDeploymentId: 'dpl_exact' } });
+                            if (!target) throw new Error('Expected the page to hold the Rollback target');
+                            return appUi.rollback({ ...target, environmentId: env.environmentId, deploymentId: previous.id }, { confirmed: true });
+                        }, 'rollback');
                         const rollbackDetail = await readDetail();
                         expect(rollbackDetail).toMatchObject({ ok: true, hostedBrokerEntry: {
                             entryMaterial: hostedBrokerEntry.entryMaterial, accountCurrentness: { mode },

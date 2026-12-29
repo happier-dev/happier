@@ -1,6 +1,7 @@
 import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import type { DeploymentTargetClaimV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import { OWN_SERVER_DEPLOYMENT_TARGET_V1, readCreatedPlatformResourceName, resolvePublishTargetRecommendation, selectDeploymentRuntimeTargetLinkV1, type PublishTargetRecommendationInput } from '@happier-dev/deployments';
@@ -157,7 +158,7 @@ import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists
 import { describeDeploymentPlatformRefusal } from './deploymentPlatformRefusal';
 import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, describePreparedPlatformSetup, readPreparedPlatformAccount, readPreparedPlatformResourceName,
   readPlatformResourceName, readPreparedPlatformHostedCredential, readPreparedPlatformSourceMethod, type DeploymentHostedCredentialPin,
-  type PreparedPlatformTargetLink } from './platformTargetLink';
+  type DeploymentPlatformTarget, type PreparedPlatformTargetLink } from './platformTargetLink';
 import type { readDeploymentPlatformTargets } from './platformTargetLink';
 import {
   DeploymentRetentionChoice,
@@ -196,7 +197,7 @@ type SavedDraft = Readonly<{ saved: SavedEnvironment & Readonly<{ projectSourceI
   authored: AuthoredEnvironment;
   /** Its place, once linked, and the platform choice it was linked with. */
   link: Readonly<{ id: string; revision?: number; provider: PreparedPlatformTargetLink | null;
-    hostedBrokerEntry?: HostedDeploymentBrokerEntryV1 }> | null;
+    hostedBrokerEntry?: HostedDeploymentBrokerEntryV1; targetClaim?: DeploymentTargetClaimV1 }> | null;
   /** A deploy of it has a receipt, so the next one's card tells the two apart. */
   attempted?: true;
   registrySignIn?: Readonly<{ host: string; selection: SharedSavedSecretReferenceSelectionV1 }> }>;
@@ -262,7 +263,7 @@ async function deployCreatedEnvironment(input: Readonly<{
   hostedBrokerEntry?: HostedDeploymentBrokerEntryV1;
   hostedRequest?: NonNullable<ReturnType<typeof readHostedDeploymentTarget>>;
   hostedProvider?: Extract<PreparedPlatformTargetLink, { kind: 'existing' }>['provider'];
-  hostedTarget?: string;
+  hostedTarget?: Pick<DeploymentPlatformTarget, 'pluginId' | 'targetKind' | 'targetId'> | null;
   environmentRevision: number;
   projectSource?: ProjectSourceV1 | null;
   projectSourceId?: string;
@@ -1332,6 +1333,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         let runtimeTargetLinkId: string | null = savedLink?.id ?? null;
         let runtimeTargetLinkRevision: number | undefined = savedLink?.revision;
         let hostedBrokerEntry = savedLink?.hostedBrokerEntry;
+        let targetClaim = savedLink?.targetClaim;
         // What the press saved, for Back after its first deploy fails; the place it chose stays the Environment's.
         const keepSavedDraft = (environment: SavedEnvironment, link: SavedDraft['link']) => {
           const { projectSourceId } = environment;
@@ -1408,10 +1410,12 @@ export const DeploymentEnvironmentDraft = React.memo(
           runtimeTargetLinkId = linked.targetLinkId;
           runtimeTargetLinkRevision = 'targetLinkRevision' in linked ? linked.targetLinkRevision : undefined;
           hostedBrokerEntry = 'hostedBrokerEntry' in linked ? linked.hostedBrokerEntry : undefined;
+          targetClaim = 'targetClaim' in linked ? linked.targetClaim : undefined;
           createdEnvironment = { ...createdEnvironment, revision: linked.revision };
           keepSavedDraft(createdEnvironment, { id: linked.targetLinkId, provider: platformProvider,
             ...(runtimeTargetLinkRevision !== undefined ? { revision: runtimeTargetLinkRevision } : {}),
-            ...(hostedBrokerEntry ? { hostedBrokerEntry } : {}) });
+            ...(hostedBrokerEntry ? { hostedBrokerEntry } : {}),
+            ...(targetClaim ? { targetClaim } : {}) });
         }
         // Stepped, the same press deploys what it created, through the Deploy Action and its admission, as the
         // Environment's own Deploy does (one press, the existing Actions in sequence; no second confirmation step).
@@ -1457,7 +1461,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             environmentRevision: createdRevision, projectSource: resolvedPastedSource ?? source,
             controllerMachineId, platform: onPlatform, sourceMethod,
             ...(place.kind === 'home' ? { hostedCredential: readPreparedPlatformHostedCredential(platformProvider) ?? undefined,
-              hostedBrokerEntry, hostedTarget: platformTarget?.key, hostedProvider: platformProvider?.kind === 'existing' ? platformProvider.provider : undefined } : {}),
+              hostedBrokerEntry, hostedTarget: platformTarget, hostedProvider: platformProvider?.kind === 'existing'
+                ? { ...platformProvider.provider, ...(targetClaim ? { targetClaim } : {}) } : undefined } : {}),
             // Setup is the review (R6 D4): what its press showed answers Deploy's carried review; only new facts ask.
             confirm: (request) => {
               const { actionId, input, preview } = request;

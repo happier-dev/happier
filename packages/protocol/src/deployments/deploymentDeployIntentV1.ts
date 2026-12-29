@@ -4,6 +4,9 @@ import { DeploymentRuntimeContentCasV1Schema } from './deploymentArtifactContent
 import { DeploymentPendingDeployV1Schema } from './storedAppInputV1.js';
 import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentOnFailureV1Schema, DeploymentSourceIntentV1Schema, DeploymentSourceMethodV1Schema, DeploymentServiceSubsetV1Schema } from './storedAppInputV1.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 
@@ -72,7 +75,8 @@ export type HostedDeploymentBrokerEntryV1 = z.infer<typeof HostedDeploymentBroke
 
 const hostedDeploymentReviewSchema = lazyZodSchema(() => z.strictObject({
   environmentRevision: DeploymentRevisionV1Schema, targetLinkRevision: DeploymentRevisionV1Schema,
-  target: DeploymentIdentifierV1Schema, claim: DeploymentTargetLinkProviderContentV1Schema,
+  target: DeploymentIdentifierV1Schema, targetLocalId: z.optional(DeploymentIdentifierV1Schema),
+  claim: DeploymentTargetLinkProviderContentV1Schema,
   source: z.optional(z.strictObject({
     id: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema, defaultBranch: z.optional(ScmBranchSourceRefSchema),
   })),
@@ -93,6 +97,30 @@ export function projectHostedDeploymentSourceIntentV1(input: Readonly<{
     branch: branch ?? (usesLegacyGrant ? preparedBranch
       : target === 'happier.deploy.cloudflare/cloudflare-workers' && !commitSha ? preparedBranch ?? source.defaultBranch : undefined),
     commitSha };
+}
+
+/** A link with a signed target is named before it is saved, so its owner can sign that name. */
+export function deriveDeploymentTargetLinkIdV1(environmentId: string, requestKey: string): string {
+  return computeCanonicalDomainSeparatedDigest('happier:deployment-target-link-id:v1', [environmentId, requestKey]);
+}
+
+export type DeploymentTargetClaimSubjectV1 = Readonly<{
+  environmentId: string;
+  targetLinkId: string;
+  /** Plugin id and target kind, as the provider operation names its target. */
+  target: string;
+  targetLocalId: string | undefined;
+  provider: Pick<DeploymentTargetLinkProviderContentV1, 'providerIdentity' | 'providerEnvironment' | 'repositoryAccess' | 'preparedNative'>;
+}>;
+
+/** Covers the link row and every link value `projectHostedDeploymentOperationV1` hands to the provider operation. */
+export function createDeploymentTargetClaimSigningInputV1(input: DeploymentTargetClaimSubjectV1
+  & Readonly<{ homeId: string; accountId: string }>): Uint8Array {
+  const { homeId, accountId, environmentId, targetLinkId, target, targetLocalId, provider } = input;
+  const { providerIdentity, providerEnvironment, repositoryAccess, preparedNative } = provider;
+  const signed = projectNativeJsonValueForTransport({ v: 1, homeId, accountId, environmentId, targetLinkId, target, targetLocalId,
+    providerIdentity, providerEnvironment, repositoryAccess, preparedNative });
+  return new TextEncoder().encode(`happier:deployment-target-claim:v1\0${createCanonicalJsonSigningInput(signed)}`);
 }
 
 export function projectHostedDeploymentOperationV1(input: Readonly<{

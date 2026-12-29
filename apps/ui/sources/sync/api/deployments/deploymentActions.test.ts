@@ -284,7 +284,7 @@ it('deploys an enrolled Environment grant from the web Environment target withou
     expect(homes.requestsFor(deployPath)).toHaveLength(1);
 });
 
-it('signs the reviewed native deploy through the installed Action and refuses a substituted project before Home submission', async () => {
+it('signs the native deploy of a confirmed target and refuses a substituted project before Home submission', async () => {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
     account?.dispose();
     const secret = new Uint8Array(32).fill(27);
@@ -312,8 +312,14 @@ it('signs the reviewed native deploy through the installed Action and refuses a 
     try {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const effect = { operation: 'vercel.deploy', environmentId: 'environment', targetLinkId: 'target', expectedTargetLinkRevision: 2, branch: 'main' } as const;
-        const input = { serverId, environmentId: effect.environmentId, targetLinkId: effect.targetLinkId, branch: effect.branch,
-            hostedCredential, brokerReview: { target, effect } };
+        const contribution = { pluginId: 'happier.deploy.vercel', localId: 'runtime' };
+        const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
+            credentialPrincipal: { kind: 'account', accountId: writer.accountId,
+                purpose: { consumer: { ...contribution, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+                target: { kind: 'hosted', hostedCredential } },
+            providerIdentity: { providerAccountId: target.providerAccountId, providerResourceId: target.providerProjectId, providerEnvironment: 'production' },
+            providerEnvironment: target.providerEnvironment, repositoryAccess: { status: 'ready', repository: target.repository },
+        });
         const operationId = 'cee8fa9f-abc1-4ad0-9c4a-0f65a3da5ff9';
         const environmentPath = `/v1/deployments/environments/${effect.environmentId}`;
         const path = `${environmentPath}/deploy`;
@@ -327,14 +333,29 @@ it('signs the reviewed native deploy through the installed Action and refuses a 
         homes.answer(serverId, `POST ${path}`, { select: payload => {
             expect(payload).not.toHaveProperty('brokerReview');
             captured = SignedPrivateBrokerEffectV1Schema.parse((payload as { brokerEffect?: unknown }).brokerEffect);
-            expect(captured.request).toMatchObject({ ...effect, ...target, homeId, sourceRevision: 3, operationId });
+            expect(captured.request).toMatchObject({ ...effect, targetLinkId, ...target, homeId, sourceRevision: 3, operationId });
             return { body: receipt };
         } });
         const context = { ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: operationId };
         const executor = createDefaultActionExecutor();
-        const substituted = await executor.executeConfirmed('deployments.deploy', { ...input,
-            brokerReview: { target: { ...target, providerProjectId: 'prj_substituted' }, effect } }, context);
-        expect(substituted, JSON.stringify(substituted)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+        const requestKey = 'confirm-target';
+        const { deriveDeploymentTargetLinkIdV1 } = await import('@happier-dev/protocol/deployments/deploymentDeployIntentV1');
+        const targetLinkId = deriveDeploymentTargetLinkIdV1(effect.environmentId, requestKey);
+        homes.answer(serverId, `POST ${environmentPath}/targets`, { body: { ok: true, environmentId: effect.environmentId,
+            revision: 2, targetLinkId, targetLinkRevision: 2 } });
+        const linked = await executor.executeConfirmed('deployments.targets.link', { serverId, environmentId: effect.environmentId,
+            expectedRevision: 1, requestKey, role: 'runtime', targetId: contribution.localId, targetKind: 'vercel', machines: [],
+            source: { kind: 'plugin', contribution }, hostedProvider: { t: 'plain', v: provider } }, { ...context, actionRequestId: requestKey });
+        const answer = linked.ok ? DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(linked.result) : null;
+        if (!answer?.ok || !('targetClaim' in answer) || !answer.targetClaim) throw new Error(`Expected a signed target: ${JSON.stringify(linked)}`);
+        const input = { serverId, environmentId: effect.environmentId, targetLinkId, branch: effect.branch, hostedCredential,
+            brokerReview: { target, effect: { ...effect, targetLinkId } },
+            hostedReview: { environmentRevision: 2, targetLinkRevision: 2, target: `${contribution.pluginId}/vercel`,
+                targetLocalId: contribution.localId, claim: { ...provider, targetClaim: answer.targetClaim } } };
+        const substituted = await executor.executeConfirmed('deployments.deploy', { ...input, hostedReview: { ...input.hostedReview,
+            claim: { ...input.hostedReview.claim, providerIdentity: { ...provider.providerIdentity, providerResourceId: 'prj_substituted' } } } }, context);
+        expect(substituted, JSON.stringify(substituted)).toMatchObject({ ok: false, errorCode: 'client_required',
+            details: { requiredFact: 'targetLinkedForEnvironment' } });
         expect(homes.requestsFor(path)).toHaveLength(0);
         const deployed = await executor.executeConfirmed('deployments.deploy', input, context);
         expect(deployed, JSON.stringify(deployed)).toMatchObject({ ok: true, result: receipt });

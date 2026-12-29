@@ -3,8 +3,9 @@ import { ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/ac
 import { projectHostedDeploymentInspectionOperands } from '@happier-dev/protocol/deployments/deploymentTargetInspectionV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
-import { DeploymentHostedStopIntentV1Schema, projectHostedDeploymentOperationV1, projectHostedDeploymentSourceIntentV1, type HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
-import { prepareInstalledBrokerPress } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { deriveDeploymentTargetLinkIdV1, DeploymentHostedStopIntentV1Schema, projectHostedDeploymentOperationV1, projectHostedDeploymentSourceIntentV1, type HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { createDeploymentSecretsSavedForRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { prepareInstalledBrokerPress, signInstalledDeploymentTargetClaim, verifyInstalledDeploymentTargetClaim, type InstalledBrokerJobAuthority } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { resolveUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { openOwnedDeploymentSavedSecretBrokerEntry, readOwnedDeploymentSavedSecretBrokerEntry } from '@/sync/ops/settings/deploymentSavedSecretBroker';
 import { Platform } from 'react-native';
@@ -16,7 +17,7 @@ import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResult
     DeploymentEnvironmentGetWithArtifactsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetLinksListResultV1Schema, readDeploymentActionOperationRequestIdV1, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionPlacementV1, resolveDeploymentPreviewExecutionMachineIdV1, isDeploymentCatalogCreateApplyV1, isDeploymentPreviewActionOperationBypassV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentCancelInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, canRecordDeploymentStopWithoutControllerV1, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinkStorageInputV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetLinksListResultV1Schema, readDeploymentActionOperationRequestIdV1, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionPlacementV1, resolveDeploymentPreviewExecutionMachineIdV1, isDeploymentCatalogCreateApplyV1, isDeploymentPreviewActionOperationBypassV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentCancelInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, canRecordDeploymentStopWithoutControllerV1, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinkStorageInputV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentReadActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -30,7 +31,6 @@ import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/worksp
 import { admitDeploymentRepositoryCaptureWorkspaceV1, DeploymentTemplateInstantiateResultV1Schema, DeploymentMoveToRepositoryResultV1Schema, resolveDeploymentMoveToRepositoryExecutionMachineIdV1, type DeploymentTemplateInstantiateInputV1, type DeploymentMoveToRepositoryInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentTemplateInstantiationPartialV1, resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { admitPresentUserConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -342,6 +342,19 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             onTransportIssued: context.onTransportIssued });
         return recoverUiDeploymentActionResult({ account, actionId, input, machineId, requestId, context, execution: result });
     }
+    /** The person confirms where a Broker credential deploys by linking it; the link keeps their signature. */
+    async function signConfirmedTarget(input: DeploymentHostedTargetLinkInputV1,
+        broker: Readonly<{ authority: () => Promise<InstalledBrokerJobAuthority> }> | null, installed: InstalledBrokerJobAuthority) {
+        const { environmentId, requestKey, source, targetKind, hostedProvider: { v: provider } } = input;
+        const principal = provider.credentialPrincipal;
+        if (principal.kind !== 'account' || principal.target.kind !== 'hosted') return null;
+        const authority = isPrivateBrokerCredentialResourceId(principal.target.hostedCredential.resourceId)
+            ? installed : await broker?.authority();
+        if (!authority) return null;
+        const { pluginId, localId } = source.contribution;
+        return signInstalledDeploymentTargetClaim(authority, { environmentId, provider,
+            targetLinkId: deriveDeploymentTargetLinkIdV1(environmentId, requestKey), target: `${pluginId}/${targetKind}`, targetLocalId: localId });
+    }
     async function storage(actionId: DeploymentTransportActionIdV1, input: DeploymentActionInputV1 | DeploymentEnvironmentUpdateStorageInputV1, context: ActionExecutorContext): Promise<DeploymentActionOutputV1 | ActionExecuteFailure> {
         account.assertCurrent();
         if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
@@ -367,7 +380,21 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         const includeHostedBrokerEntry = requestsBrokerEntry && custody?.kind === 'bound';
         const usesSavedKey = hostedCredential && !isPrivateBrokerCredentialResourceId(hostedCredential.resourceId);
         if (usesSavedKey && custody?.kind === 'unbound') return failure('broker_signer_unavailable');
-        const transportInput = { ...transportFields, serverId: account.serverIdentityId ?? account.serverId,
+        const installedAuthority = { homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
+            isCurrent: () => account.accountLifetime.isCurrent() && !context.signal?.aborted };
+        const targetClaim = requestsBrokerEntry && 'hostedProvider' in input
+            ? await signConfirmedTarget(input, custody?.kind === 'bound' ? custody.broker : null, installedAuthority) : null;
+        const refuseUnconfirmedTarget = async (authority: InstalledBrokerJobAuthority) => {
+            if (!hostedIntent || !hostedReview) return createDeploymentSecretsSavedForRefusalV1('target');
+            const { target, targetLocalId, claim } = hostedReview;
+            const confirmed = await verifyInstalledDeploymentTargetClaim(authority, { environmentId: hostedIntent.environmentId,
+                targetLinkId: hostedIntent.targetLinkId, target, targetLocalId, provider: claim }, claim.targetClaim);
+            if (confirmed === null) return failure('broker_signer_unavailable');
+            return confirmed ? null : createDeploymentSecretsSavedForRefusalV1('target');
+        };
+        const transportInput = { ...transportFields,
+            ...(targetClaim && 'hostedProvider' in input
+                ? { hostedProvider: { ...input.hostedProvider, v: { ...input.hostedProvider.v, targetClaim } } } : {}), serverId: account.serverIdentityId ?? account.serverId,
             ...(includeHostedBrokerEntry ? { includeHostedBrokerEntry: true as const } : {}),
             ...(previewBroker ? { includeNativePreviewCandidates: true as const } : {}),
             ...(deliverArtifacts ? { includeArtifacts: true as const } : {}),
@@ -427,18 +454,18 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             const enrollment = privateDeploymentEnrollments.read(privateDeploymentEnrollmentKey(account.accountLifetime, review.target.projectSourceId));
             if (!enrollment || enrollment.binding.resourceId !== hostedCredential.resourceId
                 || enrollment.binding.resourceRevision !== hostedCredential.resourceRevision) return failure('broker_signer_unavailable');
-            const { sourceRevision, ...enrolledTarget } = enrollment.target;
-            if (createCanonicalJsonSigningInput(review.target) !== createCanonicalJsonSigningInput(enrolledTarget)) {
-                return failure('deployment_conflict');
-            }
+            const unconfirmed = await refuseUnconfirmedTarget(installedAuthority);
+            if (unconfirmed || !hostedReview) return unconfirmed ?? failure('broker_signer_unavailable');
+            const { providerIdentity, providerEnvironment, repositoryAccess } = hostedReview.claim;
             const operationId = hostedIntent.requestKey ?? context.actionRequestId ?? randomUUID();
-            const signed = await preparePrivateBrokerDeploymentEffect({
-                homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
-                isCurrent: () => account.accountLifetime.isCurrent() && !context.signal?.aborted,
-            }, enrollment, { ...review.target, sourceRevision }, effect, operationId);
+            const signed = await preparePrivateBrokerDeploymentEffect(installedAuthority, enrollment, {
+                projectSourceId: review.target.projectSourceId, sourceRevision: enrollment.target.sourceRevision,
+                repository: repositoryAccess?.repository, providerEnvironment,
+                providerAccountId: providerIdentity.providerAccountId, providerProjectId: providerIdentity.providerResourceId,
+            }, effect, operationId);
             if (!signed) return failure('broker_signer_unavailable');
             account.assertCurrent();
-            const { brokerReview: _review, ...request } = hostedIntent;
+            const { brokerReview: _review, hostedReview: _hostedReview, ...request } = hostedIntent;
             const storageInput = { ...request, serverId: account.serverIdentityId ?? account.serverId, requestKey: operationId, brokerEffect: signed };
             body = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? DeploymentHostedDeployAdmissionInputV1Schema.parse(storageInput)
                 : DeploymentHostedRollbackAdmissionInputV1Schema.parse(storageInput);
@@ -454,6 +481,9 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 : undefined;
             const entry = await openOwnedDeploymentSavedSecretBrokerEntry(account, hostedCredential, entryMaterial, context.signal, encryption);
             if (!entry) return failure('broker_signer_unavailable');
+            const authority = { ...installedAuthority, encryptionMode: accountCurrentness.mode, signal: context.signal };
+            const unconfirmed = await refuseUnconfirmedTarget(authority);
+            if (unconfirmed) return unconfirmed;
             const operationId = hostedIntent.requestKey ?? context.actionRequestId ?? randomUUID();
             const { environmentRevision, targetLinkRevision, claim, target, source, priorDeployment } = hostedReview;
             const common = { serverId: transportInput.serverId, environmentId: hostedIntent.environmentId,
@@ -470,10 +500,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                     }),
                 });
             if (!operation) return failure('deployment_conflict');
-            const brokerJob = await prepareInstalledBrokerPress({
-                homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
-                encryptionMode: accountCurrentness.mode, isCurrent: account.accountLifetime.isCurrent, signal: context.signal,
-            }, {
+            const brokerJob = await prepareInstalledBrokerPress(authority, {
                 brokerId: custody.broker.pin.brokerId, proofLifetimeMs: custody.broker.pin.proofLifetimeMs, operationId,
                 entries: [entry], actionId, input: projectNativeJsonValueForTransport({ target, ...operation }),
             });
@@ -577,11 +604,14 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                     return { ...result, value: detail };
                 })
                 : await requestHomeDomain<DeploymentActionOutputV1, string>({ ...request, schema: DeploymentActionOutputSchemasV1[actionId] }).then(result => {
-                    if (actionId !== DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 || !includeHostedBrokerEntry || result.ok
+                    if (result.ok) return targetClaim && result.value.ok && 'targetLinkId' in result.value
+                        ? { ...result, value: DeploymentActionOutputSchemasV1[actionId].parse({ ...result.value, targetClaim }) } : result;
+                    if (actionId !== DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 || !(includeHostedBrokerEntry || targetClaim)
                         || result.failure.httpStatus !== 400 || result.failure.code !== 'deployment_invalid') return result;
                     const { includeHostedBrokerEntry: _entry, ...compatibleInput } = transportInput;
                     const compatible = bindHomeDomainHttpRequestV1({ transport: serverTransport,
-                        inputSchema: DeploymentActionInputSchemasV1[actionId], input: compatibleInput });
+                        inputSchema: DeploymentActionInputSchemasV1[actionId], input: { ...compatibleInput,
+                            ...('hostedProvider' in input ? { hostedProvider: input.hostedProvider } : {}) } });
                     return requestHomeDomain<DeploymentActionOutputV1, string>({
                         ...request, input: compatible.body, schema: DeploymentActionOutputSchemasV1[actionId],
                     });
