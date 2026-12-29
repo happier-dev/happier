@@ -114,7 +114,9 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
     blockId: string; selection: WorkflowResolvedStepSelectionV1;
     executionTarget: WorkflowRunExecutionTargetV1; actionId?: string; kind?: WorkflowMaterializedLeafV1['kind'];
     participant?: WorkflowMaterializedLeafV1['participant'];
-  }>, context: Readonly<{ sessionIds: readonly string[]; selectionAlreadyAdmitted?: true; launchProfile?: AiLaunchProfile }>)
+  }>, context: Readonly<{ sessionIds: readonly string[]; selectionAlreadyAdmitted?: true; launchProfile?: AiLaunchProfile;
+    /** A replay never reopens its accepted Preset, so the launch checks the program that Preset chose. */
+    presetAlreadyAdmitted?: true }>)
     => Promise<boolean | WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1>;
   readActionContract?: (actionId: string) => Promise<WorkflowActionAdmissionContractV1 | null>;
 }>;
@@ -1953,8 +1955,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         ? readLaunchValuesPresetIdV1({ admittedPreset: selected.admittedPresetSecretBindingsV1, profileId: selected.participant?.kind === 'model'
           ? selected.participant.launch.profileId : selected.selection.profileId })
         : undefined;
-      const launchProfile = profileId ? await readPreset(profileId) : undefined;
+      const launchProfile = profileId && !selectionAlreadyAdmitted ? await readPreset(profileId) : undefined;
       return input.effects.resolveTargetAvailability(selected, { sessionIds, launchProfile,
+        ...(profileId && selectionAlreadyAdmitted ? { presetAlreadyAdmitted: true } : {}),
         ...(selectionAlreadyAdmitted ? { selectionAlreadyAdmitted: true } : {}) });
     }));
     for (let index = 0; index < leafAvailabilityChecks.length; index += 1) {
@@ -1992,7 +1995,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   if (actionStartAvailabilityChecks.length > 0) {
     const actionStartAvailabilities = await Promise.all(
       actionStartAvailabilityChecks.map(async check => input.effects.resolveTargetAvailability(check.selected, {
-        sessionIds: [], launchProfile: check.profileId ? await readPreset(check.profileId) : undefined,
+        sessionIds: [], launchProfile: check.profileId && !replay ? await readPreset(check.profileId) : undefined,
+        ...(check.profileId && replay ? { presetAlreadyAdmitted: true } : {}),
       })),
     );
     for (let index = 0; index < actionStartAvailabilityChecks.length; index += 1) {

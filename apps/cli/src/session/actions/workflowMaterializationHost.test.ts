@@ -542,6 +542,17 @@ describe('exact-machine workflow materialization effects', () => {
     });
     expect(install, JSON.stringify(admitted)).not.toHaveBeenCalled();
     expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { profileId: preset.id } }] } });
+    if (!admitted.ok) throw new Error('Expected the first Run to be admitted');
+
+    // Repeating the Run neither reopens the Preset nor asks for the ordinary program.
+    const replay = await materializeWorkflowAcceptedSnapshotV1({ ...host, definition, admission: { kind: 'user' },
+      effects: { ...host.effects, readLaunchProfile: async () => { throw new Error('Replay opened the Preset'); } },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+        authorization: { principal: { kind: 'host' } } },
+      replay: { snapshot: admitted.snapshot },
+    });
+    expect(replay, JSON.stringify(replay)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { profileId: preset.id } }] } });
   });
 
   it('preserves the failed Agent observation through materialization and the Workflow Action refusal', async () => {

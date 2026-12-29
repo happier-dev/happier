@@ -333,7 +333,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           throwIfAborted(target.signal);
           return authorized ? { address: { serverId: address.data.serverId, sessionId: authorized.target.sessionId }, machineId: authorized.machineId } : null;
         },
-        resolveTargetAvailability: async (leaf, { sessionIds, selectionAlreadyAdmitted, launchProfile }) => {
+        resolveTargetAvailability: async (leaf, { sessionIds, selectionAlreadyAdmitted, launchProfile, presetAlreadyAdmitted }) => {
           const unavailable = (reason: WorkflowTargetUnavailableDetailsV1['reason'],
             facts: Pick<WorkflowTargetUnavailableDetailsV1, 'agentId' | 'errorCode' | 'platformReason'> = {}): WorkflowTargetUnavailableDetailsV1 => (
             { code: 'target_unavailable', reason, ...facts }
@@ -395,7 +395,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
             return unavailable('session_creation_unavailable', { agentId });
           }
           const needsAgentProbe = Boolean(agent.capabilities?.sessions && agentTarget.definitionId === undefined
-            && !presetNamesAgentProgram(launchProfile, agent.catalogAgentId ?? agentId));
+            && !presetAlreadyAdmitted && !presetNamesAgentProgram(launchProfile, agent.catalogAgentId ?? agentId));
           const needsDetached = leaf.executionTarget.kind !== 'session';
           const readiness = await observeTargetReadiness(roster, agentId, needsAgentProbe, needsDetached);
           const detachedFacts = readiness.detached?.detachedFacts ?? null;
