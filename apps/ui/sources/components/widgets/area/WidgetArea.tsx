@@ -120,12 +120,23 @@ const ADD_LINE_PX = 2 * HAPPIER_EMPTY_SLOT_METRICS.paddingPx + happierPageTextMe
 /** The settled empty line's height (its description step), held while a page-section area loads. */
 const EMPTY_LINE_PX = happierPageTextMetrics('sectionDescription').lineHeight;
 
+type ReadyWidgetArea = Extract<WidgetAreaLayout<WidgetSurfaceContext>['state'], { status: 'ready' }>;
+
+export function useWidgetAreaScopeCurrent(ready: ReadyWidgetArea | null, accountLifetime: WidgetAreaPort['accountLifetime'], shared?: boolean): boolean {
+    const viewer = useActiveServerAccountScope(undefined, accountLifetime === undefined && shared === undefined);
+    return shared ?? (ready !== null && (accountLifetime ? accountLifetime.isCurrent()
+        : !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, ready.surface.serverId)
+            && (viewer.accountId === ready.surface.accountId || ready.admittedViewer?.serverId === viewer.serverId && ready.admittedViewer.accountId === viewer.accountId)));
+}
+
 export type WidgetAreaProps = Readonly<{
     /**
      * The area's operations, bound by the host to its identity and the page's current context;
      * `null` where the host has no area to bind (then `unavailable` says why).
      */
     port: WidgetAreaPort | null;
+    /** Several visual areas may share a document and its movement destination. */
+    sharedMovement?: Readonly<{ scopeCurrent: boolean; admission: ReturnType<typeof useWidgetMovementAdmission> }>;
     /** What the page fills on its own ("This page", "This project", "This checkout"). */
     context: WidgetSurfaceContext;
     /** Host-local values for rendered bodies; editing, layout reads and writes keep the saved instance. */
@@ -275,17 +286,15 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
             ?? (props.area === undefined || (item.area ?? 'main') === props.area))) === true;
     const coarsePrimaryPointer = useCoarsePrimaryPointer();
     const canOrganize = canAdd && (hasGroup || (ready?.placements.length ?? 0) > 1 && (Platform.OS !== 'web' || coarsePrimaryPointer));
-    const accountLifetime = props.port.accountLifetime;
-    const viewer = useActiveServerAccountScope(undefined, accountLifetime === undefined);
     const focused = useIsFocused();
     const visible = useIsPresented();
-    const scopeCurrent = ready !== null && (accountLifetime ? accountLifetime.isCurrent()
-        : !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, ready.surface.serverId)
-            && (viewer.accountId === ready.surface.accountId || ready.admittedViewer?.serverId === viewer.serverId && ready.admittedViewer.accountId === viewer.accountId));
+    const scopeCurrent = useWidgetAreaScopeCurrent(ready, props.port.accountLifetime, props.sharedMovement?.scopeCurrent);
     const current = focused && scopeCurrent;
     // Both visible split panes participate in the same carry while only one owns commands.
     const dragCurrent = visible && scopeCurrent;
-    const movement = useWidgetMovementAdmission(dragCurrent ? ready?.surface ?? null : null, ready?.placements, props.port.movement);
+    const localMovement = useWidgetMovementAdmission(!props.sharedMovement && dragCurrent ? ready?.surface ?? null : null,
+        ready?.placements, props.port.movement);
+    const movement = props.sharedMovement?.admission ?? localMovement;
     const drop = useSessionSurfaceEntityDrag(dragCurrent && ready ? {
         scope: ready.surface, title: props.surfaceName, getItem: () => null, isCurrent: () => dragCurrent,
         admitWidgetMovement: movement.admit, waitForWidgetAdmission: movement.waitForAdmission, ...(props.port.movement ? { widgetMovement: props.port.movement } : {}),

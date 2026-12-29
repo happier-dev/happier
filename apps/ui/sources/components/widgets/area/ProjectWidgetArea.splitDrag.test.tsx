@@ -35,12 +35,16 @@ const { AppShellPluginUiProjectionValueProvider } = await import('@/components/a
 const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
 const { useEntityDragDropRuntime } = await import('@/components/ui/treeDragDrop');
 const { ProjectWidgetArea, useProjectWidgetAreaBinding } = await import('./ProjectWidgetArea');
+const { ProjectOverviewDocument } = await import('@/components/projects/detail/ProjectOverviewWidgets');
+const { WidgetArea } = await import('./WidgetArea');
 
 it.each([
-    { scenario: 'missing Machine', machine: 'missing', drop: true },
-    { scenario: 'matching Machine', machine: 'matching', drop: true },
-    { scenario: 'cancelled native drag over a matching Machine', machine: 'matching', drop: false },
-] as const)('settles a split Project drag while checking the group ($scenario)', async ({ machine, drop }) => {
+    { scenario: 'missing Machine', machine: 'missing', drop: true, overview: null },
+    { scenario: 'matching Machine', machine: 'matching', drop: true, overview: null },
+    { scenario: 'cancelled native drag over a matching Machine', machine: 'matching', drop: false, overview: null },
+    { scenario: 'two Overview areas', machine: 'matching', drop: false, overview: { width: 900, areas: 2 } },
+    { scenario: 'three Overview areas', machine: 'matching', drop: false, overview: { width: 690, areas: 3 } },
+] as const)('settles a split Project drag while checking the group ($scenario)', async ({ machine, drop, overview }) => {
     const accountId = 'viewer';
     const fallback = createHomeHubArtifactHttpBoundary(accountId);
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
@@ -93,11 +97,25 @@ it.each([
             source: { id: 'source', serverId, machineId, rootPath: '/source', projectKey: 'source', createdAtMs: 1 },
             target: { id: 'target', serverId, machineId, rootPath: '/target', projectKey: 'target', createdAtMs: 1 },
         };
+        let destinationReads = 0;
         function Board({ id, focused, visible = true }: Readonly<{ id: keyof typeof refs; focused: boolean; visible?: boolean }>) {
             const binding = useProjectWidgetAreaBinding({ serverId, projectName: id, projectRef: refs[id] });
+            const port = React.useMemo(() => {
+                if (id !== 'target' || !overview || !binding.port?.movement) return binding.port;
+                const movement = binding.port.movement;
+                return { ...binding.port, movement: {
+                    ...movement,
+                    readAdmission: (...args: Parameters<typeof movement.readAdmission>) => {
+                        destinationReads++;
+                        return movement.readAdmission(...args);
+                    },
+                } };
+            }, [binding.port, id]);
             return <DestinationInstanceContext.Provider value={{ tabId: id, ref: { kind: 'project', params: { id } },
                 pathname: `/projects/${id}`, visible, focused, isFocused: () => focused, navigation }}>
-                <ProjectWidgetArea {...binding} projectName={id} testID={id} />
+                {id === 'target' && overview && port
+                    ? <ProjectOverviewDocument port={port} context={binding.context} projectName={id} />
+                    : <ProjectWidgetArea {...binding} projectName={id} testID={id} />}
             </DestinationInstanceContext.Provider>;
         }
         let runtime: ReturnType<typeof useEntityDragDropRuntime> | undefined;
@@ -112,7 +130,8 @@ it.each([
             return <><Board id="source" focused={!targetFocused} /><Board id="target" focused={targetFocused} visible={targetVisible} /></>;
         }
         const sourceId = 'source.widget.vitals';
-        const groupId = 'target.group.into.group';
+        const targetId = overview ? 'project-overview-main' : 'target';
+        const groupId = `${targetId}.group.into.group`;
         screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
             pluginUiProjection: null, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
             machineId: null, serverId, platform: 'web', accountLifetime: captureActiveServerAccountScopeLifetime(),
@@ -136,8 +155,12 @@ it.each([
         await act(async () => showTarget());
         await vi.waitFor(() => {
             expect(nodes.has(groupId)).toBe(true);
-            expect(screen!.findHostByTestId('target.widget.about.bodyHeight')).not.toBeNull();
+            if (!overview) expect(screen!.findHostByTestId('target.widget.about.bodyHeight')).not.toBeNull();
         });
+        if (overview) {
+            await act(async () => screen!.findHostByTestId('project-overview')!.props.onLayout({ nativeEvent: { layout: { width: overview.width } } }));
+            await vi.waitFor(() => expect(screen!.findAllByType(WidgetArea).filter(area => area.props.testID?.startsWith('project-overview-'))).toHaveLength(overview.areas));
+        }
         await screen.pressByTestIdAsync('source.organize');
         expect(screen.findByTestId(`${sourceId}.move`)).not.toBeNull();
         stopCancellation = installEntityDragCancellation(runtime!, window);
@@ -147,6 +170,7 @@ it.each([
         holdAdmission = true;
         await act(async () => { drag(sourceId, 'dragstart', 50); });
         await admissionRead.promise;
+        if (overview) expect(destinationReads).toBe(1);
         expect(runtime?.getSnapshot()).toMatchObject({ phase: 'carrying', item: { ref: { instanceId: 'vitals' } } });
         await act(async () => {
             // Chromium delivers drop only when the target accepts native drag delivery.

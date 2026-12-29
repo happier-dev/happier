@@ -7,7 +7,9 @@ import { ProjectOverviewLayout, PROJECT_OVERVIEW_AREA_GAP_PX, type ProjectOvervi
 import { ProjectDashboardIdentityLine } from '@/components/projects/overview/ProjectDashboardIdentityLine';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
 import { ProjectDashboardHeader } from '@/components/projects/overview/ProjectDashboardHeader';
-import { WidgetArea } from '@/components/widgets/area/WidgetArea';
+import { WidgetArea, useWidgetAreaScopeCurrent } from '@/components/widgets/area/WidgetArea';
+import { useIsPresented } from '@/components/appShell/workspace/destinationRoute';
+import { useWidgetMovementAdmission } from '@/components/widgets/surface/useWidgetMovementAdmission';
 import { ProjectAsideWidgets, useProjectWidgetAreaBinding } from '@/components/widgets/area/ProjectWidgetArea';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -110,8 +112,13 @@ function ProjectOverviewDocumentContents(props: Parameters<typeof ProjectOvervie
         collapsedByInstanceId: disclosures.scope === disclosureScope ? disclosures.values : {}, onCollapsedChange,
     }), [disclosureScope, disclosures, onCollapsedChange]);
     const projections = useProjectOverviewAreaLayouts(layout);
+    const ready = layout.state.status === 'ready' ? layout.state : null;
+    const scopeCurrent = useWidgetAreaScopeCurrent(ready, props.port.accountLifetime);
+    const visible = useIsPresented();
+    const admission = useWidgetMovementAdmission(visible && scopeCurrent ? ready?.surface ?? null : null,
+        ready?.placements, props.port.movement);
     const shared = { port: props.port, context: props.context, geometry: 'column' as const, title: props.projectName,
-        surfaceName: props.projectName, disclosure, organize };
+        surfaceName: props.projectName, disclosure, organize, sharedMovement: { scopeCurrent, admission } };
     const dashboard = (area: 'main' | 'aside') => projectOverviewAreaDashboard(layout, area);
     // An empty dashboard says so once, in the main area; the side area keeps only its Add line.
     const { emptyTitle: _saidInMain, ...asideDashboard } = dashboard('aside');
