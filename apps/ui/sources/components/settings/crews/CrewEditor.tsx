@@ -450,6 +450,7 @@ function CrewEditorHeader(props: Readonly<{
     editable: boolean;
     offline: boolean;
     rosterBlocked: boolean;
+    registerDraft: RegisterCommitOnBlurDraft;
     meta: React.ComponentProps<typeof PageHeader>['meta'];
     leading: React.ReactNode;
     actions?: React.ReactNode;
