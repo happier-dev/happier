@@ -196,7 +196,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     }, [menuKey]);
     // Opened at a passage (a Discussion's quote): the Doc's own thread focus marks it once its thread is placed.
     const focusThreadId = props.focusThreadId;
-    const onFocusThread = collaboration?.margin.onFocus;
+    const onFocusThread = collaboration?.selectThread;
     const focusPlaced = Boolean(focusThreadId && collaboration?.margin.passages.some(passage => passage.id === focusThreadId));
     const focusedOnOpen = React.useRef<string | null>(null);
     React.useEffect(() => {
