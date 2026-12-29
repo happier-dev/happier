@@ -52,9 +52,22 @@ it('derives a mounted row\'s review once per approval version, not on every pare
       body: JSON.stringify(request) } satisfies DecryptedArtifact;
   };
   const artifact = artifactFor('Change name', 1);
+  const { readOpenApprovalInboxEntry } = await import('@/sync/domains/artifacts/approvalArtifactAdmission');
+  expect(readOpenApprovalInboxEntry(artifact)?.strictReviewRequest?.actionId).toBe('account.name.set');
+  const jsonParse = vi.spyOn(JSON, 'parse');
+  const mount = () => renderScreen(<ApprovalInboxCard artifact={artifact} decideBelow onPress={() => {}} />);
   reviews.mockClear();
-  const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} decideBelow onPress={() => {}} />);
-  expect(screen.findHostByTestId(`inbox.approval.${artifact.id}.allow_once`)).toBeTruthy();
+  const first = await mount();
+  expect(first.findHostByTestId(`inbox.approval.${artifact.id}.allow_once`)).toBeTruthy();
+  await first.unmount();
+  reviews.mockClear();
+  const screen = await mount();
+  try {
+    expect(screen.findHostByTestId(`inbox.approval.${artifact.id}.allow_once`)).toBeTruthy();
+    expect(jsonParse.mock.calls.filter(([body]) => body === artifact.body)).toHaveLength(0);
+  } finally {
+    jsonParse.mockRestore();
+  }
   const counts = { mount: reviews.mock.calls.length, parentRender: 0, versionChange: 0 };
   reviews.mockClear();
   // The list re-renders the row with a fresh handler: the approval itself did not change.

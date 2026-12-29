@@ -14,7 +14,7 @@ import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHome
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { readResourceProposalApproval } from '@/components/approvals/resourceProposal/readResourceProposalApproval';
 import { describeResourceProposalInboxFacts } from '@/components/approvals/resourceProposal/resourceProposalLabels';
-import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { readAdmittedApprovalArtifactBody } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import {
   describeUnnamedApprovalRequester,
   describeUnnamedApprovalSession,
@@ -174,16 +174,7 @@ export const ApprovalInboxCard = React.memo(
       () => props.nowMs ?? Date.now(),
       [props.nowMs, scopedReading.session],
     );
-    const parsedApproval = React.useMemo(
-      () =>
-        approvalArtifactBodyMatchesHeaderV1(
-          props.artifact.header ?? {},
-          'body' in props.artifact && typeof props.artifact.body === 'string'
-            ? props.artifact.body
-            : null,
-        ),
-      [props.artifact],
-    );
+    const parsedApproval = readAdmittedApprovalArtifactBody(props.artifact)?.parsed ?? null;
     const executorRequest = parsedApproval?.family === 'built_in' || parsedApproval?.family === 'target_action'
       ? parsedApproval.request : null;
     const computerNotice = useApprovalExecutorComputer(executorRequest, props.artifact.id);
