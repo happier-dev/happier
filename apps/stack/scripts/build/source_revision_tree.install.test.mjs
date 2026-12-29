@@ -24,6 +24,8 @@ async function createPnpmRevisionFixture(t, { prisma = false } = {}) {
   t.after(async () => { await setSourceRevisionTreeWritable(fixture.root); await fixture.cleanup(); });
   const repoDir = fixture.path('repo');
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('stack-home') };
+  // pnpm refuses to change a lockfile where CI is set, and this one writes it.
+  delete env.CI;
   const gitIn = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
   const pnpm = args => {
     const invocation = resolvePnpmCommandInvocation(args, { preferPath: true });

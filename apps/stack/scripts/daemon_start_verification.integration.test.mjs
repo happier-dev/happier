@@ -416,7 +416,9 @@ test(`source launch readiness ${readinessCase} retires unpublished generations a
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawnDaemonLikeProcess } from ${JSON.stringify(DAEMON_TEST_PROCESS_HELPER_PATH)};
 import { observePidLiveness } from ${JSON.stringify(join(scriptsDir, 'utils/proc/pids.mjs'))};
-const [command, action] = process.argv.slice(2);
+const args = process.argv.slice(2);
+${buildStubHappierServerSetSource()}
+const [command, action] = args;
 if (command === 'daemon' && action === 'stop') {
   const retained = JSON.parse(readFileSync(${JSON.stringify(runtimeStatePath)}, 'utf8'));
   if (retained.sourceRuntimeLaunch?.entrypoint && retained.sourceRuntimeLaunch.entrypoint !== ${JSON.stringify(launchPath)}) process.exit(78);
