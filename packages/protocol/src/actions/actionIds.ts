@@ -693,7 +693,8 @@ export function isWorkflowRunActionIdV1(actionId: string): boolean {
   return actionId.startsWith('workflow.run.');
 }
 export function isWorkflowRunContentReadActionIdV1(actionId: string): boolean {
-  return actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || actionId === 'workflow.run.list';
+  return actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || actionId === 'workflow.run.list'
+    || actionId === 'workflow.run.wait' || actionId === 'workflow.run.invocations.list';
 }
 
 /** The Home can perform this Account read without Machine placement or opening private Run content. */

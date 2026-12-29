@@ -27,7 +27,7 @@ import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protoc
 import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
-import { admitOwnAccountAction, hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
+import { admitOwnAccountAction, hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterActionCredentialRefusal, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => {
@@ -122,6 +122,31 @@ describe('token content custody keeps Home’s typed encryption-access refusal',
       }
     },
   );
+});
+
+it.each([
+  ['workflow.run.wait', { runId: '4c4a99bb-98a8-4295-9158-11dce09e76eb', conditions: ['terminal'] }],
+  ['workflow.run.invocations.list', { runId: '4c4a99bb-98a8-4295-9158-11dce09e76eb', includeContent: true }],
+] as const)('permits the proven limited token to use %s on its own computer', async (actionId, input) => {
+  const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } };
+  const { authorization, release } = createTokenRoot({ actionId, grant });
+  const refusal = { ok: false as const, error: 'client_required', errorCode: 'client_required' };
+  const credentials = { token: 'fixture', encryption: null, encryptionUnavailable: refusal };
+  const fallback = () => readRequesterActionCredentialRefusal(credentials, actionId, input, authorization);
+  try {
+    expect(fallback()).toEqual(refusal);
+    // The sealed-call admission boundary already verified this Action and this computer.
+    const admitted = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, {
+      metadataOnly: true,
+      limitedToken: { request: { input: JSON.parse(JSON.stringify(input)) }, invocationKey: new Uint8Array(32),
+        recipientTokenId: tokenId, recipientPublicKey: contentPublicKey },
+    });
+    try {
+      expect(admitted).not.toBeNull();
+      expect(fallback()).toBeUndefined();
+      expect(readRequesterActionCredentialRefusal(credentials, 'workflow.run.get', { runId: input.runId }, authorization)).toEqual(refusal);
+    } finally { admitted?.dispose(); }
+  } finally { release(); }
 });
 
 describe('v2 PAT content custody', () => {
