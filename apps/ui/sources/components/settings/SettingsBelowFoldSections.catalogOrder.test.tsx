@@ -90,7 +90,6 @@ async function renderSections(props: Readonly<{ catalog: boolean; stage: number 
         <Sections
             appVersion="1.0.0"
             automationsNeedLocalEnablement={false}
-            devModeEnabled={false}
             handleGitHub={vi.fn()}
             handleReportIssue={vi.fn()}
             handleVersionClick={vi.fn()}

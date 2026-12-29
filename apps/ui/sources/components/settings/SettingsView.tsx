@@ -85,7 +85,6 @@ export const SettingsView = React.memo(function SettingsView() {
     const belowFoldProps = {
         appVersion,
         automationsNeedLocalEnablement,
-        devModeEnabled,
         handleGitHub,
         handleReportIssue,
         handleVersionClick,

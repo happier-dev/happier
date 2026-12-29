@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -59,6 +59,43 @@ describe('dev route policy', () => {
             expect(screen.tree.toJSON()).toBeNull();
         });
     });
+
+    it.each([
+        { dev: false, debug: undefined, devModeEnabled: true, available: false },
+        { dev: false, debug: '1', devModeEnabled: false, available: true },
+        { dev: true, debug: undefined, devModeEnabled: false, available: true },
+    ])('agrees with Settings when dev=$dev, debug=$debug and Developer Mode=$devModeEnabled',
+        async ({ dev, debug, devModeEnabled, available }) => {
+            const { router } = await import('expo-router');
+            const { t } = await import('@/text');
+            const { useRouter } = await import('@/components/appShell/workspace/destinationRoute');
+            const { SettingsDeveloperSection } = await import('@/components/settings/SettingsDeveloperSection');
+            const { default: DevLayout } = await import('@/app/(app)/dev/_layout');
+
+            await withDevRouteEnvironment(dev, debug, async () => {
+                function SettingsEntry() {
+                    const props = { router: useRouter(), devModeEnabled };
+                    return <SettingsDeveloperSection {...props} />;
+                }
+                const screen = await renderScreen(<SettingsEntry />);
+                const layout = await renderScreen(<DevLayout />);
+                try {
+                    const entry = screen.tree.root.findAll(node =>
+                        node.props.title === t('settings.developerTools') && typeof node.props.onPress === 'function',
+                    )[0];
+                    expect(Boolean(entry)).toBe(available);
+                    expect(layout.tree.toJSON() !== null).toBe(available);
+                    if (entry) {
+                        vi.mocked(router.push).mockClear();
+                        await pressTestInstanceAsync(entry);
+                        expect(router.push).toHaveBeenCalledWith('/(app)/dev');
+                    }
+                } finally {
+                    await screen.unmount();
+                    await layout.unmount();
+                }
+            });
+        });
 
     it('does not mount the voice QA controller when its route policy is disabled', async () => {
         const { default: VoiceQaRoute } = await import('@/app/(app)/dev/voice-qa');
