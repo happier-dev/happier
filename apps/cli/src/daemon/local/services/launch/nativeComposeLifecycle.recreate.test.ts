@@ -17,7 +17,10 @@ import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 describe('Environment changed-service recreation', () => {
     // The executable fixture is the Docker/OS boundary. Admission, phase rendering,
     // image archive verification and activation use their real production owners.
-    it.skipIf(process.platform === 'win32')('keeps the database generation through a web image change and live copy changes', async () => {
+    it.skipIf(process.platform === 'win32').each([
+        { name: 'keeps the database generation through a web image change and live copy changes', initDependency: false },
+        { name: 'serves the automatic copies after the init dependency exits successfully', initDependency: true },
+    ])('$name', async ({ initDependency }) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-compose-recreate-'));
         const captures = new Set<ProjectNativeEffectCaptureForHost>();
         try {
@@ -34,7 +37,8 @@ describe('Environment changed-service recreation', () => {
                 await mkdir(rootPath);
                 const composePath = join(rootPath, 'compose.yaml');
                 const document = JSON.stringify({ services: {
-                    web: { image: web.registryReference, restart: 'no', deploy: { replicas: 1, restart_policy: { condition: 'any' } } },
+                    web: { image: web.registryReference, restart: 'no', deploy: { replicas: 1, restart_policy: { condition: 'any' } },
+                        ...(initDependency ? { depends_on: { db: { condition: 'service_completed_successfully' } } } : {}) },
                     db: { image: database.registryReference },
                 } });
                 await writeFile(composePath, document);
@@ -58,10 +62,24 @@ describe('Environment changed-service recreation', () => {
                             async recheck() {}, dispose() {} };
                     },
                 });
+                let initExited = false;
+                const nativeIo = !initDependency ? io : { ...io, async run(request: Parameters<typeof io.run>[0]) {
+                    const result = await io.run(request);
+                    if (!initExited && request.args.length === 4 && request.args[0] === 'inspect'
+                        && request.args[2] === 'container') {
+                        const [row] = JSON.parse(result.stdout);
+                        if (row?.Config.Labels['com.docker.compose.service'] === 'db' && row.State.Status === 'running') {
+                            // Return the running inspect response, then deliver Docker's exit event during the wait.
+                            initExited = true;
+                            await docker.stopCurrentContainers('db');
+                        }
+                    }
+                    return result;
+                } };
                 const project = createNativeComposeLifecycle({ kind: 'environmentProject', source, exec, envPort,
                     sourceKind: 'repository', ...(copiesPerComputer === undefined ? {} : { copiesPerComputer: [{ service: 'web', copies: copiesPerComputer }] }),
                     ...(servingDeploymentId ? { servingCopies: { deploymentId: servingDeploymentId, startFirst: false } } : {}),
-                    files: ['compose.yaml'], services: ['web', 'db'], images: [web, database], databaseServices: ['db'], io,
+                    files: ['compose.yaml'], services: ['web', 'db'], images: [web, database], databaseServices: initDependency ? [] : ['db'], io: nativeIo,
                     copyFacts: { environmentRoot: root, receipt: deploymentId },
                     async settleNative() { await Promise.all([...captures].map(capture => capture.waitForSettlement())); } });
                 try {
@@ -70,6 +88,7 @@ describe('Environment changed-service recreation', () => {
                     const activated = await machineNativeEffectAdmission.run({
                         operation: { operationId: deploymentId, kind: 'deployments.deploy' }, keys: rendered.keys,
                     }, context => project.activate({ render: rendered, context }));
+                    if (initDependency) expect(initExited).toBe(true);
                     // The unchanged render is reused: image effects, activation
                     // and native waits do not identify the engine again.
                     expect((await docker.readInvocations()).slice(beforeActivation)
@@ -204,6 +223,11 @@ describe('Environment changed-service recreation', () => {
                 } finally { await project.dispose(); }
             }
 
+            if (initDependency) {
+                const initialized = await activate('deployment-with-init', webB, { least: 2, most: 3, targetCpu: 80 });
+                expect(initialized.routed).toHaveLength(2);
+                return;
+            }
             const first = await activate('deployment-A', webA);
             // An unchanged native dependency keeps its historical restart
             // counter; Compose convergence does not erase earlier crashes.

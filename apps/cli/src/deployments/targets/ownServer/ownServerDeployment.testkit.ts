@@ -1521,9 +1521,13 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
             await writeState({ ...state, cpuPercent });
         },
-        async stopCurrentContainers() {
-            const state = JSON.parse(await readFile(statePath, 'utf8')) as { containers: Array<{ State: { Status: string } }> };
-            for (const row of state.containers) row.State.Status = 'exited';
+        async stopCurrentContainers(service?: string) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as { containers: Array<{
+                Config: { Labels: Record<string, string> }; State: { Status: string };
+            }> };
+            for (const row of state.containers) {
+                if (service === undefined || row.Config.Labels['com.docker.compose.service'] === service) row.State.Status = 'exited';
+            }
             await writeState(state);
         },
         async holdOperationConstruction() {

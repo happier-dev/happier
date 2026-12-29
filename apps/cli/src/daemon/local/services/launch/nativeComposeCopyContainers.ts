@@ -64,6 +64,7 @@ export async function awaitNativeComposeCopies(input: Readonly<{
     const registration = observeDockerEngine(input.engineId, {
         ids: input.ids,
         events: input.events,
+        ...(input.readiness === 'completed' ? { inspectOnExit: true } : {}),
         async inspect(ids, signal) {
             const rows: unknown = JSON.parse((await input.run(['inspect', '--type', 'container', ...ids], signal)).stdout);
             return Array.isArray(rows) ? rows : null;

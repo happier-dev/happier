@@ -140,6 +140,7 @@ export function openDockerEngineEvents(launch: HostAuthorizedPluginExecLaunch, p
 type Registration = Readonly<{
     ids: readonly string[];
     events: DockerEngineEventSource;
+    inspectOnExit?: true;
     inspect(ids: readonly string[], signal: AbortSignal): Promise<readonly unknown[] | null>;
     /** Derive the one safe comparison fact before raw Config/HostConfig are discarded. */
     configurationMatches?(container: unknown): boolean | undefined;
@@ -341,8 +342,11 @@ function createEngine(retired: () => void) {
             else if (healthTransitions.get(value.Actor.ID)?.status !== status) healthTransitions.delete(value.Actor.ID);
         } else if (['start', 'die', 'restart', 'destroy'].includes(value.Action)) healthTransitions.delete(value.Actor.ID);
         for (const registration of affected) {
-            // Do not hide die/restart behind a later running inspect.
-            if (['die', 'restart', 'destroy'].includes(value.Action)) publish(registration, null);
+            // Liveness watches must see a crash even if the next inspect sees a restart.
+            // Completion waits need that inspect to read the exit status.
+            if ((value.Action === 'die' && !registration.inspectOnExit) || value.Action === 'restart' || value.Action === 'destroy') {
+                publish(registration, null);
+            }
             for (const id of registration.ids) pending.add(id);
         }
         schedule();
