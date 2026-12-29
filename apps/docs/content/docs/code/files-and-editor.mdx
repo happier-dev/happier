@@ -628,10 +628,11 @@ approval policy, not the file-version check.
 
 #### When language features are unavailable
 
-Keep the workspace Machine online. A missing managed server uses the existing
-dependency-install flow; a failed start or crash stays visible until **Restart**
-or the last document closes and a new request opens it again. Restart is also
-useful after external file changes the Machine's file-change feed cannot see.
+Keep the workspace Machine online. For a missing managed server on the Machine,
+**Install** opens **Machine Tools**. A Session target needs the server executable
+on its own PATH. A failed start or crash stays visible until **Restart** or the
+last document closes and a new request opens it again. Restart is also useful
+after external file changes the Machine's file-change feed cannot see.
 Happier does not substitute text search for a server that crashed or failed to
 start. Other file reading and editing remain available independently.
 

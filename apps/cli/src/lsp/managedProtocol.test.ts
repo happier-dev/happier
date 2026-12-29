@@ -9,6 +9,12 @@ import { PluginStateFileV1Schema } from '@/plugins/store/state';
 import { parseProcessOwnerTag } from '@/processes/ownerTag';
 import { readSupervisedPluginProcessIdForHost } from '@/plugins/runtime/exec/processSupervisor';
 import { isPidAlive } from '@/testkit/process/spawn';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerLanguageIntelligenceHandlers } from '@/rpc/handlers/languageIntelligence';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { DaemonLspSyncResponseSchema } from '@happier-dev/protocol/machines/languageIntelligence';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createLanguageServerProtocolOpener } from './managedProtocol';
 import { createLanguageServerProjectChecker } from './projectCheck';
 import { createLanguageServerDefinitions } from './languageServerDefinitions';
@@ -60,9 +66,20 @@ describe('managed language server protocol', () => {
             if (scenario === 'missing-managed') {
                 const host = createLanguageServerHost({ readCurrentContributionRegistry: () => registry.contributes, openProtocol });
                 try {
-                    const opened = await host.sync({ rootPath, op: { op: 'open', path: 'a.ts', languageId: 'fixture', text: 'const a = 1;', version: 1, unsaved: false } });
-                    expect(opened).toMatchObject({ status: 'ok', servers: [{ state: 'unavailable', reason: 'server_missing',
+                    const handlers = new Map<string, RpcHandler>();
+                    registerLanguageIntelligenceHandlers({ registerHandler(method, handler) { handlers.set(method, handler); } }, rootPath, { host });
+                    const sync = handlers.get(RPC_METHODS.DAEMON_LSP_SYNC);
+                    if (!sync) throw new Error('Missing Files sync handler');
+                    const open = async () => DaemonLspSyncResponseSchema.parse(await sync({ rootPath,
+                        op: { op: 'open', path: 'a.ts', languageId: 'fixture', text: 'const a = 1;', version: 1, unsaved: false } }));
+                    expect(await open()).toMatchObject({ status: 'ok', servers: [{ state: 'unavailable', reason: 'server_missing',
                         installable: { pluginId, dependencyId: 'native' } }] });
+                    // The holder is the external workspace boundary. Its PATH has no declared executable.
+                    const target = await runWithWorkspaceSource({ ...localWorkspaceSource, kind: 'target', id: 'target:missing-server',
+                        rootPath, resolveExecutable: () => null }, open);
+                    expect(target).toMatchObject({ status: 'ok', servers: [{ state: 'unavailable', reason: 'server_missing' }] });
+                    if (target.status !== 'ok') throw new Error('Files did not return server status');
+                    expect(target.servers[0]).not.toHaveProperty('installable');
                     expect(host.readProcessRoots()).toEqual([]);
                     const checker = createLanguageServerProjectChecker({ acquireRuntimeRegistry: () => controller.acquireRuntimeRegistry() });
                     expect(await checker.run({ definition: { ...definition, projectCheck: { executable: definition.executable, args: [],

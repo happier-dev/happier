@@ -1,7 +1,8 @@
-import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { LanguageIntelligenceServerStatus } from '@happier-dev/protocol/machines/languageIntelligence';
+import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
-import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { ProcessOwnerRef } from '@/processes/ownerTag';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -18,14 +19,12 @@ export type OpenLanguageServerProtocolInput = Readonly<{
     onRetired?: () => void;
 }>;
 
-export class LanguageServerProtocolUnavailableError extends PluginError {
-    readonly reason = 'server_missing' as const;
-    readonly installable?: Extract<ManagedExecutableRef, { kind: 'managedDependency' }>;
-
-    constructor(executable: ManagedExecutableRef, cause?: unknown) {
-        super({ code: 'server_missing', message: 'The declared language server executable is unavailable' }, { cause });
-        if (executable.kind === 'managedDependency') this.installable = executable;
-    }
+function unavailableLanguageServer(cause?: unknown, installable?: LanguageIntelligenceServerStatus['installable']): PluginError {
+    return new PluginError({
+        code: 'server_missing',
+        message: 'The declared language server executable is unavailable',
+        ...(installable ? { details: { installable } } : {}),
+    }, { cause });
 }
 
 export type LanguageServerManagedExec = Readonly<{ service: ExecService; signal: AbortSignal; release(): Promise<void> }>;
@@ -97,12 +96,17 @@ export function createLanguageServerManagedExecAcquirer(options: Readonly<{
                 isOccurrenceCurrent: () => Boolean(occurrenceId
                     && registry.isPluginOccurrenceCurrent?.(input.definition.pluginId, occurrenceId)),
                 async resolveExecutable(executable) {
-                    if (!registry.resolveReadyManagedExecutable) throw new LanguageServerProtocolUnavailableError(executable);
+                    if (!registry.resolveReadyManagedExecutable) throw unavailableLanguageServer();
                     try {
                         return await registry.resolveReadyManagedExecutable(executable, input.definition.pluginId);
                     } catch (error) {
                         signal.throwIfAborted();
-                        throw new LanguageServerProtocolUnavailableError(executable, error);
+                        if (executable.kind === 'managedDependency' && isPluginError(error)
+                            && error.code === 'plugin_managed_dependency_executable_unavailable') {
+                            const { pluginId, localId } = qualifyPluginContributionReferenceV1(executable.id, input.definition.pluginId);
+                            throw unavailableLanguageServer(error, { pluginId, dependencyId: localId });
+                        }
+                        throw unavailableLanguageServer(error);
                     }
                 },
                 // Launch cwd is the host-authorized absolute workspace path, so no plugin
