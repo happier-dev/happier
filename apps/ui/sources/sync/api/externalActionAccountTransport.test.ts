@@ -6864,6 +6864,7 @@ it.each([
     { title: 'starts a Review on a signed Full installation through a Restricted grant', kind: 'review', own: false, recipient: 'verified-full' },
     { title: 'preflights the guest Run provider', kind: 'start', own: false, recipient: 'verified', provider: 'unshared' },
     { title: 'preflights the guest Review provider', kind: 'review', own: false, recipient: 'verified', provider: 'unshared' },
+    { title: 'starts a guest Review with its chosen provider', kind: 'review', own: false, recipient: 'verified-full', provider: 'shared' },
     { title: 'refuses a different signer', kind: 'start', own: false, recipient: 'unrelated' },
     { title: 'refuses an unsigned Full recipient for a scoped Run', kind: 'start', own: false, recipient: 'full' },
     { title: 'refuses an unsigned Full recipient for scoped Review', kind: 'review', own: false, recipient: 'full' },
@@ -6961,18 +6962,55 @@ it.each([
         } };
     } });
     const connectionId = 'guest-named-provider';
+    const sharedProvider = 'provider' in scenario && scenario.provider === 'shared';
+    const providerKeyId = '40100495-6bd5-446d-a226-2c2f577f5f32';
+    const providerKeyRef = formatSharedSavedSecretRefV1(providerKeyId);
+    const providerKey = 'synthetic-guest-provider-key';
     const modelSelection = 'provider' in scenario ? {
-        agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'selected-model',
+        agentTargetKey: kind === 'review' ? 'agent:happier.agent.opencode/opencode' : 'agent:happier.agent.codex/codex',
+        providerConnectionId: connectionId, modelId: 'selected-model',
     } : undefined;
     if (modelSelection) {
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: connectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
                 role: 'named', displayName: 'Guest connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+            machineGrants: sharedProvider ? [{ v: 1, connectionId, machineId,
+                connectionSecurityFingerprint: 'connection', endpointSetFingerprint: 'endpoints', confirmedAt: 1 }] : [],
+            secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: providerKeyRef } } },
         });
         homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
             content: sealProviderConnectionsContentV1({ ...sealing, catalog }),
         } });
     }
+    if (sharedProvider) {
+        const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
+        const { deriveAccountMachineKeyFromRecoverySecret, createAccountScopedCryptoMaterialSnapshotV1 } =
+            await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const dataKey = getRandomBytes(32);
+        const name = 'Guest Provider key';
+        const identity = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
+        homes.answer(serverId, `/v1/account/saved-secrets/resources/materials?resourceId=${providerKeyId}`, {
+            body: SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
+                resourceId: providerKeyId, encryptionMode: 'e2ee',
+                recipientEnvelope: {
+                    recipientContentPublicKeyFingerprint: identity.contentPublicKeyFingerprint,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'saved-secret', suite: 'legacy', dataKey, randomBytes: getRandomBytes,
+                        recipientPublicKey: nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey,
+                    })),
+                },
+                storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: providerKeyId, mode: 'e2ee',
+                    resourceDataKey: dataKey, randomBytes: getRandomBytes, content: { v: 1, name, kind: 'token', value: providerKey } }),
+                entry: { ref: providerKeyRef, source: 'shared_resource', relationship: 'owner', ownerAccountId: captured.accountId,
+                    name: null, kind: 'token', revision: 1, materialStatus: 'ready',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+            }] }),
+        });
+    }
+    const reviewDraft = { target: { kind: 'detached' }, instructions: 'Review the working tree',
+        reviewers: [{ kind: 'engine', engineId: 'opencode' }] };
+    const { applyExecutionRunModelPickerSelection } = await import('@/components/sessions/runs/launcher/executionRunChildChoice');
     const input = kind === 'start'
         ? { machineId, launchProfileId: profileId, intent: 'agent', instructions: 'Check the working tree',
             ...(modelSelection ? { modelSelection } : {}),
@@ -6980,9 +7018,9 @@ it.each([
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
             retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' }
         : kind === 'send' ? { machineId, runId: 'existing-run', message: 'Continue', delivery: 'prompt', resume: true }
-            : { target: { kind: 'detached' }, instructions: 'Review the working tree',
+            : modelSelection ? applyExecutionRunModelPickerSelection(reviewDraft, modelSelection.agentTargetKey, modelSelection)
+            : { ...reviewDraft,
                 reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
-                    ...(modelSelection ? { modelSelection } : {}),
                     runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
             };
     const delivered = vi.fn();
@@ -7004,6 +7042,14 @@ it.each([
             expect(opened.restrictedReviewBirth).toMatchObject({ reviewDataKey: expect.any(String), dataEncryptionKey: expect.any(String) });
             expect(opened.reviewRoles).toMatchObject({ changes: { overrides: { reviewer: changedReviewer } } });
             expect(opened.runSignIns).toMatchObject({ reviewChoicesReceipt: expect.any(String) });
+            if (sharedProvider) {
+                expect(JSON.stringify(body)).not.toContain(providerKey);
+                expect(opened.runSignIns).toMatchObject({
+                    accounts: [], defaultsByAgentTargetKey: {},
+                    providers: [{ connectionId, content: { catalog: { connections: [{ id: connectionId }] } } }],
+                    providerKeys: [{ ref: providerKeyRef, content: { value: providerKey } }],
+                });
+            }
         } else {
             expect(opened.runSignIns).toBeUndefined();
         }
@@ -7021,7 +7067,7 @@ it.each([
     });
 
     expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
-    if (modelSelection) {
+    if (modelSelection && !sharedProvider) {
         expect(result).toMatchObject({ ok: false, errorCode: 'placement_cannot_use_provider',
             details: { connectionId }, effectAttempted: false });
         expect(homes.requestsFor(actionPath)).toHaveLength(0);

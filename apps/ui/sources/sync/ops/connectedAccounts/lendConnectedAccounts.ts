@@ -9,6 +9,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createOwnAgentVersionSourceV1, readKeptAccountVersionV1, type OwnAgentVersionSourceV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
@@ -270,7 +271,9 @@ export async function readReviewRunnerSignInsInContext(account: LazyActionAccoun
 
 async function readReviewRunSignIns(account: LazyActionAccountContext, selection: NonNullable<ReturnType<typeof readReviewEngineRunSelectionV1>>,
     computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1> {
-    if (!selection.runnerAgentTarget) throw createActionExecuteFailureError({
+    const directAgentProvider = readBackgroundRunAgentTargetV1(selection)
+        && readBackgroundRunSignInNeedsV1(selection).providerConnectionIds.size > 0;
+    if (!selection.runnerAgentTarget && !directAgentProvider) throw createActionExecuteFailureError({
         ok: false, errorCode: 'requester_agent_credential_isolation_unavailable',
         error: t('reviewWalkthrough.start.chooseOwnAgentSignIn'), effectAttempted: false,
     });
