@@ -283,11 +283,16 @@ function normalizeProjectTargetForComparison(target: NonNullable<WorkflowMachine
 }
 
 async function admitRunTriageSubject(input: NonNullable<WorkflowActionExecuteArgs<'workflow.run.start'>['input']['subject']>,
-  context: ActionExecutorContext): Promise<TriageEntryRefV1> {
+  context: ActionExecutorContext, hasRequesterPress: boolean): Promise<TriageEntryRefV1> {
   const action = parseQualifiedPluginActionId(PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS.reobserve);
   if (!action || !context.executeOrdinaryChildAction) throw workflowError('source_unavailable');
   const observed = await context.executeOrdinaryChildAction(ACTION_INVOKE_ACTION_ID_V1, { action, input: { v: 1, ...input } });
-  if (!observed.ok) throw createActionExecuteFailureError(observed);
+  if (!observed.ok) {
+    // At Start, the guest has already seen the entry. Keep its reference when
+    // this computer lacks the source's Account key. An actual source answer still counts.
+    if (hasRequesterPress && observed.errorCode === 'requester_account_material_unavailable') return input.entryRef;
+    throw createActionExecuteFailureError(observed);
+  }
   const result = record(observed.result);
   const matchingRead = (result.kind === 'observed' || result.kind === 'present_content_withheld')
     && sameStrictJsonValue(result.entryRef, input.entryRef);
@@ -2135,9 +2140,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const retainedReview = args.context.approvedActionReplay?.repositoryWorkflowReview;
     const reviewedSources = retainedReview === undefined ? undefined : WorkflowRepositoryRunReviewCustodyV1Schema.parse(retainedReview);
     if (reviewedSources && !args.context.presentUserApproval) throw workflowError('approval_required');
+    const startBinding = args.context.externalActionExecutionAuthorization?.binding;
+    const hasRequesterPress = requesterConfirmation?.requesterDisclosure.effectiveAccessClass === 'full'
+      && startBinding?.fullRequesterStart === true && startBinding.accountEncryptionMode === 'e2ee'
+      && startBinding.accountId !== startBinding.custodianAccountId
+      && args.context.surface === 'ui' && args.context.authority === 'present_user' && !args.context.externalActionCredential;
     const subject = reviewedSources ? reviewedSources.accepted.subject
       : replaySource ? replaySource.accepted.subject
-      : input.subject ? await admitRunTriageSubject(input.subject, args.context) : undefined;
+      : input.subject ? await admitRunTriageSubject(input.subject, args.context, hasRequesterPress) : undefined;
     const discussionOrigin = reviewedSources ? reviewedSources.accepted.origin?.discussion : await resolveDiscussion();
 
     if (!admittedTarget) throw workflowError('target_unavailable',
