@@ -1509,7 +1509,19 @@ vi.mock('node:timers', async (importOriginal) => {
   };
 });
 
-it.each([
+type ParkedPoolCase = Readonly<{
+  agentId?: 'claude' | 'codex';
+  lateBy: number;
+  continuedAt: number | null;
+  readCount: number;
+  sessionCount?: number;
+  poolCount?: number;
+  futureReset?: boolean;
+  encrypted?: boolean;
+  unreadable?: boolean;
+}>;
+
+it.each<ParkedPoolCase>([
   { lateBy: 0, continuedAt: 0, readCount: 1 },
   { lateBy: 1_000, continuedAt: 1_000, readCount: 2 },
   { lateBy: 20_000, continuedAt: 32_000, readCount: 7 },

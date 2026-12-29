@@ -811,7 +811,8 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                 if (!admitted || !selection) throw new Error('Expected pool admission before writing the login');
                 return { env: { FIXTURE_LOGIN: selection.activeProfileId,
                     [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeAdmittedConnectedServiceSelections(admitted) ?? '[]' },
-                    cleanupOnFailure: null, cleanupOnExit: vi.fn(), connectedServicesBindings: connectedServices };
+                    cleanupOnFailure: null, cleanupOnExit: vi.fn(), connectedServicesBindings: connectedServices,
+                    qualifiedPurposeBindingSnapshot: admitted.qualifiedPurposeBindingSnapshot };
             },
         };
         const { bridge } = createBridge(deps);
@@ -847,7 +848,8 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             if (!reopened.ok) throw new Error(reopened.errorMessage);
             await bridge.release({ runId, runnerPid: request.runnerPid, activationId: reopened.activationId });
             await retainExecutionRunState({ ...retainedState, runId, resumeHandle: {
-                kind: 'provider_session.v1', backendTarget: retainedState.backendTarget, providerSessionId: 'native-checkpoint',
+                kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: retainedState.backendId },
+                providerSessionId: 'native-checkpoint',
             } });
             const replacement = createBridge(deps).bridge;
             const resumed = await replacement.materialize({ ...request, activationId: randomUUID() });
