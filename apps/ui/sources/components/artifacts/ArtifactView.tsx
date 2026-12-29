@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
@@ -50,6 +51,7 @@ import { ArtifactBody } from './ArtifactBody';
 import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useDocCollaboration, type DocCollaboration } from './useDocCollaboration';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
 import { isReviewArtifact, ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
 import { ReviewDetailState } from '@/components/reviews/detail/ReviewDetailView';
 import type { PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
@@ -411,6 +413,16 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
     const { canEdit, canManage, canShare, deleting, remove, history, share } = props.operations;
     const anchorRef = React.useRef<View>(null);
     const network = useArtifactNetworkEditor(artifact, canEdit, anchorRef, props.addressedScope);
+    const activeScope = useActiveServerAccountScope();
+    const kind = (artifact.rawHeader ?? artifact.header)?.kind;
+    // Studio reads the Home the app is on, so a Design read from another Home stays a reading.
+    const opensStudio = canEdit && isDesignArtifactKindV1(kind) && kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1 && (!props.addressedScope
+        || selectActiveServerAccountScopeForServer(activeScope, props.addressedScope.serverId)?.accountId === props.addressedScope.accountId);
+    const openStudio = async () => {
+        const design = await import('@happier-dev/plugins-design');
+        const subPath = design.resolveDesignStudioArtifactPath(kind, artifact.id);
+        if (subPath) router.push(buildPluginAppPageRoutePath({ pluginId: design.DESIGN_PLUGIN_ID, localId: design.DESIGN_STUDIO_ID, subPath }) as Href);
+    };
     const menu: PageHeaderMenuAction[] = [
         // What a saved HTML page may reach is changed here, as on its Board card (UD1028-03).
         ...(network.available ? [{ id: 'network', title: t('sessionBoard.item.actions.network'), loading: network.opening,
@@ -420,8 +432,8 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
     ];
     return (
         <View ref={anchorRef} collapsable={false} style={[styles.actions, props.presentation === 'pane' ? styles.paneActions : null]} testID="artifact:actions">
-            {/* Only a text document opens the text editor; a saved widget or a dashboard is edited where it lives. */}
-            {canEdit && (!props.addressedScope || opensInArtifactView(artifact)) && classifyArtifactBrowserKind(artifact) !== 'widget' && isArtifactTextDocument(artifact) && (artifact.body === undefined || artifact.body === null || typeof artifact.body === 'string') ? (
+            {/* Only a text document opens the text editor; a Design, a saved widget or a dashboard is edited where it lives. */}
+            {opensStudio || canEdit && (!props.addressedScope || opensInArtifactView(artifact)) && classifyArtifactBrowserKind(artifact) !== 'widget' && isArtifactTextDocument(artifact) && (artifact.body === undefined || artifact.body === null || typeof artifact.body === 'string') ? (
                 <RoundButton
                     testID="artifact:edit"
                     size="small"
@@ -429,7 +441,7 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
                     title={t('artifacts.browser.actions.edit')}
                     leading={<Icon name="pencil-simple" size={14} color={theme.colors.text.secondary} />}
                     textStyle={{ color: theme.colors.text.secondary }}
-                    onPress={() => router.push(artifactEditRoute(artifact.id, props.addressedScope?.serverId) as never)}
+                    onPress={() => opensStudio ? openStudio() : router.push(artifactEditRoute(artifact.id, props.addressedScope?.serverId) as never)}
                 />
             ) : null}
             {props.collaboration ? <ArtifactThreadsMenu collaboration={props.collaboration} open={props.threadMenuOpen} onOpenChange={props.onThreadMenuOpenChange} /> : null}

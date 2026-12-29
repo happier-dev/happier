@@ -42,7 +42,7 @@ import { deriveReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRe
     ReviewCommentPrepareMutationResponseV1Schema, ReviewCommentCommitMutationRequestV1Schema,
     type ReviewCommentPrepareMutationResponseV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
-import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ASSET_PACK_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { Modal } from '@/modal';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { TeamSharedKindScreen } from '@/components/settings/teams/shared/TeamSharedKindScreen';
@@ -1271,6 +1271,26 @@ describe('Artifact composed view reads', () => {
             expect(screen.findByTestId('artifact:share')).toBeNull();
             expect(served.requests.filter(request => request.path === `/v1/artifacts/${row.id}`
                 || request.path === '/v1/artifacts/read')).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
+    it.each([['edit', true], ['view', false]] as const)('opens a shared Design in Studio for whoever may change it (%s)', async (access, offered) => {
+        const { head, row } = await setup('document');
+        const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' };
+        head.header = encodePlainArtifactStoredContent(header);
+        head.access = access;
+        const artifact: DecryptedArtifact = { ...row, title: header.title, header, rawHeader: header, access, ownerAccountId: 'colleague' };
+        getStorage().getState().addArtifact(artifact);
+        reviewDestinationNavigation.push.mockClear();
+        const screen = await renderScreen(<ArtifactDetailContent id={row.id} artifact={artifact} />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:history')).not.toBeNull());
+            expect(screen.findByTestId('artifact:edit') !== null).toBe(offered);
+            if (!offered) return;
+            await screen.pressByTestIdAsync('artifact:edit');
+            await vi.waitFor(() => expect(reviewDestinationNavigation.push)
+                .toHaveBeenCalledWith(`/plugins/happier.design/design-studio/work/${row.id}`));
         } finally {
             await screen.unmount();
         }
