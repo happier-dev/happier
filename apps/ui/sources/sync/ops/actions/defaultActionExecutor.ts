@@ -215,7 +215,9 @@ import { readSkillRulesForItemV1 } from '@happier-dev/protocol/prompts/library/s
 import { readSkillUsageCatalogV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext, PromptLibraryRowOperationError } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionContextualDefaults, getActionSpec, hasDeclaredActionDaemonIngress, SessionSendMessageInputSchema, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
-import { ACTION_INVOKE_ACTION_ID_V1, AGENT_BACKENDS_LIST_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_BACKENDS_LIST_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId,
+  WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -7458,7 +7460,8 @@ function deferActionPort<T>(create: () => T): () => T {
     context: ActionExecutorContext & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer'>):
     Promise<ActionExecutorContext | ActionExecuteFailure | null> => {
     if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId)
-      && actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== SESSION_ROLLBACK_ACTION_ID_V1) return null;
+      && actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== SESSION_ROLLBACK_ACTION_ID_V1
+      && actionId !== WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 && actionId !== WORKFLOW_DEFINITION_GET_ACTION_ID_V1) return null;
     if (isMachineOwnedAdmissionAction(actionId, input, context)) {
       if (isAnsweredByLiveSession(actionId, input, context)) return null;
       if (actionId === REVIEW_START_ACTION_ID_V1 && context.surface === 'ui' && !context.actionRequestAttributionV1

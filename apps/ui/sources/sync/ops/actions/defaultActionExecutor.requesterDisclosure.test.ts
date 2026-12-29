@@ -6,7 +6,7 @@ import { Pressable } from 'react-native';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ApprovalRequestSchema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -1537,8 +1537,16 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     });
 
-    it('shows an encrypted guest the saved review status of each repository Workflow in one list', async () => {
+    it.each(['Workflow library', 'mounted plugin'] as const)('shows an encrypted guest the saved review status of each repository Workflow in one list (%s)', async caller => {
         await loadSyncSingletonForTests();
+        const { mkdir, mkdtemp, rm, writeFile } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
+        const { default: axios } = await import('axios');
+        const { computeSha256HexDigest } = await import('@happier-dev/protocol/crypto/canonicalDigest');
+        const { createRepositoryWorkflowDefinitions } = await import('../../../../../cli/src/session/actions/repositoryWorkflowDefinitions');
+        const { executeConfiguredFilesystemEffect } = await import('../../../../../cli/src/rpc/handlers/fileSystem/filesystemEffectOperation');
+        const { createProjectSetupTrustClient } = await import('../../../../../cli/src/workspaces/projectSetup/projectSetupTrust');
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -1556,26 +1564,60 @@ describe('requester credential disclosure at the human Action front door', () =>
             accountScopedWriteV2At: 1 } });
         const sealing = { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: getRandomBytes,
             material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) } };
-        const folder = { id: 'guest-folder', serverId: homeId, machineId: 'anna-machine', rootPath: '/project', projectKey: 'ben-project', createdAtMs: 1 };
+        const rootPath = await mkdtemp(join(tmpdir(), 'happier-mounted-repo-'));
+        onTestFinished(() => rm(rootPath, { recursive: true, force: true }));
+        const folder = { id: 'guest-folder', serverId: homeId, machineId: 'anna-machine', rootPath, projectKey: 'ben-project', createdAtMs: 1 };
         const key = { kind: 'workspace-ref' as const, serverId: homeId, id: folder.id };
         harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
             rows: [{ key, revision: 0, content: createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing }).seal({ key, value: folder }) }] } });
         harness.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [] } });
         const project = { serverId: homeId, projectId: folder.projectKey };
-        const [reviewed, changed, neverReviewed] = ['.happier/workflows/reviewed.yaml', '.happier/workflows/changed.yaml', '.happier/workflows/unreviewed.yaml'] as const;
-        const digest = 'a'.repeat(64);
+        const [reviewed, changed, neverReviewed] = ['.happier/workflows/approved.yaml', '.happier/workflows/changed.yaml', '.happier/workflows/unreviewed.yaml'] as const;
+        const yamlFor = (path: string) => `kind: happier.workflow\nversion: 1\ndefinition:\n  version: 1\n  blocks:\n    - { kind: wait, id: review, document: { text: '${path}', references: [], attachments: [] } }\n`;
+        await mkdir(join(rootPath, '.happier', 'workflows'), { recursive: true });
+        await Promise.all([reviewed, changed, neverReviewed].map(path => writeFile(join(rootPath, path), yamlFor(path))));
+        const digest = computeSha256HexDigest(yamlFor(reviewed));
         const digestsByPath = { [reviewed]: digest, [changed]: 'b'.repeat(64) };
         const trustRead = `${PROJECT_TRUST_ROUTE_V1}/read`;
         harness.answer(serverId, trustRead, { body: { status: 'present', revision: 1, content: { t: 'encrypted',
             c: sealAccountScopedBlobCiphertext({ ...sealing, kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, payload: { project, digestsByPath } }) } } });
         const sent: unknown[] = [];
-        const boundary = await answerExternalActionAccountForHome(harness, serverId, { custodian: { accountId: 'anna', displayName: 'Anna' }, accessClass: 'full',
-            sessionStart: 'scoped', machineId: folder.machineId, installationId: 'anna-installation', actionId: 'workflow.definition.list', tokenEpoch: 0,
-            execute(input, { invocation }) {
+        const expectedTarget = { kind: 'machine', machineId: folder.machineId,
+            project: { machineId: folder.machineId, directory: folder.rootPath, workspaceRefId: folder.id } } as const;
+        const boundaryOptions = { custodian: { accountId: 'anna', displayName: 'Anna' }, accessClass: 'full',
+            sessionStart: 'scoped', machineId: folder.machineId, installationId: 'anna-installation', tokenEpoch: 0 } as const;
+        const machineHome = 'https://workflow-catalog-machine.test';
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => String(url) === `${machineHome}/v1/account/encryption/currentness`
+            ? { status: 200, data: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) } : { status: 404 });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async url => String(url) === `${machineHome}${trustRead}`
+            ? { status: 200, data: { status: 'absent' } } : { status: 404 });
+        onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+        const repository = createRepositoryWorkflowDefinitions({ project, rootPath,
+            // The guest's saved trust is on the invoking Account. The installed reader has received none.
+            trust: createProjectSetupTrustClient({ serverHttpBaseUrl: machineHome,
+                credentials: { token: credentials.token, encryption: { type: 'legacy', secret } } }),
+            context: { surface: 'plugin', externalActionTarget: expectedTarget },
+            executeFilesystem: ({ actionId, input, context }) => executeConfiguredFilesystemEffect(
+                { workingDirectory: rootPath, accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } }, { actionId, input }, context.signal),
+        });
+        const boundary = await answerExternalActionAccountForHome(harness, serverId, { ...boundaryOptions, actionId: 'workflow.definition.list',
+            async execute(input, { authorization, invocation, pluginInvocation, target }) {
                 expect(input).toEqual({ repositoryOnly: true });
+                expect(target).toEqual(expectedTarget);
+                expect(authorization.binding.accountId).toBe('ben');
+                if (caller === 'mounted plugin') expect(pluginInvocation).toMatchObject({ kind: 'mountedPluginSurface',
+                    mountedBinding: { pluginId: 'happier.qa', contributionLocalId: 'qa', occurrenceId: 'qa-current' } });
                 sent.push(invocation.requesterPolicy?.projectRows?.setups?.flatMap(({ value }) => Object.keys(value.trustedWorkflows ?? {})) ?? []);
-                return { definitions: [], repoWorkflows: [reviewed, changed, neverReviewed].map(path => ({ status: 'available',
-                    workflow: `repo:${path}`, path, digest, consent: 'review_required' })) };
+                return { definitions: [], repoWorkflows: (await repository.list()).entries };
+            } });
+        if (caller === 'mounted plugin') await answerExternalActionAccountForHome(harness, serverId, { ...boundaryOptions, actionId: 'workflow.definition.get',
+            async execute(input, { authorization, pluginInvocation, target }) {
+                const workflow = `repo:${changed}`;
+                expect(input).toEqual({ workflow });
+                expect(target).toEqual(expectedTarget);
+                expect(authorization.binding.accountId).toBe('ben');
+                expect(pluginInvocation).toMatchObject({ kind: 'mountedPluginSurface', mountedBinding: { pluginId: 'happier.qa' } });
+                return await repository.get(workflow);
             } });
         answerMachineAccessClass(serverId, boundary.machine);
         answerAccountKvRows(serverId);
@@ -1584,15 +1626,49 @@ describe('requester credential disclosure at the human Action front door', () =>
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Expected the guest’s active Account scope');
         const address = { project: { machineId: folder.machineId, directory: folder.rootPath, workspaceRefId: folder.id }, accountLifetime };
-        const { rows } = await listRepositoryWorkflows(address);
+        const rows = caller === 'Workflow library' ? (await listRepositoryWorkflows(address)).rows : await (async () => {
+            const { createAppPageActionHostApi } = await import('@/dev/testkit/harness/appPluginPage');
+            const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
+            const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
+            const pluginId = 'happier.qa';
+            const contributionId = 'qa';
+            const surfaceContext = { pluginId, contributionId, surfaceId: 'qa-repository-catalog', placement: 'appSurface',
+                platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+            const host = createAppPageActionHostApi({ surfaceContext, actionAccountLifetime: accountLifetime,
+                callerBinding: { pluginId, contributionLocalId: contributionId, occurrenceId: 'qa-current' },
+                callerSourceCustody: { kind: 'development', registeredRootId: 'qa-development-root' },
+                hostAction: { execute: createFrontDoorActionExecute(createDefaultActionExecutor()),
+                    context: { serverId, expectedAccountId: 'ben' } },
+            });
+            const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+                surface: createPluginSurfaceContextFixture({ accountScope: accountLifetime.scope, target: { kind: 'app' } }),
+                requestSurface: surfaceContext, installedMethods: host.installedMethods,
+                handleRequest: host.handleRequest, isCurrent: accountLifetime.isCurrent,
+            });
+            try {
+                const { WorkflowActionOutputSchemasV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
+                const result = await adapter.api.executeAction('workflow.definition.list', { repositoryOnly: true }, {
+                    externalActionTarget: { kind: 'machine', machineId: address.project.machineId, project: address.project },
+                });
+                const listed = WorkflowActionOutputSchemasV1['workflow.definition.list'].parse(result).repoWorkflows;
+                const selected = listed?.find(row => row.path === changed);
+                if (!selected) throw new Error('Expected the mounted list to include the changed Workflow');
+                const opened = await adapter.api.executeAction('workflow.definition.get', { workflow: selected.workflow }, { externalActionTarget: expectedTarget });
+                expect(WorkflowActionOutputSchemasV1['workflow.definition.get'].parse(opened)).toMatchObject({ path: changed, yaml: yamlFor(changed) });
+                return listed;
+            } finally {
+                adapter.dispose();
+                host.dispose?.();
+            }
+        })();
         expect(rows).toMatchObject([
             { path: reviewed, consent: 'trusted' },
             { path: changed, consent: 'changed_since_approved' },
             { path: neverReviewed, consent: 'review_required' },
         ]);
         expect(sent).toEqual([[]]);
-        expect(harness.requestsFor(trustRead).map(request => request.input)).toEqual([{ project, purpose: 'workflows' }]);
-        expect(harness.requestsFor('/v1/actions/workflow.definition.get')).toHaveLength(0);
+        expect(harness.requestsFor(trustRead).map(request => request.input)).toContainEqual({ project, purpose: 'workflows' });
+        expect(harness.requestsFor('/v1/actions/workflow.definition.get')).toHaveLength(caller === 'mounted plugin' ? 1 : 0);
     });
 
     // That computer can't read or keep an encrypted person's yes to Workflow files, so their App asks, saves and sends it.
