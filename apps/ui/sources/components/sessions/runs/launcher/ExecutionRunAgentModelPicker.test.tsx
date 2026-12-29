@@ -323,7 +323,7 @@ it.each([
     await screen.unmount();
 });
 
-it('offers the thinking levels of the chosen model with the message box’s own control', async () => {
+it('clears the exact model’s thinking level when choosing Automatic', async () => {
     const machineId = 'thinking-machine';
     rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
     installBundledProviderDeclarationsRpcBoundary(rpc);
@@ -336,12 +336,13 @@ it('offers the thinking levels of the chosen model with the message box’s own 
     const thinks = getAgentStaticModels('claude').find(model => levels(model.id).includes('low'));
     if (!thinks) throw new Error('Expected a Claude model with thinking levels');
     const agentTargetKey = buildBackendTargetKeyV2(choice.backendTarget);
+    const exact = { agentTargetKey, providerConnectionId: null, modelId: thinks.id };
     let current: Record<string, unknown> = {};
     function Host() {
         const [input, setInput] = React.useState<Record<string, unknown>>({});
         current = input;
         return <ExecutionRunAgentModelPicker choice={choice!} sessionId={null} serverId={serverId} machineId={machineId}
-            actionInput={input} selected={{ agentTargetKey, providerConnectionId: null, modelId: thinks!.id }}
+            actionInput={input} selected={exact}
             inheritedOptionValues={{ reasoning_effort: 'high' }} inheritedTeamCredentialModel={null}
             selectBackend={() => undefined} setActionInput={setInput} />;
     }
@@ -353,9 +354,13 @@ it('offers the thinking levels of the chosen model with the message box’s own 
     // The Run would take the Session's level, so that is what the control shows first.
     expect(control()?.effectiveValue).toBe('high');
     expect(screen.findByTestId('model-picker-overlay-selected-option-control:reasoning_effort')).not.toBeNull();
+    await act(async () => { screen.findByType(SessionModelPicker).props.onSelect(exact); });
     await act(async () => { screen.findByType(SessionModelPicker).props.onSelectOptionControlValue('reasoning_effort', 'low'); });
     expect(control()?.effectiveValue).toBe('low');
-    expect(current).toMatchObject({ sessionConfigOptionOverrides: { v: 1, overrides: { reasoning_effort: { value: 'low' } } } });
-    expect(current).not.toHaveProperty('modelSelection');
+    expect(current).toMatchObject({ modelSelection: exact,
+        sessionConfigOptionOverrides: { v: 1, overrides: { reasoning_effort: { value: 'low' } } } });
+    await act(async () => { screen.findByType(SessionModelPicker).props.onSelect(null); });
+    expect(current).toMatchObject({ modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'default' } });
+    expect(current).not.toHaveProperty('sessionConfigOptionOverrides');
     await screen.unmount();
 });

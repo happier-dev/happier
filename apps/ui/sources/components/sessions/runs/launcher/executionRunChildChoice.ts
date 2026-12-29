@@ -1,7 +1,8 @@
 import { ExecutionRunStartFailureDetailsV1Schema, readExecutionRunStartRunCreation,
     type ExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/selection/v1';
+import { PersonalSessionModelRefSchema, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -94,6 +95,23 @@ export function selectReviewLauncherRunner(input: Record<string, unknown>, runne
         options: projectNativeJsonValueForTransport(hidden.reduce<Record<string, unknown>>(
             (current, path) => writeInputPath(current, path, undefined), options.data)),
     } : {}) };
+}
+
+/** The model picker's Automatic row only changes the model. */
+export function applyExecutionRunModelPickerSelection(input: Record<string, unknown>, agentTargetKey: string,
+    selection: PersonalSessionModelRef | null, connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1): Record<string, unknown> {
+    if (selection) return applyExecutionRunChildSelection(input, selection, connectedAccountBinding);
+    const apply = (configuration: Record<string, unknown>) => {
+        const { modelId: _modelId, modelSelection, teamCredentialModel: _team, connectedServices,
+            teamCredentialSessionBindingConsent: _consent, childSelection: _child, sessionConfigOptionOverrides: _options, ...rest } = configuration;
+        const previous = PersonalSessionModelRefSchema.safeParse(modelSelection);
+        // An exact native model can supply null on its own. The account control records own sign-in as a native binding.
+        const modelOnlyAccount = connectedServices === null && previous.success && !('source' in previous.data)
+            && previous.data.providerConnectionId === null && !isNativeAutomaticModelSelectionInputV1(previous.data);
+        return { ...rest, ...(connectedServices !== undefined && !modelOnlyAccount ? { connectedServices } : {}),
+            modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'default' } };
+    };
+    return Array.isArray(input.reviewers) ? updateReviewLauncherEngineConfiguration(input, apply) : apply(input);
 }
 
 /** A start input carrying exactly one child choice: the Agent's Account default or an exact model. */

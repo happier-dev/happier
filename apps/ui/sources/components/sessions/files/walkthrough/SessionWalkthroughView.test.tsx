@@ -582,7 +582,9 @@ describe('SessionWalkthroughView retained offline reading through real Account m
             expect(reviewer()).toMatchObject({ kind: 'engine', engineId: agentId,
                 modelSelection: { modelId, agentTargetKey: targetKey(agentId) } });
             await act(async () => picker().props.onSelect(null));
-            expect(reviewer()).not.toHaveProperty('modelSelection');
+            expect(reviewer()).toHaveProperty('modelSelection', {
+                agentTargetKey: targetKey(agentId), providerConnectionId: null, modelId: 'default',
+            });
             expect(reviewer()).not.toHaveProperty('childSelection');
             // Leave an exact choice selected: the next engine must retire it rather than run it there.
             await act(async () => picker().props.onSelect({ agentTargetKey: picker().props.agentTargetKey, providerConnectionId: null, modelId }));

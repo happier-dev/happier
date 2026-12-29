@@ -4652,26 +4652,43 @@ async function runHostedSessionRuntime(
       return result;
     };
     await initialParentSelectionRegistration;
-    if (!modelTransitionCoordinator) return unavailable('model_coordinator_unavailable');
+    const readConnectedServices = () => readAppliedParentConnectedServices({
+      sessionId: currentLifecycleSession.sessionId, runnerPid: process.pid, agentId: policyAgentId,
+    }, { signal: startupRegistrationLifetime.signal }).catch(() => null);
+    const readAccountOnly = async (observed?: Awaited<ReturnType<typeof readConnectedServices>>): Promise<ExecutionRunAppliedParentSelection> => {
+      if (hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
+      const connected = observed === undefined ? await readConnectedServices() : observed;
+      if (startupRegistrationLifetime.signal.aborted) return unavailable('session_retired');
+      if (hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
+      if (connected === null) return unavailable('connected_services_read_failed');
+      if (connected.status !== 'applied') return unavailable('connected_services_unavailable', undefined, connected);
+      return {
+        status: 'applied',
+        backendTarget: runtimeOpts.backendTarget ?? { kind: 'backend', backendId: policyAgentId },
+        modelId: null,
+        connectedServices: connected.connectedServices,
+      };
+    };
     if (hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
-    const before = await modelTransitionCoordinator.readChildStartTarget(options);
-    if (before.status !== 'applied') return unavailable('model_transition_unavailable', {
+    if (!modelTransitionCoordinator) return options?.accountOnly ? await readAccountOnly() : unavailable('model_coordinator_unavailable');
+    // Automatic can use the confirmed model's account projection without waiting for a model to become ready.
+    const modelReadOptions = options?.accountOnly ? { signal: options.signal } : options;
+    const before = await modelTransitionCoordinator.readChildStartTarget(modelReadOptions);
+    if (before.status !== 'applied') return options?.accountOnly && !before.failureCause ? await readAccountOnly() : unavailable('model_transition_unavailable', {
       phase: 'before_connected_services', reason: before.reason,
     }, { status: 'unavailable', ...(before.failureCause ? { failureCause: before.failureCause } : {}) });
     const appliedTarget = before.target;
     const teamCredentialModel = hookRuntime.readAppliedTeamCredentialModel?.();
     if (teamCredentialModel?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
-    if (teamCredentialModel === undefined) return unavailable('native_applied_selection_unavailable');
+    if (teamCredentialModel === undefined) return options?.accountOnly ? await readAccountOnly() : unavailable('native_applied_selection_unavailable');
     if (teamCredentialModel && teamCredentialModel.modelId !== appliedTarget.selection.modelId) return unavailable('team_model_mismatch');
     const modelSelection = appliedTarget.connectedAccountSelection ?? appliedTarget.selection;
-    const connected = await readAppliedParentConnectedServices({
-      sessionId: currentLifecycleSession.sessionId, runnerPid: process.pid, agentId: policyAgentId,
-    }, { signal: startupRegistrationLifetime.signal }).catch(() => null);
+    const connected = await readConnectedServices();
     if (startupRegistrationLifetime.signal.aborted) return unavailable('session_retired');
-    if (!modelTransitionCoordinator) return unavailable('model_coordinator_unavailable');
-    // A Session still starting may report its model anew meanwhile; the same wait applies.
-    const after = await modelTransitionCoordinator.readChildStartTarget(options);
-    if (after.status !== 'applied') return unavailable('model_transition_unavailable', {
+    if (!modelTransitionCoordinator) return options?.accountOnly ? await readAccountOnly(connected) : unavailable('model_coordinator_unavailable');
+    // A Session still starting may report its model anew while the daemon reads the applied accounts.
+    const after = await modelTransitionCoordinator.readChildStartTarget(modelReadOptions);
+    if (after.status !== 'applied') return options?.accountOnly && !after.failureCause ? await readAccountOnly(connected) : unavailable('model_transition_unavailable', {
       phase: 'after_connected_services', reason: after.reason,
     }, { status: 'unavailable', ...(after.failureCause ? { failureCause: after.failureCause } : {}) });
     // The Session's choice changed during this read: answer with the new one.

@@ -4136,6 +4136,9 @@ describe('runHostSessionRuntime', () => {
       const readAppliedChildSelection = controls?.readAppliedChildSelection;
       if (!readAppliedChildSelection) throw new Error('Applied parent reader missing');
       expect(await readAppliedChildSelection()).toMatchObject({ status: 'unavailable' });
+      expect(await readAppliedChildSelection({ accountOnly: true })).toMatchObject({
+        status: 'applied', backendTarget, modelId: null, connectedServices: { v: 2, bindingsByServiceId: {} },
+      });
       await expect(harness.handlers.get(SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION)?.({ v: 1, selection }))
         .resolves.toMatchObject({ ok: true, status: 'armed', activeSelection: selection });
       expect(authorizeProviderTarget).toHaveBeenCalled();
@@ -7641,10 +7644,11 @@ describe('runHostSessionRuntime', () => {
     const qualifiedSelection = { source: 'connected_account', agentTargetKey: selection.agentTargetKey,
       modelId: selection.modelId, purpose, endpointTemplateId: 'subscription' } as const;
     const materialization = { v: 1, kind: 'spawnEnv' } as const;
-    const handoff = { v: 1, materialization, selection: qualifiedSelection, providerBinding: {
-      source: { kind: 'connected_account',
-        purpose,
-        account: { service: { pluginId: 'happier.accounts', localId: 'subscription' }, accountId: 'account-1' } },
+    const account = { service: { pluginId: 'happier.accounts', localId: 'subscription' }, accountId: 'account-1' } as const;
+    const handoff = { v: 1, materialization, selection: qualifiedSelection,
+      ...(admission === 'runtime' ? { connectedAccountBinding: { purpose, target: { kind: 'account', account } } } : {}),
+      providerBinding: {
+      source: { kind: 'connected_account', purpose, account },
       model: { id: 'native-model', name: 'Native model' },
       upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:43123/v1', credential: 'apiKey' },
       materialization,
@@ -7695,6 +7699,15 @@ describe('runHostSessionRuntime', () => {
         backendTarget: harness.opts.backendTarget!, lifecycle: 'attached', parent,
       });
       expect(child).toMatchObject({ selectionSource: 'inherited', modelSelection: qualifiedSelection });
+      if (admission === 'runtime') {
+        const connectedServices = { v: 2, bindingsByServiceId: {
+          'happier.accounts/subscription': { source: 'connected', selection: 'profile', profileId: account.accountId },
+        } } as const;
+        await harness.session.updateMetadata(metadata => ({ ...metadata, connectedServices }));
+        expect(await readAppliedChildSelection()).toMatchObject({ status: 'applied', modelSelection: qualifiedSelection, connectedServices });
+        expect(await readAppliedChildSelection({ accountOnly: true, waitForReady: true }))
+          .toMatchObject({ status: 'applied', connectedServices });
+      }
       if (admission === 'runtime-successor') {
         if (!params.transitionModelSelectionBeforePrompt) throw new Error('Model transition owner missing');
         await expect(params.transitionModelSelectionBeforePrompt(qualifiedSelection, async transfer => {

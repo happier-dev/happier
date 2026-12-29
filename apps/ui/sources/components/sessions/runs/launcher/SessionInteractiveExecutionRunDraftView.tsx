@@ -130,6 +130,7 @@ import { useExactModelChoice } from '@/components/sessions/modelPicker/useExactM
 import { useExecutionRunChildChoice } from './useExecutionRunChildChoice';
 import {
     applyExecutionRunChildSelection,
+    applyExecutionRunModelPickerSelection,
     clearExecutionRunChildSelection,
     readExecutionRunOptionValues,
     setExecutionRunOptionValue,
@@ -1092,9 +1093,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     }, [setActionInput]);
     const sessionMetadata = session ? readSessionOwnerMetadataView(session) : null;
     const reviewDirectory = workspace?.cwd ?? sessionMetadata?.path ?? null;
+    const exactModelTargetKey = pendingChildChoice?.agentTargetKey
+        ?? (modelChoiceAgent ? buildBackendTargetKeyV2(modelChoiceAgent.backendTarget) : null);
     const exactModelChoice = useExactModelChoice({
-        agentTargetKey: pendingChildChoice?.agentTargetKey
-            ?? (modelChoiceAgent ? buildBackendTargetKeyV2(modelChoiceAgent.backendTarget) : null),
+        agentTargetKey: exactModelTargetKey,
         agentId: modelChoiceAgent?.agentId ?? null,
         machineId,
         cwd: reviewDirectory,
@@ -1116,9 +1118,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         if (ref) startWithChild(ref);
     }), [openExactModel, startWithChild]);
     const chooseDraftModel = React.useCallback(() => openExactModel((ref) => {
+        if (!exactModelTargetKey) return;
         setError(null);
-        setActionInput((previous) => (ref ? applyExecutionRunChildSelection(previous, ref) : clearExecutionRunChildSelection(previous)));
-    }), [openExactModel, setActionInput]);
+        setActionInput((previous) => applyExecutionRunModelPickerSelection(previous, exactModelTargetKey, ref));
+    }), [openExactModel, exactModelTargetKey, setActionInput]);
     const exactModelPresentation = exactModelChoice.presentation;
     const exactModelSubtitle = [exactModelPresentation.subtitle, exactModelPresentation.detail].filter(Boolean).join(' · ');
 

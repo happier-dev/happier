@@ -3456,6 +3456,32 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(emittedStarts[0]).toMatchObject({ modelSelection: selected });
             expect(startedTargetKey(emittedStarts[0]!)).toBe(canonicalTargetKey(codex.id));
         });
+        it.each(['Agent chip', 'route chip'] as const)('submits Automatic after an exact native Run model from the %s without changing accounts', async entry => {
+            await mountWithModelDialog();
+            await showAgentChoices();
+            const codex = agentRows().find(option => option.id.includes('codex'))!;
+            await selectEngine(codex.id);
+            const openPicker = entry === 'Agent chip'
+                ? () => screen.pressByTestIdAsync(`contextual-start-change:${codex.id}`)
+                : chooseModelRow;
+            const agentTargetKey = canonicalTargetKey(codex.id);
+            const exact = { agentTargetKey, providerConnectionId: null, modelId: 'gpt-6.1-luna' };
+            const automatic = { ...exact, modelId: 'default' };
+            const choose = async (ref: typeof exact) => {
+                const id = `model-picker-overlay-option:${sessionModelSelectionKey(ref)}`;
+                if (!screen.findByTestId(id)) await openPicker();
+                await waitFor(() => expect(screen.findByTestId(id)).not.toBeNull());
+                await screen.pressByTestIdAsync(id);
+            };
+            await choose(exact);
+            await choose(automatic);
+            await send();
+            expect(emittedStarts).toHaveLength(1);
+            expect(emittedStarts[0]).toMatchObject({ modelSelection: automatic });
+            expect(emittedStarts[0]).not.toHaveProperty('childSelection');
+            expect(emittedStarts[0]).not.toHaveProperty('connectedServices');
+            expect(startedTargetKey(emittedStarts[0]!)).toBe(agentTargetKey);
+        });
         it('restores unsent text and an explicit Agent/model after repository reload without changing the parent draft', async () => {
             writeExistingSessionDraft({ scope: { serverId, accountId: 'account_1' }, sessionId: 'session_1', patch: { text: 'Parent draft' } });
             await mountWithModelDialog();
@@ -4041,6 +4067,39 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             if (intent === 'review') expect(relayedReviewStarts[0]?.reviewers[0]).toMatchObject({ connectedServices: native });
             else expect(emittedStarts[0]).toMatchObject({ connectedServices: native });
         }
+    });
+    it.each(['inherit', 'profile', 'own sign-in'] as const)('submits reviewer Default after an exact native model with account choice %s', async accountChoice => {
+        const { ExactModelChoicePicker } = await import('@/components/sessions/modelPicker/useExactModelChoice');
+        const { SessionAuthoringConnectedServicesField } = await import('@/components/sessions/authoring/controls/SessionAuthoringConnectedServicesField');
+        const serviceId = 'happier.agent.codex/openai-codex';
+        const binding = (value: unknown) => ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: { [serviceId]: value } });
+        const sessionAccount = binding({ source: 'connected', selection: 'profile', profileId: 'work' });
+        getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!, metadata: {
+            ...state.sessions.session_1!.metadata!, flavor: 'codex',
+            sessionAppliedModelV1: { v: 1, provider: 'codex', modelId: 'gpt-5.5', updatedAt: 1 },
+            connectedServices: sessionAccount,
+        } } } }));
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'codex' }] } });
+        await showAgentChoices();
+        const codex = agentRows().find(option => option.testID === 'contextual-start-agent:codex')!;
+        await screen.pressByTestIdAsync(`contextual-start-change:${codex.id}`);
+        const explicit = accountChoice === 'inherit' ? undefined : accountChoice === 'profile'
+            ? binding({ source: 'connected', selection: 'profile', profileId: 'personal' }) : binding({ source: 'native' });
+        if (explicit) {
+            const field = screen.findAllByType(SessionAuthoringConnectedServicesField)
+                .find(candidate => candidate.props.testID === 'execution-run-native-account');
+            if (!field) throw new Error('Expected the reviewer account control');
+            await act(async () => field.props.onChange(explicit));
+        }
+        const modelPicker = () => screen.findAllByType(ExactModelChoicePicker)[0]!;
+        const native = { agentTargetKey: canonicalTargetKey(codex.id), providerConnectionId: null, modelId: 'gpt-6.1-luna' };
+        await act(async () => modelPicker().props.onSelect(native));
+        await act(async () => modelPicker().props.onSelect(null));
+        await send();
+        const reviewer = relayedReviewStarts[0]?.reviewers[0];
+        expect(reviewer).toMatchObject({ engineId: 'codex', modelSelection: { ...native, modelId: 'default' } });
+        if (explicit) expect(reviewer).toHaveProperty('connectedServices', explicit);
+        else expect(reviewer).not.toHaveProperty('connectedServices');
     });
     it('keeps a signed-out reviewer on the Session’s account beside a second reviewer', async () => {
         signedOutEngineId = 'codex';

@@ -1,4 +1,4 @@
-import { readAgentDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
+import { isNativeAutomaticModelSelectionInputV1, readAgentDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { isSessionModelRefSourceBound, PersonalSessionModelRefSchema, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { ConnectedServiceBindingsV2Schema, projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { qualifiedConnectedAccountPreferenceServiceKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
@@ -47,7 +47,7 @@ export type ExecutionRunAppliedParentSelection = Readonly<
 >;
 
 export type ExecutionRunAppliedParentSelectionReader = (
-    options?: Readonly<{ waitForReady?: boolean; signal?: AbortSignal }>,
+    options?: Readonly<{ waitForReady?: boolean; signal?: AbortSignal; accountOnly?: true }>,
 ) => ExecutionRunAppliedParentSelection | Promise<ExecutionRunAppliedParentSelection>;
 
 export type ResolvedExecutionRunChildSelection = Readonly<{
@@ -178,6 +178,11 @@ export function assertExecutionRunAgentDefaultChoice(input: Pick<ExecutionRunChi
     }
 }
 
+/** An explicit native Automatic model can inherit the account on its own. */
+export function isExecutionRunNativeAutomaticModelSelection(selection?: PersonalSessionModelRef | null): boolean {
+    return !!selection && !isSessionModelRefSourceBound(selection) && isNativeAutomaticModelSelectionInputV1(selection);
+}
+
 export function resolveExecutionRunChildSelection(input: ExecutionRunChildSelectionInput): ResolvedExecutionRunChildSelection {
     if (input.runnerAgentTarget) input = { ...input, backendTarget: input.runnerAgentTarget };
     try {
@@ -214,9 +219,10 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
             throw new Error('Execution-run model selection does not match modelId');
         }
     }
+    const nativeAutomatic = isExecutionRunNativeAutomaticModelSelection(selection);
     const explicit: ResolvedExecutionRunChildSelection = {
-        ...(teamCredentialModel || modelId ? { modelId: teamCredentialModel?.modelId ?? modelId } : {}),
-        ...(selection ? { modelSelection: selection } : {}),
+        ...(teamCredentialModel || (modelId && !nativeAutomatic) ? { modelId: teamCredentialModel?.modelId ?? modelId } : {}),
+        ...(selection && !nativeAutomatic ? { modelSelection: selection } : {}),
         ...(teamCredentialModel ? { teamCredentialModel } : {}),
         ...(input.connectedServices !== undefined ? {
             connectedServices: input.connectedServices === null ? null : ConnectedServiceBindingsV2Schema.parse(input.connectedServices),

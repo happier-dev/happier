@@ -24,7 +24,9 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, readReviewStartActionResultV1 } from '@happier-dev/protocol/actions';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { accountSettingsParse, SessionMetadataTuplePatchV1Schema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { applySessionCrewRowEditV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -36,6 +38,10 @@ import { resolveCliActionCallerSession } from '@/session/actions/resolveCliActio
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { registerOwnPresets } from './testkit/presetHome';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -603,6 +609,76 @@ const startAsGuestInApp = async ({ rpc, session, requesterWorkAttributionV1: own
 
 const ownerAccounts = { v: 2 as const, bindingsByServiceId: {
   'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'owner-work' } } };
+
+it.each([
+  { intent: 'delegate', parentModelId: 'session-model' },
+  { intent: 'delegate', parentModelId: null },
+  { intent: 'review', parentModelId: 'session-model' },
+] as const)('opens a $intent on Automatic with the Session account when the applied model is $parentModelId', async ({ intent, parentModelId }) => {
+  const accountRequests: unknown[] = [];
+  const otherAccount = { v: 2 as const, bindingsByServiceId: {
+    'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'chosen-work' } } };
+  await withAdmittedSessionRun({
+    resume: true, agentNativeHome: true, directOwner: intent === 'review',
+    runtimePluginIds: intent === 'review' ? ['happier.scm.backend.git'] : [],
+    parentMetadata: { machineId: 'admitted-machine' },
+    parentModel: { modelId: parentModelId }, parentConnectedServices: ownerAccounts,
+    connectedAccounts: request => {
+      accountRequests.push(request.connectedServices);
+      return { ACME_ACCOUNT: 'fixture' };
+    },
+    async run(fixture) {
+      const { session, agentIdentity, rpc, bridge, requesterWorkAttributionV1: owner } = fixture;
+      const backendTarget = { kind: 'agent' as const, identity: agentIdentity };
+      const modelSelection = { agentTargetKey: buildBackendTargetKeyV2(backendTarget), providerConnectionId: null, modelId: 'default' };
+      const engineId = `${agentIdentity.pluginId}/${agentIdentity.localId}`;
+      const peer = { verifiedPeerAuthority: 'present_user' as const,
+        localActionContext: { surface: 'rpc' as const, authority: 'present_user' as const } };
+      if (bridge) runScmExecutable(fixture.directory, 'git', ['init']);
+      for (const connectedServices of [undefined, otherAccount]) {
+        let runId: string;
+        if (intent === 'review' && bridge) {
+          const deps = createExecutionRunRpcActionDeps({ manager: bridge,
+            context: { sessionId: session.sessionId, cwd: fixture.directory, runtimeAccountId: owner.accountId,
+              serverId: owner.serverId, serverUrl: fixture.serverHttpBaseUrl, machineId: owner.machineId,
+              readPromptCredentials: async () => fixture.credentials },
+            policy: resolveExecutionRunPolicy({}), isExecutionRunsEnabled: () => true,
+          });
+          const records = createInMemoryReviewRecordPortV1();
+          const execute = createActionExecutor({
+            reviewRecords: () => records, reviewEnginesList: async () => ({ items: [{ value: engineId, label: 'Fixture Agent' }] }),
+            executionRunStart: deps.executionRunStart, executionRunCheckProtocolV2: deps.executionRunCheckProtocolV2,
+          });
+          const input = ReviewStartInputSchema.parse({ sessionId: session.sessionId, scope: 'repository', instructions: 'Review the code.',
+            reviewers: [{ kind: 'engine', engineId, modelSelection, ...(connectedServices ? { connectedServices } : {}) }] });
+          const result = await execute.execute(REVIEW_START_ACTION_ID_V1, input, { surface: 'ui', authority: 'present_user',
+            defaultSessionId: session.sessionId, serverId: owner.serverId, runtimeAccountId: owner.accountId });
+          const receipt = readReviewStartActionResultV1(result, input);
+          if (receipt.kind !== 'native' || !receipt.runs[0]) throw new Error(`Missing attached Review admission: ${JSON.stringify(result)}`);
+          runId = receipt.runs[0].runId;
+        } else {
+          ({ runId } = await fixture.start({ modelSelection, connectedServices, retentionPolicy: 'resumable' }));
+        }
+        try {
+          const launchIndex = connectedServices ? 1 : 0;
+          await vi.waitFor(() => {
+            expect(fixture.nativeOpen.mock.calls[launchIndex]?.[0]).toBeDefined();
+          }, { timeout: 10_000 });
+          expect(accountRequests[launchIndex]).toEqual(connectedServices ?? ownerAccounts);
+          expect(fixture.nativeOpen.mock.calls[launchIndex]?.[0].configuration?.model.value).toBeNull();
+        } finally {
+          if (bridge) {
+            await bridge.stop(runId);
+            await bridge.waitForTerminal(runId);
+          } else {
+            await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, peer);
+            await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId }, peer);
+          }
+        }
+      }
+    },
+  });
+}, 60_000);
 
 it.each([
   { starter: 'a guest', title: "a guest, without the Session's account" },

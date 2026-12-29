@@ -112,7 +112,7 @@ import { buildExecutionRunTranscriptCall, shouldPublishExecutionRunTranscriptMar
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
-import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
+import { executionRunChildSelectionNeedsAppliedParent, isExecutionRunNativeAutomaticModelSelection, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import { createExecutionRunCodedError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
 import { describeUnknownToolListActions } from '@/agent/permissions/toolListActions';
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
@@ -754,6 +754,8 @@ async function startAdmittedExecutionRunInWorkspace(
       try {
         parent = await args.childSelectionContext?.readAppliedParentSelection?.({
           waitForReady: needsAppliedParent,
+          ...(!voiceInput && !sideQuestion && isExecutionRunNativeAutomaticModelSelection(originalParams.modelSelection)
+            ? { accountOnly: true as const } : {}),
           ...(originalParams.signal ? { signal: originalParams.signal } : {}),
         }) ?? { status: 'unavailable' };
       } catch {
