@@ -17,7 +17,7 @@ import { WorkflowMachineCommandOutputV1Schema } from '../../workflows/commandOut
 import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_EXEC_ACTION_ID } from '../../local/services/actionIdsV1.js';
 import { OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
 import { ProjectSourceIdentityV1Schema } from '../../projects/sources/projectSourceIdentityV1.js';
-import { SessionAgentUpdateNoticeV1Schema, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionAgentUpdateNoticeV1Schema, SessionSpawnNewActionResultV1Schema, isSessionStartOutcomeUnknownV1, projectSessionSpawnNewRefusalFailureV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
 import { PendingLocalIdSchema } from '../../sessions/pending/pendingLocalId.js';
 import { MachineServiceHealthCheckSubjectV1Schema } from '../../deployments/healthCheckSubjectV1.js';
@@ -27,6 +27,7 @@ import { PluginLocalizedStringV2Schema } from '../../plugins/contributions/publi
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { PluginActionFailureResponseV1Schema } from '../../plugins/actions/failureResponse.js';
 
+import { HandoffWorkspaceOutcomeV1Schema } from '../../sessions/control/handoff/workspaceSyncSchemas.js';
 import { SessionForkStrategySchema } from '../../sessions/fork.js';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '../actionIds.js';
 import {
@@ -418,6 +419,13 @@ const ActionOperationHandoffTargetImportFailureV1Schema = lazyZodSchema(() => z.
   errorCode: z.literal(SESSION_HANDOFF_TARGET_IDENTITY_CONFLICT_CODE),
   details: z.pick(SessionHandoffTargetImportFailureDetailsV1Schema, { diagnostics: true }),
 }));
+const ActionOperationHandoffWorkspaceOutcomeFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ActionOperationFailureV1Schema.shape,
+  details: z.strictObject({ handoffWorkspace: HandoffWorkspaceOutcomeV1Schema }),
+}).check(z.refine(failure => failure.effectAttempted !== false && isSessionStartOutcomeUnknownV1(failure.errorCode)
+  && failure.details.handoffWorkspace.kind !== 'none', {
+  path: ['details'], message: 'A committed workspace can accompany an unconfirmed Session start.',
+})));
 export type ActionOperationFailureV1 = Readonly<z.infer<typeof ActionOperationFailureV1ReadSchema>>;
 
 /** Transient failure diagnostics are additive-open/drop; lifecycle and known details stay closed. */
@@ -441,6 +449,7 @@ export const ActionOperationFailureV1ReadSchema = lazyZodSchema(() => z.pipe(z.t
   ActionOperationFailureV1Schema,
   ActionOperationHandoffExportFailureV1Schema,
   ActionOperationHandoffTargetImportFailureV1Schema,
+  ActionOperationHandoffWorkspaceOutcomeFailureV1Schema,
 ])));
 
 /** Actual command/output target, independent of the operation's observation custody. */
@@ -736,8 +745,8 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
     context.addIssue({ code: 'custom', path: ['error'], message: 'Errors require failure settlement or an unconfirmed observation.' });
   }
   if (snapshot.actionId !== SESSION_HANDOFF_ACTION_ID_V1 && snapshot.error?.details
-    && 'diagnostics' in snapshot.error.details) {
-    context.addIssue({ code: 'custom', path: ['error', 'details'], message: 'Only Session handoff retains handoff diagnostics.' });
+    && ('diagnostics' in snapshot.error.details || 'handoffWorkspace' in snapshot.error.details)) {
+    context.addIssue({ code: 'custom', path: ['error', 'details'], message: 'Only Session handoff retains handoff outcomes and diagnostics.' });
   }
   if (snapshot.result !== undefined && snapshot.state !== 'succeeded') {
     // This new Action returns closed domain refusals, not physical success.

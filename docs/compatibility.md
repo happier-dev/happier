@@ -4329,6 +4329,14 @@ a seed across custodians. An older Home refuses that field. An older destination
 still uses its ordinary Account carrier and can receive `peer_unavailable`.
 Same-Machine copies and ordinary Account carriers keep their existing envelopes.
 
+An unreleased 0.3 recap move can retain the coordinator's committed workspace
+outcome as `handoffWorkspace` beside an unconfirmed target start. While the
+original continuation is running, the App can use the admitted target's terminal
+receipt to settle the move. Older receipts without the workspace result remain
+uncertain. The released V1 reader receives the existing failure code and message.
+Reload matching development daemons and App together because older strict
+development readers do not recognize this detail.
+
 ## Database copy and reference components (unreleased 0.3)
 
 The signed exact-target database admission carries the requester's access

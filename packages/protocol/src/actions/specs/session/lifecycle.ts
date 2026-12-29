@@ -5,7 +5,7 @@ import { SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 } from './projectFilesReturn.j
 import { sessionProjectFilesConsumeRequesterAccountContentV1 } from '../../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, hasSessionSpawnFirstInputV1, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
-import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, isSessionStartOutcomeUnknownV1, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
 import type { ActionSpecProjectionMetadata, ActionSpecSurfaceBindings, ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { actionInputServerId } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
@@ -46,7 +46,7 @@ import {
 import { SESSION_HANDOFF_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1 } from '../../actionIds.js';
 import type { ActionExecuteFailure } from '../../actionExecutionResult.js';
 import { HandoffTargetReplacementApprovalV1Schema } from '../../../sessions/control/handoff/handoffTargetReplacementApprovalV1.js';
-import { HandoffWorkspaceActionV1Schema } from '../../../sessions/control/handoff/workspaceSyncSchemas.js';
+import { HandoffWorkspaceActionV1Schema, HandoffWorkspaceOutcomeV1Schema } from '../../../sessions/control/handoff/workspaceSyncSchemas.js';
 import { SessionContinueWithReplayRpcParamsSchema } from '../../../sessions/continueWithReplay.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../rpc/methods.js';
 import { OpenProjectRefusalV1Schema } from '../../../projects/openProjectRefusalV1.js';
@@ -160,8 +160,13 @@ export function projectSessionHandoffFailureDetails(
       }).data;
     }
     default: {
+      const details = readRecord(failure.details);
+      if (failure.effectAttempted !== false && isSessionStartOutcomeUnknownV1(failure.errorCode)) {
+        const workspace = HandoffWorkspaceOutcomeV1Schema.safeParse(details.workspace).data;
+        if (workspace && workspace.kind !== 'none') return { handoffWorkspace: workspace };
+      }
       // Whatever refused the move, a stopped source stays recoverable.
-      const recovery = SessionHandoffSourceStoppedV1Schema.safeParse(readRecord(failure.details).handoffRecovery);
+      const recovery = SessionHandoffSourceStoppedV1Schema.safeParse(details.handoffRecovery);
       return recovery.success ? { handoffRecovery: recovery.data } : undefined;
     }
   }

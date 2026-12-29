@@ -2,7 +2,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { isSessionStartOutcomeUnknownV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { HandoffWorkspaceOutcomeV1Schema, type HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
 import type { SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -239,6 +239,7 @@ export async function moveSessionByRecap(input: Readonly<{
             if (!result.ok) refusal = { phase, result };
             return recapReply(result);
         };
+        let targetStart: Readonly<{ handoffId: string; result: ReturnType<typeof start> }> | undefined;
         const result = await input.runWorkspaceHandoff!(sourceMachineId, async (frame, authorization) => {
             if (frame.phase === 'leave') {
                 const left = await leave();
@@ -258,10 +259,31 @@ export async function moveSessionByRecap(input: Readonly<{
                 if (typeof left !== 'number') return reply('leave', left);
                 leftAtSeq = left;
             }
-            return reply('start', await start(frame.targetPath, frame.handoffId, authorization, leftAtSeq));
+            const result = start(frame.targetPath, frame.handoffId, authorization, leftAtSeq)
+                .then(result => {
+                    if (!result.ok) refusal = { phase: 'start', result };
+                    return result;
+                });
+            targetStart = { handoffId: frame.handoffId, result };
+            return recapReply(await result);
         }, returnsToOwner);
-        const outcome = unwrapWorkspaceHandoff(result);
+        let outcome = unwrapWorkspaceHandoff(result);
         if (outcome.ok) return outcome;
+
+        if (targetRole && targetStart && isUncertainMoveFailure(outcome)) {
+            const workspace = HandoffWorkspaceOutcomeV1Schema.safeParse(failureDetails(outcome.details).handoffWorkspace).data;
+            if (workspace && workspace.kind !== 'none') {
+                // The coordinator kept the copy. A lost recap reply can precede
+                // the admitted destination start's receipt on the App connection.
+                const { handoffId, result } = targetStart;
+                const settled = await result.catch(() => null);
+                if (settled?.ok) return { ok: true, result: { handoffId, workspace,
+                    status: { handoffId, status: 'completed', phase: 'finalizing', recoveryActions: [] } } };
+                if (settled && !isUncertainMoveFailure(settled)) {
+                    outcome = { ...settled, details: { handoffWorkspace: workspace } };
+                }
+            }
+        }
 
         const appFailure = refusal?.result;
         const { handoffRecovery: appRecovery, ...appDetails } = failureDetails(appFailure?.details);

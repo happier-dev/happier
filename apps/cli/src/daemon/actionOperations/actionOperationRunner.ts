@@ -679,7 +679,7 @@ export function createActionOperationRunner(deps: Readonly<{
             const handoffDetails = projectSessionHandoffFailureDetails(action.actionId, executionResult);
             const failure = { errorCode: executionResult.errorCode, error: executionResult.error,
               ...(handoffDetails && 'diagnostics' in handoffDetails ? { details: { diagnostics: handoffDetails.diagnostics } } : {}),
-              ...(handoffDetails && 'kind' in handoffDetails ? { details: handoffDetails } : {}),
+              ...(handoffDetails && ('kind' in handoffDetails || 'handoffWorkspace' in handoffDetails) ? { details: handoffDetails } : {}),
               ...(handoffRecovery?.success ? { handoffRecovery: handoffRecovery.data } : {}),
               ...(executionResult.requestId !== undefined ? { requestId: executionResult.requestId } : {}),
               ...(executionResult.effectAttempted !== undefined ? { effectAttempted: executionResult.effectAttempted } : {}),
