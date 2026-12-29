@@ -229,7 +229,7 @@ it.each([true, false, 'any-machine'] as const)('uses Home-authenticated Account 
 
 it.each([
     ['poll', 'ready'], ['push', 'ready'], ['poll', 'peer'], ['poll', 'position'], ['push', 'position'],
-    ['push', 'assignment'],
+    ['push', 'assignment'], ['push', 'controller'],
 ] as const)('preserves the MCP %s startup outcome (%s) and replays an event the Workflow could not accept', async (delivery, startup) => {
     const sourceConfig = McpSep3415AutomationEventSourceConfigV1Schema.parse({ serverId: 'mcp-srv', eventName: 'issue.created' });
     const declared = declareMachineMcpEvents({
@@ -272,7 +272,8 @@ it.each([
                 status: 200,
                 data: {
                     results: transientUnavailable
-                        ? [{ kind: 'blocked', reason: startup === 'assignment' ? 'noEnabledAssignment' : 'temporarilyUnavailable', checkpointSafe: false }]
+                        ? [{ kind: 'blocked', reason: startup === 'assignment' ? 'noEnabledAssignment'
+                            : startup === 'controller' ? 'controller_unavailable' : 'temporarilyUnavailable', checkpointSafe: false }]
                         : [{ kind: 'admitted', runId: 'mcp-run-1', checkpointSafe: true }],
                     continuation: { kind: 'ready', accountCurrentness: { mode: 'plain', version: 0, contentKeyFingerprint: null } },
                 },

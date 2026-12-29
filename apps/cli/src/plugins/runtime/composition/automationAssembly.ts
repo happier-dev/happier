@@ -186,7 +186,8 @@ export function assembleAutomationRuntime(input: Readonly<{
             return disposition?.checkpointSafe === true
                 ? { kind: 'checkpointSafe', admissionStatus }
                 : { kind: 'unsettled', admissionStatus, reason: disposition?.kind === 'blocked'
-                    && (disposition.reason === 'temporarilyUnavailable' || disposition.reason === 'noEnabledAssignment')
+                    && (disposition.reason === 'temporarilyUnavailable' || disposition.reason === 'noEnabledAssignment'
+                        || disposition.reason === 'controller_unavailable')
                     ? 'temporarily_unavailable' : 'unsettled_admission' };
         };
         mcpEventObserver = createSep3415EventObserverManager({
