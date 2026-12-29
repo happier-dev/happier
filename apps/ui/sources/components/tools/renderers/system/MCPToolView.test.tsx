@@ -266,9 +266,12 @@ describe('MCPToolView', () => {
             };
             const first = await propose('Ink');
             const second = await propose('Pine');
-            screen = await renderScreen(<MCPToolView {...makeToolViewProps(second.tool, {
-                detailLevel: 'summary', messageId: second.id, messages: [first, second],
-            })} />);
+            const find = createTranscriptFindRowStore();
+            screen = await renderScreen(<TranscriptFindProvider store={find}>
+                <MCPToolView {...makeToolViewProps(second.tool, {
+                    detailLevel: 'summary', messageId: second.id, messages: [first, second],
+                })} />
+            </TranscriptFindProvider>);
             const picker = () => screen!.findAllByType(ThemeDevicePickerView)[0];
             const card = () => screen!.findAllByType(ThemeActionResultView)[0]?.props;
             const summary = () => card()?.distribution;
@@ -280,6 +283,26 @@ describe('MCPToolView', () => {
                 await vi.waitFor(() => expect(card()).toMatchObject({ theme: { name }, phase: { kind: 'kept' }, busy: null }));
             };
             await keep('Ink');
+            const reopenFromFind = async () => {
+                await act(async () => find.publish(new Map([[second.id, {
+                    blocks: [{ id: 'tool-output', sourceRanges: [{ start: 0, end: 4, current: true }] }],
+                }]])));
+                expect(screen!.findByTestId('theme-action-result')).toBeNull();
+                await act(async () => find.clear());
+            };
+            await reopenFromFind();
+            expect(card()).toMatchObject({ phase: { kind: 'kept' }, theme: { name: 'Ink' } });
+            await screen.pressByTestIdAsync('theme-action-result:undo');
+            await vi.waitFor(() => expect(card()).toMatchObject({ phase: { kind: 'undone' }, busy: null }));
+            expect(selection()).toBeNull();
+            await reopenFromFind();
+            expect(card()).toMatchObject({ phase: { kind: 'undone' }, theme: { name: 'Ink' } });
+            await screen.pressByTestIdAsync('theme-action-result:redo');
+            await vi.waitFor(() => expect(card()).toMatchObject({ phase: { kind: 'kept' }, theme: { name: 'Ink' }, busy: null }));
+            expect(selection()).toMatchObject({ kind: 'artifact' });
+            await reopenFromFind();
+            expect(card()).toMatchObject({ phase: { kind: 'kept' }, theme: { name: 'Ink' } });
+
             const ink = selection();
             expect(ink).toMatchObject({ kind: 'artifact' });
             expect(dispatch).not.toHaveBeenCalled();

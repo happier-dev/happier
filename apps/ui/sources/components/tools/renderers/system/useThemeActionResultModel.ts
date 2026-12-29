@@ -7,7 +7,7 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecu
 import { projectThemeLibraryEntry, projectThemeMiniature } from '@/theme/profiles/themeProfilePresentation';
 import type { ThemeLibraryEntry, ThemeProfileDocument } from '@/theme/profiles/themeProfileTypes';
 import type { ThemeTryOnOwner } from '@/theme/profiles/themeTryOn';
-import type { ThemeProfileCardRedo } from '@/theme/profiles/themeProfileLibrary';
+import type { ThemeProfileCardOperation } from '@/theme/profiles/themeProfileLibrary';
 import type { ThemeUiActionExecute } from '@/components/settings/appearance/themeProfiles/useThemeActionExecution';
 import type { ThemeDevicePickerInput } from '@/components/settings/appearance/themeProfiles/useThemeDevicePicker';
 import type { ThemeActionCardPresentation, TranscriptThemeTry } from '@/components/sessions/transcript/references/transcriptThemeAction';
@@ -29,9 +29,9 @@ export type ThemeActionCardEdit = Readonly<{ kind: 'document'; document: ThemePr
     | Readonly<{ kind: 'entry'; entry: ThemeLibraryEntry }>;
 export type ThemeActionCardFacts = Readonly<{
     preview: ThemeTryOnOwner;
-    redo?: Readonly<{
-        read(cardId: string): ThemeProfileCardRedo | null;
-        retain(handle: Kept['undoHandle'], card: ThemeProfileCardRedo): void;
+    cardOperation?: Readonly<{
+        read(cardId: string): ThemeProfileCardOperation | null;
+        retain(handle: Kept['undoHandle'], card: ThemeProfileCardOperation): void;
     }>;
     entry: ThemeLibraryEntry | null;
     /** Base selections have display facts from the miniature owner and no library entry. */
@@ -64,12 +64,13 @@ export function useThemeActionResultModel(input: ThemeActionCardPresentation, fa
     execute: ThemeUiActionExecute): (ThemeActionResultViewProps & Readonly<{ deviceTarget: ThemeDevicePickerInput['theme'] | null }>) | null {
     const presented = useLayoutPresentationActive();
     const call = input.call;
-    const [retainedRedo] = React.useState(() => {
-        const redo = facts.redo?.read(input.cardId);
-        return redo && (redo.optionId === null || input.options.some(option => option.id === redo.optionId)) ? redo : null;
+    const [retainedOperation] = React.useState(() => {
+        const operation = facts.cardOperation?.read(input.cardId);
+        return operation && (operation.optionId === null || input.options.some(option => option.id === operation.optionId)) ? operation : null;
     });
     const [localOutcome, setOutcome] = React.useState<Outcome>(() => {
-        if (retainedRedo) return { kind: 'undone', previous: call.actionId === THEME_ACTION_IDS.apply ? 'applied' : 'kept' };
+        if (retainedOperation?.kind === 'kept') return { kind: 'kept', output: retainedOperation.output };
+        if (retainedOperation?.kind === 'undone') return { kind: 'undone', previous: call.actionId === THEME_ACTION_IDS.apply ? 'applied' : 'kept' };
         if (call.actionId === THEME_ACTION_IDS.tryOn) return { kind: 'preview', output: call.output };
         if (call.actionId === THEME_ACTION_IDS.keep) return { kind: 'kept', output: call.output };
         return { kind: 'applied', output: call.output };
@@ -85,7 +86,7 @@ export function useThemeActionResultModel(input: ThemeActionCardPresentation, fa
     const preview = React.useSyncExternalStore(subscribePreview, readPreview, readPreview);
     React.useLayoutEffect(() => presented && preview?.origin.kind === 'agent' ? facts.preview.present(preview.previewRef) : undefined,
         [facts.preview, presented, preview?.previewRef, preview?.origin.kind]);
-    const [localOptionKey, setLocalOptionKey] = React.useState(() => retainedRedo ? retainedRedo.optionId : input.options.at(-1)?.id ?? null);
+    const [localOptionKey, setLocalOptionKey] = React.useState(() => retainedOperation ? retainedOperation.optionId : input.options.at(-1)?.id ?? null);
     // An earlier grouped proposal can settle after the final row already mounted.
     const activeOption = preview ? input.options.find(option => option.call.output.previewRef === preview.previewRef) : undefined;
     const outcome: Outcome = activeOption ? { kind: 'preview', output: activeOption.call.output } : localOutcome;
@@ -139,14 +140,16 @@ export function useThemeActionResultModel(input: ThemeActionCardPresentation, fa
         if (!option) return;
         perform('try', async () => { await tryOption(option.call); setLocalOptionKey(key); });
     }, [input.options, perform, tryOption]);
+    const keepPreview = React.useCallback(async (previewRef: Preview['previewRef']) => {
+        const output = await invoke(THEME_ACTION_IDS.keep, { previewRef });
+        facts.cardOperation?.retain(output.undoHandle, { kind: 'kept', cardId: input.cardId, optionId: selectedOptionKey, output });
+        setLocalOptionKey(selectedOptionKey);
+        setOutcome({ kind: 'kept', output });
+    }, [invoke, facts.cardOperation, input.cardId, selectedOptionKey]);
     const onKeep = React.useCallback(() => {
         if (outcome.kind !== 'preview') return;
-        perform('keep', async () => {
-            const output = await invoke(THEME_ACTION_IDS.keep, { previewRef: outcome.output.previewRef });
-            setLocalOptionKey(selectedOptionKey);
-            setOutcome({ kind: 'kept', output });
-        });
-    }, [outcome, selectedOptionKey, perform, invoke]);
+        perform('keep', () => keepPreview(outcome.output.previewRef));
+    }, [outcome, perform, keepPreview]);
     const onUndo = React.useCallback(() => {
         if (outcome.kind === 'undone') return;
         perform('undo', async () => {
@@ -154,33 +157,33 @@ export function useThemeActionResultModel(input: ThemeActionCardPresentation, fa
             else {
                 const { undoHandle } = outcome.output;
                 await invoke(THEME_ACTION_IDS.undo, { undoHandle });
-                facts.redo?.retain(undoHandle, { cardId: input.cardId, optionId: selectedOptionKey });
+                facts.cardOperation?.retain(undoHandle, { kind: 'undone', cardId: input.cardId, optionId: selectedOptionKey });
             }
             setLocalOptionKey(selectedOptionKey);
             setOutcome({ kind: 'undone', previous: outcome.kind });
         });
-    }, [outcome, perform, invoke, facts.redo, input.cardId, selectedOptionKey]);
+    }, [outcome, perform, invoke, facts.cardOperation, input.cardId, selectedOptionKey]);
     const replay = React.useCallback(async () => {
         if (call.actionId === THEME_ACTION_IDS.apply) {
             setOutcome({ kind: 'applied', output: await invoke(THEME_ACTION_IDS.apply, call.input) });
         } else if (selected) {
             const preview = await tryOption(selected);
             if (outcome.kind === 'undone' && outcome.previous === 'kept') {
-                setOutcome({ kind: 'kept', output: await invoke(THEME_ACTION_IDS.keep, { previewRef: preview.previewRef }) });
+                await keepPreview(preview.previewRef);
             }
         }
-    }, [call, selected, outcome, invoke, tryOption]);
+    }, [call, selected, outcome, invoke, tryOption, keepPreview]);
     const onRedo = React.useCallback(() => perform('redo', replay), [perform, replay]);
     const onRetry = React.useCallback(() => {
         if (preparedCss.error) { preparedCss.retry(); return; }
         if (failure?.operation === 'keep' && failure.code === 'theme_preview_stale' && selected) {
             perform('keep', async () => {
                 const preview = await tryOption(selected);
-                setOutcome({ kind: 'kept', output: await invoke(THEME_ACTION_IDS.keep, { previewRef: preview.previewRef }) });
+                await keepPreview(preview.previewRef);
             });
         } else if (failure && retryOperation.current) perform(failure.operation, retryOperation.current);
         else perform('try', replay);
-    }, [preparedCss.error, preparedCss.retry, failure, selected, perform, replay, tryOption, invoke]);
+    }, [preparedCss.error, preparedCss.retry, failure, selected, perform, replay, tryOption, keepPreview]);
     const display = entry ?? (call.actionId === THEME_ACTION_IDS.apply ? facts.appliedTheme
         : selected?.input.document === null ? { name: defaultThemeName, mode: selected.input.mode,
             miniature: projectThemeMiniature({ assetAppearance: selected.input.mode, overrides: { light: {}, dark: {} } }) } : null);

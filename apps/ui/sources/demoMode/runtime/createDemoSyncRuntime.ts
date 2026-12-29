@@ -28,7 +28,7 @@ const nothing = () => null;
 const noRefresh = async () => {};
 
 export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typeof createDemoSessionRuntime>,
-    theme: Pick<SyncPublic, 'withThemeProfileContext' | 'withThemeProfileLibrary' | 'themeProfileCardRedo'>): SyncRuntime {
+    theme: Pick<SyncPublic, 'withThemeProfileContext' | 'withThemeProfileLibrary' | 'themeProfileCardOperation'>): SyncRuntime {
     const tuning = loadSyncTuning();
     const inactiveWindow = createInactiveSessionMessagesWindowState();
     const viewports = new Map<string, SessionViewportSnapshot>();

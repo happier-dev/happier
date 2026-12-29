@@ -16,7 +16,7 @@ import { themeSurfaceLabel } from '@/theme/css/themeSurfaceLabels';
 import { prepareThemeProfileCss } from '@/theme/css/prepareThemeCss';
 import { projectThemeMiniature } from '@/theme/profiles/themeProfilePresentation';
 import { useThemeActionResultModel } from './useThemeActionResultModel';
-import { readThemeProfileCardRedo, retainThemeProfileCardRedo, type ThemeProfileCardRedo } from '@/theme/profiles/themeProfileLibrary';
+import { readThemeProfileCardOperation, retainThemeProfileCardOperation, type ThemeProfileCardOperation } from '@/theme/profiles/themeProfileLibrary';
 import { parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { t } from '@/text';
 
@@ -108,12 +108,12 @@ describe('theme proposal card controller', () => {
         const parsesBeforeCard = vi.mocked(parse).mock.calls.length;
         let presented = true;
         let renders = 0;
-        const redo = {
-            read: (cardId: string) => readThemeProfileCardRedo(state.context.undoState, cardId),
-            retain: (handle: string, card: ThemeProfileCardRedo) => retainThemeProfileCardRedo(state.context.undoState, handle, card),
+        const cardOperation = {
+            read: (cardId: string) => readThemeProfileCardOperation(state.context.undoState, cardId),
+            retain: (handle: string, card: ThemeProfileCardOperation) => retainThemeProfileCardOperation(state.context.undoState, handle, card),
         };
         const mount = () => renderHook(() => { renders++; return useThemeActionResultModel(presentation,
-            { preview: state.owner, entry: null, created: true, here: 'here', redo,
+            { preview: state.owner, entry: null, created: true, here: 'here', cardOperation,
                 onUseOtherDevices: distribute, onEdit: edit }, execute); }, {
             wrapper: ({ children }) => <PluginSurfaceFocusEligibilityProvider active={presented}>{children}</PluginSurfaceFocusEligibilityProvider>,
         });

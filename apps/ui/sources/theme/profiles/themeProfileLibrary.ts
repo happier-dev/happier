@@ -1,4 +1,5 @@
 import { mergeThemeProfileDocumentEdit, type ThemeProfileDocument, type ThemeLibraryEntry, type ThemeProfileLibrary, type ThemeLibraryMutationResult, type ThemeLibrarySaveResult, type ThemeProfileMode, type ThemeProfileSource, type ThemeReference, type ThemeUndoContext, type ThemeUndoHandle } from '@happier-dev/protocol/account/settings/themeProfiles';
+import type { THEME_ACTION_IDS, ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifactIdV1';
@@ -22,22 +23,26 @@ export interface ThemeProfileArtifactAdapter {
 type ThemeProfileSelectionUndo = ThemeUndoContext & Readonly<{
     preferenceChange?: Readonly<{ previous: ThemePreference; applied: ThemePreference }>;
 }>;
-export type ThemeProfileCardRedo = Readonly<{ cardId: string; optionId: string | null }>;
+type ThemeProfileCard = Readonly<{ cardId: string; optionId: string | null }>;
+type ThemeProfileKeptCard = ThemeProfileCard & Readonly<{ kind: 'kept'; output: ThemeActionOutput<typeof THEME_ACTION_IDS.keep> }>;
+type ThemeProfileUndoneCard = ThemeProfileCard & Readonly<{ kind: 'undone' }>;
+export type ThemeProfileCardOperation = ThemeProfileKeptCard | ThemeProfileUndoneCard;
 export type ThemeProfileUndoState = {
-    current: Readonly<{ kind: 'undoable'; handle: ThemeUndoHandle; context: ThemeProfileSelectionUndo }>
-        | Readonly<{ kind: 'undone'; handle: ThemeUndoHandle; card?: ThemeProfileCardRedo }>
+    current: Readonly<{ kind: 'undoable'; handle: ThemeUndoHandle; context: ThemeProfileSelectionUndo; card?: ThemeProfileKeptCard }>
+        | Readonly<{ kind: 'undone'; handle: ThemeUndoHandle; card?: ThemeProfileUndoneCard }>
         | null;
 };
 
-/** The completed Undo retains a single card recipient until the next selection operation. */
-export function retainThemeProfileCardRedo(state: ThemeProfileUndoState | null, handle: ThemeUndoHandle, card: ThemeProfileCardRedo): void {
+/** The current selection operation can restore its transcript card after a remount. */
+export function retainThemeProfileCardOperation(state: ThemeProfileUndoState | null, handle: ThemeUndoHandle, card: ThemeProfileCardOperation): void {
     const operation = state?.current;
-    if (state && operation?.kind === 'undone' && operation.handle === handle) state.current = { ...operation, card };
+    if (!state || operation?.handle !== handle) return;
+    if (operation.kind === 'undoable' && card.kind === 'kept') state.current = { ...operation, card };
+    if (operation.kind === 'undone' && card.kind === 'undone') state.current = { ...operation, card };
 }
 
-export function readThemeProfileCardRedo(state: ThemeProfileUndoState | null, cardId: string): ThemeProfileCardRedo | null {
-    const operation = state?.current;
-    const card = operation?.kind === 'undone' ? operation.card : null;
+export function readThemeProfileCardOperation(state: ThemeProfileUndoState | null, cardId: string): ThemeProfileCardOperation | null {
+    const card = state?.current?.card;
     return card?.cardId === cardId ? card : null;
 }
 
@@ -210,7 +215,11 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
                         change: { ...result.change, selectionChangedModes: selectionChanged ? [undo.mode] : [] } };
                 }
             }
-            if (undoState.current === operation) undoState.current = { kind: 'undone', handle };
+            if (undoState.current === operation) {
+                const card = operation.card;
+                undoState.current = { kind: 'undone', handle,
+                    ...(card ? { card: { kind: 'undone', cardId: card.cardId, optionId: card.optionId } } : {}) };
+            }
             return result;
         },
     };

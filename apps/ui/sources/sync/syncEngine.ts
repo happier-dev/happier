@@ -642,8 +642,8 @@ import { artifactInventorySelectionOptions, doesArtifactInventorySelectionCover,
 import { selectArtifactInventoryRows } from './store/domains/artifactInventoryIndex';
 import { EMPTY_WORKFLOW_TRIGGER_CHANGES } from './store/domains/automations';
 import { createThemeProfileArtifactAdapter } from '@/theme/profiles/themeProfileArtifactAdapter';
-import { createThemeProfileLibrary, createThemeProfileSourceAdapter, readThemeProfileCardRedo, retainThemeProfileCardRedo,
-    type ThemeProfileCardRedo, type ThemeProfileLibraryContext, type ThemeProfileLibraryWithRead, type ThemeProfileSourceAdapter, type ThemeProfileUndoState } from '@/theme/profiles/themeProfileLibrary';
+import { createThemeProfileLibrary, createThemeProfileSourceAdapter, readThemeProfileCardOperation, retainThemeProfileCardOperation,
+    type ThemeProfileCardOperation, type ThemeProfileLibraryContext, type ThemeProfileLibraryWithRead, type ThemeProfileSourceAdapter, type ThemeProfileUndoState } from '@/theme/profiles/themeProfileLibrary';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { readThemeProfileReferenceSelection } from '@/theme/profiles/themeProfilePersistence';
@@ -11924,9 +11924,9 @@ class Sync {
         return current && areServerAccountScopesEqual(current.scope, getActiveServerAccountScope()) ? current.state : null;
     }
 
-    public readonly themeProfileCardRedo = {
-        read: (cardId: string) => readThemeProfileCardRedo(this.readActiveThemeProfileUndo(), cardId),
-        retain: (handle: string, card: ThemeProfileCardRedo) => retainThemeProfileCardRedo(this.readActiveThemeProfileUndo(), handle, card),
+    public readonly themeProfileCardOperation = {
+        read: (cardId: string) => readThemeProfileCardOperation(this.readActiveThemeProfileUndo(), cardId),
+        retain: (handle: string, card: ThemeProfileCardOperation) => retainThemeProfileCardOperation(this.readActiveThemeProfileUndo(), handle, card),
     };
 
     public withThemeProfileContext = async <TResult>(operation: (context: ThemeProfileLibraryContext) => Promise<TResult>,

@@ -82,7 +82,7 @@ export const ThemeActionResult = React.memo(function ThemeActionResult({ present
             .catch((error: unknown) => alertActionFailure({ code: readActionErrorCodeV1(error),
                 reason: resolveActionExecutionErrorMessage(error, t('common.unavailable')) }));
     }, [router, execute, mode]);
-    const facts = useThemeActionResultModel(presentation, { preview: owner, entry, redo: getSyncSingleton().themeProfileCardRedo,
+    const facts = useThemeActionResultModel(presentation, { preview: owner, entry, cardOperation: getSyncSingleton().themeProfileCardOperation,
         appliedTheme: reference === null ? { name: t('settingsAppearance.themeProfiles.defaultTheme'), mode,
             miniature: projectThemeMiniature({ assetAppearance: mode, overrides: { light: {}, dark: {} } }) } : undefined,
         created,

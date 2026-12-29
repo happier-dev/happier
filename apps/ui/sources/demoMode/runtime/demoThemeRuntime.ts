@@ -8,7 +8,7 @@ import { prepareThemeProfileCss } from '@/theme/css/prepareThemeCss';
 import { projectThemeSurfacePaintMap } from '@/theme/css/themeSurfacePaintMap';
 import { readThemeProfileReferenceSelection } from '@/theme/profiles/themeProfilePersistence';
 import {
-    createThemeProfileLibrary, readThemeProfileCardRedo, retainThemeProfileCardRedo,
+    createThemeProfileLibrary, readThemeProfileCardOperation, retainThemeProfileCardOperation,
     type ThemeProfileArtifactAdapter, type ThemeProfileUndoState,
 } from '@/theme/profiles/themeProfileLibrary';
 import { getThemeTryOnOwner } from '@/theme/profiles/themeTryOnRuntime';
@@ -46,9 +46,9 @@ export function createDemoThemeRuntime(scope: ServerAccountScope) {
     };
     const withThemeProfileLibrary: SyncPublic['withThemeProfileLibrary'] = (operation, options) =>
         withThemeProfileContext(context => operation(createThemeProfileLibrary(context)), options);
-    const themeProfileCardRedo: SyncPublic['themeProfileCardRedo'] = {
-        read: cardId => readThemeProfileCardRedo(undoState, cardId),
-        retain: (handle, card) => retainThemeProfileCardRedo(undoState, handle, card),
+    const themeProfileCardOperation: SyncPublic['themeProfileCardOperation'] = {
+        read: cardId => readThemeProfileCardOperation(undoState, cardId),
+        retain: (handle, card) => retainThemeProfileCardOperation(undoState, handle, card),
     };
     const executeTheme = createThemeActionExecute({
         withLibrary: (operation, signal) => withThemeProfileLibrary(operation, { expectedScope: scope, signal }),
@@ -63,5 +63,5 @@ export function createDemoThemeRuntime(scope: ServerAccountScope) {
         clientId: () => '',
         readSelection,
     });
-    return { executeTheme, sync: { withThemeProfileContext, withThemeProfileLibrary, themeProfileCardRedo } };
+    return { executeTheme, sync: { withThemeProfileContext, withThemeProfileLibrary, themeProfileCardOperation } };
 }
