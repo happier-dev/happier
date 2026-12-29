@@ -97,7 +97,7 @@ export const dataForSeoActions = {
         },
     },
     [ids.googleOverviews]: {
-        ...paid,
+        ...paid, changesAccount: true,
         title: dataForSeoGoogleOverviewsConfirmation.title,
         confirmation: dataForSeoGoogleOverviewsConfirmation,
         inputSchema: dataForSeoGoogleOverviewsInput,
@@ -105,7 +105,7 @@ export const dataForSeoActions = {
         run: measureGoogleOverviews,
     },
     [ids.aiVisibility]: {
-        ...paid, title: { key: 'bundledPlugins.seoDataforseo.text.measureAiMentions', fallback: 'Measure AI mentions' },
+        ...paid, changesAccount: true, title: { key: 'bundledPlugins.seoDataforseo.text.measureAiMentions', fallback: 'Measure AI mentions' },
         confirmation: dataForSeoAiVisibilityConfirmation,
         inputSchema: aiVisibilityInput,
         async run(input: ReturnType<typeof aiVisibilityInput.parse>, context: PluginAccountActionContext) {
