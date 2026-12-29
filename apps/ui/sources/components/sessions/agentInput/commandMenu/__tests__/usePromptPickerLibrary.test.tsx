@@ -104,6 +104,40 @@ describe('active prompt picker Account library', () => {
         }
     });
 
+    it('keeps an acknowledged prompt selectable when the first inventory response is older', async () => {
+        const { serverId, artifactId } = await seed();
+        const held = createDeferred<void>();
+        const oldInventory = harness.artifacts(serverId).list();
+        const { createArtifactListHttpResponse } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        let inventoryRequested = false;
+        harness.answer(serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+            const url = new URL(request.url);
+            const isPromptInventory = url.searchParams.get('kinds')?.includes('prompt_doc.v2') === true;
+            if (isPromptInventory) inventoryRequested = true;
+            const response = createArtifactListHttpResponse(url, isPromptInventory ? oldInventory : harness.artifacts(serverId).list());
+            return { status: response.status, body: await response.json(),
+                ...(isPromptInventory ? { respondAfter: held.promise } : {}) };
+        } });
+        const hook = await renderHook(() => usePromptPickerLibrary(serverId));
+        try {
+            await vi.waitFor(() => expect(inventoryRequested).toBe(true));
+            const account = await captureLazyActionAccountContext(serverId);
+            try {
+                const saved = await createPromptDocInLibrary({ store: createUiPromptLibraryArtifactStore(account.workflowArtifacts, account),
+                    request: { title: 'Saved while loading', markdown: 'Saved body', favorite: true } });
+                await act(async () => hook.getCurrent().adopt({ artifactId: saved.artifactId, title: 'Saved while loading',
+                    folderId: null, tags: [], favorite: true, updatedAtMs: 1 }));
+                held.resolve();
+                await vi.waitFor(() => expect(hook.getCurrent().isLoading).toBe(false));
+                expect(hook.getCurrent().documents.map(doc => doc.artifactId)).toEqual([saved.artifactId, artifactId]);
+                await expect(hook.getCurrent().read(saved.artifactId)).resolves.toBe('Saved body');
+            } finally { account.dispose(); }
+        } finally {
+            held.resolve();
+            await hook.unmount();
+        }
+    });
+
     it('loads headers through real Action admission, shares a pending body read and preserves favorite metadata', async () => {
         const { serverId, artifactId, catalog } = await seed();
         const hook = await renderHook(() => usePromptPickerLibrary(serverId));

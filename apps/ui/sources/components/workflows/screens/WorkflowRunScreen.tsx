@@ -1454,7 +1454,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         const title = isSessionVisible(address) ? invocationSessionTitles[index] : t('message.sessionReferenceUnavailable');
         return title == null ? [] : [[address.sessionId, title] as const];
     })), [invocationSessionAddresses, invocationSessionTitles, isSessionVisible]);
-    const presentEngine = useRoleEnginePresentation(activeAccountScope?.serverId, { namesDefault: false });
+    const presentEngine = useRoleEnginePresentation(activeAccountScope?.serverId, { recorded: true });
     const invocationStructureProjector = React.useMemo(() => createWorkflowInvocationStructureProjector({
         definition: visibleDefinition,
         frozenChildren: visibleAcceptedContext?.frozenChildren,

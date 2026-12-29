@@ -81,7 +81,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
         profileEnabledById: collection.profileEnabledById,
         includeDisabledProfiles: true,
         machineId: collection.executionTarget?.machine.id ?? null,
-        serverId: collection.executionTarget?.serverId ?? null,
+        serverId: collection.executionTarget?.serverId ?? scope?.serverId ?? null,
     });
     const owner = usePresetOwnerGroups(model.groups, true);
     const [query, setQuery] = React.useState('');

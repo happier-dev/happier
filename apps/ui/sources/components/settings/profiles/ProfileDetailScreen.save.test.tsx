@@ -1520,6 +1520,7 @@ describe('Profile editor acknowledged save', () => {
         save.removeElsewhere(source.id);
         await act(async () => { await refreshProfileCatalog(save.scope); });
         expect(screen.findByTestId('settings.profiles.detail.notFound')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('profilesPage.notFoundDescription'));
         if (state === 'dirty') {
             expect(screen.findByTestId('profile-slim-description')?.props.value).toBe('My draft');
             expect(save.writtenId()).toBeNull();
@@ -1650,6 +1651,15 @@ describe('Profile editor acknowledged save', () => {
         expect(screen.tree.findByTestId('settings.profiles.detail.notFound') === null).toBe(true);
         await act(async () => { save.loadCatalog(); await refresh; });
         await vi.waitFor(() => expect(screen.tree.findByTestId('profile-slim-name')?.props.value).toBe('Research (Copy)'));
+    });
+
+    it('uses the shared access copy for a Preset link this Account has never been able to open', async () => {
+        const save = await setupAcknowledgedSave({ holdInitialCatalog: true });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: 'private-preset' }} />);
+        await act(async () => { save.loadCatalog(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.goneTitle')));
+        expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.goneBody'));
+        expect(screen.getTextContent()).not.toContain(t('profilesPage.notFoundDescription'));
     });
 
     it('reports a genuinely missing clone after hydration and never offers an empty copy', async () => {

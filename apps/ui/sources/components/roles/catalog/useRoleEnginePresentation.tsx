@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readBundledAgentPresentation } from '@happier-dev/agents/presentation';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
@@ -170,10 +171,12 @@ export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, m
 }
 
 /**
- * `namesDefault: false` is for work that already ran: it names only a recorded Agent, never the one a new session would
- * start with today, and asks no machine.
+ * A recorded engine can still name its bundled Agent if today's launch catalog omits it.
  */
-export function useRoleEnginePresentation(serverId?: string | null, { namesDefault = true }: Readonly<{ namesDefault?: boolean }> = {}): (engine: RoleEngineV1 | undefined, iconSize?: number) => RoleEnginePresentation {
+export function useRoleEnginePresentation(serverId?: string | null,
+    { namesDefault: suggestDefault = true, recorded = false }: Readonly<{ namesDefault?: boolean; recorded?: boolean }> = {},
+): (engine: RoleEngineV1 | undefined, iconSize?: number) => RoleEnginePresentation {
+    const namesDefault = suggestDefault && !recorded;
     const { entries, ready, scope, snapshot } = useRoleEngineCatalog(serverId);
     const settled = ready || (serverId !== undefined && scope === null)
         || snapshot?.catalog.status === 'unavailable' || snapshot?.catalog.status === 'partial';
@@ -195,8 +198,10 @@ export function useRoleEnginePresentation(serverId?: string | null, { namesDefau
             };
         }
         const entry = entriesByTargetKey.get(resolveRoleEngineTargetKey(engine.agentTargetKey)) ?? null;
-        const choice = describeRoleEngineChoice(entry?.agentId ?? null, engine, scope);
-        const parts = [entry?.title ?? null, choice.model, choice.effort]
+        const recordedAgentId = recorded && !entry ? readRoleEngineAgentId(engine.agentTargetKey) : null;
+        const title = entry?.title ?? (recordedAgentId ? readBundledAgentPresentation(recordedAgentId)?.name : null);
+        const choice = describeRoleEngineChoice(entry?.agentId ?? recordedAgentId, engine, scope);
+        const parts = [title, choice.model, choice.effort]
             .filter((part): part is string => Boolean(part));
         const label = parts.length > 0 ? joinHappierFacts(...parts) : null;
         const choiceParts = [choice.model, choice.effort].filter((part): part is string => Boolean(part));
@@ -206,8 +211,8 @@ export function useRoleEnginePresentation(serverId?: string | null, { namesDefau
             icon: entry ? (
                 <AgentCatalogIdentityIcon entry={entry.agentCatalogEntry} machineId={null} serverId={null} current={false} size={iconSize} />
             ) : null,
-            unavailable: entry === null && settled,
+            unavailable: !title && settled,
             pending: false,
         };
-    }, [defaultEntry, entriesByTargetKey, namesDefault, scope, settled]);
+    }, [defaultEntry, entriesByTargetKey, namesDefault, recorded, scope, settled]);
 }

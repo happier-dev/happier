@@ -37,7 +37,6 @@ export function MachinePreviewModal(props: MachinePreviewModalProps) {
                 selectedMachine={selectedMachine}
                 favoriteMachines={favoriteMachines}
                 showRecent={false}
-                showFavorites={favoriteMachines.length > 0}
                 showSearch
                 searchPlacement={favoriteMachines.length > 0 ? 'favorites' : 'all'}
                 onSelect={(machine) => {

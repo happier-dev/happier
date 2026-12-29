@@ -114,7 +114,7 @@ const ProfileCollectionPage = React.memo(function ProfileCollectionPage(props: R
             selectedProfileId={null}
             onPressProfile={(profile) => open(profileRoute(profile.id), 'ProfileCollectionPage.open')}
             machineId={collection.executionTarget?.machine.id ?? null}
-            serverId={collection.executionTarget?.serverId ?? null}
+            serverId={collection.executionTarget?.serverId ?? scope?.serverId ?? null}
             header={(<>
                 <SettingsPageHeader
                     description={t('settingsProfilesPage.pageDescription')}

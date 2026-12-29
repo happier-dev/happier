@@ -17,7 +17,6 @@ import { ProfileRequirementsBadge } from '@/components/profiles/ProfileRequireme
 import { ignoreNextRowPress } from '@/utils/ui/ignoreNextRowPress';
 import { toggleFavoriteProfileId } from '@/sync/domains/profiles/profileGrouping';
 import { buildProfileActions } from '@/components/profiles/profileActions';
-import { getProfileSubtitle } from '@/components/profiles/profileListModel';
 import { usePresetOwnerGroups } from './usePresetOwnerGroups';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
@@ -224,9 +223,8 @@ export function ProfilesList(props: ProfilesListProps) {
     const { theme, rt } = useUnistyles();
     const {
         groups,
-        enabledAgentIds,
+        describeProfile,
         resolvedBackendEntries,
-        strings,
     } = useProfilesListModel({
         customProfiles: props.customProfiles,
         favoriteProfileIds: props.favoriteProfileIds,
@@ -420,12 +418,7 @@ export function ProfilesList(props: ProfilesListProps) {
         const isFavorite = groups.favoriteIds.has(profile.id);
         const isSelected = showsSelection && props.selectedProfileId === profile.id;
         const isDisabled = props.getProfileDisabled ? props.getProfileDisabled(profile) : false;
-        const baseSubtitle = getProfileSubtitle({
-            profile,
-            enabledAgentIds,
-            backendEntries: resolvedBackendEntries,
-            strings,
-        });
+        const baseSubtitle = describeProfile(profile);
         const extra = props.getProfileSubtitleExtra?.(profile);
         const subtitleText = joinHappierFacts(owner.describeOwner(profile, heading), baseSubtitle, extra);
         const showMobileBadge = isMobile && hasRequiredSecret(profile) && Boolean(props.onSecretBadgePress);
@@ -497,12 +490,7 @@ export function ProfilesList(props: ProfilesListProps) {
                         const isLast = index === groups.favoriteProfiles.length - 1;
                         const isSelected = showsSelection && props.selectedProfileId === profile.id;
                         const isDisabled = props.getProfileDisabled ? props.getProfileDisabled(profile) : false;
-                        const baseSubtitle = getProfileSubtitle({
-                            profile,
-                            enabledAgentIds,
-                            backendEntries: resolvedBackendEntries,
-                            strings,
-                        });
+                        const baseSubtitle = describeProfile(profile);
                         const extra = props.getProfileSubtitleExtra?.(profile);
                         const subtitleText = joinHappierFacts(owner.describeOwner(profile), baseSubtitle, extra);
                         const showMobileBadge = isMobile && hasRequiredSecret(profile) && Boolean(props.onSecretBadgePress);
@@ -601,12 +589,7 @@ export function ProfilesList(props: ProfilesListProps) {
                     const isFavorite = groups.favoriteIds.has(profile.id);
                     const isSelected = showsSelection && props.selectedProfileId === profile.id;
                     const isDisabled = props.getProfileDisabled ? props.getProfileDisabled(profile) : false;
-                    const baseSubtitle = getProfileSubtitle({
-                        profile,
-                        enabledAgentIds,
-                        backendEntries: resolvedBackendEntries,
-                        strings,
-                    });
+                    const baseSubtitle = describeProfile(profile);
                     const extra = props.getProfileSubtitleExtra?.(profile);
                     const subtitleText = extra ? `${baseSubtitle} · ${extra}` : baseSubtitle;
                     const showMobileBadge = isMobile && hasRequiredSecret(profile) && Boolean(props.onSecretBadgePress);

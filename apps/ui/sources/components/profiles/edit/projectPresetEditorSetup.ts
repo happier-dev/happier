@@ -37,7 +37,7 @@ export function isDraftSetupAsOpened(draft: AuthoredSetup, opened: NewSessionDra
             .every(([id, option]) => option.value === opened.sessionConfigOptionOverrides?.overrides[id]?.value)
         && (!draft.placementExplicit
             || (draft.selectedMachineId === opened.selectedMachineId && draft.selectedPath === opened.selectedPath))
-        && !draft.checkoutCreationDraft && !draft.managedMachineSelection
+        && draft.checkoutCreationDraft === undefined && !draft.managedMachineSelection
         && (!draft.capabilitySelection || areSessionCapabilitySelectionsEquivalentV1(draft.capabilitySelection, {}));
 }
 

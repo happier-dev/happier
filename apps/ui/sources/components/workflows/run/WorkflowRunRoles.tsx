@@ -164,7 +164,7 @@ export function WorkflowRunRoles(props: Readonly<{
 
 /** Repeat reads only frozen role facts, never today's mutable Settings or role catalog. */
 export function WorkflowAcceptedRunRoles(props: Readonly<{ leaves: readonly WorkflowMaterializedLeafV1[] }>) {
-    const presentEngine = useRoleEnginePresentation(undefined, { namesDefault: false });
+    const presentEngine = useRoleEnginePresentation(undefined, { recorded: true });
     const roles = [...new Map(props.leaves.flatMap((leaf) => {
         if (!leaf.role) return [];
         // The step's own selection is what ran; a rerun with another Agent keeps the role as it was.

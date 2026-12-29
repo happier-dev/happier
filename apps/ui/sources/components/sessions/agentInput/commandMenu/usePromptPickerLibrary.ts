@@ -24,17 +24,24 @@ export function usePromptPickerLibrary(serverId: string) {
     const [isLoading, setLoading] = React.useState(true);
     const [error, setError] = React.useState(false);
     const [refresh, setRefresh] = React.useState(0);
-    const resource = React.useRef<Readonly<{
+    const resource = React.useRef<{
+        serverId: string;
         account: () => Promise<LazyActionAccountContext>;
         signal: AbortSignal;
         reads: Map<string, Promise<string>>;
-    }> | null>(null);
+        adoptionsDuringLoad: Map<string, PromptLibraryListItem> | null;
+    } | null>(null);
 
     React.useEffect(() => {
         const controller = new AbortController();
         let account: Promise<LazyActionAccountContext> | undefined;
-        const current = { account: () => account ??= captureLazyActionAccountContext(serverId, controller.signal),
-            signal: controller.signal, reads: new Map<string, Promise<string>>() };
+        const current: NonNullable<typeof resource.current> = {
+            serverId,
+            account: () => account ??= captureLazyActionAccountContext(serverId, controller.signal),
+            signal: controller.signal,
+            reads: new Map(),
+            adoptionsDuringLoad: new Map(),
+        };
         let retireSubscription: Readonly<{ dispose: () => void }> | undefined;
         let releaseCatalog: (() => void) | undefined;
         resource.current = current;
@@ -44,7 +51,13 @@ export function usePromptPickerLibrary(serverId: string) {
         const publish = (library: PublicActionResultById['prompts.library.list'],
             invocations: Inventory['invocations'], folders: Inventory['folders']) => {
             if (resource.current === current && !controller.signal.aborted) {
-                setInventory({ serverId, documents: library.items, invocations, folders, coverage: library.coverage });
+                let documents: Inventory['documents'] = library.items;
+                if (current.adoptionsDuringLoad?.size) {
+                    const listed = new Set(library.items.map(item => item.artifactId));
+                    const missing = [...current.adoptionsDuringLoad.values()].filter(item => !listed.has(item.artifactId));
+                    documents = [...missing.reverse(), ...library.items];
+                }
+                setInventory({ serverId, documents, invocations, folders, coverage: library.coverage });
             }
         };
         const load = async () => {
@@ -82,6 +95,7 @@ export function usePromptPickerLibrary(serverId: string) {
         void load().catch(() => {
             if (!controller.signal.aborted && resource.current === current) setError(true);
         }).finally(() => {
+            current.adoptionsDuringLoad = null;
             if (!controller.signal.aborted && resource.current === current) setLoading(false);
         });
         return () => {
@@ -141,14 +155,21 @@ export function usePromptPickerLibrary(serverId: string) {
         });
         if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
         if (resource.current === current) {
+            const adopted = current.adoptionsDuringLoad?.get(artifactId);
+            if (adopted) current.adoptionsDuringLoad?.set(artifactId, { ...adopted, favorite });
             setInventory((previous) => ({ ...previous, documents: previous.documents.map((doc) => doc.artifactId === artifactId ? { ...doc, favorite } : doc) }));
         }
     }, [serverId]);
 
     // A prompt this picker just created (Save in place) joins the listing at once; the next open re-lists.
     const adopt = React.useCallback((item: PromptLibraryListItem) => {
-        setInventory((previous) => previous.serverId !== serverId ? previous
-            : { ...previous, documents: [item, ...previous.documents.filter((doc) => doc.artifactId !== item.artifactId)] });
+        const current = resource.current;
+        if (!current || current.signal.aborted || current.serverId !== serverId) return;
+        current.adoptionsDuringLoad?.set(item.artifactId, item);
+        setInventory((previous) => {
+            const inventory = previous.serverId === serverId ? previous : EMPTY;
+            return { ...inventory, serverId, documents: [item, ...inventory.documents.filter(doc => doc.artifactId !== item.artifactId)] };
+        });
     }, [serverId]);
 
     return { ...(inventory.serverId === serverId ? inventory : EMPTY), isLoading, error, read, setFavorite, adopt, retry: () => setRefresh((value) => value + 1) };

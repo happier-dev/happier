@@ -57,6 +57,7 @@ import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { useProfileCatalogSelection } from '@/sync/store/useProfileCatalog';
+import { presentArtifactGone, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
 import { useLockedPresetReference } from '@/hooks/projects/useProjectCrewReferences';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
@@ -209,7 +210,9 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
             <SurfaceStateCard testID="settings.profiles.detail.locked" kind="warning" size="page"
             title={locked.title} reason={locked.body}
             action={scope ? { label: t('common.retry'), onPress: () => refreshProfileCatalog(scope) } : undefined} /></ItemList>;
-        return <ProfileReadRefusal reason={draft.status === 'unavailable' ? draft.reason : undefined}
+        const reason = draft.status === 'unavailable' ? draft.reason : undefined;
+        return <ProfileReadRefusal reason={reason}
+            copy={target.kind === 'profile' && reason === 'profile-not-found' ? presentArtifactGone() : undefined}
             backHref={teamReturnHref} onRetry={scope ? () => refreshProfileCatalog(scope) : undefined} />;
     }
     return <ProfileDetail key={profile.id} profile={profile} isDraft={draft.status === 'ready'}
@@ -243,6 +246,7 @@ function BuiltInPresetDetail({ profile }: Readonly<{ profile: NonNullable<Return
 
 const ProfileReadRefusal = React.memo(function ProfileReadRefusal(props: Readonly<{
     reason?: string;
+    copy?: LockedArtifactPresentation;
     backHref?: string;
     onRetry?: () => Promise<void>;
 }>) {
@@ -253,8 +257,8 @@ const ProfileReadRefusal = React.memo(function ProfileReadRefusal(props: Readonl
             <SurfaceStateCard
                 testID={missing ? 'settings.profiles.detail.notFound' : 'settings.profiles.detail.unavailable'}
                 kind="unavailable"
-                title={t(missing ? 'profilesPage.notFoundTitle' : 'profilesPage.readFailedTitle')}
-                reason={t(missing ? 'profilesPage.notFoundDescription' : 'profilesPage.readFailedDescription')}
+                title={props.copy?.title ?? t(missing ? 'profilesPage.notFoundTitle' : 'profilesPage.readFailedTitle')}
+                reason={props.copy?.body ?? t(missing ? 'profilesPage.notFoundDescription' : 'profilesPage.readFailedDescription')}
                 diagnosticCode={props.reason}
                 action={!missing && props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : {
                     label: props.backHref ? t('common.back') : t('profilesPage.backToProfiles'),
@@ -301,13 +305,15 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, accountScope)) return;
         fireAndForget(openSessionAuthoringAction({ seed: { profileId: profile.id } }, lifetime), { tag: 'ProfileDetail.start' });
     }, [accountScope, credentialLifetime, profile.id]);
+    const displayedProfiles = React.useMemo(() => [profile as AIBackendProfile], [profile]);
     const listModel = useProfilesListModel({
-        customProfiles: collection.profiles,
+        customProfiles: displayedProfiles,
         favoriteProfileIds: collection.favoriteProfileIds,
         profileEnabledById: collection.profileEnabledById,
         includeDisabledProfiles: true,
         machineId: collection.executionTarget?.machine.id ?? null,
-        serverId: collection.executionTarget?.serverId ?? null,
+        serverId: addressedScope?.serverId ?? collection.executionTarget?.serverId ?? focusedScope?.serverId ?? null,
+        ...(credentialLifetime ? { addressed: credentialLifetime } : {}),
     });
     const profileSummary = listModel.describeProfile(profile as AIBackendProfile);
     // The header states what the profile sets; its description is already the field below.
