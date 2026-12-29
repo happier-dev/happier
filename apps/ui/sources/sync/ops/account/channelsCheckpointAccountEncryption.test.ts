@@ -2,10 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openPluginCollectionPrivatePayloadV1, preparePluginAccountCollectionContractV1, sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { buildAccountEncryptionPluginDataDirectives } from '../../../../apps/ui/sources/sync/ops/account/buildAccountEncryptionPluginDataDirectives';
-import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_FIELD, CHANNEL_STATE_RECORD_KIND } from './collections.js';
-import { deriveConversationCheckpointRowId } from './ingress.js';
-import { PLUGIN_MANIFEST } from './manifest.js';
+import { buildAccountEncryptionPluginDataDirectives } from './buildAccountEncryptionPluginDataDirectives';
+import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_FIELD, CHANNEL_STATE_RECORD_KIND } from '../../../../../../packages/plugins/channels/src/collections.js';
+import { deriveConversationCheckpointRowId } from '../../../../../../packages/plugins/channels/src/ingress.js';
+import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/channels/src/manifest.js';
 
 it.each(['plain', 'e2ee', 'replaced-key'] as const)('keeps the saved poll cursor at its connection-derived address (%s)', async to => {
     const { normalized: contract } = preparePluginAccountCollectionContractV1({
