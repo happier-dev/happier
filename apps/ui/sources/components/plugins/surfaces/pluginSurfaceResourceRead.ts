@@ -337,10 +337,11 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
                 const entry = input.hostResourceStore.getEntry(hostReference.data);
                 // Leaving while a refresh runs would cancel it, and every reopening would show the same old version.
                 // A value just read is current, even while the rest of the same read is still on its way.
-                await readPluginResourceStoreSnapshot(entry, merged.signal, false, true);
+                const snapshot = await readPluginResourceStoreSnapshot(entry, merged.signal, payload?.fresh ? 'fresh' : false, true);
                 if (merged.signal?.aborted) return resourceAbortPayload(input.isCurrent);
-                const snapshot = entry.getSnapshot();
-                if (!snapshot.value) return createPluginSurfaceResourceSnapshotError(snapshot.error);
+                if (!snapshot.value || (payload?.fresh && snapshot.freshness !== 'fresh')) {
+                    return createPluginSurfaceResourceSnapshotError(snapshot.error);
+                }
                 return { contentType: snapshot.value.contentType, digest: snapshot.value.digest,
                     bytesBase64: encodeBase64(snapshot.value.bytes, 'base64') };
             } catch (error) {

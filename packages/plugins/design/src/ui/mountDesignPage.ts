@@ -1057,7 +1057,7 @@ export async function mountDesignPage(context: RenderContext) {
         function parseInvocations(bytes: Uint8Array): unknown {
             return JSON.parse(new TextDecoder().decode(bytes));
         }
-        async function readInvocations(runId: string, readOptions: typeof options): Promise<unknown> {
+        async function readInvocations(runId: string, readOptions: typeof options & { fresh?: true }): Promise<unknown> {
             const { bytes } = await hostApi.readResource(invocationResource(runId), readOptions);
             readOptions.signal.throwIfAborted();
             return parseInvocations(bytes);
@@ -1075,7 +1075,7 @@ export async function mountDesignPage(context: RenderContext) {
             feedbackPresentation: { hostApi, surface: context.surface, expressionHost },
             waitForMarkupApproval,
             readSessionEngine,
-            readInvocations,
+            readInvocations: (runId, readOptions) => readInvocations(runId, { ...readOptions, fresh: true }),
             observeInvocations: async (runId, receive, watchOptions) => {
                 const read = () => readInvocations(runId, watchOptions).then(receive, () => undefined);
                 const observation = await hostApi.watchResource(invocationResource(runId), event => {
