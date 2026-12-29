@@ -33,6 +33,9 @@ async function readCatalogPage(input: Readonly<{
     const homeCode = parseActionExecuteFailure(raw)?.errorCode
       ?? (await import('@happier-dev/protocol/actions/homeDomainActionFamily')).readHomeDomainActionErrorV1(raw)?.code;
     if ((homeCode === 'invalid_resource_input' || homeCode === 'unsupported_action') && input.onUnsupported) return input.onUnsupported();
+    if (homeCode === 'model_not_allowed') {
+      throw new SessionTeamCredentialBindingRejectedError(homeCode);
+    }
     // A caller-supplied selection cannot distinguish a missing Team from a
     // lost grant. Both refuse acquisition with the same closed reason.
     if (input.resourceId && homeCode === 'not_found_or_not_visible') {

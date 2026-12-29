@@ -32,6 +32,8 @@ import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract'
 import { normalizeSessionTeamCredentialLaunch, readSessionTeamCredentialResourceCatalog, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunch';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ManagedCredentialDeliveryResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -233,6 +235,31 @@ describe('Session Team launch composition', () => {
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.code,
     }))).toMatchObject({ launchError: { code } });
   });
+  it('shows the Team policy refusal for a model excluded from a new Session', async () => {
+    const modelId = 'excluded-model';
+    const http = vi.spyOn(axios, 'request').mockResolvedValue({ status: 403, data: { error: 'model_not_allowed' } });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const error: unknown = await normalizeSessionTeamCredentialLaunch({
+        options: { ...options, modelSelection: { ...options.modelSelection, ref: { ...options.modelSelection.ref, modelId } } },
+        agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction: home }),
+      }).catch(failure => failure);
+      expect(http).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ brokerModel: { resourceId: resource.id, modelId } }),
+      }));
+      const result = projectSessionSpawnFailure({
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error instanceof Error ? error.message : error,
+        errorDetail: readSessionCreationTerminalSpawnErrorDetail(error),
+      });
+      expect(result).toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed' });
+      expect(projectCliActionFailure({ errorCode: result.code, details: result }).message)
+        .toBe('The selected model is not allowed by this Team share. Choose another model.');
+    } finally { http.mockRestore(); }
+  });
+
   it('keeps a storage-backed Home 500 retryable through the real HTTP catalog and public spawn projection', async () => {
     // HTTP is the boundary. The Home adapter, catalog parsing, launch owner
     // and public result projection stay real; no database is opened.
