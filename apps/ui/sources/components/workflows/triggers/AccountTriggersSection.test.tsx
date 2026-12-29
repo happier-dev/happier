@@ -4592,7 +4592,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.unmount();
     });
 
-    it('names the refused recipient when a test reached nobody', async () => {
+    it('explains a refused Board digest test and names its recipient in German', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const refusal = 'No notification destination confirmed delivery.';
         // The receiving Machine's refusal is the boundary, with the delivery facts the notification owner attaches.
@@ -4600,13 +4600,31 @@ describe('Board digest sheet over the Account trigger owner', () => {
             execute: () => ({ refused: true }),
             failure: () => ({ errorCode: 'notification_delivery_unavailable', error: refusal,
                 details: { attemptedChannels: 1, deliveredChannels: 0, notReached: [{ channelId: 'mail-backup', reason: 'transport_failed' }] } }) });
-        const screen = await openSheet(widgets);
-        await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());
-        await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
-        await screen.pressByTestIdAsync('board-digest.test');
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(refusal));
-        expect(screen.getTextContent()).toContain('mail-backup');
-        await screen.unmount();
+        const text = await import('@/text');
+        const { getTranslationValue, preloadTranslations } = await vi.importActual<typeof import('@/text/i18n')>('@/text/i18n');
+        await preloadTranslations('de');
+        const translate = vi.spyOn(text, 't').mockImplementation(key => {
+            if (key === 'boards.digest.testFailed' || key === 'workflows.run.notReached') {
+                const translated = getTranslationValue(key, 'de');
+                if (typeof translated === 'string') return translated;
+            }
+            return key;
+        });
+        try {
+            const screen = await openSheet(widgets);
+            try {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());
+                await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+                await screen.pressByTestIdAsync('board-digest.test');
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Der Test konnte nicht gesendet werden'));
+                expect(screen.getTextContent()).toContain('Nicht erreicht');
+                expect(screen.getTextContent()).toContain('mail-backup');
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            translate.mockRestore();
+        }
     });
 
     it('says that a sent test is missing a chosen widget that could not be read', async () => {

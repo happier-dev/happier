@@ -255,8 +255,12 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
             setStatus(withMissedRecipients(message, result.notReached));
         } catch (error) {
             // A test that reached nobody is refused with the same delivery facts a partly delivered one returns.
-            const delivery = error instanceof WorkflowActionError ? NotificationsNotifyMeResultV1Schema.safeParse(error.rawDetails) : null;
-            setStatus(withMissedRecipients(error instanceof Error ? error.message : t('boards.digest.testFailed'), delivery?.data?.notReached));
+            const failure = error instanceof WorkflowActionError ? error : null;
+            const delivery = failure ? NotificationsNotifyMeResultV1Schema.safeParse(failure.rawDetails) : null;
+            const message = failure?.rawCode === 'notification_delivery_unavailable' || !(error instanceof Error)
+                ? t('boards.digest.testFailed')
+                : error.message;
+            setStatus(withMissedRecipients(message, delivery?.data?.notReached));
         } finally {
             setPending(null);
         }
