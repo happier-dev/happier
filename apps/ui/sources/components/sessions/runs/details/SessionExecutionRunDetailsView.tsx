@@ -31,7 +31,7 @@ import { t } from '@/text';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { ExecutionRunSetupAnswerNotice } from '@/components/sessions/runs/ExecutionRunSetupAnswerNotice';
 import { useRunSetupWait } from '@/components/sessions/runs/useRunSetupWait';
-import { resolveExecutionRunStatusPresentation, resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
+import { readExecutionRunRecoveryWaitTitle, resolveExecutionRunStatusPresentation, resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { RunWorkNotifications, type RunWorkNotificationSource } from '@/components/sessions/work/RunWorkNotifications';
 import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { renderExecutionRunStructuredMeta } from '@/components/sessions/runs/renderExecutionRunStructuredMeta';
@@ -1413,9 +1413,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         testID="session-run-details-usage-limit-recovery"
                         serverId={runActivityServerId}
                         runRecoveryTarget={state.status === 'loaded' ? state.usageLimitRecoveryTarget : undefined}
-                        title={usageLimitRecovery.reason === 'capacity' ? t('session.usageLimitRecovery.overloadTitle')
-                            : usageLimitRecovery.reason === 'temporary_throttle' ? t('session.usageLimitRecovery.status.temporaryThrottle')
-                                : t('session.usageLimitRecovery.banner.waitingTitle')}
+                        title={readExecutionRunRecoveryWaitTitle(usageLimitRecovery)}
                         body={t('session.usageLimitRecovery.banner.waitingBody')}
                         quotaRetryAtMs={usageLimitRecovery.nextCheckAtMs}
                         resetAtMs={usageLimitRecovery.reason === 'usage_limit' ? usageLimitRecovery.resetAtMs : undefined}

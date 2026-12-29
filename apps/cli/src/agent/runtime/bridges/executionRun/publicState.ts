@@ -41,6 +41,13 @@ export function readExecutionRunTurnInFlight(
   return undefined;
 }
 
+export function readExecutionRunUsageLimitWait(
+  status: ExecutionRunState['status'],
+  controller?: ExecutionRunController | null,
+): ExecutionRunPublicState['usageLimitRecovery'] {
+  return status === 'running' && controller?.kind === 'backend' ? controller.recoveryWait?.display : undefined;
+}
+
 /** The same owner projection serves retained readers and live controller reads. */
 export function projectExecutionRunPublicState(
   run: ExecutionRunState,
@@ -48,6 +55,7 @@ export function projectExecutionRunPublicState(
   voiceTurnInFlight?: boolean,
 ): ExecutionRunPublicState {
   const turnInFlight = readExecutionRunTurnInFlight(run, controller, voiceTurnInFlight);
+  const usageLimitRecovery = readExecutionRunUsageLimitWait(run.status, controller);
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: run.launch?.modelSelection?.modelId ?? run.launch?.modelId,
     sessionConfigOptionOverrides: run.launch?.sessionConfigOptionOverrides,
@@ -90,8 +98,7 @@ export function projectExecutionRunPublicState(
     ...(run.status === 'running' && controller?.kind === 'backend' && controller.reviewProgress
       ? { reviewProgress: controller.reviewProgress } : {}),
     ...(run.inputTurns ? { inputTurns: run.inputTurns } : {}),
-    ...(run.status === 'running' && controller?.kind === 'backend' && controller.recoveryWait
-      ? { usageLimitRecovery: controller.recoveryWait.display } : {}),
+    ...(usageLimitRecovery ? { usageLimitRecovery } : {}),
     ...(typeof turnInFlight === 'boolean' ? { turnInFlight } : {}),
     // A one-shot Run that keeps its one answer offers no message box, however capable its Agent is.
     ...(controller?.kind === 'backend' && controller.backend.interaction && (run.runClass !== 'bounded' || run.status !== 'running' || controller.boundedInput)

@@ -227,7 +227,7 @@ import { logger } from '@/ui/logger';
 import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
-import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, type ExecutionRunPublicStateUpdateOptions } from './publicState';
+import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, readExecutionRunUsageLimitWait, type ExecutionRunPublicStateUpdateOptions } from './publicState';
 import { ExecutionRunPermissionOfferSchema, ExecutionRunQuestionOfferSchema, isExecutionRunActive,
   type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readExecutionRunAttentionRequestIds } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -2983,6 +2983,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? controller.nativeRuntimeActivity : undefined,
       turnInFlight: run.status === 'running' ? readExecutionRunTurnInFlight(projected, controller ?? null,
         controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined) : undefined,
+      usageLimitRecovery: readExecutionRunUsageLimitWait(run.status, controller),
       ...(runtimeId ? { resumeHandle: { kind: 'provider_session.v1' as const, backendTarget: readBackendTargetRefV2(run.backendTarget), providerSessionId: runtimeId } } : {}),
     };
   }

@@ -14,7 +14,7 @@ import { claudeModelPoolBindings, startClaudeModelPoolDaemon } from '@/agent/run
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { listExecutionRunMarkersForRehydration } from '@/daemon/executionRunRegistry';
+import { listExecutionRunEntries, listExecutionRunMarkersForRehydration } from '@/daemon/executionRunRegistry';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { encodeRequesterCredentials } from '@/persistence';
@@ -30,6 +30,7 @@ import {
 } from '@happier-dev/protocol';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { withClaudeEngine } from './claude';
 import { openSession, resolveRunEngine, startRun as openRun } from './host';
@@ -328,8 +329,20 @@ it.each(['bounded', 'long_lived'] as const)('shows why and when a %s Run will re
         status: 'waiting', reason: 'rate_limit', nextCheckAtMs: retry.nextRetryAtMs,
       },
     }));
+    const readListedRun = async () => DaemonExecutionRunListResponseSchema.parse({
+      runs: await listExecutionRunEntries({ requesterAccountId: OWNER }),
+    }).runs.find(run => run.runId === runId);
+    await vi.waitFor(async () => expect(await readListedRun()).toMatchObject({ status: 'running',
+      usageLimitRecovery: { status: 'waiting', reason: 'rate_limit', nextCheckAtMs: retry.nextRetryAtMs },
+    }));
+    expect(await listExecutionRunEntries({ requesterAccountId: GUEST })).toEqual([]);
     expect(await ask('execution.run.stop', { runId })).toMatchObject({ ok: true });
     expect((await readRun(ask, runId)).run.usageLimitRecovery).toBeUndefined();
+    await vi.waitFor(async () => {
+      const listed = await readListedRun();
+      expect(listed?.status).toBe('cancelled');
+      expect(listed).not.toHaveProperty('usageLimitRecovery');
+    });
   })), 60_000);
 
 /** Lets Claude finish; the Run then has this one answer, wherever the person looks. */

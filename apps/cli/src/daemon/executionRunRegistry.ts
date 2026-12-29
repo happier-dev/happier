@@ -505,7 +505,7 @@ async function publishRetainedExecutionRunTerminal(
 }
 
 async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecord, attentionChanged = false,
-  outputChanged = false, terminalChanged = false, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
+  visibleStateChanged = false, terminalChanged = false, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
   storage?: DeviceLocalSecretStorage): Promise<void> {
   const resolvedStorage = storage ?? await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
   const path = retainedStatePath(record.state.runId);
@@ -518,7 +518,7 @@ async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecor
   // Keep the recovery marker durable before publishing the report. Follow sees
   // the terminal occurrence only after report custody is available to the parent.
   if (terminalChanged) await publishRetainedExecutionRunTerminal(record, terminalWorkerUpdate, resolvedStorage);
-  else if (attentionChanged || outputChanged) notifyRetainedExecutionRunFollowChanged(record, attentionChanged);
+  else if (attentionChanged || visibleStateChanged) notifyRetainedExecutionRunFollowChanged(record, attentionChanged);
 }
 
 async function acknowledgeRetainedRunTerminal(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
@@ -569,6 +569,7 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
       state: projectRetainedExecutionRunState({
         ...state, ownedVendorSessionId: state.ownedVendorSessionId ?? current?.state.ownedVendorSessionId,
         nativeRuntimeActivity: ownerPid !== null && state.status === 'running' ? state.nativeRuntimeActivity : undefined,
+        usageLimitRecovery: ownerPid !== null && state.status === 'running' ? state.usageLimitRecovery : undefined,
       }), ...(pendingEventId ? { terminalEventId: pendingEventId } : {}),
     };
     // Equal checkpoints neither rewrite the sealed file nor wake live-work readers.
@@ -580,7 +581,8 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
       || (outputRevision === null && state.sessionId === null
         && !isDeepStrictEqual(record.state.latestToolResult, current?.state.latestToolResult));
     await writeRetainedExecutionRunRecord(record, JSON.stringify(current?.state.attention?.requests ?? []) !== JSON.stringify(state.attention?.requests ?? []),
-      outputChanged, Boolean(state.terminalOccurrenceId && state.terminalOccurrenceId !== current?.state.terminalOccurrenceId),
+      outputChanged || !isDeepStrictEqual(record.state.usageLimitRecovery, current?.state.usageLimitRecovery),
+      Boolean(state.terminalOccurrenceId && state.terminalOccurrenceId !== current?.state.terminalOccurrenceId),
       terminalWorkerUpdate);
   });
 }
@@ -1518,7 +1520,9 @@ export async function listExecutionRunEntries(scope?: Parameters<typeof listExec
       const error = ExecutionRunSessionUpdateStateSchema.shape.error.parse(record.state.error);
       return error ? { ...marker, error } : marker;
     }
-    return { ...marker, turnInFlight: record.state.turnInFlight, attentionKinds: projectExecutionRunAttentionKinds(record.state.attention) };
+    const usageLimitRecovery = record.ownerPid === marker.pid ? record.state.usageLimitRecovery : undefined;
+    return { ...marker, turnInFlight: record.state.turnInFlight, attentionKinds: projectExecutionRunAttentionKinds(record.state.attention),
+      ...(usageLimitRecovery ? { usageLimitRecovery } : {}) };
   }));
 }
 

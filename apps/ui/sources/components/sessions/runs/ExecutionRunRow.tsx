@@ -30,7 +30,7 @@ export type ExecutionRunRowRun =
     Pick<ExecutionRunPublicState, 'runId' | 'intent' | 'status' | 'display'>
     /** A Session's Run and a daemon marker name their Agent in different forms; the label owners read both. */
     & Readonly<{ backendTarget: BackendTargetRefV2Input }>
-    & Partial<Pick<ExecutionRunPublicState, 'error' | 'waitingFor' | 'attention'>>
+    & Partial<Pick<ExecutionRunPublicState, 'error' | 'waitingFor' | 'attention' | 'usageLimitRecovery'>>
     & Pick<DaemonExecutionRunEntry, 'attentionKinds'>
     & Partial<Pick<ExecutionRunPublicState, 'startedAtMs' | 'finishedAtMs' | 'runClass' | 'turnInFlight' | 'resolvedSelection' | 'requestedConfiguration'>>;
 
@@ -85,7 +85,7 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
     const presence = useMachinePresenceSummary(props.serverId, props.machineId);
     const setupWait = useRunSetupWait(run, props.serverId);
     const status = resolveExecutionRunStatusPresentation(run,
-        presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable', setupWait);
+        presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable', setupWait, undefined, run.usageLimitRecovery);
     const display = run.display && typeof run.display === 'object' ? run.display as { title?: unknown; participantLabel?: unknown } : null;
     const participantLabel = typeof display?.participantLabel === 'string' ? display.participantLabel.trim() : '';
     const givenTitle = typeof display?.title === 'string' ? display.title.trim() : '';
@@ -123,7 +123,7 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
                         testID="execution-run-row-status"
                         variant={status.variant}
                         label={status.label}
-                        labelVariant={setupWait || status.attention ? 'phrase' : 'micro'}
+                        labelVariant={setupWait || status.attention || status.showingRecoveryWait ? 'phrase' : 'micro'}
                         hideDot
                     />
                     {props.rightAccessory ?? null}

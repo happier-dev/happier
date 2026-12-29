@@ -397,6 +397,7 @@ export type ExecutionRunState = Readonly<{
   attention?: ExecutionRunPublicState['attention'];
   /** Last public turn observation for the computer's Run list. Controller reads own live readiness. */
   turnInFlight?: ExecutionRunPublicState['turnInFlight'];
+  usageLimitRecovery?: ExecutionRunPublicState['usageLimitRecovery'];
   /** Private checkpoint of the live Agent's latest report for machine activity. */
   nativeRuntimeActivity?: 'active';
   voiceAgentConfig?: Readonly<{

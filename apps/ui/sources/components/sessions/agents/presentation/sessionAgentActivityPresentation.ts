@@ -175,6 +175,13 @@ export function resolveAgentActivityStatusPresentation(
     return { label: word, variant: visibleAttention?.variant ?? WORK_STATUS_PILL_VARIANT[workStatus.tone], workStatus: { ...workStatus, word } };
 }
 
+/** Words shared by the Run's list pill and its existing recovery card. */
+export function readExecutionRunRecoveryWaitTitle(recovery: NonNullable<ExecutionRunPublicState['usageLimitRecovery']>): string {
+    if (recovery.reason === 'capacity') return t('session.usageLimitRecovery.overloadTitle');
+    if (recovery.reason === 'temporary_throttle') return t('session.usageLimitRecovery.status.temporaryThrottle');
+    return t('session.usageLimitRecovery.banner.waitingTitle');
+}
+
 export function resolveExecutionRunStatusPresentation(
     run: Pick<ExecutionRunPublicState, 'status' | 'turnInFlight' | 'attention'>
         & Partial<Pick<ExecutionRunPublicState, 'runClass'>>
@@ -182,13 +189,21 @@ export function resolveExecutionRunStatusPresentation(
     machineReachable?: boolean,
     setupWait?: RunSetupWait | null,
     scopedAttention?: SessionAgentActivityAttentionPresentation | null,
+    usageLimitRecovery?: ExecutionRunPublicState['usageLimitRecovery'],
 ) {
     const attention = scopedAttention === undefined
         ? resolveSessionAgentActivityAttention(run.attentionKinds ?? projectExecutionRunAttentionKinds(run.attention) ?? [])
         : scopedAttention;
     const running = isExecutionRunActive(run);
-    return { ...resolveAgentActivityStatusPresentation(readExecutionRunAgentActivityStatus(run.status),
-        running, machineReachable, setupWait, attention), attention, running };
+    const recoveryWait = run.status === 'running' ? usageLimitRecovery : undefined;
+    const status = resolveAgentActivityStatusPresentation(recoveryWait ? 'waiting' : readExecutionRunAgentActivityStatus(run.status),
+        running, machineReachable, setupWait, attention);
+    const showRecoveryWait = recoveryWait && status.workStatus.bucket !== 'offline' && !setupWait && !attention;
+    if (showRecoveryWait) {
+        const label = readExecutionRunRecoveryWaitTitle(recoveryWait);
+        return { ...status, label, workStatus: { ...status.workStatus, word: label }, attention, running, showingRecoveryWait: true };
+    }
+    return { ...status, attention, running, showingRecoveryWait: false };
 }
 
 /** What a waiting agent or Run asks of the person, in the words every surface shares. */

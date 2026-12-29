@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
+import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import { act, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ExecutionRunRow } from './ExecutionRunRow';
@@ -99,6 +100,15 @@ describe('ExecutionRunRow', () => {
     it('shows a computer Run waiting for approval after a turn has started', async () => {
         const screen = await renderScreen(<ExecutionRunRow run={{ ...run, turnInFlight: true, attentionKinds: ['permission'] }} />);
         expect(screen.getTextContent()).toContain('sessionAgentActivity.attention.permission');
+        standardCleanup();
+    });
+
+    it('shows a Run paused until its usage limit resets', async () => {
+        const usageLimitRecovery = ExecutionRunPublicStateSchema.shape.usageLimitRecovery.parse({
+            status: 'waiting', reason: 'usage_limit', resetAtMs: 2000, nextCheckAtMs: 2000,
+        });
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, turnInFlight: true, usageLimitRecovery }} />);
+        expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.waitingTitle');
         standardCleanup();
     });
 
